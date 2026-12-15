@@ -141,20 +141,48 @@ def block_text(content):
     return ""
 
 
+# User lines Claude Code writes itself, not the person: (test on the record, label shown). Checked in order; a
+# user line none of them match is the person's. Older versions and `claude -p` prompts carry no `origin`, so
+# the person is the default, and only a known mark makes a line a note.
+def origin_kind(record):
+    origin = record.get("origin")
+    return origin.get("kind") if isinstance(origin, dict) else None
+
+
+NOTE_KINDS = (
+    (lambda r, text: r.get("isCompactSummary"), "summary"),
+    (lambda r, text: origin_kind(r) == "task-notification", "task"),
+    (lambda r, text: origin_kind(r) == "peer", "agent"),
+    (lambda r, text: text.lstrip().startswith(("<command-name>", "<local-command-")), "command"),
+    (lambda r, text: text.startswith("[Request interrupted"), "interrupt"),
+    (lambda r, text: origin_kind(r) not in (None, "human") or r.get("isMeta"), "system"),
+)
+
+
+def note_kind(record, text):
+    """The label of a user line Claude Code wrote itself, or None for the person's own."""
+    return next((label for test, label in NOTE_KINDS if test(record, text)), None)
+
+
 def transcript_messages(record):
-    """What one transcript line shows: user and assistant text, tool calls and tool results. Thinking blocks,
-    subagent lines and bookkeeping lines show nothing."""
+    """What one transcript line shows: user and assistant text, notes (user lines Claude Code wrote itself),
+    tool calls and tool results. Thinking blocks, subagent lines and bookkeeping lines show nothing."""
     kind, message = record.get("type"), record.get("message")
     if kind not in ("user", "assistant") or record.get("isSidechain") or not isinstance(message, dict):
         return []
     content, at = message.get("content"), record.get("timestamp")
+
+    def text_message(text):
+        note = note_kind(record, text) if kind == "user" else None
+        return {"role": "note", "kind": note, "text": text, "at": at} if note else {"role": kind, "text": text, "at": at}
+
     if isinstance(content, str):
-        return [{"role": kind, "text": content, "at": at}]
+        return [text_message(content)]
     out = []
     for b in content if isinstance(content, list) else []:
         t = b.get("type") if isinstance(b, dict) else None
         if t == "text" and b.get("text"):
-            out.append({"role": kind, "text": b["text"], "at": at})
+            out.append(text_message(b["text"]))
         elif t == "tool_use":
             out.append({"role": "tool", "name": str(b.get("name")), "id": b.get("id"), "at": at,
                         "text": clip(json.dumps(b.get("input"), ensure_ascii=False), TOOL_TEXT)})

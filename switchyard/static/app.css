@@ -154,22 +154,69 @@ body.dragging iframe { pointer-events: none; }
 .dock-tab { pointer-events: auto; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
             background: var(--panel); border-bottom: 0; border-top: 3px solid var(--rail); border-radius: 4px 4px 0 0;
             padding: .15rem .7rem; line-height: 1.4rem; }
-.transcript { padding: .4rem .7rem 1rem; }
-.transcript .msg { display: grid; grid-template-columns: 3.6rem minmax(0, 72ch); gap: .5rem; padding: .12rem 0; }
-.transcript .who { color: var(--muted); }
-.transcript .text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.transcript .user .text { font-weight: 600; }
-/* Tool calls fold to one line: name, arguments cut to the line, and ok or failed once the result is in. */
-.transcript details.tool { display: block; }
-.transcript details.tool > summary { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr) auto; gap: .5rem;
-  list-style: none; cursor: pointer; color: var(--muted); }
-.transcript details.tool > summary::-webkit-details-marker { display: none; }
-.transcript details.tool > summary .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  font: 12px/1.35 ui-monospace, monospace; }
+/* Transcripts: one band per message, shaded by who wrote it. You: tinted with the rail colour. Claude: the
+   panel, rendered Markdown. Tools: a darker mono band, folded to one line, ok or failed once the result is in.
+   Notes (lines Claude Code wrote itself): dashed and quiet, folded. */
+.transcript { padding: .5rem .6rem 1.2rem; display: flex; flex-direction: column; gap: .25rem;
+  --you: color-mix(in srgb, var(--rail) 17%, var(--panel)); --tool: color-mix(in srgb, var(--text) 5%, var(--panel));
+  --code: color-mix(in srgb, var(--text) 8%, var(--panel)); }
+.transcript .msg { display: grid; grid-template-columns: 4.6rem minmax(0, 80ch); gap: .6rem; padding: .3rem .6rem;
+  border-left: 3px solid transparent; border-radius: 0 3px 3px 0; }
+.transcript .who { color: var(--muted); font-size: 12px; padding-top: .1rem; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.transcript .msg.user { background: var(--you); border-left-color: var(--rail); }
+.transcript .msg.user .who { color: var(--text); font-weight: 600; }
+.transcript .msg.assistant { border-left-color: var(--green); margin-top: .2rem; }
+.transcript .msg.assistant .who { color: var(--green); font-weight: 600; }
+/* Markdown */
+.md { overflow-wrap: anywhere; line-height: 1.5; }
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md .md-table { margin: 0 0 .5rem; }
+.md ul, .md ol { padding-left: 1.3rem; } .md li { margin: .1rem 0; } .md li > ul, .md li > ol { margin: .1rem 0 .2rem; }
+.md li::marker { color: var(--muted); }
+.md .md-h { font-size: 13.5px; font-weight: 700; margin: .7rem 0 .3rem; position: static; background: none; padding: 0;
+  display: block; color: var(--text); }
+.md h1.md-h, .md h2.md-h { font-size: 14.5px; }
+.md strong { font-weight: 650; }
+.md code { background: var(--code); padding: 0 .25rem; border-radius: 3px; font-size: 12px; }
+.md pre.md-code { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: .45rem .6rem;
+  overflow-x: auto; position: relative; }
+.md pre.md-code code { background: none; padding: 0; white-space: pre; line-height: 1.4; display: block; }
+.md pre.md-code code[data-lang]::before { content: attr(data-lang); position: absolute; top: .15rem; right: .45rem;
+  font-size: 11px; color: var(--muted); }
+.md blockquote { border-left: 3px solid var(--line); padding-left: .6rem; color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: .6rem 0; }
+.md a { color: var(--rail); text-decoration-color: currentColor; }
+.md .md-table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 12.5px; }
+.md th, .md td { border: 1px solid var(--line); padding: .15rem .5rem; text-align: left; vertical-align: top;
+  overflow-wrap: normal; min-width: 4ch; }
+.md th { background: var(--tool); font-weight: 650; }
+.md .al-right { text-align: right; } .md .al-center { text-align: center; }
+/* Tool calls and notes fold to one line. */
+.transcript details.msg { display: block; padding: 0; }
+.transcript details.msg > summary { display: grid; grid-template-columns: 4.6rem minmax(0, 1fr) auto; gap: .6rem;
+  padding: .2rem .6rem; list-style: none; cursor: pointer; color: var(--muted); }
+.transcript details.msg > summary::-webkit-details-marker { display: none; }
+.transcript details.msg > summary .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.transcript details.msg[open] > summary .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.transcript details.msg > summary:hover .text { color: var(--text); }
+.transcript details.msg pre { margin: 0 .6rem .4rem 5.8rem; max-width: 80ch; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 12px/1.4 ui-monospace, monospace; color: var(--muted); max-height: 24rem; overflow: auto; }
+.transcript details.tool { background: var(--tool); border-left-color: var(--off); }
+.transcript details.tool > summary .text { font: 12px/1.4 ui-monospace, monospace; }
 .transcript details.tool > summary .text b { color: var(--text); font-weight: 600; }
-.transcript details.tool[open] > summary .text { white-space: pre-wrap; }
 .transcript details.tool .status { font-size: 12px; }
+.transcript details.tool .status:not(:empty)::before { content: ""; display: inline-block; width: .45rem; height: .45rem;
+  border-radius: 50%; margin-right: .3rem; background: var(--green); }
+.transcript details.tool.bad { border-left-color: var(--red); }
 .transcript details.tool.bad .status { color: var(--red); }
-.transcript details.tool pre { margin: .15rem 0 .3rem 4.1rem; max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere;
-  font: 12px/1.35 ui-monospace, monospace; color: var(--muted); }
+.transcript details.tool.bad .status::before { background: var(--red); }
 .transcript details.tool.bad pre.out { color: var(--red); }
+.transcript details.tool pre.out { border-top: 1px dashed var(--line); padding-top: .3rem; }
+.transcript details.group > .calls { padding: 0 0 .2rem 1.2rem; }
+.transcript details.group > .calls > details.tool { background: none; border-left: 0; }
+.transcript details.note { border: 1px dashed var(--line); border-left: 3px dashed var(--amber); background: none; }
+.transcript details.note > summary .who { color: var(--amber); }
+.transcript details.note > summary .text { font-style: italic; }
+.transcript details.note .note-body { margin: .1rem .6rem .5rem 5.8rem; max-width: 80ch; }
