@@ -136,6 +136,11 @@ class Detail(unittest.TestCase):
             import sys
             if sys.argv[1:] == ["logs", "live1"]:
                 sys.stdout.write("\\x1b[1mbuilding\\x1b[0m 10%\\rbuilding 100%\\n")
+            elif sys.argv[1:] == ["stop", "live1"]:
+                print("Stopped live1")
+            elif sys.argv[1] == "stop":
+                sys.stderr.write("No session " + sys.argv[2])
+                sys.exit(1)
             else:
                 print("Couldn't read logs for " + sys.argv[2])
                 sys.exit(1)
@@ -189,6 +194,28 @@ class Detail(unittest.TestCase):
         status, body = self.get("/api/sessions/gone1/logs")
         self.assertEqual(status, 502)
         self.assertIn("Couldn't read logs for gone1", body["error"])
+
+    def post(self, path, token=TOKEN, origin=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {web.TOKEN_HEADER: token} if token else {}
+        if origin:
+            headers["Origin"] = origin
+        conn.request("POST", path, headers=headers)
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, (json.loads(body) if res.getheader("Content-Type") == "application/json" else body)
+
+    def test_stop(self):
+        self.assertEqual(self.post("/api/sessions/live1/stop"), (200, {"id": "live1", "stopped": True}))
+
+    def test_stop_errors(self):
+        self.assertEqual(self.post("/api/sessions/live1/stop", token=None)[0], 401)
+        self.assertEqual(self.post("/api/sessions/live1/stop", origin="http://example.test")[0], 403)
+        self.assertEqual(self.post("/api/sessions/--help/stop")[0], 404)     # never reaches the CLI's argv
+        status, body = self.post("/api/sessions/gone1/stop")
+        self.assertEqual(status, 502)
+        self.assertIn("No session gone1", body["error"])
 
 
 if __name__ == "__main__":

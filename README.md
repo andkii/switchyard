@@ -2,7 +2,7 @@
 
 A dashboard for your coding agents, running on your own machine.
 
-One page shows your Claude Code sessions (and which ones are waiting for you), your tracker's tasks, your open pull requests with their checks, and how much of your Claude and Codex plan you've used. You can also ask it questions, like "which tasks are in review, and do any of their PRs fail checks?"
+One page shows your Claude Code sessions (and which ones are waiting for you), your tracker's tasks, your open pull requests with their checks, and how much of your Claude and Codex plan you've used. Open a session to use its terminal in the page (sessions started with `claude --bg`) or to read its conversation. You can also ask it questions, like "which tasks are in review, and do any of their PRs fail checks?"
 
 Switchyard uses your existing subscriptions: no API keys, and it never reads your logins. It is plain Python with no dependencies. Plane is the supported tracker; others can be added with a small adapter.
 

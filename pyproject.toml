@@ -17,4 +17,4 @@ switchyard = "switchyard.__main__:main"
 include = ["switchyard*"]
 
 [tool.setuptools.package-data]
-switchyard = ["static/*", "prompts/*"]
+switchyard = ["static/*", "static/vendor/*", "prompts/*"]

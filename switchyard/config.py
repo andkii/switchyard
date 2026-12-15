@@ -19,9 +19,11 @@ SECTIONS = {
     "pipelines": None,       # P2
     "laws": {"repo", "file"},                                                            # P4
     "ask": {"model", "max_turns", "seconds"},
+    "term": {"max_open"},
 }
 DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
 ASK_DEFAULTS = {"model": "sonnet", "max_turns": 15, "seconds": 180}    # section 6.1
+TERM_MAX_OPEN = 4                  # open session terminals, docs/designs/workflow.md section 4.2
 AGENT_KEYS = {"command", "roles", "guard_plugin", "plugins"}
 TRACKER_KEYS = {"command"}
 PROJECT_KEYS = {"id", "repo", "default_branch", "tracker", "tracker_project", "author", "worktree_setup",
@@ -61,6 +63,7 @@ class Config:
     trackers: dict[str, tuple[str, ...]]
     projects: tuple[Project, ...]
     ask: AskConfig
+    term_max_open: int             # [term].max_open
 
 
 def check_keys(where, table, allowed):
@@ -100,6 +103,14 @@ def parse_ask(raw):
         if not isinstance(values[key], int) or isinstance(values[key], bool) or values[key] <= 0:
             raise ConfigError(f"[ask].{key} must be a positive integer")
     return AskConfig(**values)
+
+
+def parse_term(raw):
+    check_keys("[term]", raw, SECTIONS["term"])
+    value = raw.get("max_open", TERM_MAX_OPEN)
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ConfigError("[term].max_open must be a positive integer")
+    return value
 
 
 def parse_usage(raw):
@@ -181,7 +192,7 @@ def parse(raw):
     trackers = parse_trackers(raw.get("trackers", {}))
     return Config(server=parse_server(raw.get("server", {})), usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=parse_projects(raw.get("projects"), agents, trackers),
-                  ask=parse_ask(raw.get("ask", {})))
+                  ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})))
 
 
 def load(path):

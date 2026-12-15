@@ -1,12 +1,14 @@
 """HTTP server: static page, JSON state, server-sent events. Design: docs/designs/switchyard.md section 9.
 
-Binds 127.0.0.1 only. Every /api/ request needs the token header; every request needs a Host of
-127.0.0.1:<port> or localhost:<port>; a POST whose Origin is present must be this server's own (section 9.2).
+Binds 127.0.0.1 only. Every /api/ request needs the token header, except the terminal WebSocket, which takes
+the token as its first message (workflow.md section 4.2); every request needs a Host of 127.0.0.1:<port> or
+localhost:<port>; a POST or WebSocket upgrade whose Origin is present must be this server's own (section 9.2).
 Every response is logged by http.server (send_response calls log_request).
 """
 import hmac
 import json
 import os
+import re
 import secrets
 import select
 import socket
@@ -17,7 +19,7 @@ import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import endpoint, tracker
+from . import endpoint, term, tracker
 from .ask import Asker
 from .drivers import claude
 
@@ -25,7 +27,17 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 # Fixed map from URL path to file: no filesystem path is built from a request (section 9.2).
 STATIC_ROUTES = {"/": ("index.html", "text/html; charset=utf-8"),
                  "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-                 "/app.css": ("app.css", "text/css; charset=utf-8")}
+                 "/app.css": ("app.css", "text/css; charset=utf-8"),
+                 "/term.js": ("term.js", "text/javascript; charset=utf-8"),
+                 "/term.css": ("term.css", "text/css; charset=utf-8"),
+                 "/vendor/xterm.js": ("vendor/xterm.js", "text/javascript; charset=utf-8"),
+                 "/vendor/xterm.css": ("vendor/xterm.css", "text/css; charset=utf-8"),
+                 "/vendor/addon-fit.js": ("vendor/addon-fit.js", "text/javascript; charset=utf-8")}
+TERM_PAGE = re.compile(r"/term/[A-Za-z0-9-]{1,64}")
+CSP = "default-src 'self'"
+# xterm.js injects <style> elements and has no nonce option, so its page alone allows inline styles
+# (workflow.md section 4.3, spike 2026-12-15). Scripts stay 'self' only.
+TERM_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
 TOKEN_HEADER = "X-Switchyard-Token"
 KEEPALIVE_S = 15
 MAX_BODY = 16384
@@ -37,6 +49,8 @@ def load_static():
     for path, (name, content_type) in STATIC_ROUTES.items():
         with open(os.path.join(STATIC_DIR, name), "rb") as f:
             out[path] = (f.read(), content_type)
+    with open(os.path.join(STATIC_DIR, "term.html"), "rb") as f:
+        out["term"] = (f.read(), "text/html; charset=utf-8")
     return out
 
 
@@ -44,15 +58,15 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "switchyard"
     sys_version = ""
 
-    def send_fixed_headers(self, content_type):
+    def send_fixed_headers(self, content_type, csp=CSP):
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'")
+        self.send_header("Content-Security-Policy", csp)
 
-    def send_body(self, code, body, content_type):
+    def send_body(self, code, body, content_type, csp=CSP):
         self.send_response(code)
-        self.send_fixed_headers(content_type)
+        self.send_fixed_headers(content_type, csp)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -78,11 +92,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403, "Host not allowed")
         if not self.token_ok():
             return self.send_error(401, "Missing or wrong token")
-        if self.path.split("?", 1)[0] != "/api/ask":
+        path = self.path.split("?", 1)[0]
+        parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
+        if path == "/api/ask":
+            action = self.ask
+        elif path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "stop":
+            action = lambda: self.stop_session(parts[0])     # noqa: E731
+        else:
             return self.send_error(404)
         if not self.origin_ok():
             return self.send_json(403, {"error": "Origin not allowed"})
-        return self.ask()
+        return action()
 
     def read_json_body(self):
         try:
@@ -164,12 +184,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.host_ok():
             return self.send_error(403, "Host not allowed")
-        path = self.path.split("?", 1)[0]
-        if path in self.server.static:
+        path, _, query = self.path.partition("?")
+        if path in STATIC_ROUTES:
             body, content_type = self.server.static[path]
             return self.send_body(200, body, content_type)
+        if TERM_PAGE.fullmatch(path):
+            body, content_type = self.server.static["term"]
+            return self.send_body(200, body, content_type, TERM_CSP)
         if not path.startswith("/api/"):
             return self.send_error(404)
+        parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
+        if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "term":
+            return self.terminal(parts[0])        # the token comes as the first message
         if not self.token_ok():
             return self.send_error(401, "Missing or wrong token")
         if path == "/api/state":
@@ -177,12 +203,73 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, state)
         if path == "/api/events":
             return self.stream_events()
-        parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
         if path.startswith("/api/tasks/") and len(parts) == 2:
             return self.task_detail(*parts)
         if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "logs":
             return self.session_logs(parts[0])
+        if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "transcript":
+            return self.transcript(parts[0], urllib.parse.parse_qs(query).get("since", [None])[0])
         return self.send_error(404)
+
+    def session(self, match):
+        """The first session in the current list for which `match` holds, or None. Only ids found here reach a
+        CLI's argv or a file path."""
+        if "claude" not in self.server.collector.config.agents:
+            return None
+        _, state = self.server.collector.state()
+        return next((s for s in state["hand_sessions"] if match(s)), None)
+
+    def transcript(self, session_id, since):
+        """GET /api/sessions/<session id>/transcript[?since=<offset>]: messages of a session's transcript after a
+        byte offset, and the offset to ask for next (workflow.md section 4.1)."""
+        if self.session(lambda s: s.get("session_id") == session_id) is None:
+            return self.send_json(404, {"error": f"no session {session_id!r}"})
+        if since is not None and not re.fullmatch(r"[0-9]+", since):     # str.isdigit accepts "²", int() does not
+            return self.send_json(400, {"error": "since must be a byte offset"})
+        path = claude.transcript_path(session_id)
+        if path is None:
+            return self.send_json(404, {"error": f"no transcript for session {session_id!r}"})
+        try:
+            result = claude.read_transcript(path, None if since is None else int(since))
+        except OSError as err:
+            self.log_message("transcript %s: %s", session_id, err)
+            return self.send_json(502, {"error": str(err)})
+        return self.send_json(200, dict(result, id=session_id))
+
+    def terminal(self, session_id):
+        """GET /api/sessions/<id>/term: a WebSocket to `claude attach <id>` for a live background session
+        (workflow.md section 4.2). Every refusal is an HTTP status, before any upgrade."""
+        if not self.origin_ok():
+            return self.send_json(403, {"error": "Origin not allowed"})
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if (self.headers.get("Upgrade", "").lower() != "websocket"
+                or "upgrade" not in self.headers.get("Connection", "").lower().replace(" ", "").split(",")
+                or self.headers.get("Sec-WebSocket-Version") != "13" or not term.key_ok(key)):
+            return self.send_json(400, {"error": "not a WebSocket version 13 upgrade"})
+        if self.session(lambda s: s.get("id") == session_id and s.get("status") is not None) is None:
+            return self.send_json(404, {"error": f"no running background session {session_id!r}"})
+        if not self.server.terminals.reserve(session_id):
+            self.log_message("terminal %s refused: %d terminals open", session_id, self.server.terminals.max_open)
+            return self.send_json(429, {"error": f"{self.server.terminals.max_open} terminals are open already"})
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", term.accept_key(key))
+        self.end_headers()
+        self.close_connection = True
+        self.server.terminals.serve(session_id, self.connection, self.rfile, self.log_message)
+
+    def stop_session(self, session_id):
+        """POST /api/sessions/<id>/stop: `claude stop <id>` for a background session in the current list."""
+        if self.session(lambda s: s.get("id") == session_id) is None:
+            return self.send_json(404, {"error": f"no background session {session_id!r}"})
+        try:
+            claude.stop_session(session_id, self.server.collector.config.agents["claude"].command)
+        except claude.ClaudeError as err:
+            self.log_message("session %s stop: %s", session_id, err)
+            return self.send_json(502, {"error": str(err)})
+        self.log_message("session %s stopped", session_id)
+        return self.send_json(200, {"id": session_id, "stopped": True})
 
     def task_detail(self, project_id, ref):
         """GET /api/tasks/<project>/<ref>: the tracker's `fetch` for one task (brief and criteria included)."""
@@ -200,12 +287,10 @@ class Handler(BaseHTTPRequestHandler):
     def session_logs(self, session_id):
         """GET /api/sessions/<id>/logs: `claude logs <id>` for a background session in the current list only,
         so no other value reaches the CLI's argv."""
-        config = self.server.collector.config
-        _, state = self.server.collector.state()
-        if "claude" not in config.agents or not any(s.get("id") == session_id for s in state["hand_sessions"]):
+        if self.session(lambda s: s.get("id") == session_id) is None:
             return self.send_json(404, {"error": f"no background session {session_id!r}"})
         try:
-            text = claude.session_logs(session_id, config.agents["claude"].command)
+            text = claude.session_logs(session_id, self.server.collector.config.agents["claude"].command)
         except claude.ClaudeError as err:
             self.log_message("session %s logs: %s", session_id, err)
             return self.send_json(502, {"error": str(err)})
@@ -244,6 +329,8 @@ class Server(ThreadingHTTPServer):
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)
                       if "claude" in config.agents else None)
+        self.terminals = (term.Terminals(config.term_max_open, config.agents["claude"].command, self.token)
+                          if "claude" in config.agents else None)
 
 
 def serve(config, collector):

@@ -2,7 +2,9 @@
 
 Shapes read from Claude Code 2.1.347 (docs/research/agent-orchestrators.md section 1.3 and section 7).
 """
+import glob
 import json
+import os
 import re
 import subprocess
 
@@ -78,6 +80,18 @@ def session_logs(session_id, command="claude", timeout=30):
     return strip_terminal(stdout)
 
 
+def stop_session(session_id, command="claude", timeout=30):
+    """`claude stop <id>`: stops a background session; its conversation is kept (`claude stop --help`, 2.1.347)."""
+    try:
+        proc = subprocess.run([command, "stop", session_id], capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise ClaudeError(f"claude stop: {err}") from None
+    if proc.returncode != 0:
+        message = (proc.stderr.strip() or proc.stdout.strip())[-300:]
+        raise ClaudeError(f"claude stop: exit {proc.returncode}: {strip_terminal(message)}")
+
+
 def read_statusline_snapshot(path):
     """Usage from a file the owner's status line writes: {"updated_at": <ms>, "rate_limits": {<window>:
     {"used_percentage": <0-100>, "resets_at": <unix s>}}}, the status line's rate_limits field as given."""
@@ -99,3 +113,75 @@ def read_statusline_snapshot(path):
                 for w in WINDOWS if limits.get(w)]
     except (KeyError, TypeError, ValueError) as err:
         raise ClaudeError(f"status-line snapshot {path}: unexpected shape: {err!r}") from None
+
+
+# Session transcripts: observed in Claude Code 2.1.347, not documented (docs/designs/workflow.md section 9). One
+# JSON object per line; `user` and `assistant` lines carry `message.content`, a string or a list of blocks.
+PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
+TRANSCRIPT_TAIL = 2 * 1024 * 1024  # a first read starts this far from the end: transcripts reach 60 MB
+TOOL_TEXT = 300                    # characters kept of a tool call's input or a tool result
+
+
+def transcript_path(session_id):
+    """The transcript of a session: PROJECTS_DIR/<directory named after its cwd>/<session id>.jsonl. Found by
+    the session id, which comes from `claude agents`, rather than by rebuilding the directory name."""
+    found = glob.glob(os.path.join(glob.escape(PROJECTS_DIR), "*", glob.escape(session_id) + ".jsonl"))
+    return found[0] if len(found) == 1 else None
+
+
+def clip(text, n):
+    return text if len(text) <= n else text[:n] + "…"
+
+
+def block_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def transcript_messages(record):
+    """What one transcript line shows: user and assistant text, tool calls and tool results. Thinking blocks,
+    subagent lines and bookkeeping lines show nothing."""
+    kind, message = record.get("type"), record.get("message")
+    if kind not in ("user", "assistant") or record.get("isSidechain") or not isinstance(message, dict):
+        return []
+    content, at = message.get("content"), record.get("timestamp")
+    if isinstance(content, str):
+        return [{"role": kind, "text": content, "at": at}]
+    out = []
+    for b in content if isinstance(content, list) else []:
+        t = b.get("type") if isinstance(b, dict) else None
+        if t == "text" and b.get("text"):
+            out.append({"role": kind, "text": b["text"], "at": at})
+        elif t == "tool_use":
+            out.append({"role": "tool", "name": str(b.get("name")), "at": at,
+                        "text": clip(json.dumps(b.get("input"), ensure_ascii=False), TOOL_TEXT)})
+        elif t == "tool_result":
+            out.append({"role": "tool_result", "error": bool(b.get("is_error")), "at": at,
+                        "text": clip(block_text(b.get("content")), TOOL_TEXT)})
+    return out
+
+
+def read_transcript(path, since=None):
+    """Messages of the complete lines after byte offset `since`, and the offset to ask for next. With no
+    offset, the last TRANSCRIPT_TAIL bytes are read, from their first line start."""
+    with open(path, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        start = max(0, size - TRANSCRIPT_TAIL) if since is None else min(since, size)
+        f.seek(start)
+        data = f.read(size - start)
+    if since is None and start > 0:
+        cut = data.find(b"\n") + 1
+        data, start = data[cut:], start + cut
+    end = data.rfind(b"\n") + 1               # a line still being written waits for the next read
+    messages = []
+    for line in data[:end].splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            messages.extend(transcript_messages(record))
+    return {"messages": messages, "next": start + end, "truncated": since is None and start > 0}

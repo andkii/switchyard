@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- P2a: a session's Open button. For a running background session it opens the session's terminal in the page (`claude attach` in a PTY over a WebSocket, xterm.js 6.0.0 vendored under `switchyard/static/vendor/`), with Detach and Stop; for any other session it shows its transcript and follows it. New: `GET /api/sessions/<id>/term`, `GET /term/<id>`, `GET /api/sessions/<session id>/transcript`, `POST /api/sessions/<id>/stop`, and `[term] max_open` (default 4).
 - README: logo (`docs/assets/logo.png`).
 - Moved out of https://github.com/andkii/eng-laws into this repository, with its history (eng-laws PRs #15 to #22).
 - Design and research docs (`docs/designs/switchyard.md`, `docs/research/agent-orchestrators.md`).
