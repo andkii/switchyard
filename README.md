@@ -1,4 +1,4 @@
-# Switchyard
+# <img src="docs/assets/logo.png" alt="" height="80" align="absbottom"> Switchyard
 
 A dashboard for your coding agents, running on your own machine.
 
