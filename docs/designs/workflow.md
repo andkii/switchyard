@@ -32,14 +32,14 @@ Decided 2026-12-15:
 
 | # | Decision | Why |
 |---|---|---|
-| W1 | The terminal is `claude attach <id>` run in a PTY that Switchyard owns. It is streamed over a WebSocket and drawn with xterm.js, vendored as one file. | Claude Code's own attach gives the exact screen and input. Spike 2026-12-15 (Claude Code 2.1.347): the PTY carried the screen (3.6 KB on attach), typed text reached the session and got an answer, and the session kept running after detach. |
+| W1 | The terminal is `claude attach <id>` run in a PTY that Switchyard owns. It is streamed over a WebSocket and drawn with xterm.js, vendored as one file. | Claude Code's own attach gives the exact screen and input. Spike 2026-12-15 (Claude Code 2.1.347): the PTY carried the screen (3.6 KB on attach), typed text reached the session and got an answer, and the session kept running after detach. Versions and MIT licences of `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 are from the npm registry's `latest` entries, read 2026-12-15. |
 | W2 | Interactive sessions get a read-only live transcript instead, read from `~/.claude/projects/<cwd slug>/<sessionId>.jsonl`. | `claude attach` takes only background sessions ("Open the background session in this terminal", `claude attach --help`). That transcript path exists for this session's own id (observed 2026-12-15). Its format is not a documented interface [U]. |
 | W3 | Ask becomes a docked panel with a conversation that persists. Its stream reports tool calls with arguments, a short result, and errors. | The answer currently lives in the task drawer and is lost when the drawer closes. |
-| W4 | A workflow is data: per task kind, an ordered list of phases (`design`, `plan`, `implement`), each with its own pipeline (S§6.2 `Pipeline`) and the gate that ends it. | Declarative Before Imperative. A kind without a design phase is S§7's current run. |
+| W4 | A workflow is data: per task kind, an ordered list of phases (`design`, `implement`), each with its own pipeline (S§6.2 `Pipeline`) and the gate that ends it. | Declarative Before Imperative. A kind without a design phase is S§7's current run. |
 | W5 | Every gate is the owner's action on the page or a cold review. No agent output passes a gate. Switchyard computes transitions from stage outcomes and records each with its actor. | Laws: human gates; "Autonomy ends at the PR". |
 | W6 | Design approval is recorded as a comment on the design PR and the ticket, plus a store row bound to the PR's head commit. It is not a GitHub approval. | The PR is opened with the owner's `gh` login, and GitHub does not let an author approve their own PR [U]. |
 | W7 | Review scores are declared as a rubric in config. Review stages must print one score line per dimension, which Switchyard parses and stores. Scores inform the owner but gate nothing. | The laws require cold reviews but define no scores. The owner asked for over-engineering and quality scores. Making them a gate would need thresholds that no data supports yet. |
-| W8 | The implementation plan is a fenced `switchyard-plan` JSON block in the design doc. On approval, Switchyard creates one child work item per entry through the tracker adapter. | The plan is reviewed with the design, in the same file. The children are then visible in the tracker. |
+| W8 | The implementation plan is not a phase of its own: it is part of the design, a fenced `switchyard-plan` JSON block in the design doc. On approval, Switchyard creates one child work item per entry through the tracker adapter. | The plan is reviewed with the design, in the same file. The children are then visible in the tracker. |
 | W9 | Comments and approvals live on GitHub and in the tracker. The store keeps only workflow state, transitions and parsed review scores. | One owner per fact (S D5). |
 
 ## 4. Live session terminal
@@ -53,6 +53,8 @@ Decided 2026-12-15:
 | Interactive (owner's own terminal) | Read-only live transcript | the session's JSONL |
 | Switchyard stage (`claude -p`, P2) | Read-only live stream | the stage log `state_dir/logs/<run>/<seq>.jsonl` (S§6.4) |
 
+Transcripts are served by `GET /api/sessions/<session id>/transcript`, which returns the messages after an optional `since` offset so the page can follow the file. Interactive sessions have no `id`, so this endpoint takes the `sessionId`, and only one that is in the current list (as for logs, S§9.1).
+
 The page suggests starting hand sessions with `claude --bg` when the owner wants to drive them from the page.
 
 ### 4.2 Server
@@ -60,21 +62,25 @@ The page suggests starting hand sessions with `claude --bg` when the owner wants
 - **Endpoint.** `GET /api/sessions/<id>/term` upgrades to a WebSocket (RFC 6455). The handshake is done in the standard library: SHA-1 and base64 of the key with the RFC's GUID; text and binary frames; ping and close.
   - `<id>` must be the `id` of a live background session in the current list, as for logs (S§9.1).
   - The `Host` and `Origin` checks of S§9.2 apply to the upgrade request. Browsers send `Origin` on WebSocket upgrades.
-- **Token.** The browser WebSocket API cannot set headers. The first client message must be the token, within 5 seconds. Otherwise the server closes with code 4401 and starts no PTY.
+- **Token.** The same token as every other API call (the `X-Switchyard-Token` value of S§9.2). The browser WebSocket API cannot set headers, so the first client message must be the token, within 5 seconds. Otherwise the server closes the socket with close code 4401 and starts no PTY.
+- **Rejected upgrades.** A wrong `Host` or `Origin`, or an id that is not a live background session, is answered with HTTP 403 or 404 and no upgrade. RFC 6455 section 4.1 requires browser clients to send `Origin` with the upgrade request.
 - **PTY.**
   - Started with `pty.fork()` and `TERM=xterm-256color`, the S§7.2 allow-list environment, and `claude attach <id>`.
   - Bytes from the PTY go out as binary frames. Client frames are input bytes, except the JSON control message `{"resize":[cols,rows]}`, which becomes `TIOCSWINSZ`.
 - **One viewer per session.** A second connection takes over, and the first gets close code 4409.
 - **Detach.**
   - Closing the page, or the Detach button, sends SIGHUP to the PTY's process group. The session keeps running, as in the spike.
-  - A Stop button calls the existing `POST /api/sessions/<id>/stop`.
+  - A Stop button calls `POST /api/sessions/<id>/stop` (`claude stop <id>`). S§9.1 lists this endpoint, but it was not built before P2a, so P2a builds it.
 - **Limit.** At most 4 open terminals, configured as `[term] max_open`.
 
 ### 4.3 Page
 
 - **Terminal.** A session line has Open. It opens a large overlay with xterm.js 6.0.0 (`@xterm/xterm`, MIT) and its fit addon 0.11.0 (`@xterm/addon-fit`, MIT), both vendored under `switchyard/static/vendor/` with their licence files. The overlay has Detach and Stop.
 - **Transcripts.** These render as text, newest last, and follow the file.
-- **CSP.** The page's CSP (`default-src 'self'`) stays. Two items are [U]: whether xterm.js runs without inline `<style>` elements, and whether `'self'` covers `ws://` to the same host.
+- **Separate terminal page.** The terminal is its own page, `GET /term/<id>`, shown in an `<iframe>` inside the overlay. Spike 2026-12-15 (Chromium, xterm.js 6.0.0): under `default-src 'self'`, xterm.js's 8 injected `<style>` elements were blocked (`style-src-elem`), so text rendered without colours or theme; xterm.js has no nonce option. With `style-src 'self' 'unsafe-inline'` there were no violations and colours rendered.
+  - The terminal page's CSP is `default-src 'self'; style-src 'self' 'unsafe-inline'`. Scripts stay `'self'` only.
+  - The dashboard page keeps `default-src 'self'` unchanged.
+- **WebSocket under `'self'`.** In the same spike, `ws://127.0.0.1:<port>/…` connected and echoed under `default-src 'self'` in Chromium. Other browsers are [U].
 
 ### 4.4 Data
 
@@ -85,7 +91,8 @@ No store tables. Open terminals are in memory, as `{session_id: (pty_pid, fd, so
 - **Place.** A panel docked on the right, full height, toggled from the header and kept open across refreshes. It is a 360 px column at 1440 px wide or more, and an overlay below that.
 - **Conversation.**
   - The conversation id and messages are kept in `localStorage`. New starts a new conversation.
-  - Closing the panel does not stop a running answer. Stop does.
+  - Closing the panel only hides it, and the answer keeps arriving. Stop stops it.
+  - A refresh or a closed tab ends the request, and the server then stops `claude` (S§9.5). Text received so far is in `localStorage`, so the page shows it marked as interrupted. The conversation id is kept, so a follow-up continues the session.
 - **Stream.** `ask.events` (S§9.5) adds one event per tool result: `{"type":"tool_result","name","ok","summary"}`, where `summary` is at most 200 characters.
   - The `tool` event gains `input`, the tool's arguments.
   - The page shows each tool call as one line (name, arguments, ok or error) that expands to the summary.
@@ -148,6 +155,8 @@ class PlanEntry:             # one item of the switchyard-plan block
     brief: str
     criteria: tuple[str, ...]     # checkable, at least one
     depends_on: tuple[str, ...] = ()   # ids in the same plan; no cycles (checked at approval)
+    # Ids are stable across revisions: a revision may add or drop entries, and may change an entry whose child has
+    # no run yet. Changing an entry whose child has a run is refused at Approve; the revision adds a new id instead.
 
 @dataclass(frozen=True)
 class Score:
@@ -165,20 +174,35 @@ class Score:
 | (none) | `designing` | owner | Start on a task whose kind has a design phase (dispatch gates of S§7.1) |
 | `designing`, `revising` | `awaiting_owner` | switchyard | design run ended `review_ready` or `checks_failed`; PR open |
 | `designing`, `revising` | `failed` | switchyard | design run ended `failed` or `capped` |
-| `awaiting_owner` | `revising` | owner | Request changes, with at least one comment; revisions < `max_revisions` |
-| `awaiting_owner` | `approved` | owner | Approve; records the PR head SHA; the plan block parses, ids are unique, no cycles, every entry has criteria |
-| `approved` | `implementing` | switchyard | every plan entry has a child in the tracker (`create_child`), recorded in `children` |
+| `designing`, `revising` | `stopped` | switchyard | design run ended `stopped` by anything other than the workflow's Stop, for example `POST /api/runs/<id>/stop` |
+| `failed` | `designing` | owner | Retry: the design pipeline runs again on the same branch and PR; `revisions` is unchanged |
+| `awaiting_owner` | `revising` | owner | Request changes, with at least one comment; `revisions` < `max_revisions` |
+| `awaiting_owner` | `approved` | owner | Approve, with the PR head SHA the page showed. Refused with 409 if the PR head has moved since. The plan is parsed from the design file at that SHA and recorded as `approved_sha`. It must parse, with unique ids, no cycles, criteria on every entry, and no change to an entry whose child has a run |
+| `approved` | `implementing` | switchyard | every plan entry has a child in the tracker (`create_child`, or `update_child` for a changed entry with no run), recorded in `children`; children of dropped entries are marked `dropped_at` |
+| `approved` | `approved` | owner | Retry, after a `create_child` failure; creates only the missing children (6.5) |
 | `implementing` | `rework` | switchyard | a child run ended `design_change` |
-| `rework` | `revising` | owner | Send back to design, with the child's text as the first comment |
+| `rework` | `rework` | switchyard | another child run ended `design_change`; its text is added |
+| `rework` | `revising` | owner | Send back to design, with the text of every `design_change` since entering `rework` as the first comments; `revisions` < `max_revisions` |
 | `rework` | `implementing` | owner | Dismiss, with a reason |
-| `implementing` | `ready` | switchyard | every child's latest run ended `review_ready` |
-| any but `ready` | `stopped` | owner | Stop |
+| `implementing` | `ready` | switchyard | every child not dropped has a latest run that ended `review_ready` |
+| `designing`, `awaiting_owner`, `revising`, `approved`, `implementing`, `rework` | `stopped` | owner | Stop; a design run in progress is stopped first, and children already created stay in the tracker |
 
 Notes:
-- **Gates.** Every transition into `revising`, `approved`, `stopped`, and the two out of `rework`, is the owner's. Switchyard's transitions only follow recorded run outcomes.
-- **Children.** Dispatching a child follows S§7.1, plus one gate: every `depends_on` child's PR is merged (`gh`).
+- **Gates.** Every transition into `revising` and `approved`, out of `failed`, out of `rework` other than to itself, and into `stopped` other than from a stopped design run, is the owner's. Switchyard's transitions only follow recorded run outcomes.
+- **Children are the workflow's, not plain tasks.**
+  - They do not get the `agent-ready` label, so S§7.1 never dispatches them on its own. The owner's Approve is their plan approval.
+  - The workflow dispatches each child with its `implement` phase's pipeline. The task's kind and the project's `default_kind` are not read. The run carries `workflow_id` and `plan_id`.
+  - The other S§7.1 gates still apply (usage, concurrency, `git fetch`, claim), plus two more:
+    - the design PR is merged (`gh`), so the child's worktree, branched from `origin/<default_branch>`, has the design doc;
+    - every `depends_on` child's PR is merged. A child run that ends `failed`, `capped` or `checks_failed` leaves the workflow in `implementing` and puts the child in Needs you; the owner re-runs the child (a new run) or stops the workflow.
+- **End.** `ended_at` is set on entering `ready`, `stopped` or `failed`, which frees the `one_active_workflow` claim. Retry from `failed` clears it again; it is refused with 409 if another workflow for the task is active. `ready` and `stopped` have no outgoing transitions; a new workflow can start for the same task.
+- **Records.** Every owner transition posts a comment to the design PR and to the ticket, naming the action and the owner's text, as well as writing its `transitions` row.
+- **Switchyard's own comments.** Switchyard posts with the owner's `gh` login, so each of its comments (reviews, scores, transition records) begins with the line `<!-- switchyard -->` and the visible prefix `Switchyard:`. Comments with that first line never count toward Request changes' one-comment gate, and never go into `{owner_comments}`.
 - **New outcome.** S§6.5 gains the outcome `design_change`, with precedence after `failed`. An implement-stage prompt may end with the heading `## Design change needed`. Its text is posted to the ticket and the design PR.
-- **Revision runs.** These reuse the design branch and worktree, unlike S§7.1's new branch per run, so the PR keeps one history. The author prompt gets `{owner_comments}`: the PR's review comments and issue comments since the last revision, fetched with `gh api`.
+- **Revision runs.**
+  - While the design PR is open, a revision reuses its branch and worktree, unlike S§7.1's new branch per run, so the PR keeps one history.
+  - Once the PR is merged (a send-back from `rework`), the revision runs on a new branch from `origin/<default_branch>` and opens a new draft PR. `design_branch` and `design_pr` then name the new ones, and the `transitions` row names the old PR.
+  - The author prompt gets `{owner_comments}`: the PR's review and issue comments since the last revision, without Switchyard's own, fetched with `gh api`.
 
 ### 6.4 Rubrics (config)
 
@@ -188,7 +212,7 @@ dimensions = [
   { id = "fit",        question = "Does it solve the task's problem and only that?",                 high_means = "every part maps to the brief" },
   { id = "data_model", question = "Is the data model concrete (types, schema, states)?",              high_means = "an implementer needs no guesses" },
   { id = "reuse",      question = "Does it reuse existing code and patterns before adding new ones?", high_means = "nothing duplicated" },
-  { id = "scope",      question = "Is it over-engineered?",                                           high_means = "smallest sufficient; nothing speculative" },
+  { id = "scope",      question = "Is it free of over-engineering?",                                  high_means = "smallest sufficient; nothing speculative" },
   { id = "checkable",  question = "Is every acceptance criterion checkable by a command or observation?", high_means = "all of them" },
 ]
 
@@ -197,23 +221,27 @@ dimensions = [
   { id = "plan",    question = "Does the diff do what the criteria ask, no more, no less?", high_means = "exact match" },
   { id = "repo",    question = "Does it follow the repository's patterns?",                 high_means = "indistinguishable from the codebase" },
   { id = "quality", question = "Is it correct, readable and tested?",                       high_means = "no defects found" },
-  { id = "scope",   question = "Is it over-engineered?",                                    high_means = "smallest sufficient; nothing speculative" },
+  { id = "scope",   question = "Is it free of over-engineering?",                           high_means = "smallest sufficient; nothing speculative" },
 ]
 ```
 
 - **Prompts.** A review stage whose phase has a rubric gets `{rubric}` in its prompt. After its verdict lines (S§6.5) it must print a `## Scores` section with one line per dimension, `<id>: <1-10> <reason>`.
-- **Parsing.** A missing or unparseable line fails the stage.
+- **Parsing.** A missing or unparseable line fails the stage, and with it the run. A design run that fails leaves the workflow in `failed`, which the owner can Retry (6.3).
 - **Publishing.** Switchyard posts the verdict, findings and scores as one PR comment.
 
 ### 6.5 Tracker protocol additions (S§6.3)
 
 | `op` | request | response |
 |---|---|---|
-| `create_child` | `project`, `parent_ref`, `title`, `brief`, `criteria` | `{"ref","key","url"}` |
+| `create_child` | `project`, `parent_ref`, `title`, `brief`, `criteria`, `marker` | `{"ref","key","url"}` |
+| `update_child` | `project`, `ref`, `title`, `brief`, `criteria` | `{}` |
 | `list_children` | `project`, `ref` | `{"tasks":[Task, ...]}` |
 
-- **Plane.** The work item's `parent` field sets the parent. Created items get the `agent-ready` label, because the owner approved their criteria with the design.
-- **Idempotence.** `create_child` is keyed by `(workflow, plan id)` in the store. A retry after a partial failure creates only the missing children.
+- **Plane.** The work item's `parent` field sets the parent [U: through the REST API the adapter uses]. Created items get no `agent-ready` label (6.3, Children).
+- **Idempotence.**
+  - `marker` is `switchyard-child <workflow id>/<plan id>`. The adapter writes it as the last line of the description, and `list_children` returns it with each task.
+  - Switchyard writes the `children` row (with `task_ref` null) before calling `create_child`, and fills it in after. A retry for a row with no `task_ref` first looks for the marker in `list_children`, so a crash between the tracker call and the store write creates no duplicate.
+- **Dropped entries.** A child whose entry a revision removed gets `dropped_at` and a ticket comment saying so. Switchyard cannot close tracker items (S§6.3), so the owner closes it.
 
 ### 6.6 Store (S§6.4, additions)
 
@@ -248,9 +276,11 @@ CREATE TABLE transitions (                 -- append-only
 CREATE TABLE children (
   workflow_id TEXT NOT NULL REFERENCES workflows(id),
   plan_id     TEXT NOT NULL,
-  task_ref    TEXT NOT NULL,
-  task_key    TEXT NOT NULL,
+  task_ref    TEXT,                        -- null until create_child returns (6.5)
+  task_key    TEXT,
   depends_on  TEXT NOT NULL,               -- JSON list of plan ids
+  entry_hash  TEXT NOT NULL,               -- sha256 of the entry's title, brief and criteria at the last approval
+  dropped_at  INTEGER,                     -- a revision removed the entry
   PRIMARY KEY (workflow_id, plan_id)
 );
 
@@ -273,10 +303,10 @@ CREATE TABLE scores (
 **Design review view.** Opened from a workflow in `awaiting_owner`.
 
 - **Document.** Two tabs:
-  - *Rendered*: GitHub's `POST /markdown` (mode `gfm`, context the repository), fetched through `gh api`;
-  - *Source*: numbered lines, read from the PR head with `gh api repos/{o}/{r}/contents/{path}?ref={sha}`.
+  - *Rendered*: GitHub's `POST /markdown` (mode `gfm`, context the repository; GitHub REST docs, "Render a Markdown document", read 2026-12-15), fetched through `gh api`;
+  - *Source*: numbered lines, read from the PR head with `gh api repos/{o}/{r}/contents/{path}?ref={sha}` [U].
 - **Comments.**
-  - Clicking a source line adds a line comment: `POST /repos/{o}/{r}/pulls/{n}/comments` with `body`, `commit_id` (the head SHA), `path`, `line` and `side=RIGHT`. A design doc is a new file in its PR, so every line is in the diff and can take a comment.
+  - Clicking a source line adds a line comment: `POST /repos/{o}/{r}/pulls/{n}/comments` with `body`, `commit_id` (the head SHA), `path`, `line` and `side=RIGHT` (GitHub REST docs, "Create a review comment for a pull request", read 2026-12-15). A design doc is a new file in its PR, so every line is in the diff and can take a comment.
   - A general comment uses `gh pr comment`.
   - Existing comments show beside their lines.
 - **Reviews.** One card per cold review: the reviewer stage, verdict lines, findings, and a bar per score with its reason. Scores from earlier revisions show as small marks, so the trend is visible.
@@ -289,11 +319,13 @@ CREATE TABLE scores (
 
 | Node | Edges | States shown | Source |
 |---|---|---|---|
-| Design, one per revision | to its reviews | running, done | `runs` and `stages` of design runs |
+| Design, one per revision | to its reviews | running, done, failed, capped, stopped | `runs` and `stages` of design runs |
 | Review | to the owner gate | PASS/FAIL count, scores | `stages` output, `scores` |
 | Owner gate | to revision or approval | waiting, changes requested, approved | `transitions` |
 | Child, one per plan entry | from Approved; `depends_on` edges between children | queued, blocked by dependency, running stage, review_ready, design_change, merged | `children`, latest run per child, `gh` PR state |
-| PR, one per child | from the child | open, checks, merged | `gh` |
+| PR, one per child | from the child | draft, open, checks, merged, closed | `gh` |
+
+A workflow in `stopped` or `failed` shows that state on its first node, with the reason from `transitions`.
 
 Clicking a node opens its detail: a stage log, the review card, the child's task, or the PR.
 
@@ -305,14 +337,15 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 
 **P2a, session terminal** (section 4).
 - AC1 A unit test performs the WebSocket handshake against the server and checks the `Sec-WebSocket-Accept` value against RFC 6455's example (key `dGhlIHNhbXBsZSBub25jZQ==`, accept `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`).
-- AC2 No PTY starts without the token as the first message, with the wrong `Origin`, or for an id that is not a live background session. The server closes with codes 4401 and 403 (unit tests with a fake `claude`).
+- AC2 No PTY starts without the token as the first message (close code 4401), with a wrong `Host` or `Origin` (HTTP 403, no upgrade), or for an id that is not a live background session (HTTP 404, no upgrade); unit tests with a fake `claude`.
 - AC3 With a fake `claude` that echoes its input, bytes typed into the socket come back. A resize message reaches the PTY (`TIOCGWINSZ` in the fake). Closing the socket ends the fake process.
 - AC4 Manual, on the owner's host: Open on a background session shows its screen, and typed text gets an answer. After Detach the session is still listed and running. UNVERIFIABLE in CI.
-- AC5 An interactive session's Open shows its transcript, updating within 5 seconds of a new message.
+- AC5 With a recorded session JSONL fixture, `GET /api/sessions/<id>/transcript` returns its messages, and appending a line shows up in the next response (unit test). Manual: an interactive session's Open shows its transcript, updating within 5 seconds of a new message. UNVERIFIABLE in CI.
+- AC6 `GET /term/<id>` sends `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'`, and `GET /` still sends `default-src 'self'` (unit test).
 
 **P2b, Ask panel** (section 5).
 - AC1 `ask.events` emits `tool` with `input` and `tool_result` with `ok` and `summary` (≤ 200 characters), shown by unit tests on recorded `stream-json` lines.
-- AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`.
+- AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`. UNVERIFIABLE in CI.
 
 **P2c, runs** (S§7, S§10): store, author stage in a worktree, cold review stages with rubric scores, Switchyard pushes and opens the PR, selftest, Ask action tools. These are S§12 P2's AC1 to AC5, plus:
 - AC6 A review stage without a parseable `## Scores` section fails. The scores of one with the section are in `scores` (tests with the `local` tracker).
@@ -321,15 +354,16 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 **P2d, design phase and owner review** (sections 6.2 to 6.4 and 6.7, design review view).
 - AC1 With the `local` tracker, a fake `gh` and a bare remote: Start on a `design` kind task leads to a pushed design branch, a draft PR (fake `gh` recorded), review comments with scores, and the state `awaiting_owner`.
 - AC2 Request changes without a comment is refused. With one, it starts a revision on the same branch whose prompt contains the comment, and `revisions` increments. After `max_revisions` it is refused.
-- AC3 Approve records `approved_sha` and a `transitions` row with actor `owner`. It refuses a plan block that fails to parse, has a duplicate id or a cycle, or has an entry without criteria.
-- AC4 A test asserts that no code path sets `approved`, `revising` or `stopped` with actor `switchyard`.
+- AC3 Approve records `approved_sha` and a `transitions` row with actor `owner`, and the fake `gh` and the `local` tracker record the approval comment. It refuses a plan block that fails to parse, has a duplicate id or a cycle, or has an entry without criteria.
+- AC4 A test asserts that no code path sets `approved` or `revising` with actor `switchyard`, and none sets `stopped` with actor `switchyard` except from a design run that ended `stopped`.
+- AC6 Approve with a head SHA other than the PR's current head is refused with 409. A comment beginning `<!-- switchyard -->` does not satisfy Request changes' comment gate. Retry from `failed` starts a design run on the same branch.
 - AC5 Manual: a line comment made in the page appears on the GitHub PR at that line. UNVERIFIABLE in CI.
 
 **P2e, children and flow view** (sections 6.5 and 6.7, flow view).
-- AC1 Approval creates one child per plan entry through `create_child`. A retry after a failure on the second entry creates only the missing ones (test with the `local` tracker).
-- AC2 A child whose dependency's PR is not merged is refused, with `dispatch_refused` naming the dependency.
+- AC1 Approval creates one child per plan entry through `create_child`, with no `agent-ready` label. A retry after a failure on the second entry creates only the missing ones. A crash after `create_child` but before the store write creates no duplicate. Tests use the `local` tracker.
+- AC2 A child is refused, with `dispatch_refused` naming the cause, while the design PR is not merged or while one of its dependencies' PRs is not merged. A dispatched child runs the `implement` pipeline whatever its kind.
 - AC3 A child run ending `design_change` moves the workflow to `rework` and posts the text to the ticket and the design PR. Send back starts a revision with that text.
-- AC4 The workflow reaches `ready` when every child's latest run is `review_ready`.
+- AC4 The workflow reaches `ready` when every child not dropped has a latest run that is `review_ready`. A re-approval that removes an entry marks its child `dropped_at`; one that changes an entry whose child has a run is refused.
 - AC5 Manual: the flow view of a workflow with three children (one dependency) shows every node of section 6.7 with its state, and a node click opens its detail. UNVERIFIABLE in CI.
 
 ## 8. Tests
@@ -338,9 +372,10 @@ As in S§11: unit tests with the standard library, fake `claude`, `gh` and track
 
 ## 9. Not verified
 
-- xterm.js 6.0.0 under `default-src 'self'`: whether it needs inline styles. If it does, the CSP gains `style-src 'self' 'nonce-…'` for the terminal page, or the DOM renderer is configured without them. Spike first in P2a.
-- Whether CSP `'self'` permits `ws://127.0.0.1:<port>` in Chromium and Firefox. If not, add `connect-src 'self' ws://127.0.0.1:<port> ws://localhost:<port>`.
+- Settled by the 2026-12-15 spike (section 4.3): xterm.js needs inline styles; `'self'` permits same-host `ws://` in Chromium.
+- Whether `'self'` permits same-host `ws://` in Firefox and Safari. If not, add `connect-src 'self' ws://127.0.0.1:<port> ws://localhost:<port>`.
+- The contents API call for the design source (6.7).
 - The session JSONL format and path, `~/.claude/projects/<cwd with / replaced by ->/<sessionId>.jsonl`: observed, not documented. The transcript view belongs in the Claude driver with recorded fixtures (S D7).
 - GitHub refusing an author's approval of their own PR (W6): to confirm from GitHub's docs before P2d.
 - Whether `claude plugin list --json` reports the plugin's install path, for passing the laws text (P2c AC7).
-- Plane `parent` on work item create through the REST API v1 used by the adapter. The Plane MCP server's `parent` field and the `parent` key in a created item's JSON are evidence, but not of the REST call itself.
+- Plane `parent` on work item create through the REST API v1 used by the adapter (6.5). The Plane MCP server's `parent` field and the `parent` key in a created item's JSON are evidence, but not of the REST call itself.
