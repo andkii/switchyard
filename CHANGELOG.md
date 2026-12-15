@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- README: logo (`docs/assets/logo.png`).
 - Moved out of https://github.com/andkii/eng-laws into this repository, with its history (eng-laws PRs #15 to #22).
 - Design and research docs (`docs/designs/switchyard.md`, `docs/research/agent-orchestrators.md`).
 - P0: spike results and the Plane tracker adapter.
