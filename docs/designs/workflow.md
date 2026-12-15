@@ -53,7 +53,11 @@ Decided 2026-12-15:
 | Interactive (owner's own terminal) | Read-only live transcript | the session's JSONL |
 | Switchyard stage (`claude -p`, P2) | Read-only live stream | the stage log `state_dir/logs/<run>/<seq>.jsonl` (S§6.4) |
 
-Transcripts are served by `GET /api/sessions/<session id>/transcript`, which returns the messages after an optional `since` offset so the page can follow the file. Interactive sessions have no `id`, so this endpoint takes the `sessionId`, and only one that is in the current list (as for logs, S§9.1).
+Transcripts are served by `GET /api/sessions/<session id>/transcript[?since=<byte offset>]`. Interactive sessions have no `id`, so this endpoint takes the `sessionId`, and only one that is in the current list (as for logs, S§9.1).
+- **File.** Found as `~/.claude/projects/*/<sessionId>.jsonl`, by the session id from `claude agents`, so the directory name is not rebuilt from the cwd. A listed session with no file gets 404: seen 2026-12-15 for an old interactive session that `claude agents` still lists.
+- **Response.** `{id, messages, next, truncated}`. `messages` come from the complete lines after the offset. A line still being written waits for the next request, and `next` is the offset to ask for then.
+- **First read.** Without `since`, only the last 2 MB are read (`truncated` is then true), because transcripts reach 60 MB (observed 2026-12-15).
+- **Messages.** `user` and `assistant` text, tool calls (name and input, cut to 300 characters) and tool results (cut to 300 characters, with the error flag). Thinking blocks, subagent lines (`isSidechain`) and bookkeeping lines are not shown.
 
 The page suggests starting hand sessions with `claude --bg` when the owner wants to drive them from the page.
 
@@ -61,16 +65,23 @@ The page suggests starting hand sessions with `claude --bg` when the owner wants
 
 - **Endpoint.** `GET /api/sessions/<id>/term` upgrades to a WebSocket (RFC 6455). The handshake is done in the standard library: SHA-1 and base64 of the key with the RFC's GUID; text and binary frames; ping and close.
   - `<id>` must be the `id` of a live background session in the current list, as for logs (S§9.1).
-  - The `Host` and `Origin` checks of S§9.2 apply to the upgrade request. Browsers send `Origin` on WebSocket upgrades.
+  - The `Host` and `Origin` checks of S§9.2 apply to the upgrade request. Browsers send `Origin` on WebSocket upgrades. As for POSTs, a request with no `Origin` passes this check; it still needs the token.
 - **Token.** The same token as every other API call (the `X-Switchyard-Token` value of S§9.2). The browser WebSocket API cannot set headers, so the first client message must be the token, within 5 seconds. Otherwise the server closes the socket with close code 4401 and starts no PTY.
-- **Rejected upgrades.** A wrong `Host` or `Origin`, or an id that is not a live background session, is answered with HTTP 403 or 404 and no upgrade. RFC 6455 section 4.1 requires browser clients to send `Origin` with the upgrade request.
+- **Rejected upgrades.** These are answered with an HTTP status and no upgrade:
+  - a wrong `Host` or `Origin`: 403;
+  - a request that is not a version 13 upgrade: 400;
+  - an id that is not a live background session: 404;
+  - `max_open` terminals already open: 429. RFC 6455 section 4.1 requires browser clients to send `Origin` with the upgrade request.
 - **PTY.**
   - Started with `pty.fork()` and `TERM=xterm-256color`, the S§7.2 allow-list environment, and `claude attach <id>`.
-  - Bytes from the PTY go out as binary frames. Client frames are input bytes, except the JSON control message `{"resize":[cols,rows]}`, which becomes `TIOCSWINSZ`.
+  - Bytes from the PTY go out as binary messages.
+  - From the client, text messages are control messages and binary messages are input bytes. The first text message is the token; after it, the only control message is `{"resize":[cols,rows]}` (each 1 to 999), which becomes `TIOCSWINSZ`. Anything else closes the socket with 1002.
+  - A message over 64 KiB closes the socket with 1009.
+  - When `claude attach` exits, the socket closes with 1000.
 - **One viewer per session.** A second connection takes over, and the first gets close code 4409.
 - **Detach.**
-  - Closing the page, or the Detach button, sends SIGHUP to the PTY's process group. The session keeps running, as in the spike.
-  - A Stop button calls `POST /api/sessions/<id>/stop` (`claude stop <id>`). S§9.1 lists this endpoint, but it was not built before P2a, so P2a builds it.
+  - Closing the page, or the Detach button, sends SIGHUP to the PTY's process group. The session keeps running, as in the spike. A `claude attach` still running 5 seconds later gets SIGKILL, and the log says so.
+  - A Stop button calls `POST /api/sessions/<id>/stop` (`claude stop <id>`). S§9.1 lists this endpoint, but it was not built before P2a, so P2a builds it. It is page only: the MCP tool `stop_session` stays with the other action tools (S§9.5).
 - **Limit.** At most 4 open terminals, configured as `[term] max_open`.
 
 ### 4.3 Page
@@ -84,7 +95,7 @@ The page suggests starting hand sessions with `claude --bg` when the owner wants
 
 ### 4.4 Data
 
-No store tables. Open terminals are in memory, as `{session_id: (pty_pid, fd, socket)}`.
+No store tables. Open terminals are in memory, as `{id: Viewer}`, where a `Viewer` holds the socket, the PTY's pid and file descriptor, and a lock for writes to the socket (`switchyard/term.py`).
 
 ## 5. Ask panel
 

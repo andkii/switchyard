@@ -11,6 +11,7 @@ const ENDED = new Set(["done", "stopped", "failed"]);
 const TASK_STATES = [["ready", "Ready"], ["in_progress", "In progress"], ["in_review", "In review"]];
 const WINDOW_LABEL = {five_hour: "5h", seven_day: "7d"};
 const OTHER = "other";             // sessions outside every configured project
+const TRANSCRIPT_MS = 3000;        // how often an open transcript asks for new lines
 
 let token = null;
 let last = null;                   // last state received
@@ -21,6 +22,9 @@ let drawerSeq = 0;                 // only the latest load may fill the drawer
 let askAbort = null;               // stops the running Ask when the drawer closes
 let askConversation = null;        // session id of the Ask conversation shown in the drawer
 const openFolds = new Set();       // folds the owner opened, kept open across re-renders
+let viewerTimer = null;            // polls the transcript the viewer shows
+let viewerSeq = 0;                 // only the latest viewer may fill the viewer
+let viewerSession = null;          // the background session id the viewer's Stop button stops
 
 // --- helpers -------------------------------------------------------------------------------------------
 
@@ -74,8 +78,8 @@ function forgetToken() {
   if (localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
 }
 
-async function api(path) {
-  const res = await fetch(path, {headers: {[TOKEN_HEADER]: token}, cache: "no-store"});
+async function api(path, method) {
+  const res = await fetch(path, {method: method || "GET", headers: {[TOKEN_HEADER]: token}, cache: "no-store"});
   const body = await res.json().catch(() => ({}));
   if (res.status === 401) forgetToken();
   if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
@@ -116,6 +120,8 @@ function sessionRow(s) {
                             onclick: e => copyAttach(e.currentTarget, s.id)}, el("code", null, s.id)));
     if (live(s)) side.push(el("button", {type: "button", onclick: () => openLogs(s)}, "Logs"));
   }
+  side.push(el("button", {type: "button", title: s.id && live(s) ? "Open its terminal" : "Read its transcript",
+                          onclick: () => (s.id && live(s) ? openTerminal(s) : openTranscript(s))}, "Open"));
   return row(sessionLamp(s), [s.name || s.session_id.slice(0, 8), " ", el("span", {class: "tag"}, s.project || OTHER)],
              side);
 }
@@ -389,6 +395,89 @@ function openLogs(s) {
   });
 }
 
+// --- viewer: a background session's terminal, or any session's transcript (design workflow.md section 4) ---
+
+function showViewer(title, note, stoppable) {
+  closeViewer();
+  closeDrawer();
+  document.getElementById("viewer-title").textContent = title;
+  document.getElementById("viewer-note").textContent = note;
+  document.getElementById("viewer-stop").hidden = !stoppable;
+  document.getElementById("viewer").hidden = false;
+  return document.getElementById("viewer-body");
+}
+
+// Removing the terminal's frame closes its WebSocket: the server detaches, and the session keeps running.
+function closeViewer() {
+  viewerSeq++;
+  clearTimeout(viewerTimer);
+  viewerTimer = null;
+  document.getElementById("viewer").hidden = true;
+  document.getElementById("viewer-body").replaceChildren();
+}
+
+function openTerminal(s) {
+  const body = showViewer(s.name || s.id, "Close detaches; the session keeps running.", true);
+  viewerSession = s.id;
+  document.getElementById("viewer-close").textContent = "Detach";
+  const frame = el("iframe", {src: "/term/" + encodeURIComponent(s.id), title: "Terminal of " + s.id});
+  body.append(frame);
+  frame.addEventListener("load", () => frame.contentWindow.focus());
+}
+
+async function stopViewerSession() {
+  const button = document.getElementById("viewer-stop");
+  button.disabled = true;
+  try {
+    await api(`/api/sessions/${encodeURIComponent(viewerSession)}/stop`, "POST");
+    closeViewer();
+  } catch (err) {
+    document.getElementById("viewer-note").textContent = "Stop failed: " + err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+const TRANSCRIPT_ROLE = {user: "you", assistant: "claude", tool: "tool", tool_result: "result"};
+
+function transcriptLine(m) {
+  const text = m.role === "tool" ? m.name + " " + m.text : m.text;
+  return el("div", {class: "msg " + m.role + (m.error ? " bad" : "")}, el("span", {class: "who"}, TRANSCRIPT_ROLE[m.role]),
+            el("span", {class: "text"}, text));
+}
+
+function openTranscript(s) {
+  const note = s.id ? "Read-only: the session is not running." :
+    "Read-only. To drive a session from here, start it with claude --bg.";
+  const body = showViewer(s.name || s.session_id.slice(0, 8), note, false);
+  document.getElementById("viewer-close").textContent = "Close";
+  const seq = viewerSeq;
+  const log = el("div", {class: "transcript"});
+  body.append(log);
+  let since = null;
+  let failed = false;
+  const load = async () => {
+    try {
+      const t = await api(`/api/sessions/${encodeURIComponent(s.session_id)}/transcript` + (since === null ? "" : "?since=" + since));
+      if (seq !== viewerSeq) return;
+      if (since === null && t.truncated) log.append(empty("Earlier messages are not shown."));
+      const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+      log.append(...t.messages.map(transcriptLine));
+      if (since === null && !t.messages.length) log.append(empty("No messages yet."));
+      since = t.next;
+      if (atEnd) body.scrollTop = body.scrollHeight;
+    } catch (err) {
+      if (seq === viewerSeq) { failed = true; log.append(el("div", {class: "bad"}, err.message)); }
+    }
+  };
+  // The next poll is scheduled when this one ends, so two never overlap and append the same lines.
+  const poll = async () => {
+    await load();
+    if (seq === viewerSeq && !failed) viewerTimer = setTimeout(poll, TRANSCRIPT_MS);
+  };
+  poll();
+}
+
 // --- event stream ----------------------------------------------------------------------------------------
 
 function setStatus(text, cls) {
@@ -456,12 +545,15 @@ function start() {
   token = localStorage.getItem(TOKEN_KEY);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", reloadDrawer);
+  document.getElementById("viewer-close").addEventListener("click", closeViewer);
+  document.getElementById("viewer-stop").addEventListener("click", stopViewerSession);
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();
     const input = document.getElementById("ask-input");
     if (input.value.trim()) { ask(input.value.trim(), false); input.value = ""; }
   });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+  // Keys typed in the terminal stay in its frame, so Escape reaches the session, not this handler.
+  document.addEventListener("keydown", e => { if (e.key === "Escape") { closeDrawer(); closeViewer(); } });
   // A rotated token: opening the new URL in the same tab changes only the hash.
   window.addEventListener("hashchange", () => {
     if (location.hash.length > 1) { localStorage.setItem(TOKEN_KEY, location.hash.slice(1)); location.replace(location.pathname); }

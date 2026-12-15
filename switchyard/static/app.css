@@ -130,3 +130,20 @@ details > summary { color: var(--muted); cursor: pointer; padding: .15rem 0; }
   .drawer:not([hidden]) { animation: slide .14s ease-out; }
   @keyframes slide { from { transform: translateX(1.5rem); opacity: .6; } }
 }
+
+/* Viewer: a session's terminal (a frame holding the terminal page) or its transcript, over the board. */
+.viewer { position: fixed; inset: 1.2rem; z-index: 3; display: flex; flex-direction: column; background: var(--panel);
+          border: 1px solid var(--line); border-top: 3px solid var(--rail); }
+.viewer[hidden] { display: none; }
+.viewer-head { display: flex; gap: .5rem; align-items: center; padding: .35rem .7rem; border-bottom: 1px solid var(--line); }
+.viewer-head h2 { position: static; background: none; padding: 0; display: block; white-space: nowrap; }
+.viewer-note { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-body { flex: 1; min-height: 0; overflow: auto; }
+.viewer-body iframe { display: block; width: 100%; height: 100%; border: 0; }
+.transcript { padding: .4rem .7rem 1rem; }
+.transcript .msg { display: grid; grid-template-columns: 3.6rem minmax(0, 72ch); gap: .5rem; padding: .12rem 0; }
+.transcript .who { color: var(--muted); }
+.transcript .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.transcript .user .text { font-weight: 600; }
+.transcript .tool .text, .transcript .tool_result .text { font: 12px/1.35 ui-monospace, monospace; color: var(--muted); }
+.transcript .tool_result.bad .text { color: var(--red); }

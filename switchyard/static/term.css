@@ -1,0 +1,5 @@
+/* The terminal page, shown in the dashboard's terminal overlay. xterm.js styles its own elements. */
+html, body { margin: 0; height: 100%; background: #10181c; color: #dbe5e8; font: 13px/1.35 system-ui, sans-serif; }
+.term { position: absolute; inset: 0; padding: 4px 0 0 6px; }
+.term-status { position: absolute; inset: auto 0 0 0; padding: .35rem .6rem; background: #3a1d1b; color: #f3d6d3; }
+.term-status[hidden] { display: none; }
