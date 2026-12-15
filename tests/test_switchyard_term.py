@@ -441,14 +441,16 @@ class Transcript(unittest.TestCase):
         record = {"type": "assistant", "message": {"content": [
             {"type": "thinking", "thinking": "hidden"},
             {"type": "text", "text": "Looking."},
-            {"type": "tool_use", "name": "Bash", "input": {"command": "x" * 400}}]}}
+            {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "x" * 400}}]}}
         shown = claude.transcript_messages(record)
         self.assertEqual([m["role"] for m in shown], ["assistant", "tool"])
         self.assertEqual(len(shown[1]["text"]), claude.TOOL_TEXT + 1)
+        self.assertEqual(shown[1]["id"], "toolu_1")
         result = {"type": "user", "message": {"content": [
-            {"type": "tool_result", "is_error": True, "content": [{"type": "text", "text": "exit 1"}]}]}}
-        self.assertEqual(claude.transcript_messages(result)[0], {"role": "tool_result", "error": True, "at": None,
-                                                                "text": "exit 1"})
+            {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True,
+             "content": [{"type": "text", "text": "exit 1"}]}]}}
+        self.assertEqual(claude.transcript_messages(result)[0], {"role": "tool_result", "tool_use_id": "toolu_1",
+                                                                "error": True, "at": None, "text": "exit 1"})
         self.assertEqual(claude.transcript_messages(dict(record, isSidechain=True)), [])
 
     def test_tail(self):

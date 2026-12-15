@@ -156,11 +156,11 @@ def transcript_messages(record):
         if t == "text" and b.get("text"):
             out.append({"role": kind, "text": b["text"], "at": at})
         elif t == "tool_use":
-            out.append({"role": "tool", "name": str(b.get("name")), "at": at,
+            out.append({"role": "tool", "name": str(b.get("name")), "id": b.get("id"), "at": at,
                         "text": clip(json.dumps(b.get("input"), ensure_ascii=False), TOOL_TEXT)})
         elif t == "tool_result":
-            out.append({"role": "tool_result", "error": bool(b.get("is_error")), "at": at,
-                        "text": clip(block_text(b.get("content")), TOOL_TEXT)})
+            out.append({"role": "tool_result", "tool_use_id": b.get("tool_use_id"), "error": bool(b.get("is_error")),
+                        "at": at, "text": clip(block_text(b.get("content")), TOOL_TEXT)})
     return out
 
 
