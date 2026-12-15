@@ -22,9 +22,6 @@ let drawerSeq = 0;                 // only the latest load may fill the drawer
 let askAbort = null;               // stops the running Ask when the drawer closes
 let askConversation = null;        // session id of the Ask conversation shown in the drawer
 const openFolds = new Set();       // folds the owner opened, kept open across re-renders
-let viewerTimer = null;            // polls the transcript the viewer shows
-let viewerSeq = 0;                 // only the latest viewer may fill the viewer
-let viewerSession = null;          // the background session id the viewer's Stop button stops
 
 // --- helpers -------------------------------------------------------------------------------------------
 
@@ -265,6 +262,7 @@ function showDrawer(title, reloadable) {
   drawerLoad = null;
   document.getElementById("drawer-title").replaceChildren(title);
   document.getElementById("drawer-reload").hidden = !reloadable;
+  document.getElementById("drawer").style.zIndex = String(++topZ);   // in front of every session window
   document.getElementById("drawer").hidden = false;
 }
 
@@ -395,85 +393,197 @@ function openLogs(s) {
   });
 }
 
-// --- viewer: a background session's terminal, or any session's transcript (design workflow.md section 4) ---
+// --- session windows: a background session's terminal, or any session's transcript (design workflow.md 4.3) ---
+// Each opened session gets a window that can be moved (by its title bar), resized (by its corner) and minimized
+// to a tab in the dock at the bottom. Opening a session again brings its window back. A minimized window keeps
+// its size and stays loaded, only hidden, so a terminal keeps its connection and the PTY keeps its size.
 
-function showViewer(title, note, stoppable) {
-  closeViewer();
-  closeDrawer();
-  document.getElementById("viewer-title").textContent = title;
-  document.getElementById("viewer-note").textContent = note;
-  document.getElementById("viewer-stop").hidden = !stoppable;
-  document.getElementById("viewer").hidden = false;
-  return document.getElementById("viewer-body");
+const windows = new Map();         // session id -> its window, terminal or transcript (one per session)
+let topZ = 10;                     // z-index of the window in front; an opening drawer takes the next one
+const MIN_W = 360, MIN_H = 200;
+
+function raise(w) { w.node.style.zIndex = String(++topZ); }
+
+// Calls onMove(dx, dy, startRect) while the pointer drags `handle`. Frames ignore the pointer meanwhile, so a
+// drag over a terminal is not lost to it.
+function track(handle, node, onMove) {
+  handle.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || e.target.closest("button")) return;
+    e.preventDefault();
+    const start = node.getBoundingClientRect(), x = e.clientX, y = e.clientY;
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add("dragging");
+    const move = m => onMove(m.clientX - x, m.clientY - y, start);
+    const up = () => {
+      document.body.classList.remove("dragging");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  });
 }
 
-// Removing the terminal's frame closes its WebSocket: the server detaches, and the session keeps running.
-function closeViewer() {
-  viewerSeq++;
-  clearTimeout(viewerTimer);
-  viewerTimer = null;
-  document.getElementById("viewer").hidden = true;
-  document.getElementById("viewer-body").replaceChildren();
+// At least 80 px of the title bar stays on screen, so a window can always be dragged back.
+function keepOnScreen(node, left, top) {
+  const width = node.getBoundingClientRect().width;
+  node.style.left = Math.min(Math.max(left, 80 - width), innerWidth - 80) + "px";
+  node.style.top = Math.min(Math.max(top, 0), innerHeight - 40) + "px";
+}
+
+window.addEventListener("resize", () => {
+  for (const w of windows.values()) {
+    const r = w.node.getBoundingClientRect();
+    keepOnScreen(w.node, r.left, r.top);
+  }
+});
+
+function setBox(node, left, top, width, height) {
+  Object.assign(node.style, {left: left + "px", top: top + "px", width: width + "px", height: height + "px"});
+}
+
+// A new window, or null after bringing back the one already open for `key`.
+function openWindow(key, title, note, closeLabel) {
+  const existing = windows.get(key);
+  if (existing) { restore(existing); return null; }
+  const w = {key, cleanup: []};
+  w.note = el("span", {class: "win-note", title: note}, note);
+  w.actions = el("span", {class: "win-actions"});
+  w.body = el("div", {class: "win-body"});
+  const head = el("div", {class: "win-head"}, el("h2", null, title), w.note, w.actions,
+                  el("button", {type: "button", onclick: () => minimize(w)}, "Minimize"),
+                  el("button", {type: "button", onclick: () => closeWindow(w)}, closeLabel));
+  const grip = el("div", {class: "win-grip", title: "Resize"});
+  w.node = el("section", {class: "win", role: "dialog", "aria-label": title}, head, w.body, grip);
+  w.tab = el("button", {type: "button", class: "dock-tab", title: "Restore " + title, onclick: () => restore(w)}, title);
+  const n = windows.size % 6, top = 50 + 28 * n;
+  setBox(w.node, 40 + 28 * n, top, Math.max(MIN_W, Math.min(980, innerWidth - 80)),
+         Math.max(MIN_H, Math.min(620, innerHeight - top - 40)));
+  track(head, w.node, (dx, dy, r) => keepOnScreen(w.node, r.left + dx, r.top + dy));
+  track(grip, w.node, (dx, dy, r) => {
+    w.node.style.width = Math.max(MIN_W, r.width + dx) + "px";
+    w.node.style.height = Math.max(MIN_H, r.height + dy) + "px";
+  });
+  w.node.addEventListener("pointerdown", () => raise(w));
+  windows.set(key, w);
+  document.body.append(w.node);
+  raise(w);
+  return w;
+}
+
+function minimize(w) {
+  w.node.classList.add("min");
+  document.getElementById("dock").append(w.tab);
+}
+
+function restore(w) {
+  w.node.classList.remove("min");
+  w.tab.remove();
+  raise(w);
+}
+
+// Removing a terminal's frame closes its WebSocket: the server detaches, and the session keeps running.
+function closeWindow(w) {
+  for (const f of w.cleanup) f();
+  w.node.remove();
+  w.tab.remove();
+  if (windows.get(w.key) === w) windows.delete(w.key);   // a late Stop must not drop a newer window for the session
 }
 
 function openTerminal(s) {
-  const body = showViewer(s.name || s.id, "Close detaches; the session keeps running.", true);
-  viewerSession = s.id;
-  document.getElementById("viewer-close").textContent = "Detach";
+  const w = openWindow(s.session_id, s.name || s.id, "Detach leaves the session running.", "Detach");
+  if (!w) return;
+  const stop = el("button", {type: "button", onclick: async () => {
+    stop.disabled = true;
+    try {
+      await api(`/api/sessions/${encodeURIComponent(s.id)}/stop`, "POST");
+      closeWindow(w);
+    } catch (err) {
+      w.note.textContent = "Stop failed: " + err.message;
+      stop.disabled = false;
+    }
+  }}, "Stop session");
+  w.actions.append(stop);
   const frame = el("iframe", {src: "/term/" + encodeURIComponent(s.id), title: "Terminal of " + s.id});
-  body.append(frame);
-  frame.addEventListener("load", () => frame.contentWindow.focus());
-}
-
-async function stopViewerSession() {
-  const button = document.getElementById("viewer-stop");
-  button.disabled = true;
-  try {
-    await api(`/api/sessions/${encodeURIComponent(viewerSession)}/stop`, "POST");
-    closeViewer();
-  } catch (err) {
-    document.getElementById("viewer-note").textContent = "Stop failed: " + err.message;
-  } finally {
-    button.disabled = false;
-  }
+  w.body.append(frame);
+  // Clicks inside the terminal reach its frame, not this page; the frame is same-origin, so listen there.
+  frame.addEventListener("load", () => {
+    frame.contentDocument.addEventListener("pointerdown", () => raise(w), true);
+    frame.contentWindow.focus();
+  });
 }
 
 const TRANSCRIPT_ROLE = {user: "you", assistant: "claude", tool: "tool", tool_result: "result"};
 
 function transcriptLine(m) {
-  const text = m.role === "tool" ? m.name + " " + m.text : m.text;
-  return el("div", {class: "msg " + m.role + (m.error ? " bad" : "")}, el("span", {class: "who"}, TRANSCRIPT_ROLE[m.role]),
-            el("span", {class: "text"}, text));
+  return el("div", {class: "msg " + m.role}, el("span", {class: "who"}, TRANSCRIPT_ROLE[m.role]),
+            el("span", {class: "text"}, m.text));
+}
+
+// A tool call, folded to one line; its result is added inside when it arrives, and marks the line ok or failed.
+function toolCall(m) {
+  const status = el("span", {class: "status"});
+  const out = el("pre", {class: "out"});
+  const node = el("details", {class: "msg tool"},
+                  el("summary", null, el("span", {class: "who"}, "tool"),
+                     el("span", {class: "text"}, el("b", null, m.name), " ", m.text), status),
+                  out);           // opened, the summary shows the whole input
+  return {node, status, out};
+}
+
+function addResult(call, m) {
+  call.out.textContent = m.text || "(no output)";
+  call.status.textContent = m.error ? "failed" : "ok";
+  call.node.classList.toggle("bad", m.error);
 }
 
 function openTranscript(s) {
   const note = s.id ? "Read-only: the session is not running." :
     "Read-only. To drive a session from here, start it with claude --bg.";
-  const body = showViewer(s.name || s.session_id.slice(0, 8), note, false);
-  document.getElementById("viewer-close").textContent = "Close";
-  const seq = viewerSeq;
+  const w = openWindow(s.session_id, s.name || s.session_id.slice(0, 8), note, "Close");
+  if (!w) return;
+  const body = w.body;
   const log = el("div", {class: "transcript"});
   body.append(log);
-  let since = null;
-  let failed = false;
-  const load = async () => {
-    try {
-      const t = await api(`/api/sessions/${encodeURIComponent(s.session_id)}/transcript` + (since === null ? "" : "?since=" + since));
-      if (seq !== viewerSeq) return;
-      if (since === null && t.truncated) log.append(empty("Earlier messages are not shown."));
-      const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
-      log.append(...t.messages.map(transcriptLine));
-      if (since === null && !t.messages.length) log.append(empty("No messages yet."));
-      since = t.next;
-      if (atEnd) body.scrollTop = body.scrollHeight;
-    } catch (err) {
-      if (seq === viewerSeq) { failed = true; log.append(el("div", {class: "bad"}, err.message)); }
+  const calls = new Map();         // tool_use id -> call, for results that arrive later
+  let since = null, closed = false, timer = null;
+  w.cleanup.push(() => { closed = true; clearTimeout(timer); });
+  const show = m => {
+    if (m.role === "tool") {
+      const call = toolCall(m);
+      if (m.id) calls.set(m.id, call);
+      return call.node;
     }
+    if (m.role === "tool_result") {
+      const call = calls.get(m.tool_use_id);
+      if (call) { addResult(call, m); return null; }
+      const orphan = toolCall({name: "result", text: ""});   // its call was before the first line read
+      addResult(orphan, m);
+      return orphan.node;
+    }
+    return transcriptLine(m);
+  };
+  const load = async () => {
+    const t = await api(`/api/sessions/${encodeURIComponent(s.session_id)}/transcript` + (since === null ? "" : "?since=" + since));
+    if (closed) return;
+    if (since === null && t.truncated) log.append(empty("Earlier messages are not shown."));
+    const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+    log.append(...t.messages.map(show).filter(Boolean));
+    if (since === null && !t.messages.length) log.append(empty("No messages yet."));
+    since = t.next;
+    if (atEnd) body.scrollTop = body.scrollHeight;
   };
   // The next poll is scheduled when this one ends, so two never overlap and append the same lines.
   const poll = async () => {
-    await load();
-    if (seq === viewerSeq && !failed) viewerTimer = setTimeout(poll, TRANSCRIPT_MS);
+    try {
+      await load();
+    } catch (err) {
+      if (!closed) log.append(el("div", {class: "bad"}, err.message));
+      return;
+    }
+    if (!closed) timer = setTimeout(poll, TRANSCRIPT_MS);
   };
   poll();
 }
@@ -545,15 +655,12 @@ function start() {
   token = localStorage.getItem(TOKEN_KEY);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", reloadDrawer);
-  document.getElementById("viewer-close").addEventListener("click", closeViewer);
-  document.getElementById("viewer-stop").addEventListener("click", stopViewerSession);
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();
     const input = document.getElementById("ask-input");
     if (input.value.trim()) { ask(input.value.trim(), false); input.value = ""; }
   });
-  // Keys typed in the terminal stay in its frame, so Escape reaches the session, not this handler.
-  document.addEventListener("keydown", e => { if (e.key === "Escape") { closeDrawer(); closeViewer(); } });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
   // A rotated token: opening the new URL in the same tab changes only the hash.
   window.addEventListener("hashchange", () => {
     if (location.hash.length > 1) { localStorage.setItem(TOKEN_KEY, location.hash.slice(1)); location.replace(location.pathname); }

@@ -57,7 +57,7 @@ Transcripts are served by `GET /api/sessions/<session id>/transcript[?since=<byt
 - **File.** Found as `~/.claude/projects/*/<sessionId>.jsonl`, by the session id from `claude agents`, so the directory name is not rebuilt from the cwd. A listed session with no file gets 404: seen 2026-12-15 for an old interactive session that `claude agents` still lists.
 - **Response.** `{id, messages, next, truncated}`. `messages` come from the complete lines after the offset. A line still being written waits for the next request, and `next` is the offset to ask for then.
 - **First read.** Without `since`, only the last 2 MB are read (`truncated` is then true), because transcripts reach 60 MB (observed 2026-12-15).
-- **Messages.** `user` and `assistant` text, tool calls (name and input, cut to 300 characters) and tool results (cut to 300 characters, with the error flag). Thinking blocks, subagent lines (`isSidechain`) and bookkeeping lines are not shown.
+- **Messages.** `user` and `assistant` text, tool calls (name, `id` and input, cut to 300 characters) and tool results (`tool_use_id`, the error flag, and the result cut to 300 characters). Thinking blocks, subagent lines (`isSidechain`) and bookkeeping lines are not shown.
 
 The page suggests starting hand sessions with `claude --bg` when the owner wants to drive them from the page.
 
@@ -86,8 +86,14 @@ The page suggests starting hand sessions with `claude --bg` when the owner wants
 
 ### 4.3 Page
 
-- **Terminal.** A session line has Open. It opens a large overlay with xterm.js 6.0.0 (`@xterm/xterm`, MIT) and its fit addon 0.11.0 (`@xterm/addon-fit`, MIT), both vendored under `switchyard/static/vendor/` with their licence files. The overlay has Detach and Stop.
-- **Transcripts.** These render as text, newest last, and follow the file.
+- **Windows.** A session line has Open, which opens a window for that session. Several can be open at once, one per session (keyed by `sessionId`, so a session that starts or stops running keeps its one window); opening a session again brings its window back.
+  - A window moves by its title bar and resizes by its bottom-right corner, down to 360 × 200 px. While a window moves or resizes, the frames on the page ignore the pointer, so a drag over a terminal is not lost to it.
+  - Minimize hides the window and puts a tab for it in a dock along the bottom of the screen; the tab restores it. A minimized window keeps its size and stays loaded (`visibility: hidden`), so a terminal keeps its connection and its PTY size.
+  - The window in front is the one last clicked, a terminal included (the page listens for clicks in the terminal's same-origin frame). The drawer opens in front of every window; the dock is always on top.
+  - A window keeps at least 80 px of its title bar on screen, when dragged and when the browser window shrinks.
+  - Boxes are set from script (CSSOM), which `default-src 'self'` allows; the page has no inline styles.
+- **Terminal.** The window shows xterm.js 6.0.0 (`@xterm/xterm`, MIT) and its fit addon 0.11.0 (`@xterm/addon-fit`, MIT), both vendored under `switchyard/static/vendor/` with their licence files. It has Stop session, Minimize and Detach.
+- **Transcripts.** These render as text, newest last, and follow the file. Each tool call is folded to one line (tool name and arguments, cut to the line). Its result is added inside the fold when it arrives, matched by `tool_use_id`, and marks the line ok or failed. A result whose call came before the first line read (a transcript's first read starts 2 MB from the end) gets a fold of its own named "result". Opening the fold shows the whole input and the result.
 - **Separate terminal page.** The terminal is its own page, `GET /term/<id>`, shown in an `<iframe>` inside the overlay. Spike 2026-12-15 (Chromium, xterm.js 6.0.0): under `default-src 'self'`, xterm.js's 8 injected `<style>` elements were blocked (`style-src-elem`), so text rendered without colours or theme; xterm.js has no nonce option. With `style-src 'self' 'unsafe-inline'` there were no violations and colours rendered.
   - The terminal page's CSP is `default-src 'self'; style-src 'self' 'unsafe-inline'`. Scripts stay `'self'` only.
   - The dashboard page keeps `default-src 'self'` unchanged.

@@ -131,19 +131,45 @@ details > summary { color: var(--muted); cursor: pointer; padding: .15rem 0; }
   @keyframes slide { from { transform: translateX(1.5rem); opacity: .6; } }
 }
 
-/* Viewer: a session's terminal (a frame holding the terminal page) or its transcript, over the board. */
-.viewer { position: fixed; inset: 1.2rem; z-index: 3; display: flex; flex-direction: column; background: var(--panel);
-          border: 1px solid var(--line); border-top: 3px solid var(--rail); }
-.viewer[hidden] { display: none; }
-.viewer-head { display: flex; gap: .5rem; align-items: center; padding: .35rem .7rem; border-bottom: 1px solid var(--line); }
-.viewer-head h2 { position: static; background: none; padding: 0; display: block; white-space: nowrap; }
-.viewer-note { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.viewer-body { flex: 1; min-height: 0; overflow: auto; }
-.viewer-body iframe { display: block; width: 100%; height: 100%; border: 0; }
+/* Session windows: a terminal (a frame holding the terminal page) or a transcript. Moved by the title bar,
+   resized by the corner, minimized to a tab in the dock. */
+.win { position: fixed; z-index: 10; display: flex; flex-direction: column; background: var(--panel);
+       border: 1px solid var(--line); border-top: 3px solid var(--rail); box-shadow: 0 6px 24px rgb(0 0 0 / .28); }
+.win.min { visibility: hidden; pointer-events: none; }
+.win-head { display: flex; gap: .5rem; align-items: center; padding: .3rem .5rem .3rem .7rem; cursor: move;
+            border-bottom: 1px solid var(--line); user-select: none; touch-action: none; }
+.win-head h2 { position: static; background: none; padding: 0; display: block; white-space: nowrap; min-width: 3rem;
+               overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.win-note { flex: 1 1 0; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win-actions { display: flex; gap: .4rem; }
+.win-head button { cursor: pointer; white-space: nowrap; flex: none; }
+.win-body { flex: 1; min-height: 0; overflow: auto; }
+.win-body iframe { display: block; width: 100%; height: 100%; border: 0; }
+.win-grip { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; touch-action: none;
+            background: linear-gradient(135deg, transparent 55%, var(--rail) 55%); }
+body.dragging { user-select: none; }
+body.dragging iframe { pointer-events: none; }
+.dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2147483647;   /* above every window */ display: flex; gap: .3rem; padding: 0 .6rem;
+        pointer-events: none; }
+.dock-tab { pointer-events: auto; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            background: var(--panel); border-bottom: 0; border-top: 3px solid var(--rail); border-radius: 4px 4px 0 0;
+            padding: .15rem .7rem; line-height: 1.4rem; }
 .transcript { padding: .4rem .7rem 1rem; }
 .transcript .msg { display: grid; grid-template-columns: 3.6rem minmax(0, 72ch); gap: .5rem; padding: .12rem 0; }
 .transcript .who { color: var(--muted); }
 .transcript .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .transcript .user .text { font-weight: 600; }
-.transcript .tool .text, .transcript .tool_result .text { font: 12px/1.35 ui-monospace, monospace; color: var(--muted); }
-.transcript .tool_result.bad .text { color: var(--red); }
+/* Tool calls fold to one line: name, arguments cut to the line, and ok or failed once the result is in. */
+.transcript details.tool { display: block; }
+.transcript details.tool > summary { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr) auto; gap: .5rem;
+  list-style: none; cursor: pointer; color: var(--muted); }
+.transcript details.tool > summary::-webkit-details-marker { display: none; }
+.transcript details.tool > summary .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font: 12px/1.35 ui-monospace, monospace; }
+.transcript details.tool > summary .text b { color: var(--text); font-weight: 600; }
+.transcript details.tool[open] > summary .text { white-space: pre-wrap; }
+.transcript details.tool .status { font-size: 12px; }
+.transcript details.tool.bad .status { color: var(--red); }
+.transcript details.tool pre { margin: .15rem 0 .3rem 4.1rem; max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 12px/1.35 ui-monospace, monospace; color: var(--muted); }
+.transcript details.tool.bad pre.out { color: var(--red); }
