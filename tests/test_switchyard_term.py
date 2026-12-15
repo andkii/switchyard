@@ -453,6 +453,16 @@ class Transcript(unittest.TestCase):
                                                                 "error": True, "at": None, "text": "exit 1"})
         self.assertEqual(claude.transcript_messages(dict(record, isSidechain=True)), [])
 
+    def test_notes(self):
+        """User lines Claude Code writes itself become notes; the person's own stay user lines, with or without
+        an `origin` (claude-notes.jsonl: one record of each shape, from real transcripts, text replaced)."""
+        path = os.path.join(os.path.dirname(__file__), "fixtures", "claude-notes.jsonl")
+        shown = [(m["role"], m.get("kind")) for m in claude.read_transcript(path)["messages"]]
+        self.assertEqual(shown, [("user", None), ("note", "task"), ("note", "agent"), ("note", "summary"),
+                                 ("note", "command"), ("note", "system"), ("user", None), ("note", "interrupt")])
+        odd = {"type": "user", "origin": "human", "message": {"content": "Hi."}}     # not a dict: no crash
+        self.assertEqual(claude.transcript_messages(odd)[0]["role"], "user")
+
     def test_tail(self):
         saved, claude.TRANSCRIPT_TAIL = claude.TRANSCRIPT_TAIL, 200
         try:

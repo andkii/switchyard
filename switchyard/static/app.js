@@ -517,9 +517,35 @@ function openTerminal(s) {
 
 const TRANSCRIPT_ROLE = {user: "you", assistant: "claude", tool: "tool", tool_result: "result"};
 
+// Your messages and Claude's are Markdown (md.js builds DOM nodes, so their text cannot add markup).
 function transcriptLine(m) {
   return el("div", {class: "msg " + m.role}, el("span", {class: "who"}, TRANSCRIPT_ROLE[m.role]),
-            el("span", {class: "text"}, m.text));
+            el("div", {class: "text md"}, ...markdown(m.text)));
+}
+
+// What a note's folded line says: a task notification's summary, a slash command's name, the first line of
+// another session's report, else its first line.
+function noteTitle(text) {
+  const tag = /<(summary|command-name)>([^<]*)<\/\1>/.exec(text);
+  if (tag) return tag[2].trim();
+  const report = /The report follows:\s*\n\s*(\S[^\n]*)/.exec(text);
+  if (report) return report[1].trim();
+  return (text.split("\n").find(l => l.replace(/<[^>]*>/g, "").trim()) || "").replace(/<[^>]*>/g, "").trim();
+}
+
+// A line Claude Code wrote into the conversation itself (a task notification, another session's message, a
+// summary after compaction, a reminder): folded to its label and title, its text inside as Markdown. Lines that
+// hold only a wrapping tag (<agent-message ...>, </task-notification>) are left out.
+function noteLine(m) {
+  let fenced = false;                // a tag alone on a line inside a code block is code, and stays
+  const body = m.text.split("\n").filter(l => {
+    if (/^\s*(```|~~~)/.test(l)) fenced = !fenced;
+    return fenced || !/^\s*<\/?[\w-]+(\s[^>]*)?>\s*$/.test(l);
+  }).join("\n")
+    .replace(/The report follows:\s*\n/, "The report follows:\n\n");   // the report starts its own paragraph
+  return el("details", {class: "msg note"},
+            el("summary", null, el("span", {class: "who"}, m.kind), el("span", {class: "text"}, noteTitle(m.text))),
+            el("div", {class: "md note-body"}, ...markdown(body)));
 }
 
 // A tool call, folded to one line; its result is added inside when it arrives, and marks the line ok or failed.
@@ -530,13 +556,44 @@ function toolCall(m) {
                   el("summary", null, el("span", {class: "who"}, "tool"),
                      el("span", {class: "text"}, el("b", null, m.name), " ", m.text), status),
                   out);           // opened, the summary shows the whole input
-  return {node, status, out};
+  const call = {node, status, out, name: m.name, group: null};
+  node.call = call;
+  return call;
 }
 
 function addResult(call, m) {
   call.out.textContent = m.text || "(no output)";
   call.status.textContent = m.error ? "failed" : "ok";
   call.node.classList.toggle("bad", m.error);
+  if (call.group) updateGroup(call.group);
+}
+
+// Two or more tool calls in a row fold into one line: how many, which tools, and ok or how many failed once
+// every result is in. Opened, it lists the calls, each still folded.
+function toolGroup() {
+  const label = el("span", {class: "text"}), status = el("span", {class: "status"}), list = el("div", {class: "calls"});
+  const node = el("details", {class: "msg tool group"},
+                  el("summary", null, el("span", {class: "who"}, "tools"), label, status), list);
+  const group = {node, label, status, list, calls: []};
+  node.group = group;
+  return group;
+}
+
+function joinGroup(group, call) {
+  group.calls.push(call);
+  group.list.append(call.node);
+  call.group = group;
+  updateGroup(group);
+}
+
+function updateGroup(g) {
+  const counts = new Map();
+  for (const c of g.calls) counts.set(c.name, (counts.get(c.name) || 0) + 1);
+  g.label.replaceChildren(el("b", null, `${g.calls.length} tool calls`), "  ",
+                          [...counts].map(([name, n]) => n > 1 ? `${name} ×${n}` : name).join(", "));
+  const failed = g.calls.filter(c => c.status.textContent === "failed").length;
+  g.status.textContent = failed ? `${failed} failed` : g.calls.every(c => c.status.textContent) ? "ok" : "";
+  g.node.classList.toggle("bad", failed > 0);
 }
 
 function openTranscript(s) {
@@ -563,14 +620,30 @@ function openTranscript(s) {
       addResult(orphan, m);
       return orphan.node;
     }
-    return transcriptLine(m);
+    return m.role === "note" ? noteLine(m) : transcriptLine(m);
+  };
+  // A tool call after another joins it in a group (or the group the last one is already in).
+  const place = node => {
+    const last = log.lastElementChild;
+    if (node.call && last && last.group) return joinGroup(last.group, node.call);
+    if (node.call && last && last.call) {
+      const group = toolGroup();
+      group.node.open = last.call.node.open;   // a call being read stays in view
+      last.replaceWith(group.node);
+      joinGroup(group, last.call);
+      return joinGroup(group, node.call);
+    }
+    log.append(node);
   };
   const load = async () => {
     const t = await api(`/api/sessions/${encodeURIComponent(s.session_id)}/transcript` + (since === null ? "" : "?since=" + since));
     if (closed) return;
     if (since === null && t.truncated) log.append(empty("Earlier messages are not shown."));
     const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
-    log.append(...t.messages.map(show).filter(Boolean));
+    for (const m of t.messages) {
+      const node = show(m);
+      if (node) place(node);
+    }
     if (since === null && !t.messages.length) log.append(empty("No messages yet."));
     since = t.next;
     if (atEnd) body.scrollTop = body.scrollHeight;

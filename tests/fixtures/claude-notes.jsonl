@@ -1,0 +1,8 @@
+{"type": "user", "message": {"role": "user", "content": "Please check the build."}, "origin": {"kind": "human"}, "timestamp": "2026-12-15T12:00:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Run tests\" completed</summary>\n</task-notification>"}, "origin": {"kind": "task-notification"}, "timestamp": "2026-12-15T12:00:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"a1\">\nReport text.\n</agent-message>"}, "origin": {"kind": "peer"}, "isMeta": true, "timestamp": "2026-12-15T12:00:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "This session is being continued from a previous conversation that ran out of context."}, "isCompactSummary": true, "timestamp": "2026-12-15T12:00:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "<command-name>/model</command-name>\n<command-message>model</command-message>"}, "timestamp": "2026-12-15T12:00:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "<system-reminder>\nReminder text.\n</system-reminder>"}, "isMeta": true, "timestamp": "2026-12-15T12:00:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "Reply only OK."}, "timestamp": "2026-12-15T12:00:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}, "timestamp": "2026-12-15T12:00:00.000Z"}

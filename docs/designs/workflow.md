@@ -57,7 +57,19 @@ Transcripts are served by `GET /api/sessions/<session id>/transcript[?since=<byt
 - **File.** Found as `~/.claude/projects/*/<sessionId>.jsonl`, by the session id from `claude agents`, so the directory name is not rebuilt from the cwd. A listed session with no file gets 404: seen 2026-12-15 for an old interactive session that `claude agents` still lists.
 - **Response.** `{id, messages, next, truncated}`. `messages` come from the complete lines after the offset. A line still being written waits for the next request, and `next` is the offset to ask for then.
 - **First read.** Without `since`, only the last 2 MB are read (`truncated` is then true), because transcripts reach 60 MB (observed 2026-12-15).
-- **Messages.** `user` and `assistant` text, tool calls (name, `id` and input, cut to 300 characters) and tool results (`tool_use_id`, the error flag, and the result cut to 300 characters). Thinking blocks, subagent lines (`isSidechain`) and bookkeeping lines are not shown.
+- **Messages.** `user` and `assistant` text, notes, tool calls (name, `id` and input, cut to 300 characters) and tool results (`tool_use_id`, the error flag, and the result cut to 300 characters). Thinking blocks, subagent lines (`isSidechain`) and bookkeeping lines are not shown.
+- **Notes.** A `user` line is not always the person's. Claude Code also writes task notifications, messages from other sessions, summaries after compaction, slash commands and reminders as `user` lines. The driver marks these as notes with a label, from a table (`NOTE_KINDS` in `drivers/claude.py`) checked in order:
+
+  | Test on the record | Label |
+  |---|---|
+  | `isCompactSummary` | summary |
+  | `origin.kind` is `task-notification` | task |
+  | `origin.kind` is `peer` | agent |
+  | text starts with `<command-name>` or `<local-command-` | command |
+  | text starts with `[Request interrupted` | interrupt |
+  | any other `origin.kind` than `human`, or `isMeta` | system |
+
+  A line none of them match is the person's. Older versions and `claude -p` prompts write no `origin`, so the person is the default (survey of local transcripts, Claude Code 2.1.307 to 2.1.347; fixture `tests/fixtures/claude-notes.jsonl`).
 
 The page suggests starting hand sessions with `claude --bg` when the owner wants to drive them from the page.
 
@@ -93,7 +105,10 @@ The page suggests starting hand sessions with `claude --bg` when the owner wants
   - A window keeps at least 80 px of its title bar on screen, when dragged and when the browser window shrinks.
   - Boxes are set from script (CSSOM), which `default-src 'self'` allows; the page has no inline styles.
 - **Terminal.** The window shows xterm.js 6.0.0 (`@xterm/xterm`, MIT) and its fit addon 0.11.0 (`@xterm/addon-fit`, MIT), both vendored under `switchyard/static/vendor/` with their licence files. It has Stop session, Minimize and Detach.
-- **Transcripts.** These render as text, newest last, and follow the file. Each tool call is folded to one line (tool name and arguments, cut to the line). Its result is added inside the fold when it arrives, matched by `tool_use_id`, and marks the line ok or failed. A result whose call came before the first line read (a transcript's first read starts 2 MB from the end) gets a fold of its own named "result". Opening the fold shows the whole input and the result.
+- **Transcripts.** Newest last, following the file. Each message is a band shaded by who wrote it: yours tinted with the rail colour, Claude's on the panel with a green rule, tool calls on a band of their own, notes dashed and folded to their label and title (a task notification's summary, a command's name, the first line of another session's report, else the first line). Opened, a note shows its text as Markdown, without lines that hold only a wrapping tag (`<agent-message …>`).
+  - Your messages and Claude's render as Markdown by `static/md.js`. It builds DOM nodes with `createElement` and text nodes, never HTML strings, so text quoted from a web page or file cannot add markup; links open only for `http(s)`. It covers headings, paragraphs, nested lists, fenced code, block quotes, tables and rules, and in a line code spans, bold, italic, strikethrough, links and bare `http(s)` URLs (sentence punctuation after a URL is not part of it). Anything else stays text. Written for Switchyard rather than vendored: a vendored renderer returns HTML and would need a sanitizer as well.
+  - Each tool call is folded to one line (tool name and arguments, cut to the line). Its result is added inside the fold when it arrives, matched by `tool_use_id`, and marks the line ok or failed. A result whose call came before the first line read (a transcript's first read starts 2 MB from the end) gets a fold of its own named "result". Opening the fold shows the whole input and the result.
+  - Two or more tool calls in a row fold into one line: how many, which tools (with counts), and ok, or how many failed once every result is in. Opened, it lists the calls, each still folded. A call that arrives while the window is open joins the group before it.
 - **Separate terminal page.** The terminal is its own page, `GET /term/<id>`, shown in an `<iframe>` inside the overlay. Spike 2026-12-15 (Chromium, xterm.js 6.0.0): under `default-src 'self'`, xterm.js's 8 injected `<style>` elements were blocked (`style-src-elem`), so text rendered without colours or theme; xterm.js has no nonce option. With `style-src 'self' 'unsafe-inline'` there were no violations and colours rendered.
   - The terminal page's CSP is `default-src 'self'; style-src 'self' 'unsafe-inline'`. Scripts stay `'self'` only.
   - The dashboard page keeps `default-src 'self'` unchanged.
