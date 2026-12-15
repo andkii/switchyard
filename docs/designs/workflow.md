@@ -41,7 +41,7 @@ Decided 2026-12-15:
 | W7 | Review scores are declared as a rubric in config. Review stages must print one score line per dimension, which Switchyard parses and stores. Scores inform the owner but gate nothing. | The laws require cold reviews but define no scores. The owner asked for over-engineering and quality scores. Making them a gate would need thresholds that no data supports yet. |
 | W8 | The implementation plan is not a phase of its own: it is part of the design, a fenced `switchyard-plan` JSON block in the design doc. On approval, Switchyard creates one child work item per entry through the tracker adapter. | The plan is reviewed with the design, in the same file. The children are then visible in the tracker. |
 | W9 | Comments and approvals live on GitHub and in the tracker. The store keeps only workflow state, transitions and parsed review scores. | One owner per fact (S D5). |
-| W10 | Observability ships before delivery. Order: P2b (Ask panel), P2s (activity line), P2t (task view), P2c (runs, with the Running panel), then P2d and P2e (section 7). | Everything used to watch and control agents comes before Switchyard delivers any task work (owner decision 2026-12-15). A plain P2c run (task to PR) needs neither the design review nor the flow chart. |
+| W10 | Observability ships before delivery. Order: P2s (activity line), P2t (task view), P2c (runs, with the Running panel), P2d and P2e, and P2b (Ask panel) last (section 7). | Everything used to watch and control agents comes before Switchyard delivers any task work (owner decision 2026-12-15). A plain P2c run (task to PR) needs neither the design review nor the flow chart. |
 | W11 | A session row shows what the session is doing, taken from the last entry of its transcript by a fixed table, with no model call (section 4.5). Sessions the owner starts show no phase label (investigating, designing, ...). | `claude agents` gives only `status` (busy, waiting, idle) and `state` (working, blocked, done, failed, stopped), checked 2026-12-15. No source gives a phase exactly; a cheap model would cost tokens and can be wrong. Owner decision 2026-12-15: no label. |
 | W12 | The task view is read-only and joins what is already known about one task: its children in the tracker, its open PRs and its sessions, matched by the task key (section 5A). | The owner follows one task across the tracker, GitHub and sessions without three tabs. It leaves room for P2c's runs, P2d's design review and P2e's flow view. |
 
@@ -158,7 +158,7 @@ Every live session row (S§7.6: `status` present) shows one line of what the ses
   - The `tool` event gains `input`, the tool's arguments.
   - The page shows each tool call as one line (name, arguments, ok or error) that expands to the summary.
   - Errors, including the usage gate's 429 and 409 for a running Ask, show inline with their message.
-- **Proposed actions.** From P2c, actions proposed by Ask's action tools (S§9.5) appear in the panel as cards with Confirm and Cancel.
+- **Proposed actions.** Until this panel exists (P2c), actions proposed by Ask's action tools appear at the top of Needs you (S§9.5). The panel adds cards with Confirm and Cancel, the same pending actions.
 
 ## 5A. Task view
 
@@ -456,11 +456,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC5 With a recorded session JSONL fixture, `GET /api/sessions/<id>/transcript` returns its messages, and appending a line shows up in the next response (unit test). Manual: an interactive session's Open shows its transcript, updating within 5 seconds of a new message. UNVERIFIABLE in CI.
 - AC6 `GET /term/<id>` sends `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'`, and `GET /` still sends `default-src 'self'` (unit test).
 
-**Order (W10).** P2a, P2b, P2s, P2t, P2c, P2d, P2e. Everything used to watch and control agents (Ask panel, activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
-
-**P2b, Ask panel** (section 5).
-- AC1 `ask.events` emits `tool` with `input` and `tool_result` with `ok` and `summary` (≤ 200 characters), shown by unit tests on recorded `stream-json` lines.
-- AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`. UNVERIFIABLE in CI.
+**Order (W10).** P2a, P2s, P2t, P2c, P2d, P2e, P2b. Everything used to watch and control agents (activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. The Ask panel does not make or break observability (owner decision 2026-12-15), so it comes last; until then Ask keeps its header field, and pending actions show at the top of Needs you (S§9.5). P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
 
 **P2s, activity line** (section 4.5).
 - AC1 For each row of the 4.5 table, including a tool call with a missing `file_path` and a `Bash` call whose command is over 300 characters, a recorded transcript tail (fixture lines, one per row) and a session's `status` and `waiting_for` give exactly the table's text (unit tests on `activity`). A tail with a partial first line and no complete message gives null. A transcript whose last line is a 200 KB tool result gives `thinking` (the window doubled), and one whose last line is over 4 MiB gives null.
@@ -498,6 +494,10 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC3 A child run ending `design_change` moves the workflow to `rework` and posts the text to the ticket and the design PR. Send back starts a revision with that text.
 - AC4 The workflow reaches `ready` when every child not dropped has a latest run that is `review_ready`. A re-approval that removes an entry marks its child `dropped_at`; one that changes an entry whose child has a run is refused.
 - AC5 Manual: the flow view of a workflow with three children (one dependency) shows every node of section 6.7 with its state, and a node click opens its detail. UNVERIFIABLE in CI.
+
+**P2b, Ask panel** (section 5).
+- AC1 `ask.events` emits `tool` with `input` and `tool_result` with `ok` and `summary` (≤ 200 characters), shown by unit tests on recorded `stream-json` lines.
+- AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`. UNVERIFIABLE in CI.
 
 ## 8. Tests
 
