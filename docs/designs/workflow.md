@@ -132,9 +132,9 @@ Every live session row (S§7.6: `status` present) shows one line of what the ses
   |---|---|
   | the session's `waiting_for` is set | `waiting for you: <waiting_for>` |
   | `status` is `waiting` | `waiting for you` |
-  | last message is a tool call `Edit` or `Write` with a non-empty `input.file_path` | `editing <base name of input.file_path>` |
+  | last message is a tool call `Edit` or `Write` with a non-empty `input.file_path` | `editing <base name of input.file_path>` (a path with no base name, such as `/`, counts as missing) |
   | last message is a tool call `Read` with a non-empty `input.file_path` | `reading <base name of input.file_path>` |
-  | last message is a tool call `Bash` with a non-empty `input.command` | `running <first line of input.command, cut to 40 characters>` |
+  | last message is a tool call `Bash` with a non-empty `input.command` | `running <first non-blank line of input.command, trimmed, cut to 40 characters including the ellipsis>` |
   | last message is a tool call `Agent` | `waiting for a subagent` |
   | last message is any other tool call, or one of the above whose key is missing or empty | `using <tool name>` |
   | last message is a tool result, or a message of the person's or a note | `thinking` |

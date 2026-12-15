@@ -246,7 +246,7 @@ def last_block(path, opener=open):
     for line in reversed(lines):
         try:
             record = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):      # not JSON, or nested too deep for the parser
             continue
         messages = transcript_messages(record) if isinstance(record, dict) else []
         if not messages:
@@ -272,12 +272,15 @@ def activity_text(message, tool_input, status):
     role = message["role"]
     if role == "tool":
         name = message["name"]
-        if name in ("Edit", "Write") and text_input(tool_input, "file_path"):
-            return "editing " + os.path.basename(text_input(tool_input, "file_path"))
-        if name == "Read" and text_input(tool_input, "file_path"):
-            return "reading " + os.path.basename(text_input(tool_input, "file_path"))
-        if name == "Bash" and text_input(tool_input, "command"):
-            return "running " + cut(text_input(tool_input, "command").splitlines()[0], ACTIVITY_COMMAND)
+        path = text_input(tool_input, "file_path")
+        base = os.path.basename(path.rstrip("/")) if path else ""
+        command = next((l.strip() for l in (text_input(tool_input, "command") or "").splitlines() if l.strip()), "")
+        if name in ("Edit", "Write") and base:
+            return "editing " + base
+        if name == "Read" and base:
+            return "reading " + base
+        if name == "Bash" and command:
+            return "running " + cut(command, ACTIVITY_COMMAND)
         if name == "Agent":
             return "waiting for a subagent"
         return "using " + name
@@ -288,7 +291,7 @@ def activity_text(message, tool_input, status):
 
 def activity(path, status, waiting_for, opener=open):
     """What a live session is doing, from the table of section 4.5, or None. `path` is its transcript (or None)."""
-    if waiting_for:
+    if isinstance(waiting_for, str) and waiting_for:
         text = "waiting for you: " + waiting_for
     elif status == "waiting":
         text = "waiting for you"
@@ -306,5 +309,5 @@ def session_activity(session):
         return None
     try:
         return activity(transcript_path(session.session_id), session.status, session.waiting_for)
-    except OSError:
+    except Exception:                  # best effort: one odd session must not fail the whole refresh
         return None

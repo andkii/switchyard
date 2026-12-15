@@ -85,6 +85,23 @@ class Activity(unittest.TestCase):
         self.assertEqual(text, "running echo " + "y" * 34 + "…")
         self.assertLessEqual(len(text), claude.ACTIVITY_TEXT)
 
+    def test_odd_waiting_for_and_unreadable_transcripts_do_not_raise(self):
+        self.assertEqual(self.of(said("x"), waiting_for={"a": 1}), "writing")
+        session = claude.HandSession(agent="claude", session_id="s", id=None, kind="interactive", cwd="/", name=None,
+                                     state=None, status="busy", waiting_for=["x"], started_at=0)
+        orig, claude.transcript_path = claude.transcript_path, lambda sid: 1 / 0
+        self.addCleanup(setattr, claude, "transcript_path", orig)
+        self.assertIsNone(claude.session_activity(session))
+
+    def test_first_non_blank_line_and_base_name(self):
+        self.assertEqual(self.of(tool("Bash", command="\n  \nls -l\nx")), "running ls -l")
+        self.assertEqual(self.of(tool("Read", file_path="/a/b/")), "reading b")
+        self.assertEqual(self.of(tool("Read", file_path="/")), "using Read")
+        self.assertEqual(self.of(tool("Edit"), ), "using Edit")
+
+    def test_deeply_nested_line_is_skipped(self):
+        self.assertEqual(self.of(tool("Read", file_path="/a/r.py"), tail=b"[" * 100_000 + b"\n"), "reading r.py")
+
     def test_text_is_cut_to_80(self):
         self.assertEqual(len(self.of(said("x"), waiting_for="w" * 200)), 80)
 
