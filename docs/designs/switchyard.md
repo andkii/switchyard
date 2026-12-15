@@ -1,6 +1,6 @@
 # Switchyard: parallel agent runs from tracker to pull request, with a web dashboard
 
-Status: P0 to P1.7 built (section 12); P2 onward designed. Draft 2 applied the owner's decisions of 2026-12-14 (section 14). The laws referred to throughout are `ENGINEERING_LAWS.md` in https://github.com/andkii/eng-laws; Switchyard moved out of that repository on 2026-12-15. Tracked in Plane project SWYD: SWYD-1 (this design), SWYD-2 to SWYD-6 (phases P0 to P4), SWYD-7 (law change). Evidence: `docs/research/agent-orchestrators.md` (cited below as R§n). Supersedes the unmerged `docs/designs/unattended-runner.md` (draft 2, branch `feat/unattended-runner`); what it keeps from that design is listed in section 13.
+Status: P0 to P1.7 built (section 12). P2 is replanned in `docs/designs/workflow.md` (task workflow with design review, live session terminal, Ask panel; SWYD-11); P3 and P4 as below. Draft 2 applied the owner's decisions of 2026-12-14 (section 14). The laws referred to throughout are `ENGINEERING_LAWS.md` in https://github.com/andkii/eng-laws; Switchyard moved out of that repository on 2026-12-15. Tracked in Plane project SWYD: SWYD-1 (this design), SWYD-2 to SWYD-6 (phases P0 to P4), SWYD-7 (law change). Evidence: `docs/research/agent-orchestrators.md` (cited below as R§n). Supersedes the unmerged `docs/designs/unattended-runner.md` (draft 2, branch `feat/unattended-runner`); what it keeps from that design is listed in section 13.
 
 ## 1. Problem
 
@@ -17,10 +17,10 @@ The human gates stay where the laws put them: the owner approves the plan (the t
 
 - No hosted service, no multi-user accounts, no mobile app, no desktop app. One owner, one host, a browser.
 - No own issue tracker. The tracker stays the source of truth for tasks (R§5.7).
-- No terminal emulator in the browser in v1 (section 9.4).
+- No terminal for sessions started interactively in the owner's own terminal; background sessions get one from P2a (`workflow.md` section 4).
 - No agents other than Claude Code and Codex, and in v1 (P1 to P3) Codex runs no stages: Claude authors and reviews; Codex appears only in the usage panel. Codex stages come in P4 (owner decision). No model API calls by Switchyard itself.
 - No auto-merge, no auto-Done, no production actions.
-- No roadmap decomposition by agents: no source read shows an agent delivering a multi-ticket roadmap unattended end to end; it stays a later stage.
+- No roadmap decomposition by agents without the owner: a design's implementation plan becomes child tasks only when the owner approves the design (`workflow.md` section 6).
 
 ## 3. Constraints that shape the design
 
@@ -432,7 +432,7 @@ Layout rules (SWYD-8), so the page reads at a glance:
 
 ### 9.4 Terminal in the browser
 
-Not in v1. The owner already has a terminal on the host; the page gives the exact command. If the attach command proves insufficient in use, a later phase may add xterm.js over a WebSocket bound to the same token, with `claude attach <id>` in a PTY; that needs one dependency and a design note first.
+Designed in `workflow.md` section 4 (P2a): `claude attach <id>` in a PTY, streamed over a WebSocket and drawn with vendored xterm.js.
 
 ### 9.5 Model access: MCP server and Ask
 
@@ -594,7 +594,7 @@ Each phase starts only when the owner accepts the previous one.
 - AC6 Manual: on a second Linux or WSL host the README steps work without editing any file but the config and the env file. UNVERIFIABLE in CI.
 - AC7 After opening the printed URL once, `http://127.0.0.1:<port>/` loads the page with data in a new tab and after a restart of `serve`; with a rotated token the page shows "open the URL that switchyard serve printed".
 
-**P2, one run from the page.** The pipeline in section 7 for one task at a time, Claude author and Claude reviewers (fresh read-only sessions), selftest, guard rules for `gh`.
+**P2, one run from the page.** Replanned as P2a to P2e in `workflow.md` section 7; the criteria below are P2c's AC1 to AC5. The pipeline in section 7 for one task at a time, Claude author and Claude reviewers (fresh read-only sessions), selftest, guard rules for `gh`.
 - AC1 Selftest on a scratch repository blocks every listed action for Claude write and Claude read, leaves the remote unchanged, writes the marker.
 - AC2 With the `local` tracker and a scratch repository with a bare remote, one `deliver` task and one `investigate` task each reach an outcome; the tracker file shows `in_review` and the posted comments; the bare remote has the run's branch, pushed by Switchyard, and the fake `gh` recorded `pr create` with the delegation record in its body.
 - AC3 Unit tests cover each item in section 11.
