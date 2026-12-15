@@ -1,102 +1,150 @@
 # Switchyard
 
-Switchyard is a local dashboard and, step by step, an orchestrator for coding agents: Claude Code now, Codex later. It shows on one page every agent session on your machine, the tasks in your tracker, the open pull requests and how much of your plan's usage is left. It answers questions about all of that in plain language. From phase P2, it will also hand a ready task to an agent that works in its own git worktree and ends with a pull request for you to review.
+Switchyard is a web dashboard for your coding agents. It runs on your own machine.
 
-It runs on your machine, on your own Claude and Codex subscriptions: no API keys, and Switchyard never reads, stores or relays a Claude or Codex login. It is Python's standard library only, with no third-party dependencies, and it works with any tracker through a small adapter (Plane ships with it).
+It shows, on one page:
 
-Every agent Switchyard runs works under the **engineering laws** (https://github.com/andkii/eng-laws), a separate repository with the rules and a Claude Code plugin that enforces some of them. See [The laws](#the-laws) below.
+- the Claude Code sessions running on your machine, and which ones are waiting for you;
+- the tasks in your tracker;
+- your open pull requests and their checks;
+- how much of your Claude and Codex plan you have used.
+
+You can also ask it questions in plain language, such as "which tasks are in review, and do any of their PRs fail checks?"
+
+Today Switchyard only shows information. The next phase lets it start the work: you pick a ready task, and an agent does the work in its own git worktree and opens a pull request for you to review.
+
+Switchyard uses your existing Claude and Codex subscriptions. It needs no API keys, and it never reads your Claude or Codex login. It is written in plain Python with no dependencies. It works with any task tracker through a small adapter; an adapter for Plane is included.
+
+The agents Switchyard runs follow a set of engineering rules, which live in a separate repository: [eng-laws](https://github.com/andkii/eng-laws).
 
 ## Status
 
-| Phase | What it gives you | State |
+| Phase | What it adds | State |
 |---|---|---|
-| P0 | Spike results; Plane tracker adapter | shipped |
-| P1, P1.5 | The dashboard: sessions, tasks, PRs and usage on one screen; task drawer; session log tails | shipped |
-| P1.6 | Ask box on the page, and an MCP server with the same read tools for any MCP client | shipped |
-| P1.7 | Install as a command: `init`, `doctor`, `url`, `service install`; a stable token | shipped |
-| P2 | One run from the page: a Claude author and cold Claude reviewers, ending at a PR; Ask can propose actions you confirm | planned |
-| P3 | Parallel, unattended runs behind the usage gate | planned |
-| P4 | Codex runs and cross-vendor review; laws editor on the page | planned |
+| P0 | Groundwork, and the Plane adapter | done |
+| P1, P1.5 | The dashboard: sessions, tasks, pull requests and usage on one screen | done |
+| P1.6 | Asking questions, on the page or from your own Claude Code | done |
+| P1.7 | Install with one command; setup and health checks; run as a service | done |
+| P2 | Start an agent on a task from the page. It works in a worktree, gets reviewed by separate agents, and opens a pull request | next |
+| P3 | Several agents at once, without you watching, within your usage limits | planned |
+| P4 | Codex as an agent and as a reviewer; edit the engineering rules from the page | planned |
 
-The full design, with its data model and decisions, is `docs/designs/switchyard.md`. The evidence behind it is `docs/research/agent-orchestrators.md`.
+The design is in `docs/designs/switchyard.md`, and the research behind it is in `docs/research/agent-orchestrators.md`.
 
 ## Install
 
-You need Linux or WSL, Python 3.11 or later, `git`, the GitHub CLI `gh` (signed in), and Claude Code `claude` (signed in). Codex is optional.
+You need:
+
+- Linux, or Windows with WSL;
+- Python 3.11 or newer;
+- `git`;
+- the GitHub CLI, `gh`, signed in;
+- Claude Code, `claude`, signed in.
+
+Codex is optional.
 
 ```bash
-pipx install "git+https://github.com/andkii/switchyard@main"   # or: uv tool install ...
-switchyard init       # asks for the port and each project; writes ~/.config/switchyard/switchyard.toml
-switchyard doctor     # checks everything above, one line each, with the fix for each failure
-switchyard serve      # starts the dashboard and prints the URL to open
+pipx install "git+https://github.com/andkii/switchyard@main"
+switchyard init      # asks a few questions and writes your config file
+switchyard doctor    # checks that everything Switchyard needs is in place
+switchyard serve     # starts the dashboard
 ```
 
-Open the printed URL (`http://127.0.0.1:8790/#<token>`) once. The page remembers the token, so from then on `http://127.0.0.1:8790/` is enough, including after a restart. In a new browser, `switchyard url` prints the URL with the token again.
+`serve` prints a link like `http://127.0.0.1:8790/#<token>`. Open it once. Your browser then remembers the token, so `http://127.0.0.1:8790/` is all you need from then on, even after a restart. To open the dashboard in a different browser, run `switchyard url` to get the full link again.
 
-**Tracker.** `init` sets up the Plane adapter. It reads `PLANE_API_KEY`, `PLANE_BASE_URL` and `PLANE_WORKSPACE_SLUG` from the environment `serve` runs in. Another tracker needs an adapter: a command that answers JSON requests on stdin (design section 6.3).
+### Connect your tracker
 
-**Run it as a service** (systemd must be PID 1; on WSL, put `[boot]` and `systemd=true` in `/etc/wsl.conf` and restart WSL):
+`init` sets Switchyard up for Plane. Plane needs three environment variables, set wherever `serve` runs: `PLANE_API_KEY`, `PLANE_BASE_URL` and `PLANE_WORKSPACE_SLUG`.
+
+To use a different tracker, write an adapter: a small program that answers JSON requests. The format is in section 6.3 of the design.
+
+### Run it in the background
 
 ```bash
-switchyard service install   # writes ~/.config/systemd/user/switchyard.service and prints the commands to run
+switchyard service install
 ```
 
-Put the tracker variables in `~/.config/switchyard/env`, one `KEY=value` per line, with `chmod 600`. The unit runs with the `PATH` of the shell that installed it, so `claude` and `gh` are found.
+This creates a systemd service and prints the commands that turn it on. It needs systemd. On WSL, add these lines to `/etc/wsl.conf`, then restart WSL:
 
-**From another machine:** `ssh -L 8790:127.0.0.1:8790 <host>`, then open the URL locally.
+```
+[boot]
+systemd=true
+```
 
-**Without installing,** from a checkout: `python3 -m switchyard <command>`.
+A service doesn't see your shell's environment, so put the Plane variables in `~/.config/switchyard/env`, one `NAME=value` per line, and run `chmod 600` on that file.
 
-## Use
+### Open it from another computer
 
-- **The page** has one screen and no scrolling:
-  - a summary strip: what needs you, busy sessions, open PRs and failing checks, tasks per state, and usage against your ceilings;
-  - panels for *Needs you*, *Sessions*, *Pull requests* and *Tasks*, which a project filter narrows to one project.
-  - Click a task to read its brief and criteria. Click a live session to see the tail of its log.
-- **Ask** (the field in the header) answers questions such as "which tasks are in review and which of their PRs fail checks?". It runs `claude -p` with Switchyard's own tools and nothing else: no shell, no file access, and a usage gate before every question. Follow-up questions continue the same conversation.
-- **In your own Claude Code:** `claude mcp add switchyard -- switchyard mcp` gives any session the same read tools (`get_overview`, `list_sessions`, `get_session_logs`, `list_tasks`, `get_task`, `list_prs`, `get_usage`).
+Run `ssh -L 8790:127.0.0.1:8790 <your-host>` on the other computer, then open the link there.
+
+## Using it
+
+**The page.** Everything fits on one screen:
+
+- At the top, a row of counts: what needs you, busy sessions, open pull requests, failing checks, tasks by state, and your usage.
+- Below it, four panels: *Needs you*, *Sessions*, *Pull requests* and *Tasks*.
+- Use the project buttons to show one project at a time.
+- Click a task to read its description and acceptance criteria.
+- Click a running session to see the end of its log.
+
+**Asking questions.** Type a question in the box at the top of the page. Switchyard answers from its own data. You can ask follow-up questions. The assistant can only read Switchyard's data: it has no shell and no access to your files. If you're close to your usage limit, Switchyard won't start a new answer.
+
+**From your own Claude Code.** Run `claude mcp add switchyard -- switchyard mcp` once. After that, any Claude Code session can read the same data Switchyard shows.
 
 ## Security
 
-- `serve` listens on `127.0.0.1` only. Every request must carry the right `Host` header, and every request that changes something must carry the page's own `Origin`, so other websites in your browser cannot reach it.
-- **The token.** Every API call needs a random token, so other local programs cannot reach the API either. On WSL that includes Windows programs, which reach WSL's loopback through `localhostForwarding`. The token matters most from P2 on, when the API starts agents that write to your repositories.
-  - It is kept in `~/.local/state/switchyard/endpoint` (mode 0600) and stays the same across restarts.
-  - `serve` prints it only when it makes a new one.
-  - To rotate it, stop `serve`, delete that file and start `serve` again.
-- Switchyard runs only the `claude`, `codex` and `gh` commands you are already signed in to, and never opens their credential files.
+- The dashboard only listens on your own machine (`127.0.0.1`). It also checks each request's `Host` and `Origin` headers, so websites open in your browser can't use it.
+- Every request also needs a secret token, which keeps other programs on your computer out. On WSL that includes Windows programs, which can reach WSL through `localhostForwarding`. This matters more from P2 on, when Switchyard can start agents that change your code.
+- The token is saved in `~/.local/state/switchyard/endpoint`, which only you can read, and it stays the same across restarts. To get a new one, stop Switchyard, delete that file, and start it again.
+- Switchyard runs the `claude`, `codex` and `gh` commands you're already signed in to. It never opens their login files.
 
 ## Configuration
 
-`~/.config/switchyard/switchyard.toml`, written by `switchyard init`:
-- `[server]`: port and state directory.
-- `[usage]`: the usage ceilings, beyond which nothing new starts.
-- `[agents.*]`: the agent commands.
-- `[trackers.*]`: the adapter commands.
-- `[ask]`: the Ask box's model, turn limit and time limit.
-- `[[projects]]`: one entry per repository, with its tracker project.
+`switchyard init` writes the config file `~/.config/switchyard/switchyard.toml`. It has these sections:
 
-The full format, with keys for later phases, is in design section 6.1.
+| Section | What it sets |
+|---|---|
+| `[server]` | the port, and where Switchyard keeps its files |
+| `[usage]` | the usage levels at which Switchyard stops starting new work |
+| `[agents.claude]`, `[agents.codex]` | how to run each agent |
+| `[trackers.plane]` | how to run the tracker adapter |
+| `[ask]` | the model and time limit for answering questions |
+| `[[projects]]` | one entry per repository, with its tracker project |
+
+Section 6.1 of the design lists every setting, including ones for later phases.
 
 ## Development
 
+Run the tests:
+
 ```bash
-python3 -m unittest discover -s tests     # Switchyard and the Plane adapter
+python3 -m unittest discover -s tests
 ```
 
-| Path | Job |
+To run Switchyard from a checkout without installing it, use `python3 -m switchyard <command>`.
+
+| File | What it does |
 |---|---|
-| `switchyard/web.py`, `static/` | HTTP API, event stream and the page (one HTML, one JS and one CSS file) |
-| `switchyard/collector.py` | Refreshes each source on its own interval and holds the page's state |
-| `switchyard/drivers/` | Claude Code (sessions, usage) and Codex (usage) |
-| `switchyard/tracker.py`, `switchyard/adapters/` | Tracker protocol; the Plane adapter, run as its own process |
-| `switchyard/githost.py` | Pull requests and checks through `gh` |
-| `switchyard/ask.py`, `mcp.py`, `prompts/` | The Ask box and the MCP server |
-| `switchyard/config.py`, `init.py`, `doctor.py`, `service.py`, `endpoint.py` | Configuration, setup, checks, the service unit, the endpoint file |
+| `switchyard/web.py`, `switchyard/static/` | the web server and the page |
+| `switchyard/collector.py` | keeps the page's data up to date |
+| `switchyard/drivers/` | reads sessions and usage from Claude Code and Codex |
+| `switchyard/tracker.py`, `switchyard/adapters/` | talks to the tracker; the Plane adapter |
+| `switchyard/githost.py` | reads pull requests and checks through `gh` |
+| `switchyard/ask.py`, `switchyard/mcp.py`, `switchyard/prompts/` | answering questions, and the MCP server |
+| `switchyard/config.py`, `init.py`, `doctor.py`, `service.py`, `endpoint.py` | the config file, `init`, `doctor`, the service, and the saved token |
 
-Changes are recorded in `CHANGELOG.md`.
+Changes are listed in `CHANGELOG.md`.
 
-## The laws
+## The engineering rules
 
-The engineering laws live in their own repository, https://github.com/andkii/eng-laws (`ENGINEERING_LAWS.md`). They are project-agnostic rules for agentic work: record keeping, cold review, worktrees, ticket workflow, testing and regression proof, smallest sufficient change, delegation and production diligence. That repository is also the Claude Code plugin `eng-laws`, which enforces part of them with a Bash guard hook and a read-only verifier agent.
+The rules the agents follow live in [eng-laws](https://github.com/andkii/eng-laws), in `ENGINEERING_LAWS.md`. They cover:
 
-Switchyard reads the dashboard's state today and starts no agent, so it does not use the laws yet. From P2, every agent stage it runs needs the `eng-laws` plugin loaded (design section 7.2), and gets the laws text. Until P2 makes that automatic, install the plugin and import the laws into your projects as the eng-laws README describes.
+- working in worktrees;
+- reviewing work with a fresh reviewer;
+- testing;
+- keeping changes small;
+- keeping records.
+
+The same repository is also a Claude Code plugin that enforces some of the rules. For example, it blocks commits and pushes to `main`.
+
+Switchyard doesn't start agents yet, so it doesn't use the rules yet. From P2 on, every agent it starts will run with the plugin turned on and with the rules in its instructions. Until then, if you want your own Claude Code sessions to follow them, install the plugin and add the rules to your projects as the eng-laws README explains.
