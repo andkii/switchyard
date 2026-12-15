@@ -1,0 +1,10 @@
+# Changelog
+
+## Unreleased
+
+- Moved out of https://github.com/andkii/eng-laws into this repository, with its history (eng-laws PRs #15 to #22).
+- Design and research docs (`docs/designs/switchyard.md`, `docs/research/agent-orchestrators.md`).
+- P0: spike results and the Plane tracker adapter.
+- P1, P1.5: read-only dashboard (`switchyard serve`): sessions, tasks, PRs and usage on one screen, task drawer, session log tails.
+- P1.6: MCP server with read tools (`switchyard mcp`) and the Ask box (`POST /api/ask`). A page that closes or replaces a question stops its `claude` at once; a `claude` that exits early or a `state_dir` that cannot be created comes back as an error; malformed `tools/call` params no longer end the MCP server.
+- P1.7: install as a command (`pyproject.toml`, `pipx install`), `switchyard init`, `doctor`, `url`, `service install`. The token is stable: it is kept in `<state_dir>/endpoint` (mode 0600) and remembered by the page; `serve` prints it only when it makes a new one; `switchyard mcp` finds the server through that file. The Plane adapter is `switchyard/adapters/plane.py` (`python3 -m switchyard.adapters.plane`).

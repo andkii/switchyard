@@ -1,6 +1,6 @@
 # Switchyard: parallel agent runs from tracker to pull request, with a web dashboard
 
-Switchyard is a codename. Status: DRAFT 2, design only, no code. Draft 2 applies the owner's decisions of 2026-12-14 (section 14). Tracked in Plane project SWYD: SWYD-1 (this design), SWYD-2 to SWYD-6 (phases P0 to P4), SWYD-7 (law change). Evidence: `docs/research/agent-orchestrators.md` (cited below as R§n). Supersedes the unmerged `docs/designs/unattended-runner.md` (draft 2, branch `feat/unattended-runner`); what it keeps from that design is listed in section 13.
+Status: P0 to P1.7 built (section 12); P2 onward designed. Draft 2 applied the owner's decisions of 2026-12-14 (section 14). The laws referred to throughout are `ENGINEERING_LAWS.md` in https://github.com/andkii/eng-laws; Switchyard moved out of that repository on 2026-12-15. Tracked in Plane project SWYD: SWYD-1 (this design), SWYD-2 to SWYD-6 (phases P0 to P4), SWYD-7 (law change). Evidence: `docs/research/agent-orchestrators.md` (cited below as R§n). Supersedes the unmerged `docs/designs/unattended-runner.md` (draft 2, branch `feat/unattended-runner`); what it keeps from that design is listed in section 13.
 
 ## 1. Problem
 
