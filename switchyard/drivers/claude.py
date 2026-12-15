@@ -213,3 +213,98 @@ def read_transcript(path, since=None):
         if isinstance(record, dict):
             messages.extend(transcript_messages(record))
     return {"messages": messages, "next": start + end, "truncated": since is None and start > 0}
+
+
+# --- activity line (design workflow.md section 4.5) ----------------------------------------------------------
+
+ACTIVITY_WINDOW = 64 * 1024        # first read from the end of a transcript; chosen, not measured
+ACTIVITY_WINDOW_MAX = 4 * 1024 * 1024
+ACTIVITY_TEXT = 80
+ACTIVITY_COMMAND = 40
+
+
+def last_block(path, opener=open):
+    """The last message of the complete lines at the end of a transcript, as (message, tool input or None); None
+    when there is none. Reads the last ACTIVITY_WINDOW bytes; a first partial line is dropped, and when the window
+    holds no complete line it doubles, up to ACTIVITY_WINDOW_MAX. The tool input comes from the raw tool_use block,
+    since a transcript message carries it only as JSON cut to TOOL_TEXT characters."""
+    window = ACTIVITY_WINDOW
+    while True:
+        with opener(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            start = max(0, size - window)
+            f.seek(start)
+            data = f.read(size - start)
+        if start > 0:
+            data = data[data.find(b"\n") + 1:] if b"\n" in data else b""
+        lines = data[:data.rfind(b"\n") + 1].splitlines()
+        if lines:
+            break
+        if start == 0 or window >= ACTIVITY_WINDOW_MAX:
+            return None
+        window *= 2
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        messages = transcript_messages(record) if isinstance(record, dict) else []
+        if not messages:
+            continue
+        tool_input = None
+        if messages[-1]["role"] == "tool":
+            blocks = [b for b in record["message"]["content"] if isinstance(b, dict) and b.get("type") == "tool_use"]
+            tool_input = blocks[-1].get("input") if blocks else None
+        return messages[-1], tool_input
+    return None
+
+
+def cut(text, n):
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def text_input(tool_input, key):
+    value = tool_input.get(key) if isinstance(tool_input, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def activity_text(message, tool_input, status):
+    role = message["role"]
+    if role == "tool":
+        name = message["name"]
+        if name in ("Edit", "Write") and text_input(tool_input, "file_path"):
+            return "editing " + os.path.basename(text_input(tool_input, "file_path"))
+        if name == "Read" and text_input(tool_input, "file_path"):
+            return "reading " + os.path.basename(text_input(tool_input, "file_path"))
+        if name == "Bash" and text_input(tool_input, "command"):
+            return "running " + cut(text_input(tool_input, "command").splitlines()[0], ACTIVITY_COMMAND)
+        if name == "Agent":
+            return "waiting for a subagent"
+        return "using " + name
+    if role == "assistant":
+        return "waiting for your answer" if status == "idle" else "writing"
+    return "thinking"                  # a tool result, the person's message, or a note
+
+
+def activity(path, status, waiting_for, opener=open):
+    """What a live session is doing, from the table of section 4.5, or None. `path` is its transcript (or None)."""
+    if waiting_for:
+        text = "waiting for you: " + waiting_for
+    elif status == "waiting":
+        text = "waiting for you"
+    else:
+        found = last_block(path, opener) if path else None
+        if not found:
+            return None
+        text = activity_text(found[0], found[1], status)
+    return cut(text, ACTIVITY_TEXT)
+
+
+def session_activity(session):
+    """The activity line of a HandSession; None for one that is not live (no `status`)."""
+    if session.status is None:
+        return None
+    try:
+        return activity(transcript_path(session.session_id), session.status, session.waiting_for)
+    except OSError:
+        return None

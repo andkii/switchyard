@@ -220,3 +220,4 @@ body.dragging iframe { pointer-events: none; }
 .transcript details.note > summary .who { color: var(--amber); }
 .transcript details.note > summary .text { font-style: italic; }
 .transcript details.note .note-body { margin: .1rem .6rem .5rem 5.8rem; max-width: 80ch; }
+.activity { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

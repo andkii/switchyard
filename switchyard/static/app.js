@@ -119,7 +119,8 @@ function sessionRow(s) {
   }
   side.push(el("button", {type: "button", title: s.id && live(s) ? "Open its terminal" : "Read its transcript",
                           onclick: () => (s.id && live(s) ? openTerminal(s) : openTranscript(s))}, "Open"));
-  return row(sessionLamp(s), [s.name || s.session_id.slice(0, 8), " ", el("span", {class: "tag"}, s.project || OTHER)],
+  return row(sessionLamp(s), [s.name || s.session_id.slice(0, 8), " ", el("span", {class: "tag"}, s.project || OTHER),
+              ...(s.activity ? [el("div", {class: "activity"}, s.activity)] : [])],
              side);
 }
 
