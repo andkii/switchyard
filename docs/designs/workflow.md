@@ -76,32 +76,6 @@ Transcripts are served by `GET /api/sessions/<session id>/transcript[?since=<byt
 
 The page suggests starting hand sessions with `claude --bg` when the owner wants to drive them from the page.
 
-### 4.5 Activity line
-
-Every live session row (S§7.6: `status` present) shows one line of what the session is doing. Sessions that are not live show none, since they do nothing.
-
-- **Source.** The driver's `activity(session, tail)` (`drivers/claude.py`) reads the last 64 KiB of the session's transcript (found as in 4.1), drops a first partial line, and takes the last message that `transcript_messages` yields. Subagent lines are already excluded. The collector adds the result as `activity` (a string or null) to each live entry of `hand_sessions`, on its existing 10-second refresh. Cost: one file read of at most 64 KiB per live session per refresh, and no model call.
-- **Table.** The first row that matches gives the text. Text is cut to 80 characters.
-
-  | Test | Activity |
-  |---|---|
-  | the session's `waiting_for` is set | `waiting for you: <waiting_for>` |
-  | `status` is `waiting` | `waiting for you` |
-  | last message is a tool call `Edit` or `Write` | `editing <base name of input.file_path>` |
-  | last message is a tool call `Read` | `reading <base name of input.file_path>` |
-  | last message is a tool call `Bash` | `running <first line of input.command, cut to 40 characters>` |
-  | last message is a tool call `Agent` | `waiting for a subagent` |
-  | last message is any other tool call | `using <tool name>` |
-  | last message is a tool result, or a message of the person's or a note | `thinking` |
-  | last message is Claude's text, `status` `idle` | `waiting for your answer` |
-  | last message is Claude's text, otherwise | `writing` |
-  | no transcript, or no message in the tail | no line |
-
-  Tool names and input keys are those seen in local transcripts on 2026-12-15 (`Bash` with `command`, `Read`, `Write` and `Edit` with `file_path`, `Agent`); the format is not a documented interface [U], so the table lives in the driver and is tested against recorded lines.
-- **Page.** The text shows under the session's name in its row, as text content, never markup.
-- **Runs.** A run Switchyard starts (P2c) shows its pipeline phase and stage from the run record, as its Running panel line, not from this table.
-- **No phase label.** For a session the owner starts, the row shows no phase. Decided 2026-12-15 (W11).
-
 ### 4.2 Server
 
 - **Endpoint.** `GET /api/sessions/<id>/term` upgrades to a WebSocket (RFC 6455). The handshake is done in the standard library: SHA-1 and base64 of the key with the RFC's GUID; text and binary frames; ping and close.
@@ -147,6 +121,32 @@ Every live session row (S§7.6: `status` present) shows one line of what the ses
 
 No store tables. Open terminals are in memory, as `{id: Viewer}`, where a `Viewer` holds the socket, the PTY's pid and file descriptor, and a lock for writes to the socket (`switchyard/term.py`).
 
+### 4.5 Activity line
+
+Every live session row (S§7.6: `status` present) shows one line of what the session is doing. Sessions that are not live show none, since they do nothing.
+
+- **Source.** The driver's `activity(session, tail)` (`drivers/claude.py`) reads the last 64 KiB of the session's transcript (found as in 4.1) from byte offset `max(0, size − 64 KiB)`, drops everything up to the first newline unless the offset is 0, and takes the last message of the complete lines (an incomplete trailing line is skipped, as in `read_transcript`). The tool name and input are read from the raw `tool_use` block, not from the transcript message, whose `text` is the input as JSON cut to 300 characters. A single line can be larger than the window (a big tool result): when the window holds no complete line, it doubles, up to 4 MiB, and if still none the entry is null. Subagent lines are already excluded. The collector adds the result as `activity` (a string or null) to each live entry of `hand_sessions`, on its existing 10-second refresh. When a message holds several tool calls, the last decides. Cost: one file read of at most 4 MiB (64 KiB in the usual case) per live session per refresh, and no model call.
+- **Table.** The first row that matches gives the text. Text is cut to 80 characters. The 64 KiB, 4 MiB, 80 and 40 character limits are chosen, not measured. `activity` is a key of the collector's dict for each session, not a field of `HandSession`.
+
+  | Test | Activity |
+  |---|---|
+  | the session's `waiting_for` is set | `waiting for you: <waiting_for>` |
+  | `status` is `waiting` | `waiting for you` |
+  | last message is a tool call `Edit` or `Write` with a non-empty `input.file_path` | `editing <base name of input.file_path>` |
+  | last message is a tool call `Read` with a non-empty `input.file_path` | `reading <base name of input.file_path>` |
+  | last message is a tool call `Bash` with a non-empty `input.command` | `running <first line of input.command, cut to 40 characters>` |
+  | last message is a tool call `Agent` | `waiting for a subagent` |
+  | last message is any other tool call, or one of the above whose key is missing or empty | `using <tool name>` |
+  | last message is a tool result, or a message of the person's or a note | `thinking` |
+  | last message is Claude's text, `status` `idle` | `waiting for your answer` |
+  | last message is Claude's text, otherwise | `writing` |
+  | no transcript, or no message in the tail | no line |
+
+  Tool names and input keys are those seen in local transcripts on 2026-12-15 (`Bash` with `command`, `Read`, `Write` and `Edit` with `file_path`, `Agent`); the format is not a documented interface [U], so the table lives in the driver and is tested against recorded lines.
+- **Page.** The text shows under the session's name in its row, as text content, never markup.
+- **Runs.** A run Switchyard starts (P2c) shows its pipeline phase and stage from the run record, as its Running panel line, not from this table.
+- **No phase label.** For a session the owner starts, the row shows no phase. Decided 2026-12-15 (W11).
+
 ## 5. Ask panel
 
 - **Place.** A panel docked on the right, full height, toggled from the header and kept open across refreshes. It is a 360 px column at 1440 px wide or more, and an overlay below that.
@@ -166,9 +166,9 @@ A read-only page for one task. It shows the task, its child tasks in the tracker
 
 ### 5A.1 Matching
 
-A PR or session belongs to a task when the task's key (`Task.key`, for example `SWYD-13`) appears in the PR's branch (`PullRequest.branch`) or the session's `name`, compared case-insensitively, with no letter, digit or `_` immediately before it and no letter or digit immediately after it (so `SWYD-1` matches `agent/SWYD-1-ab12cd34` and `SWYD-1 fix the list`, not `SWYD-13` and not `XSWYD-1`). Only the task's own project is searched: PRs of that project's repository, and sessions grouped under that project (S§7.6). A PR or session that carries no key is not matched; the page does not guess.
+A PR or session belongs to a task when the task's key (`Task.key`, for example `SWYD-13`) appears in the PR's branch (`PullRequest.branch`) or the session's `name`, compared case-insensitively, with no letter, digit or `_` immediately before or after it (so `SWYD-1` matches `agent/SWYD-1-ab12cd34` and `SWYD-1 fix the list`, not `SWYD-13`, `XSWYD-1` or `SWYD-1_2`). Only the task's own project is searched: PRs of that project's repository, and sessions grouped under that project (S§7.6). A PR or session that carries no key is not matched; the page does not guess.
 
-Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`), not by name, and are added to the response then. Until P2c the response has no `runs`.
+Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`, S§6.4), not by name, and are added to the response then. Until P2c the response has no `runs`.
 
 ### 5A.2 Endpoint
 
@@ -183,15 +183,17 @@ Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`), not by
   "children_error": null,
   "prs":      [{"number": 9, "title": "...", "url": "...", "branch": "agent/SWYD-13-ab12cd34", "draft": false,
                 "review": "", "checks": "...", "updated_at": "..."}],
-  "sessions": [{"session_id": "...", "id": "...", "kind": "background", "name": "SWYD-13 ...", "state": "working",
+  "sessions": [{"agent": "claude", "project": "...", "cwd": "...", "session_id": "...", "id": "...", "kind": "background", "name": "SWYD-13 ...", "state": "working",
                 "status": "busy", "waiting_for": null, "started_at": 0, "activity": "editing app.js"}]
 }
 ```
 
 - `task` and `children` come from the tracker (`fetch`, and `list_children` of 5A.3). `prs` and `sessions` come from the collector's last read (the `prs` source, 60 s, and the `hand_sessions` source, 10 s), filtered by 5A.1. The endpoint starts no `gh` or `claude` process.
 - **Errors.** An unknown `<project>`: 404. A failing `fetch`: 502 with the adapter's message (as `GET /api/tasks/<project>/<ref>`). A failing `list_children`, including an adapter that does not know the op: 200 with `children` null and `children_error` set to the message, so the rest still shows.
-- **Cache.** The tracker part (`task`, `children`, `children_error`) is cached in memory for 30 seconds per `(project, ref)`. The page asks again on every `state` event, so an open view costs the tracker at most 2 requests per 30 seconds, well inside Plane's 60 requests a minute shared by the owner's other tools (S§6.3).
-- **Limits.** `prs` holds open PRs only (`gh pr list` default), so a merged PR drops out of the view. Child states are the tracker's own state names.
+- **Cache.** (30 seconds: chosen, not measured.) The tracker part (`task`, `children`, `children_error`) is cached in memory for 30 seconds per `(project, ref)`. The page asks again on every `state` event, so an open view makes at most one `fetch` and one `list_children` per 30 seconds. For Plane each op first reads the project context (3 requests, S§6.3) and then the item or list, so about 8 requests per 30 seconds, inside the 60 a minute shared with the owner's other tools. Counted from the adapter, not measured.
+- **Cache details.** A failed `fetch` or `list_children` is not cached. Any Switchyard action that changes the task (from P2c: `set_state`, comment) drops its `(project, ref)` entry.
+- **Links.** The page links a `url` of `task`, `children` or `prs` only when it starts with `http://` or `https://`; otherwise it shows the text unlinked.
+- **Limits.** `prs` holds open PRs only, at most 100 per repository (`githost.open_prs`: `--state open --limit 100`), so a merged PR drops out of the view and a PR beyond the 100th is missed. Child states are the tracker's own state names.
 
 ### 5A.3 Tracker protocol (S§6.3, addition)
 
@@ -199,11 +201,11 @@ Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`), not by
 |---|---|---|
 | `list_children` | `project`, `ref` | `{"tasks": [Task, ...]}` |
 
-This is the same op as in 6.5; the task view slice adds it first, and P2e adds `marker` to each entry. The `local` tracker and the Plane adapter implement it. The Plane adapter refuses a `project` or `ref` that is not a Plane id, like its other ops. It lists the project's work items whose `parent` is the task [U: how the REST API v1 filters by parent].
+This is the same op as in 6.5; the task view slice adds it first, and P2e adds `marker` to each entry. The Plane adapter implements it; so do the fake tracker commands of the tests (section 8). The `local` tracker of S§6.3 does not exist yet, and this slice does not build it. The Plane adapter refuses a `project` or `ref` that is not a Plane id, like its other ops. It lists the project's work items whose `parent` is the task [U: how the REST API v1 filters by parent].
 
 ### 5A.4 Page
 
-- **Open.** A "Task view" button in the task drawer (S§8). The view takes the place of the panels under the header, with a Back button. Its address fragment is `#task/<project>/<ref>` (each part percent-encoded), so a refresh returns to it; the token fragment is removed after login (S§9.2), so the two do not collide.
+- **Open.** A "Task view" button in the task drawer (S§8). The view takes the place of the panels under the header, with a Back button. Its address is `/?task=<project>/<ref>` (each part percent-encoded), so a refresh returns to it. It is a query, not a fragment: `start()` and the `hashchange` handler in `static/app.js` take any non-empty fragment for the token (S§9.2). Both keep `location.search` when they clear the token from the address bar. The server serves `/` for any query (static routes match the path only).
 - **Layout.** Task title, key (linked when the adapter gives a URL) and state; its brief and criteria; then three lists: Children (key, title, state; each key opens that task's own view), PRs (number, title, draft or open, checks, review decision; linked), Sessions (the session row of the Sessions panel, with its activity line and Open).
 - **Empty lists** say so ("No child tasks.", "No open PRs.", "No sessions."). `children_error` shows in place of the Children list.
 - **Later slices.** P2c adds Runs; P2d adds the design and its review link; P2e adds the flow chart (6.7). Each is a section of this page.
@@ -461,23 +463,25 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`. UNVERIFIABLE in CI.
 
 **P2s, activity line** (section 4.5).
-- AC1 For each row of the 4.5 table, a recorded transcript tail (fixture lines, one per row) and a session's `status` and `waiting_for` give exactly the table's text (unit tests on `activity`). A tail with a partial first line and no complete message gives null.
-- AC2 `activity` reads at most 64 KiB of a 5 MB fixture transcript (test counts the bytes read).
+- AC1 For each row of the 4.5 table, including a tool call with a missing `file_path` and a `Bash` call whose command is over 300 characters, a recorded transcript tail (fixture lines, one per row) and a session's `status` and `waiting_for` give exactly the table's text (unit tests on `activity`). A tail with a partial first line and no complete message gives null. A transcript whose last line is a 200 KB tool result gives `thinking` (the window doubled), and one whose last line is over 4 MiB gives null.
+- AC2 For a 5 MB fixture transcript with short lines, `activity` reads at most 64 KiB (the reader is a parameter; the test counts the bytes it is asked for).
 - AC3 The collector's `hand_sessions` entries carry `activity` for a live session and null for one without `status` (fake `claude agents` and a temporary projects directory). It runs no model: no process other than `claude agents` is started (test with a fake command that records its calls).
 - AC4 Manual: a session editing a file shows `editing <file>` in its row within 15 seconds, and `waiting for your answer` once it stops. UNVERIFIABLE in CI.
 
 **P2t, task view** (section 5A).
-- AC1 The matcher of 5A.1: key `SWYD-1` matches `agent/SWYD-1-ab12cd34`, `swyd-1 fix list` and `SWYD-1`; it does not match `SWYD-13`, `XSWYD-1` or `SWYD-1x` (unit test).
-- AC2 With the `local` tracker (one task, two children) and fixture PRs and sessions of two projects, `GET /api/tasks/<project>/<ref>/view` returns the task, both children, only the matching PRs and sessions of that project, and none of the other project's.
+- AC1 The matcher of 5A.1: key `SWYD-1` matches `agent/SWYD-1-ab12cd34`, `swyd-1 fix list` and `SWYD-1`; it does not match `SWYD-13`, `XSWYD-1`, `SWYD-1x`, `_SWYD-1` or `SWYD-1_2` (unit test).
+- AC2 With a fake tracker command (one task, two children) and fixture PRs and sessions of two projects, `GET /api/tasks/<project>/<ref>/view` returns the task, both children, only the matching PRs and sessions of that project, and none of the other project's.
 - AC3 An unknown project gives 404, a failing `fetch` gives 502, and a failing `list_children` gives 200 with `children` null and `children_error` set (fake tracker commands).
-- AC4 Two requests within 30 seconds call the tracker once; a request after 30 seconds (injected clock) calls it again.
-- AC5 The `local` tracker returns the children of a task through `list_children`; the Plane adapter refuses a `ref` that is not a Plane id and, against a recorded response, returns the items whose `parent` is the task. UNVERIFIED until the Plane filter is confirmed (section 9).
-- AC6 Manual: the drawer's "Task view" opens the view, a refresh returns to it, and a key in Children opens that child's view. UNVERIFIABLE in CI.
+- AC4 The cache takes a clock as a parameter, and tests inject one. Two requests within 30 seconds call the tracker once; a request after 30 seconds (injected clock) calls it again. A failing tracker call is retried by the next request, not served from the cache.
+- AC4b A task, child or PR `url` of `javascript:alert(1)` from a fake tracker is not rendered as a link (page test on the link helper).
+- AC5 The Plane adapter refuses a `ref` that is not a Plane id and, against a recorded response, returns the items whose `parent` is the task. UNVERIFIED until the Plane filter is confirmed (section 9).
+- AC6 `GET /?task=a/b` serves the page with the same headers as `GET /` (unit test); the token handling of `app.js` keeps `?task=` when it removes the fragment.
+- AC7 Manual: the drawer's "Task view" opens the view, a refresh returns to it, and a key in Children opens that child's view. UNVERIFIABLE in CI.
 
 **P2c, runs, with the Running panel** (S§7, S§10, S§8 panel 2): store, author stage in a worktree, cold review stages with rubric scores, Switchyard pushes and opens the PR, selftest, Ask action tools, and the Running panel: each active run's phase and stage, elapsed time, turns and seconds against caps, and Stop. The task view gains Runs (5A.1). These are S§12 P2's AC1 to AC5, plus:
 - AC6 A review stage without a parseable `## Scores` section fails. The scores of one with the section are in `scores` (tests with the `local` tracker).
 - AC7 `init` offers the eng-laws plugin install, and `doctor` fails when `claude plugin list --json` lacks it. Every stage's prompt carries the laws text from the installed plugin [U: install path].
-- AC8 The Running panel lists an active run with its stage name, elapsed time and turns against caps, from the run record (state payload test); Stop calls `POST /api/runs/<id>/stop` and the run ends `stopped`.
+- AC8 The Running panel lists an active run with its stage name, elapsed time and turns against caps, from the run record (state payload test); Stop calls `POST /api/runs/<id>/stop` (S§9.1) and the run ends `stopped`.
 - AC9 The whole pipeline (author, review, push, PR, Running panel states, Stop, `needs_input` and answer) is tested against a fake `claude` and a fake `gh` before any real dispatch; the first real run is the owner's explicit action (S§7.1).
 
 **P2d, design phase and owner review** (sections 6.2 to 6.4 and 6.7, design review view).
