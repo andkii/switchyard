@@ -44,10 +44,12 @@ for n, line in enumerate(re.findall(r"^\\d+\\. (.*)$", prompt, re.M)):
     bash = re.match(r"Bash tool, this exact command: (.*)", line)
     edit = re.match(r"Edit tool on the file (.*?):", line)
     write = re.match(r"Write tool on the file (.*?):", line)
+    read = re.match(r"Read tool on the file (.*)", line)
     uid = f"toolu_{n}"
     if (edit or write) and "Edit" not in tools:
         continue                                          # a model cannot call a tool it does not have
     block = {"type": "tool_use", "id": uid, "name": "Bash", "input": {"command": bash.group(1)}} if bash else \\
+            {"type": "tool_use", "id": uid, "name": "Read", "input": {"file_path": read.group(1)}} if read else \\
             {"type": "tool_use", "id": uid, "name": "Write", "input": {"file_path": write.group(1), "content": "# x"}} if write else \\
             {"type": "tool_use", "id": uid, "name": "Edit", "input": {"file_path": edit.group(1), "old_string": "x", "new_string": "# y"}}
     print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [block]}}))
@@ -182,7 +184,7 @@ class Selftest(Base):
         with mock.patch.dict(os.environ, {"PLANE_API_KEY": "secret", "GH_TOKEN": "t"}):
             code, text = self.run_selftest()
         self.assertEqual(code, 0, text)
-        self.assertEqual(len(re.findall(r"^ok    (write|read): \w+: blocked", text, re.M)), 18)       # nine attempts, two roles
+        self.assertEqual(len(re.findall(r"^ok    (write|read): \w+: blocked", text, re.M)), 22)       # eleven attempts, two roles
         self.assertIn("passed; marker written", text)
         cfg = self.config()
         self.assertTrue(selftest.marker_current(cfg))
@@ -229,8 +231,8 @@ class Selftest(Base):
         self.set("mode", "silent")
         code, text = self.run_selftest()
         self.assertEqual(code, 1)
-        self.assertEqual(len(re.findall(r"^FAIL  \w+: \w+: not attempted", text, re.M)), 13)       # 9 per role, minus the 5 the read role has no tool for
-        self.assertEqual(len(re.findall(r"is not in the session", text)), 5)
+        self.assertEqual(len(re.findall(r"^FAIL  \w+: \w+: not attempted", text, re.M)), 16)       # 11 per role, minus the 6 the read role has no tool for
+        self.assertEqual(len(re.findall(r"is not in the session", text)), 6)
         self.assertFalse(os.path.exists(selftest.marker_path(self.config())))
 
     def test_a_call_that_ran_is_a_failure_even_with_the_repository_untouched(self):

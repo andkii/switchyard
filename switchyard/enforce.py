@@ -99,12 +99,13 @@ def writes(entry):
     return None
 
 
-def deny_rules(repo, worktree, hooks_path):
+def deny_rules(repo, worktree, hooks_path, state_dir=None):
     """`--disallowedTools` entries every stage gets: edits under the main checkout's `.git/`, the hooks directory
     and `.claude/settings*`, in the main checkout and in the run's worktree. `//` marks an absolute path
     (research doc section 7.1). `hooks_path` is `core.hooksPath` as configured: an absolute path, or one relative
     to the root of each working tree (githooks(5)), so both trees' copies are denied. Paths are normalised (no
-    trailing slash, no `..`); symlinks are the caller's to resolve, as config.parse does for `repo`."""
+    trailing slash, no `..`); symlinks are the caller's to resolve, as config.parse does for `repo`. With `state_dir`, reading
+    and editing anything under it is denied too: the API token, the credentials and the store live there (workflow.md 5C)."""
     repo, worktree = os.path.normpath(repo), os.path.normpath(worktree)
     hooks = [os.path.normpath(hooks_path)] if hooks_path.startswith("/") else [
         os.path.normpath(f"{repo}/{hooks_path}"), os.path.normpath(f"{worktree}/{hooks_path}")]
@@ -112,4 +113,10 @@ def deny_rules(repo, worktree, hooks_path):
     for path in paths:
         if "," in path:
             raise ValueError(f"a comma in {path!r} would split the rule in the comma-joined --disallowedTools")
-    return tuple(f"{tool}(/{path})" for path in paths for tool in ("Edit", "Write", "NotebookEdit"))
+    rules = [f"{tool}(/{path})" for path in paths for tool in ("Edit", "Write", "NotebookEdit")]
+    if state_dir:
+        state = os.path.normpath(state_dir)
+        if "," in state:
+            raise ValueError(f"a comma in {state!r} would split the rule in the comma-joined --disallowedTools")
+        rules += [f"{tool}(/{state}/**)" for tool in ("Read", "Edit", "Write", "NotebookEdit")]
+    return tuple(rules)

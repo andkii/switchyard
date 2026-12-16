@@ -374,7 +374,7 @@ class Runner:
     def role_lists(self, run, project, agent, role):
         tools = self.config.agents[agent].roles[role]
         allow = [*tools.allow, *project.extra_allow.get(role, ())]
-        deny = [*tools.deny, *enforce.deny_rules(project.repo, run["worktree"], githost.hooks_path(project.repo) or "")]
+        deny = [*tools.deny, *enforce.deny_rules(project.repo, run["worktree"], githost.hooks_path(project.repo) or "", self.config.server.state_dir)]
         return allow, deny
 
     def stage_prompt(self, run, project, task, pipeline, spec):

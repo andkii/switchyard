@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 
+from . import credentials
 from .model import CATEGORIES, CLOSED_CATEGORIES, Task, TrackerState
 
 
@@ -21,21 +22,32 @@ def call(command, request, timeout=60):
 
 
 def run(command, request, timeout):
+    """Run the adapter with the server's environment plus its own declared credentials. Everything that leaves this function
+    (an error text, a log line) has the declared secrets replaced by `***`, the whole text before any truncation."""
+    op = request.get("op")
+
     try:
-        proc = subprocess.run(list(command), input=json.dumps(request), capture_output=True, text=True, timeout=timeout)
+        env = credentials.env_for(command)
+    except credentials.CredentialsError as err:
+        raise TrackerError(f"{op}: {err}") from None
+
+    def clean(text):                                # with the values this very call was given, not a second read of the file
+        return credentials.scrub(text, command, env)
+    try:
+        proc = subprocess.run(list(command), input=json.dumps(request), capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as err:
-        raise TrackerError(f"{request.get('op')}: {err}") from None
+        raise TrackerError(clean(f"{op}: {err}")) from None
+    stderr = clean(proc.stderr).strip()
     if proc.returncode != 0:
-        raise TrackerError(f"{request.get('op')}: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
-    for line in proc.stderr.strip().splitlines()[-5:]:      # an adapter's diagnostics, kept in the log
-        print(time.strftime("%H:%M:%S"), f"tracker {request.get('op')} {request.get('project')}: {line[:200]}",
-              file=sys.stderr, flush=True)
+        raise TrackerError(f"{op}: exit {proc.returncode}: {stderr[-300:]}")
+    for line in stderr.splitlines()[-5:]:      # an adapter's diagnostics, kept in the log
+        print(time.strftime("%H:%M:%S"), f"tracker {op} {request.get('project')}: {line[:200]}", file=sys.stderr, flush=True)
     try:
         out = json.loads(proc.stdout)
     except ValueError as err:
-        raise TrackerError(f"{request.get('op')}: output is not JSON: {err}") from None
+        raise TrackerError(clean(f"{op}: output is not JSON: {err}")) from None
     if not isinstance(out, dict):
-        raise TrackerError(f"{request.get('op')}: output is not a JSON object")
+        raise TrackerError(f"{op}: output is not a JSON object")
     return out
 
 

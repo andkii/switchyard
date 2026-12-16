@@ -13,14 +13,16 @@ import secrets
 import select
 import signal
 import socket
+import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import endpoint, taskview, term, tracker
+from . import credentials, endpoint, taskview, term, tracker
 from .ask import Asker
 from .drivers import claude
 from .model import CLOSED_CATEGORIES
@@ -93,6 +95,10 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return origin is None or origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
 
+    def from_mcp(self):
+        """The request came through `switchyard mcp` (and so possibly from a model). Settings are the owner's page only."""
+        return self.headers.get("X-Switchyard-Origin") == "mcp"
+
     def do_POST(self):
         if not self.host_ok():
             return self.send_error(403, "Host not allowed")
@@ -100,6 +106,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(401, "Missing or wrong token")
         path = self.path.split("?", 1)[0]
         parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
+        if path.startswith("/api/credentials"):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "settings are for the page only"})
+            if path == "/api/credentials":
+                return self.set_credential()
+            if path == "/api/credentials/check":
+                return self.check_credentials()
+            if len(parts) == 2 and parts[1] == "clear":
+                return self.clear_credential(parts[0])
+            return self.send_error(404)
         if path == "/api/ask":
             action = self.ask
         elif path == "/api/runs":
@@ -210,6 +226,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.terminal(parts[0])        # the token comes as the first message
         if not self.token_ok():
             return self.send_error(401, "Missing or wrong token")
+        if path == "/api/credentials":
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "settings are for the page only"})
+            return self.send_json(200, credentials.listing(self.server.collector.config))
         if path == "/api/state":
             _, state = self.server.collector.state()
             return self.send_json(200, state)
@@ -274,6 +294,60 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         self.server.terminals.serve(session_id, self.connection, self.rfile, self.log_message)
+
+    def settings_event(self, action, name):
+        """The change is logged by name only (never a value); with a store it is also an event."""
+        self.log_message("credential %s: %s", action, name)
+        runner = self.server.runner
+        if runner is not None:
+            runner.store.event("settings_changed", {"what": "credential", "action": action, "name": name})
+
+    def set_credential(self):
+        """POST /api/credentials {name, value}: store one declared value. The body is never logged."""
+        body, error = self.read_json_body()
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        if not isinstance(body, dict) or not isinstance(body.get("name"), str) or "value" not in body:
+            return self.send_json(400, {"error": "body must be {name, value}"})
+        try:
+            problem = credentials.set_value(self.server.collector.config, body["name"], body["value"])
+        except ValueError as err:
+            return self.send_json(400, {"error": f"not a usable value: {type(err).__name__}"})
+        except (credentials.CredentialsError, OSError) as err:
+            return self.send_json(500, {"error": str(err)})
+        if problem:
+            return self.send_json(400, {"error": problem})
+        self.settings_event("set", body["name"])
+        return self.send_json(200, {"name": body["name"], "stored": True})
+
+    def clear_credential(self, name):
+        try:
+            problem = credentials.clear_value(self.server.collector.config, name)
+        except (credentials.CredentialsError, OSError) as err:
+            return self.send_json(500, {"error": str(err)})
+        if problem:
+            return self.send_json(404, {"error": problem})
+        self.settings_event("clear", name)
+        return self.send_json(200, {"name": name, "stored": False})
+
+    def check_credentials(self):
+        """POST /api/credentials/check {tracker, project?}: the adapter's `states` for a project of that tracker."""
+        body, error = self.read_json_body()
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        if not isinstance(body, dict) or not isinstance(body.get("tracker"), str) or not isinstance(body.get("project", ""), str):
+            return self.send_json(400, {"error": "body must be {tracker, project?}, strings"})
+        config = self.server.collector.config
+        if body["tracker"] not in config.trackers:
+            return self.send_json(404, {"error": f"unknown tracker {body['tracker']!r}"})
+        project = next((p for p in config.projects if p.tracker == body["tracker"] and body.get("project", p.id) in (p.id, "")), None)
+        if project is None:
+            return self.send_json(400, {"error": "no project uses this tracker: add one to the config"})
+        try:
+            states = tracker.list_states(config.trackers[project.tracker], project.tracker_project)
+        except (tracker.TrackerError, OSError) as err:
+            return self.send_json(200, {"ok": False, "project": project.id, "error": str(err)})
+        return self.send_json(200, {"ok": True, "project": project.id, "states": len(states)})
 
     def start_run(self):
         """POST /api/runs {project, task_ref}: the gates of S§7.1, then a run; 409 with the refusing gate when one refuses."""
@@ -394,6 +468,13 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     block_on_close = False         # event streams never end on their own; handler threads are daemon threads
+
+    def handle_error(self, request, client_address):
+        """The type of the failure only: a traceback can carry request text, and a settings request carries a secret."""
+        kind, _, tb = sys.exc_info()
+        where = traceback.extract_tb(tb)[-1] if tb else None      # file and line only, never the source text or the message
+        print(time.strftime("%H:%M:%S"), f"request error: {kind.__name__}" + (f" at {os.path.basename(where.filename)}:{where.lineno}" if where else ""),
+              file=sys.stderr, flush=True)
 
     def __init__(self, port, collector, token=None, runner=None):
         super().__init__(("127.0.0.1", port), Handler)

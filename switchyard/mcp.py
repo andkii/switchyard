@@ -166,7 +166,7 @@ def locate():
 
 def api_get(path):
     url, token = locate()
-    req = urllib.request.Request(url.rstrip("/") + path, headers={"X-Switchyard-Token": token})
+    req = urllib.request.Request(url.rstrip("/") + path, headers={"X-Switchyard-Token": token, "X-Switchyard-Origin": "mcp"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as res:
             return json.load(res)
