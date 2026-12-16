@@ -108,6 +108,11 @@ def is_ready(task):
     return task.plan_approved and task.category in ("backlog", "unstarted")
 
 
+def comment(command, project, ref, body):
+    """Post a plain-text comment on a task."""
+    call(command, {"op": "comment", "project": project, "ref": ref, "body": body})
+
+
 def set_state(command, project, ref, state):
     """Set a task's state by the tracker's name for it. Refuses a name that is not among the project's states and
     one whose category is closed, so Switchyard cannot send Done or cancelled (S§1), whatever the adapter does."""

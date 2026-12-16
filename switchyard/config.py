@@ -4,10 +4,13 @@ Design: docs/designs/switchyard.md section 6.1. Keys the design defines for late
 but their values are not yet validated; any other key is an error, so a typo does not pass silently.
 """
 import os
+import re
+import string
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from .model import AGENT_NAMES, AgentConfig, Project
+from . import enforce
+from .model import AGENT_NAMES, AgentConfig, Caps, Limits, Pipeline, Project, RoleTools, StageSpec
 
 SECTIONS = {
     "server": {"port", "state_dir"},
@@ -30,6 +33,13 @@ PROJECT_KEYS = {"id", "repo", "default_branch", "tracker", "tracker_project", "a
                 "auto_dispatch", "default_kind", "worktree_dir", "branch", "extra_allow",
                 "state_in_progress", "state_in_review"}
 WINDOWS = ("five_hour", "seven_day")
+ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
+ROLES = ("write", "read")
+WHEN = ("always", "on_findings", "after_fix")
+STAGE_KEYS = {"name", "role", "agent", "prompt", "caps", "when", "asks", "model", "effort"}
+PIPELINE_KEYS = {"output", "run_caps", "stages"}
+PIPELINE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+BRANCH_FIELDS = {"key", "run8"}
 
 
 class ConfigError(ValueError):
@@ -65,6 +75,8 @@ class Config:
     projects: tuple[Project, ...]
     ask: AskConfig
     term_max_open: int             # [term].max_open
+    limits: Limits = Limits()
+    pipelines: dict = field(default_factory=dict)     # {kind: Pipeline}
 
 
 def check_keys(where, table, allowed):
@@ -139,9 +151,172 @@ def parse_agents(raw):
     for name, table in raw.items():
         if name not in AGENT_NAMES:
             raise ConfigError(f"[agents.{name}]: unknown agent; known: {', '.join(AGENT_NAMES)}")
-        check_keys(f"[agents.{name}]", table, AGENT_KEYS)
-        agents[name] = AgentConfig(name=name, command=need(f"[agents.{name}]", table, "command", str))
+        where = f"[agents.{name}]"
+        check_keys(where, table, AGENT_KEYS)
+        plugins = table.get("plugins", {})
+        if not isinstance(plugins, dict) or not all(isinstance(k, str) and isinstance(v, bool) for k, v in plugins.items()):
+            raise ConfigError(f"{where}.plugins must map plugin ids to true or false")
+        guard = table.get("guard_plugin")
+        if guard is not None and (not isinstance(guard, str) or not guard):
+            raise ConfigError(f"{where}.guard_plugin must be a non-empty string")
+        agents[name] = AgentConfig(name=name, command=need(where, table, "command", str),
+                                   roles=parse_roles(where, table.get("roles", {})), guard_plugin=guard, plugins=dict(plugins))
     return agents
+
+
+def tool_list(where, value, role=None):
+    if not isinstance(value, list):
+        raise ConfigError(f"{where} must be a list of tool patterns")
+    for entry in value:
+        reason = enforce.forbidden(entry)
+        if reason:
+            raise ConfigError(f"{where}: {entry!r} {reason}; this is in the fixed forbidden set (design section 10)")
+        if role == "read":
+            reason = enforce.writes(entry)
+            if reason:
+                raise ConfigError(f"{where}: {entry!r} {reason}, and the read role is read-only")
+    return tuple(value)
+
+
+def parse_roles(where, raw):
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}.roles must be a table")
+    check_keys(f"{where}.roles", raw, set(ROLES))
+    roles = {}
+    for role, table in raw.items():
+        check_keys(f"{where}.roles.{role}", table, {"allow", "deny"})
+        roles[role] = RoleTools(allow=tool_list(f"{where}.roles.{role}.allow", table.get("allow", []), role),
+                                deny=tuple(table.get("deny", [])))
+        if not all(isinstance(d, str) and d for d in roles[role].deny):
+            raise ConfigError(f"{where}.roles.{role}.deny must be a list of non-empty strings")
+    return roles
+
+
+def positive(where, table, key):
+    value = table.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ConfigError(f"{where}.{key} must be a positive integer (a missing or zero cap is rejected)")
+    return value
+
+
+def parse_caps(where, raw):
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where} must be a table with turns and seconds (a missing or zero cap is rejected)")
+    check_keys(where, raw, {"turns", "seconds"})
+    return Caps(turns=positive(where, raw, "turns"), seconds=positive(where, raw, "seconds"))
+
+
+def parse_limits(raw):
+    check_keys("[limits]", raw, SECTIONS["limits"])
+    defaults = Limits()
+    values = {}
+    for key in ("max_parallel", "max_diff_bytes"):
+        values[key] = positive("[limits]", raw, key) if key in raw else getattr(defaults, key)
+    per_agent = raw.get("max_parallel_per_agent", defaults.max_parallel_per_agent)
+    if not isinstance(per_agent, dict) or not all(k in AGENT_NAMES and isinstance(v, int) and not isinstance(v, bool) and v > 0
+                                                  for k, v in per_agent.items()):
+        raise ConfigError("[limits].max_parallel_per_agent must map agent names to positive integers")
+    return Limits(max_parallel_per_agent=dict(per_agent), **values)
+
+
+def parse_stage(where, table, agents):
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where} must be a table")
+    check_keys(where, table, STAGE_KEYS)
+    name = need(where, table, "name", str)
+    where = f"{where} {name!r}"
+    role = need(where, table, "role", str)
+    if role not in ROLES:
+        raise ConfigError(f"{where}.role must be one of {ROLES}")
+    agent = need(where, table, "agent", str)
+    if agent != "author" and agent not in AGENT_NAMES:
+        raise ConfigError(f"{where}.agent must be \"author\" or one of {AGENT_NAMES}")
+    if agent != "author" and agent not in ARGV_AGENTS:
+        raise ConfigError(f"{where}.agent {agent!r} has a driver without argv: it runs no stages yet")
+    if agent != "author" and agent not in agents:
+        raise ConfigError(f"{where}.agent {agent!r} is not defined in [agents]")
+    when = table.get("when", "always")
+    if when not in WHEN:
+        raise ConfigError(f"{where}.when must be one of {WHEN}")
+    asks = table.get("asks", False)
+    if not isinstance(asks, bool):
+        raise ConfigError(f"{where}.asks must be true or false")
+    optional = {}
+    for key in ("model", "effort"):
+        if key in table:
+            optional[key] = need(where, table, key, str)
+            if not optional[key]:
+                raise ConfigError(f"{where}.{key} must not be empty")
+    return StageSpec(name=name, role=role, agent=agent, prompt=need(where, table, "prompt", str),
+                     caps=parse_caps(f"{where}.caps", table.get("caps")), when=when, asks=asks, **optional)
+
+
+def parse_pipelines(raw, agents):
+    if not isinstance(raw, dict):
+        raise ConfigError("[pipelines] must be a table")
+    pipelines = {}
+    for kind, table in raw.items():
+        where = f"[pipelines.{kind}]"
+        if not PIPELINE_NAME.fullmatch(kind):
+            raise ConfigError(f"{where}: a pipeline name may use only letters, digits, _ and -")
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table")
+        check_keys(where, table, PIPELINE_KEYS)
+        output = need(where, table, "output", str)
+        if output not in ("pr", "report"):
+            raise ConfigError(f"{where}.output must be \"pr\" or \"report\"")
+        stages = need(where, table, "stages", list)
+        if not stages:
+            raise ConfigError(f"{where}.stages must not be empty")
+        specs = tuple(parse_stage(f"{where}.stages", t, agents) for t in stages)
+        for spec in specs:
+            if spec.agent != "author" and spec.role not in agents[spec.agent].roles:
+                raise ConfigError(f"{where}.stages {spec.name!r}: [agents.{spec.agent}] has no roles.{spec.role}")
+        if len({s.name for s in specs}) != len(specs):
+            raise ConfigError(f"{where}.stages: duplicate stage name")
+        writes = any(s.role == "write" for s in specs)
+        if output == "report" and writes:
+            raise ConfigError(f"{where}: a report pipeline has read stages only")
+        if output == "pr" and not writes:
+            raise ConfigError(f"{where}: a pr pipeline needs a write stage")
+        pipelines[kind] = Pipeline(output=output, run_caps=parse_caps(f"{where}.run_caps", table.get("run_caps")), stages=specs)
+    return pipelines
+
+
+def parse_project_extras(where, table):
+    """The S§6.1 project keys beyond the tracker's: worktree setup, dispatch, branch and extra tools."""
+    out = {}
+    if "worktree_setup" in table:
+        setup = table["worktree_setup"]
+        if not isinstance(setup, list) or not all(isinstance(a, list) and a and all(isinstance(w, str) and w for w in a) for a in setup):
+            raise ConfigError(f"{where}.worktree_setup must be a list of non-empty argv lists")
+        out["worktree_setup"] = tuple(tuple(a) for a in setup)
+    if "auto_dispatch" in table:
+        out["auto_dispatch"] = need(where, table, "auto_dispatch", bool)
+    for key in ("default_kind", "worktree_dir", "branch"):
+        if key in table:
+            out[key] = need(where, table, key, str)
+            if not out[key]:
+                raise ConfigError(f"{where}.{key} must not be empty")
+    if "default_kind" in out and not PIPELINE_NAME.fullmatch(out["default_kind"]):
+        raise ConfigError(f"{where}.default_kind may use only letters, digits, _ and -")
+    if "worktree_dir" in out and (os.path.isabs(out["worktree_dir"]) or ".." in out["worktree_dir"].split("/")):
+        raise ConfigError(f"{where}.worktree_dir must be relative to the repository and stay inside it")
+    if "branch" in out:
+        try:
+            parts = list(string.Formatter().parse(out["branch"]))
+        except ValueError as err:
+            raise ConfigError(f"{where}.branch is not a valid template: {err}") from None
+        fields = {f for _, f, _, _ in parts if f is not None}
+        if "run8" not in fields or not fields <= BRANCH_FIELDS or any(spec or conv for _, f, spec, conv in parts if f is not None):
+            raise ConfigError(f"{where}.branch must contain {{run8}} and use only plain {{key}} and {{run8}}, so every run gets a new branch")
+    if "extra_allow" in table:
+        extra = table["extra_allow"]
+        if not isinstance(extra, dict):
+            raise ConfigError(f"{where}.extra_allow must be a table")
+        check_keys(f"{where}.extra_allow", extra, set(ROLES))
+        out["extra_allow"] = {role: tool_list(f"{where}.extra_allow.{role}", value, role) for role, value in extra.items()}
+    return out
 
 
 def parse_trackers(raw):
@@ -190,19 +365,39 @@ def parse_projects(raw, agents, trackers):
             raise ConfigError(f"{where}: state_in_progress and state_in_review must be different states")
         projects.append(Project(id=pid, repo=os.path.realpath(repo), default_branch=need(where, table, "default_branch", str),
                                 tracker=tracker, tracker_project=need(where, table, "tracker_project", str), author=author,
-                                **names))
+                                **names, **parse_project_extras(where, table)))
     return tuple(projects)
+
+
+def check_pipelines_against_projects(projects, pipelines, agents):
+    """What needs both: `author` stages resolve per project to an agent that can run them, and a project's
+    default_kind names a pipeline once pipelines are configured."""
+    for project in projects:
+        if pipelines and project.default_kind not in pipelines:
+            raise ConfigError(f"[[projects]] {project.id!r}.default_kind {project.default_kind!r} is not a pipeline in [pipelines]")
+        for kind, pipeline in pipelines.items():
+            for spec in pipeline.stages:
+                if spec.agent != "author":
+                    continue
+                where = f"[pipelines.{kind}] stage {spec.name!r} (agent \"author\") for project {project.id!r}"
+                if project.author not in ARGV_AGENTS:
+                    raise ConfigError(f"{where}: author {project.author!r} has a driver without argv: it runs no stages yet")
+                if spec.role not in agents[project.author].roles:
+                    raise ConfigError(f"{where}: [agents.{project.author}] has no roles.{spec.role}")
 
 
 def parse(raw):
     check_keys("config", raw, set(SECTIONS))
-    for name in ("limits", "laws"):
-        check_keys(f"[{name}]", raw.get(name, {}), SECTIONS[name])
+    check_keys("[laws]", raw.get("laws", {}), SECTIONS["laws"])
     agents = parse_agents(raw.get("agents"))
     trackers = parse_trackers(raw.get("trackers", {}))
+    projects = parse_projects(raw.get("projects"), agents, trackers)
+    pipelines = parse_pipelines(raw.get("pipelines", {}), agents)
+    check_pipelines_against_projects(projects, pipelines, agents)
     return Config(server=parse_server(raw.get("server", {})), usage=parse_usage(raw.get("usage", {})),
-                  agents=agents, trackers=trackers, projects=parse_projects(raw.get("projects"), agents, trackers),
-                  ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})))
+                  agents=agents, trackers=trackers, projects=projects,
+                  ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
+                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines)
 
 
 def load(path):
