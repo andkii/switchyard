@@ -30,6 +30,9 @@ if args == ["--version"]:
     print("2.1.999 (Claude Code)"); sys.exit(0)
 if args[:2] == ["plugin", "list"]:
     print(json.dumps([{"id": "eng-laws@eng-laws", "version": "0.1.3", "installPath": os.path.join(here, "plugin")}])); sys.exit(0)
+_beh = json.load(open(os.path.join(here, "behavior.json"))) if os.path.exists(os.path.join(here, "behavior.json")) else {}
+for _ in range(_beh.get("default", {}).get("flood", 0)):       # output before the prompt is read: a parent that writes first deadlocks
+    print(json.dumps({"type": "system", "subtype": "hook_started", "pad": "x" * 1000}), flush=True)
 prompt = sys.stdin.read()
 kinds = (("Findings to address", "fix"), ("You are the author", "author"), ("cold reviewer", "review"), ("cold checker of an investigation", "answers"),
          ("cold checker", "criteria"), ("investigating task", "investigate"))
@@ -48,12 +51,17 @@ print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "c
                   "tools": ["Bash", "Read"]}), flush=True)
 if b.get("sleep"):
     time.sleep(b["sleep"])
+if b.get("bg_child"):
+    child = subprocess.Popen(["sleep", "300"])
+    open(os.path.join(here, "bg.pid"), "w").write(str(child.pid))
 if kind in ("author", "fix") and b.get("commit", True):
     for path in b.get("touch", [f"{kind}-{count}.txt"]):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         open(path, "w").write(f"{kind} {count}\n")
     subprocess.run(["git", "add", "-A"], check=True)
     subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-q", "-m", f"{kind} {count}"], check=True)
+for path in b.get("loose", []):                                # written after the commit: never added
+    open(path, "w").write("loose\n")
 util = b.get("util", 0.2)
 print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": b.get("limit_status", "allowed"), "unifiedWindows": {
     "five_hour": {"utilization": util, "resetsAt": 1900000000, "status": "allowed"},
@@ -150,6 +158,11 @@ class Base(unittest.TestCase):
         for r in self.runners:
             r.store.close()
         self.environ.stop()
+        try:
+            with open(os.path.join(self.bin, "bg.pid")) as f:
+                os.kill(int(f.read()), 9)
+        except (OSError, ValueError):
+            pass
         self.tmp.cleanup()
 
     def behavior(self, data):
@@ -395,6 +408,154 @@ class Runs(Base):
         self.assertIn("WARNING: the diff touches the hooks directory or .claude/", summary)
         self.assertIn(".githooks/pre-commit", summary)
         self.assertIn(".claude/x.json", summary)
+
+
+class Hardening(Base):
+    def test_a_prompt_bigger_than_the_pipe_does_not_deadlock_a_stage_that_writes_first(self):
+        with open(os.path.join(self.bin, "plugin", "ENGINEERING_LAWS.md"), "w") as f:
+            f.write("LAWS-TEXT " + "x" * 2_000_000)
+        self.behavior({"default": {"flood": 300}, "review": {"text": PASS}})
+        r = self.make()
+        started = time.monotonic()
+        run, _ = self.run_to_end(r)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertGreater(len(self.records("author")[0]["prompt"]), 2_000_000)
+
+    def test_a_child_the_agent_left_running_dies_with_the_stage(self):
+        self.behavior({"author": {"bg_child": True}, "review": {"text": PASS}})
+        r = self.make()
+        self.run_to_end(r)
+        with open(os.path.join(self.bin, "bg.pid")) as f:
+            pid = int(f.read())
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            try:                                           # a zombie still answers kill 0: look at its state
+                with open(f"/proc/{pid}/stat") as f:
+                    if f.read().split(")")[-1].split()[0] == "Z":
+                        return
+            except OSError:
+                return
+            time.sleep(0.05)
+        self.fail("the background child of the stage is still running")
+
+    def test_a_file_the_author_never_added_is_in_the_review_diff_and_blocks_review_ready(self):
+        self.behavior({"author": {"loose": ["new_module.py"]}, "review": {"text": PASS}})
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertIn("new_module.py", self.records("review")[0]["prompt"])
+        self.assertEqual(run["outcome"], "checks_failed")                       # not review_ready: the PR lacks that file
+        self.assertIn("uncommitted changes", self.comments("1")[-1])
+
+    def test_each_stage_gets_its_own_settings_file_and_it_is_removed(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        self.run_to_end(r)
+        paths = [rec["argv"][rec["argv"].index("--settings") + 1] for rec in self.records()]
+        self.assertEqual(len(set(paths)), len(paths))
+        self.assertFalse([p for p in paths if os.path.exists(p)])
+
+    def test_logs_are_private(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        log_dir = os.path.join(self.dir, "state", "logs", run_id)
+        self.assertEqual(os.stat(log_dir).st_mode & 0o777, 0o700)
+        for name in os.listdir(log_dir):
+            self.assertEqual(os.stat(os.path.join(log_dir, name)).st_mode & 0o777, 0o600, name)
+
+    def test_the_audit_fetches_so_a_merge_during_the_run_is_seen(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        project, task_, _ = r.context(run)
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", f"refs/heads/{run['branch']}"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", self.remote, "update-ref", "refs/heads/main", head], check=True)       # merged on the remote; no local fetch
+        r.audit(run, project, task_)
+        data = r.store.events(run_id, "run_audit")[-1]["data"]
+        self.assertTrue(data["crossing"])
+        self.assertIn("the branch head is reachable from the default branch", data["reasons"])
+
+    def test_a_hanging_worktree_setup_is_stopped_and_a_failing_one_fails_the_run(self):
+        r = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["sleep", "300"]]))
+        out = r.dispatch("ex", "1")
+        deadline = time.time() + 10
+        while not (r.active.get(out["run_id"]) and r.active[out["run_id"]].proc):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+        r.stop(out["run_id"])
+        r.join(out["run_id"], 15)
+        self.assertEqual(r.store.run(out["run_id"])["outcome"], "stopped")
+        self.assertEqual(self.records(), [])                                     # no stage was started
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        r2 = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["false"]]))
+        run, run_id = self.run_to_end(r2)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertIn("worktree_setup false: exit 1", self.comments("1")[-1])
+
+    def test_an_expired_usage_window_is_not_a_reason_to_wait(self):
+        r = self.make()
+        now = int(time.time())
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": now - 10,
+                                "source": "claude_rate_limit_event", "observed_at": now - 5})
+        self.assertIsNone(r.usage_gate("claude"))
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": now + 600,
+                                "source": "claude_rate_limit_event", "observed_at": now})
+        self.assertIsNotNone(r.usage_gate("claude"))
+
+    def test_a_stage_waiting_for_usage_waits_without_caps_and_can_be_stopped(self):
+        r = self.make()
+        now = int(time.time())
+        run_over = {"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": now + 600,
+                    "source": "claude_rate_limit_event", "observed_at": now}
+        out = r.dispatch("ex", "1")                           # passes the gates, then the usage appears before the stage
+        r.stop(out["run_id"])
+        r.join(out["run_id"], 20)
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        r.store.event("usage", run_over)
+        self.assertEqual(r.dispatch("ex", "1")["refused"], "usage")             # the gate refuses a new run
+        # a run already going waits at the stage: give the stage the gate's refusal directly
+        events_before = len(r.store.events(kind="dispatch_refused"))
+        with mock.patch.object(r, "usage_gate", side_effect=["over the ceiling"] * 1000):
+            active = runner.Active("claude")
+            run = r.store.run(out["run_id"])
+            threading.Timer(0.3, active.stop.set).start()
+            spec = r.config.pipelines["deliver"].stages[0]
+            self.assertIsNone(r.start_stage_process("claude", ["true"], run, spec, active, None, run["id"]))
+        self.assertEqual(len(r.store.events(kind="dispatch_refused")), events_before + 1)       # told once, not every poll
+
+    def test_unknown_project_is_an_event_and_recover_survives_a_changed_config(self):
+        r = self.make()
+        self.assertEqual(r.dispatch("nope", "1")["refused"], "project")
+        self.assertEqual(r.store.events(kind="dispatch_refused")[-1]["data"]["gate"], "project")
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        waiting = r.dispatch("ex", "1", wait=True)["run_id"]
+        gone = self.make(lambda raw: raw["pipelines"].pop("investigate"))           # a later server's config lacks a pipeline
+        gone.store.close()
+        again = runner.Runner(config.parse(dict(copy.deepcopy(self.raw), projects=[dict(self.raw["projects"][0], id="other")])), r.store,
+                              gh=r.gh, marker_current=lambda: True)
+        r.store.start_run("orphan", "ex", "9", {"ref": "9"}, "claude", "/nope", "agent/x-orphan", "0" * 40)
+        again.recover()                                                             # no project "ex" any more: must not raise
+        self.assertEqual(r.store.run("orphan")["outcome"], "failed")
+        self.assertIsNone(r.store.run(waiting)["outcome"] if again.waiting_run(waiting) is None else None)
+        self.assertIn("error", again.answer(waiting, "x"))
+
+    def test_shutdown_kills_a_running_stage(self):
+        self.behavior({"author": {"sleep": 60}})
+        r = self.make()
+        out = r.dispatch("ex", "1")
+        deadline = time.time() + 10
+        while not (r.active.get(out["run_id"]) and r.active[out["run_id"]].proc):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+        proc = r.active[out["run_id"]].proc
+        r.shutdown()
+        self.assertIsNotNone(proc.wait(10))
+        r.join(out["run_id"], 15)
 
 
 class Caps(Base):
@@ -680,6 +841,15 @@ class Units(unittest.TestCase):
         self.assertEqual(verdict.parse("## Findings\nAC9: FAIL in findings\n").lines, ())
         self.assertTrue(verdict.asks_questions("x\n## Questions for the owner\nWhy?\n"))
         self.assertFalse(verdict.asks_questions("## Questions for the owner\n\n## Findings\nx"))
+
+    def test_verdict_parsing_survives_what_models_write(self):
+        v = verdict.parse("**AC1**: PASS ok\n**AC2**: **FAIL** broken\n`AC3`: PASS\n")
+        self.assertEqual([(c, s) for c, s, _ in v.lines], [("AC1", "PASS"), ("AC2", "FAIL"), ("AC3", "PASS")])
+        v = verdict.parse("AC1: PASS ok, see ## Findings below\nAC2: FAIL broken\n")           # a mention is not the heading
+        self.assertEqual([(c, s) for c, s, _ in v.lines], [("AC1", "PASS"), ("AC2", "FAIL")])
+        for nothing in ("none", "(none)", "None.", "- none", "N/A", "No findings", "* (none)"):
+            self.assertFalse(verdict.parse(f"AC1: PASS\n## Findings\n{nothing}\n").has_findings, nothing)
+        self.assertTrue(verdict.parse("AC1: PASS\n### Findings:\nnone of the tests cover X\n").has_findings)
 
     def test_the_real_stream_fixture_is_read(self):
         with open(os.path.join(ROOT, "tests", "fixtures", "claude", "2.1.349", "stage_ok.jsonl")) as f:

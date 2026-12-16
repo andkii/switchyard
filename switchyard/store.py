@@ -186,11 +186,17 @@ class Store:
         self.db.execute("INSERT INTO events (at, run_id, kind, data) VALUES (?, ?, ?, ?)",
                         (self.now(), run_id, kind, json.dumps(data, sort_keys=True)))
 
-    def events(self, run_id=None, kind=None):
+    def events(self, run_id=None, kind=None, limit=None):
+        """Events in order; with `limit`, the newest `limit` of them (still in order)."""
         clauses, args = [], []
         if run_id is not None:
             clauses.append("run_id = ?"); args.append(run_id)
         if kind is not None:
             clauses.append("kind = ?"); args.append(kind)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        return [dict(r, data=json.loads(r["data"])) for r in self.db.execute(f"SELECT * FROM events{where} ORDER BY id", args)]
+        if limit:
+            rows = self.db.execute(f"SELECT * FROM events{where} ORDER BY id DESC LIMIT ?", [*args, int(limit)]).rows
+            rows.reverse()
+        else:
+            rows = self.db.execute(f"SELECT * FROM events{where} ORDER BY id", args).rows
+        return [dict(r, data=json.loads(r["data"])) for r in rows]

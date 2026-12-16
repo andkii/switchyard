@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -20,8 +21,7 @@ from .store import ActiveRun, Store
 
 PROMPT_DIR = os.path.join(os.path.dirname(__file__), "prompts")
 PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings")
-TERMINAL = ("succeeded", "capped", "failed", "stopped")
-GATES = ("is_ready", "selftest", "hooks_path", "pipeline", "criteria", "fetch", "usage", "concurrency", "claim")
+SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 
 
 class Refused(Exception):
@@ -67,10 +67,15 @@ class Active:
     def kill(self):
         proc = self.proc
         if proc and proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
+            self.kill_group(proc)
+
+    @staticmethod
+    def kill_group(proc):
+        """SIGKILL the stage's whole process group: the agent's own children (a dev server, a watcher) die with it."""
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 class Runner:
@@ -83,7 +88,7 @@ class Runner:
         self.threads = {}
         self.lock = threading.RLock()
         self.laws = None
-        self.settings_path = os.path.join(config.server.state_dir, "stage-settings.json")
+        self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
@@ -115,7 +120,7 @@ class Runner:
     def usage_readings(self, agent):
         """Newest reading per window for `agent`: our own rate_limit_events (newest `usage` event) and the collector's."""
         newest = {}
-        for e in self.store.events(kind="usage"):
+        for e in self.store.events(kind="usage", limit=200):
             r = e["data"]
             if r.get("agent") == agent and (r["window"] not in newest or r["observed_at"] >= newest[r["window"]]["observed_at"]):
                 newest[r["window"]] = r
@@ -131,7 +136,7 @@ class Runner:
         old ones, at most one stage of the agent runs at a time (that stage's own rate_limit_event is the next reading)."""
         usage, now = self.config.usage, self.clock()
         readings = self.usage_readings(agent)
-        fresh = {w: r for w, r in readings.items() if now - r["observed_at"] <= usage.max_age_s}
+        fresh = {w: r for w, r in readings.items() if now - r["observed_at"] <= usage.max_age_s and r["resets_at"] >= now}
         for window, r in fresh.items():
             ceiling = usage.ceiling_pct.get(window)
             if ceiling is not None and r["used_pct"] >= ceiling:
@@ -154,7 +159,7 @@ class Runner:
         """Gates in order (workflow.md P2c adjustments), then a run in its own thread. {"run_id"} or {"refused", "message"}."""
         project = self.projects.get(project_id)
         if project is None:
-            return {"refused": "project", "message": f"{project_id!r} is not a project of the config"}
+            return self.refuse(project_id, task_ref, "project", f"{project_id!r} is not a project of the config")
         try:
             task = self.gate_task(project, task_ref)
             pipeline = self.gate_pipeline(project, task)
@@ -164,7 +169,13 @@ class Runner:
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), name=f"run-{run['id'][:8]}", daemon=True)
         with self.lock:
             self.threads[run["id"]] = thread
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError as err:             # no thread: release the claim rather than hold it for ever
+            self.event("run_error", {"error": f"the run thread did not start: {err}"}, run["id"])
+            self.active.pop(run["id"], None)
+            self.store.end_run(run["id"], "failed")
+            return {"refused": "start", "message": f"the run thread did not start: {err}"}
         if wait:
             thread.join()
         return {"run_id": run["id"]}
@@ -268,11 +279,41 @@ class Runner:
         except githost.GitHostError as err:
             return "failed", {"error": f"worktree: {err}"}
         for command in project.worktree_setup:
-            proc = subprocess.run(list(command), cwd=run["worktree"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                  env=claude.stage_env(os.environ))
-            if proc.returncode != 0:
-                return "failed", {"error": f"worktree_setup {' '.join(command)}: exit {proc.returncode}: {proc.stderr.strip()[-200:]}"}
+            problem = self.run_setup(command, run["worktree"], active)
+            if active.stop.is_set():
+                return "stopped", {}
+            if problem:
+                return "failed", {"error": f"worktree_setup {' '.join(command)}: {problem}"}
         return self.run_stages(run, project, task, pipeline, active, start_index=0)
+
+    def run_setup(self, command, cwd, active):
+        """One `worktree_setup` command in its own process group, with a timeout and the owner's stop; None when it worked."""
+        errfile = tempfile.TemporaryFile("w+")             # not a pipe: a chatty install cannot fill it and stall
+        try:
+            proc = subprocess.Popen(list(command), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=errfile, text=True, env=claude.stage_env(os.environ), start_new_session=True)
+        except OSError as err:
+            errfile.close()
+            return str(err)
+        active.proc = proc
+        deadline = time.monotonic() + SETUP_TIMEOUT_S
+        problem = None
+        while proc.poll() is None:
+            if active.stop.is_set():
+                break
+            if time.monotonic() > deadline:
+                problem = f"timed out after {SETUP_TIMEOUT_S} s"
+                break
+            time.sleep(self.poll_s)
+        Active.kill_group(proc)
+        proc.wait()
+        errfile.seek(0)
+        err = errfile.read()[-200:]
+        errfile.close()
+        active.proc = None
+        if problem:
+            return problem
+        return None if proc.returncode == 0 or active.stop.is_set() else f"exit {proc.returncode}: {err.strip()}"
 
     def run_stages(self, run, project, task, pipeline, active, start_index):
         run_id = run["id"]
@@ -367,16 +408,28 @@ class Runner:
             self.laws = claude.laws_text(agent.command, agent.guard_plugin)
         return f"The engineering laws you work under follow. They bind this session.\n\n{self.laws}\n\n---\n\n"
 
-    def wait_for_usage(self, agent, run_id, spec, active):
-        """A refused stage waits without using the run caps (S§7.2); the owner can stop the run meanwhile. True when it may start."""
-        reason = self.usage_gate(agent)
-        if not reason:
-            return True
-        self.event("dispatch_refused", {"gate": "usage", "stage": spec.name, "message": reason}, run_id)
-        while self.usage_gate(agent):
+    def start_stage_process(self, agent_name, argv, run, spec, active, errlog, run_id):
+        """Start the process when the usage gate allows it, checking the gate and starting under one lock so that, with no usage
+        reading, two stages cannot both start. A refused stage waits without using the run caps (S§7.2) and the owner can stop
+        the run meanwhile: the process, or None when stopped."""
+        refused_once = False
+        while True:
+            with self.start_lock:
+                reason = self.usage_gate(agent_name)
+                if not reason:
+                    proc = subprocess.Popen(argv, cwd=run["worktree"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
+                                            text=True, env=claude.stage_env(os.environ), start_new_session=True)
+                    active.proc = proc
+                    return proc
+            if not refused_once:
+                self.event("dispatch_refused", {"gate": "usage", "stage": spec.name, "message": reason}, run_id)
+                refused_once = True
             if active.stop.wait(self.usage_wait_s):
-                return False
-        return True
+                return None
+
+    def open_private(self, path):
+        """A log file only the owner can read (it holds agent output)."""
+        return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
 
     def run_stage(self, run, project, task, pipeline, spec, active, resume=None):
         """One stage process; writes the store row and events. Returns {"status", "output"}. `resume` is (session id, text)."""
@@ -387,43 +440,41 @@ class Runner:
         session_id = resume[0] if resume else str(uuid.uuid4())
         name = f"answer:{spec.name}" if resume else spec.name
         self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id)
+        settings_path = os.path.join(self.config.server.state_dir, f"stage-settings-{run_id[:8]}-{seq}.json")
 
         def fail(message):
             self.store.update_stage(run_id, seq, status="failed", ended_at=self.store.now(), output=message)
             self.event("stage_ended", {"seq": seq, "name": name, "status": "failed", "error": message}, run_id)
             return {"status": "failed", "output": message}
         try:
-            if not self.wait_for_usage(agent_name, run_id, spec, active):
-                self.store.update_stage(run_id, seq, status="stopped", ended_at=self.store.now())
-                return {"status": "stopped", "output": ""}
             prompt = resume[1] if resume else self.stage_prompt(run, project, task, pipeline, spec)
             allow, deny = self.role_lists(run, project, agent_name, spec.role)
-            os.makedirs(os.path.dirname(self.settings_path), exist_ok=True)
-            with open(self.settings_path, "w") as f:
+            os.makedirs(self.config.server.state_dir, exist_ok=True)
+            with open(settings_path, "w") as f:                    # one file per stage: stages of other runs read theirs meanwhile
                 json.dump(claude.stage_settings(agent.guard_plugin, agent.plugins), f)
-            argv = claude.stage_argv(agent.command, spec, allow, deny, self.settings_path, session_id, resume=bool(resume))
+            argv = claude.stage_argv(agent.command, spec, allow, deny, settings_path, session_id, resume=bool(resume))
         except Exception as err:
             return fail(f"stage not started: {err}")
-        self.store.update_stage(run_id, seq, status="running", started_at=self.store.now())
-        self.event("stage_started", {"seq": seq, "name": name, "agent": agent_name, "session_id": session_id}, run_id)
         log_dir = os.path.join(self.config.server.state_dir, "logs", run_id)
-        os.makedirs(log_dir, exist_ok=True)
+        os.makedirs(log_dir, mode=0o700, exist_ok=True)
         lines = []
         active.killed_for = None
-        with open(os.path.join(log_dir, f"{seq}.jsonl"), "a") as log, open(os.path.join(log_dir, f"{seq}.stderr"), "a") as errlog:
+        log = errlog = proc = reader = None
+        try:
+            log, errlog = self.open_private(os.path.join(log_dir, f"{seq}.jsonl")), self.open_private(os.path.join(log_dir, f"{seq}.stderr"))
             try:
-                proc = subprocess.Popen(argv, cwd=run["worktree"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
-                                        text=True, env=claude.stage_env(os.environ), start_new_session=True)
+                proc = self.start_stage_process(agent_name, argv, run, spec, active, errlog, run_id)
             except OSError as err:
                 return fail(f"cannot start {agent.command}: {err}")
-            active.proc = proc
-            try:
-                proc.stdin.write(prompt)
-                proc.stdin.close()
-            except OSError:
-                pass
+            if proc is None:
+                self.store.update_stage(run_id, seq, status="stopped", ended_at=self.store.now())
+                return {"status": "stopped", "output": ""}
+            self.store.update_stage(run_id, seq, status="running", started_at=self.store.now())
+            self.event("stage_started", {"seq": seq, "name": name, "agent": agent_name, "session_id": session_id}, run_id)
             reader = threading.Thread(target=self.read_lines, args=(proc, lines, log, agent.guard_plugin, active, run_id), daemon=True)
             reader.start()
+            writer = threading.Thread(target=self.write_prompt, args=(proc, prompt), daemon=True)    # a big prompt must not block the loop
+            writer.start()
             deadline = time.monotonic() + spec.caps.seconds
             while proc.poll() is None:
                 if active.stop.is_set():
@@ -432,26 +483,55 @@ class Runner:
                     active.killed_for = active.killed_for or "wall_clock"
                     active.kill()
                 time.sleep(self.poll_s)
+            Active.kill_group(proc)                                # whatever the agent left running in its group dies with the stage
             reader.join(timeout=5)
-            proc.stdout.close()
-        code = proc.returncode
-        read = claude.read_stage(lines, observed_at=self.clock())
-        for r in read.readings:
-            self.event("usage", r, run_id)
-        status, output = self.stage_status(spec, read, code, active)
-        self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=code, output=output,
-                                cli_version=read.cli_version, **({"session_id": read.session_id} if read.session_id else {}))
-        self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": code}, run_id)
-        active.proc = None
-        return {"status": status, "output": output}
+            writer.join(timeout=1)
+            code = proc.returncode
+            read = claude.read_stage(list(lines), observed_at=self.clock())
+            for r in read.readings:
+                self.event("usage", r, run_id)
+            status, output = self.stage_status(spec, read, code, active)
+            self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=code, output=output,
+                                    cli_version=read.cli_version, **({"session_id": read.session_id} if read.session_id else {}))
+            self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": code}, run_id)
+            return {"status": status, "output": output}
+        except Exception as err:                                   # never leave the stage row `running`
+            if proc is not None:
+                Active.kill_group(proc)
+            return fail(f"stage failed in the runner: {type(err).__name__}: {err}")
+        finally:
+            active.proc = None
+            # a process that escaped the group may still hold the pipe: closing under a blocked reader would hang the run
+            reader_done = reader is None or not reader.is_alive()
+            for handle in ((proc.stdout if proc and reader_done else None), log if reader_done else None, errlog):
+                try:
+                    if handle:
+                        handle.close()
+                except (OSError, ValueError):
+                    pass
+            try:
+                os.unlink(settings_path)
+            except OSError:
+                pass
+
+    @staticmethod
+    def write_prompt(proc, prompt):
+        try:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
 
     def read_lines(self, proc, lines, log, guard, active, run_id):
         """Copy the stage's stdout to the log and to `lines`; the init line must list the guard plugin, or the process group is
         killed at once and a `guard_missing` event is written (S§7.2)."""
         checked = False
         for line in proc.stdout:
-            log.write(line)
-            log.flush()
+            try:
+                log.write(line)
+                log.flush()
+            except (OSError, ValueError):       # the log was closed under a reader that outlived its stage
+                pass
             lines.append(line)
             if guard and not checked and '"init"' in line:
                 read = claude.read_stage([line])
@@ -517,6 +597,14 @@ class Runner:
             commits = githost.rev(run["worktree"], "HEAD") != run["base_commit"] if os.path.isdir(run["worktree"]) else False
         except githost.GitHostError:
             commits = False
+        try:
+            dirty = os.path.isdir(run["worktree"]) and githost.is_dirty(run["worktree"])
+        except githost.GitHostError:
+            dirty = False
+        if dirty and pipeline.output == "pr":
+            notes.append("the worktree has uncommitted changes: they are not in the pushed branch or the pull request")
+            if outcome == "review_ready":
+                outcome = "checks_failed"
         if pipeline.output == "pr" and outcome in ("review_ready", "checks_failed") and commits:
             try:
                 githost.push_branch(project.repo, run["branch"], project.default_branch)
@@ -598,6 +686,10 @@ class Runner:
         run_id = run["id"]
         data = {"branch": run["branch"], "crossing": False, "reasons": []}
         try:
+            githost.fetch_origin(project.repo)           # a merge during the run must be seen, not the ref of dispatch time
+        except githost.GitHostError as err:
+            data["fetch_error"] = str(err)
+        try:
             head = githost.rev(project.repo, f"refs/heads/{run['branch']}")
         except githost.GitHostError:
             head = None
@@ -650,13 +742,21 @@ class Runner:
             active.stop.set()
             active.kill()
             return {"stopping": run_id}
-        run = self.waiting_run(run_id)
-        if run is None:
-            return {"error": "no active run with that id"}
-        self.event("owner_action", {"action": "stop (waiting run)"}, run_id)
-        project, task, pipeline = self.context(run)
-        self.finish(run, project, task, pipeline, "stopped", {})
-        return {"stopped": run_id}
+        with self.lock:                          # one of stop and answer wins; the other finds the run changed
+            if run_id in self.active:
+                return self.stop(run_id)
+            run = self.waiting_run(run_id)
+            if run is None:
+                return {"error": "no active run with that id"}
+            self.event("owner_action", {"action": "stop (waiting run)"}, run_id)
+            try:
+                project, task, pipeline = self.context(run)
+                self.finish(run, project, task, pipeline, "stopped", {})
+            except Exception as err:
+                self.event("run_error", {"error": f"stop: {type(err).__name__}: {err}"}, run_id)
+                if not self.store.run(run_id)["ended_at"]:
+                    self.store.end_run(run_id, "stopped")
+            return {"stopped": run_id}
 
     def answer(self, run_id, text, wait=False):
         """Run one stage of the asking agent with `--resume` and the owner's text, then go on (S§7.5). Only a stage with
@@ -667,7 +767,10 @@ class Runner:
             run = self.waiting_run(run_id)
             if run is None:
                 return {"error": "that run is not waiting for an answer"}
-            project, task, pipeline = self.context(run)
+            try:
+                project, task, pipeline = self.context(run)
+            except (KeyError, ValueError, TypeError) as err:
+                return {"error": f"the run's project or pipeline is no longer in the config ({err})"}
             asking = self.store.stages(run_id)[-1]
             if not self.spec_of(pipeline, asking).asks:
                 return {"error": "the stage that stopped does not ask; it is never resumed"}
@@ -702,9 +805,24 @@ class Runner:
         for run in self.store.runs(active_only=True):
             if self.waiting_run(run["id"]) is not None:
                 continue
-            project, task, pipeline = self.context(run)
             self.event("run_error", {"error": "the server stopped while this run was active"}, run["id"])
-            self.finish(run, project, task, pipeline, "failed", {"error": "the server stopped while this run was active"})
+            for stage in self.store.stages(run["id"]):         # a stage row left `running` lost its process too
+                if stage["status"] in ("queued", "running"):
+                    self.store.update_stage(run["id"], stage["seq"], status="failed", ended_at=self.store.now())
+            try:
+                project, task, pipeline = self.context(run)
+                self.finish(run, project, task, pipeline, "failed", {"error": "the server stopped while this run was active"})
+            except Exception as err:                           # a config that changed must not stop the server from starting
+                self.event("run_error", {"error": f"recover: {type(err).__name__}: {err}"}, run["id"])
+                if not self.store.run(run["id"])["ended_at"]:
+                    self.store.end_run(run["id"], "failed")
+
+    def shutdown(self):
+        """At server stop: kill every stage process group, so no agent goes on spending plan usage with nobody to record it."""
+        with self.lock:
+            for active in self.active.values():
+                active.stop.set()
+                active.kill()
 
     def join(self, run_id, timeout=None):
         thread = self.threads.get(run_id)

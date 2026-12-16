@@ -83,13 +83,26 @@ def remove_worktree(repo, path):
     git(repo, "worktree", "remove", "--force", path)
 
 
+def mark_new_files(worktree):
+    """Intent-to-add every untracked file (it runs no hook), so a diff against the base shows files the author created and
+    did not `git add`."""
+    git(worktree, "add", "-N", ".", check=False)
+
+
 def diff_text(worktree, base_commit):
-    """What the run changed since `base_commit`, committed or not, as text."""
+    """What the run changed since `base_commit`, committed or not, new files included, as text."""
+    mark_new_files(worktree)
     return git(worktree, "diff", base_commit).stdout
 
 
 def changed_paths(worktree, base_commit):
+    mark_new_files(worktree)
     return [p for p in git(worktree, "diff", "--name-only", base_commit).stdout.splitlines() if p]
+
+
+def is_dirty(worktree):
+    """Uncommitted changes (tracked or new) in the worktree: work the pushed branch does not contain."""
+    return bool(git(worktree, "status", "--porcelain").stdout.strip())
 
 
 def hooks_path(repo):

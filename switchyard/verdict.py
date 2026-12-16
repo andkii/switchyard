@@ -4,8 +4,11 @@ from dataclasses import dataclass
 
 QUESTIONS_HEADING = "## Questions for the owner"
 FINDINGS_HEADING = "## Findings"
-CRITERION_LINE = re.compile(r"^[ \t>*-]*([A-Za-z0-9][A-Za-z0-9_.\-]*)[ \t]*:[ \t]*(PASS|FAIL|UNVERIFIABLE)\b[ \t:-]*(.*)$", re.M)
+MARK = r"[*_`]*"        # Markdown emphasis or code around an id or a status: **AC1**: **FAIL**
+CRITERION_LINE = re.compile(rf"^[ \t>*_`-]*([A-Za-z0-9][A-Za-z0-9_.\-]*){MARK}[ \t]*:[ \t]*{MARK}(PASS|FAIL|UNVERIFIABLE)\b{MARK}[ \t:-]*(.*)$", re.M)
 HEADING = re.compile(r"^#{1,6}[ \t]")
+FINDINGS_AT = re.compile(r"^#{1,6}[ \t]*findings[ \t]*:?[ \t]*$", re.I | re.M)      # a heading line, not a mention in a sentence
+NOTHING = re.compile(r"^[\s>*_`\-\u2022]*\(?(none|nothing|n/a|nil|no (findings|issues|defects|problems))\)?[\s.*_`]*$", re.I)
 
 
 @dataclass(frozen=True)
@@ -27,23 +30,24 @@ class Verdict:
 
 
 def section(text, heading):
-    """The non-empty lines under `heading` up to the next heading; () when the heading is absent."""
+    """The non-empty lines under `heading` up to the next heading; () when the heading is absent. A line that only says
+    there is nothing (`none`, `(none)`, `n/a`) is not an item: prompts ask for `none` when there is none."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
-        if line.strip().lower() == heading.lower():
+        if line.strip().lower() == heading.lower() or (heading == FINDINGS_HEADING and FINDINGS_AT.match(line.strip())):
             body = []
             for later in lines[i + 1:]:
                 if HEADING.match(later):
                     break
-                if later.strip():
+                if later.strip() and not NOTHING.match(later.strip()):
                     body.append(later.strip())
             return tuple(body)
     return ()
 
 
 def parse(text):
-    findings_at = text.lower().find(FINDINGS_HEADING.lower())
-    head = text if findings_at < 0 else text[:findings_at]      # criterion lines inside the findings are findings, not verdicts
+    cut = FINDINGS_AT.search(text)
+    head = text if cut is None else text[:cut.start()]      # criterion lines inside the findings are findings, not verdicts
     lines = tuple((m.group(1), m.group(2), m.group(3).strip()) for m in CRITERION_LINE.finditer(head))
     return Verdict(lines, section(text, FINDINGS_HEADING))
 

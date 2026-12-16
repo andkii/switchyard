@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import select
+import signal
 import socket
 import threading
 import time
@@ -435,8 +436,14 @@ def serve(config, collector):
     print(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above", flush=True)
     collector.start()
     try:
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))   # systemd stops a service with SIGTERM
+    except ValueError:
+        pass                                                     # not the main thread (tests)
+    try:
         server.serve_forever()
     except KeyboardInterrupt:
         print(time.strftime("%H:%M:%S"), "stopped", flush=True)
     finally:
+        if server.runner:
+            server.runner.shutdown()
         server.server_close()
