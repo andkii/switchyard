@@ -1,0 +1,34 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true      # a new push to a PR replaces its running checks
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10             # the suite takes about a minute; a hung test must not hold a runner
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.x']     # the minimum in pyproject.toml, and the newest
+    name: Python ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Node is present (the Markdown tests skip without it)
+        run: node --version
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Page script parses
+        run: node --check switchyard/static/app.js
