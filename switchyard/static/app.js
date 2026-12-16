@@ -334,6 +334,7 @@ async function reloadDrawer(fresh) {
 
 function closeDrawer() {
   document.getElementById("drawer").hidden = true;
+  document.getElementById("drawer-body").replaceChildren();        // nothing typed into a field stays in a hidden page
   drawerLoad = null;
   drawerSeq++;
   stopAsk();
@@ -530,7 +531,7 @@ function openLogs(s) {
 // A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
 // page can only show where a value comes from (stored, environment, unset).
 
-function credentialRow(c, reload) {
+function credentialRow(c, refresh) {
   const input = el("input", {type: c.secret ? "password" : "text", autocomplete: c.secret ? "new-password" : "off",
                              spellcheck: "false", maxlength: "4096", "aria-label": c.name,
                              placeholder: c.secret ? (c.source === "unset" ? "not set" : "set: type to replace") : "",
@@ -539,14 +540,14 @@ function credentialRow(c, reload) {
   const save = el("button", {type: "button", onclick: async () => {
     const value = input.value;
     if (!value) { note.textContent = "Type a value first."; return; }
+    input.value = "";                                  // the secret leaves the page as soon as it is sent, saved or not
     try {
       await api("/api/credentials", "POST", {name: c.name, value});
-      input.value = "";                                // the secret leaves the page as soon as it is sent
-      await reload();
-    } catch (err) { note.textContent = err.message; }
+      await refresh(c.name);
+    } catch (err) { note.textContent = err.message + " (type it again)"; }
   }}, "Save");
   const clear = el("button", {type: "button", disabled: c.source !== "stored", onclick: async () => {
-    try { await api(`/api/credentials/${encodeURIComponent(c.name)}/clear`, "POST"); await reload(); }
+    try { await api(`/api/credentials/${encodeURIComponent(c.name)}/clear`, "POST"); await refresh(c.name); }
     catch (err) { note.textContent = err.message; }
   }}, "Clear");
   const source = {stored: "stored here", environment: "from the server's environment", unset: "not set"}[c.source];
@@ -571,12 +572,19 @@ function checkButton(tracker) {
 function openSettings() {
   openDrawer("Settings", async () => {
     const data = await api("/api/credentials");
-    const reload = () => reloadDrawer();
     if (!data.credentials.length) return [el("h3", null, "Credentials"), empty("No tracker declares credentials. Add env and secrets to a [trackers.<id>] table.")];
     const trackers = [...new Set(data.credentials.flatMap(c => c.trackers))];
+    const rows = new Map();
+    // Only the row that changed is replaced: what is typed in the others and a Check result stay.
+    const refresh = async name => {
+      const fresh = (await api("/api/credentials")).credentials.find(x => x.name === name);
+      const old = rows.get(name);
+      if (fresh && old && old.isConnected) { const next = credentialRow(fresh, refresh); old.replaceWith(next); rows.set(name, next); }
+    };
     return [el("h3", null, "Credentials"),
-            data.error ? el("div", {class: "bad"}, data.error) : null,
-            ...data.credentials.map(c => credentialRow(c, reload)),
+            el("div", {class: "muted"}, "A secret is never shown again. Other values are shown here and are not hidden in error messages: put a token in a secret, not in a URL."),
+            data.error ? el("div", {class: "bad"}, data.error + " Saving or clearing a value replaces the file.") : null,
+            ...data.credentials.map(c => { const r = credentialRow(c, refresh); rows.set(c.name, r); return r; }),
             ...trackers.map(checkButton)];
   });
 }

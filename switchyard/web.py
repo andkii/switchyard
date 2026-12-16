@@ -16,6 +16,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import uuid
 from dataclasses import asdict
@@ -226,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.token_ok():
             return self.send_error(401, "Missing or wrong token")
         if path == "/api/credentials":
-            if self.from_mcp():
+            if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
             return self.send_json(200, credentials.listing(self.server.collector.config))
         if path == "/api/state":
@@ -310,6 +311,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "body must be {name, value}"})
         try:
             problem = credentials.set_value(self.server.collector.config, body["name"], body["value"])
+        except ValueError as err:
+            return self.send_json(400, {"error": f"not a usable value: {type(err).__name__}"})
         except (credentials.CredentialsError, OSError) as err:
             return self.send_json(500, {"error": str(err)})
         if problem:
@@ -468,7 +471,10 @@ class Server(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         """The type of the failure only: a traceback can carry request text, and a settings request carries a secret."""
-        print(time.strftime("%H:%M:%S"), f"request error: {sys.exc_info()[0].__name__}", file=sys.stderr, flush=True)
+        kind, _, tb = sys.exc_info()
+        where = traceback.extract_tb(tb)[-1] if tb else None      # file and line only, never the source text or the message
+        print(time.strftime("%H:%M:%S"), f"request error: {kind.__name__}" + (f" at {os.path.basename(where.filename)}:{where.lineno}" if where else ""),
+              file=sys.stderr, flush=True)
 
     def __init__(self, port, collector, token=None, runner=None):
         super().__init__(("127.0.0.1", port), Handler)

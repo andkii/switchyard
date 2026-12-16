@@ -1,5 +1,6 @@
 """Tests for tracker credentials (design docs/designs/workflow.md 5C.1, P2m-1 AC1 to AC10)."""
 import contextlib
+import re
 import http.client
 import io
 import json
@@ -42,6 +43,11 @@ ADAPTER = """
     if mode == "leak_quoted":
         import urllib.parse
         sys.stderr.write("GET /x?key=" + urllib.parse.quote(key, safe=""))
+        sys.exit(1)
+    if mode == "slow_leak":
+        import time
+        time.sleep(1.5)
+        sys.stderr.write("key was " + key)
         sys.exit(1)
     if mode == "leak_straddle":
         sys.stderr.write("x" * 290 + key + "y" * 40)
@@ -117,6 +123,30 @@ class Parse(unittest.TestCase):
                 with self.assertRaises(config.ConfigError):
                     self.parse({table: {"command": ["a"], key: [name]}})
 
+    def test_every_rule_of_the_deny_list_is_exercised(self):
+        for tracker_id, name in [("ld", "LD_X"), ("dyld", "DYLD_X"), ("python", "PYTHON_X"), ("pythonpath", "PYTHONPATH_X"), ("switchyard", "SWITCHYARD_X"),
+                                 ("git", "GIT_X"), ("node", "NODE_X"), ("perl", "PERL_X"), ("perl5opt", "PERL5OPT_X"), ("ruby", "RUBY_X"),
+                                 ("java", "JAVA_X"), ("bash", "BASH_X"), ("ssl", "SSL_X"), ("lc", "LC_X"),
+                                 ("plane", "PLANE_HTTP_PROXY"), ("plane", "PLANE_CA_BUNDLE"), ("plane", "PLANE_CERT_FILE")]:
+            with self.subTest(name=name):
+                self.assertIsNotNone(credentials.check_name("x", tracker_id, name))
+        self.assertIsNone(credentials.check_name("x", "plane", "PLANE_API_KEY"))
+        self.assertIsNone(credentials.check_name("x", "my-tracker", "MY_TRACKER_TOKEN"))
+        self.assertIsNotNone(credentials.check_name("x", "plane", "plane_api_key"))      # lower case
+        self.assertIsNotNone(credentials.check_name("x", "plane", "PLANE_API_KEY\n"))    # a trailing newline
+
+    def test_a_state_dir_with_a_comma_or_behind_a_symlink_is_handled(self):
+        raw = raw_config("/tmp")
+        raw["pipelines"] = {}
+        raw["server"] = {"state_dir": "/tmp/a,b"}
+        with self.assertRaises(config.ConfigError):
+            config.parse(raw)
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "real"))
+            os.symlink(os.path.join(d, "real"), os.path.join(d, "link"))
+            raw["server"] = {"state_dir": os.path.join(d, "link")}
+            self.assertEqual(config.parse(raw).server.state_dir, os.path.realpath(os.path.join(d, "real")))      # the deny rule names the real path
+
     def test_a_name_cannot_be_declared_twice(self):
         with self.assertRaises(config.ConfigError):
             self.parse({"plane": {"command": ["a"], "env": ["PLANE_X"], "secrets": ["PLANE_X"]}})
@@ -142,6 +172,49 @@ class Store_(Base):
                 self.assertIsInstance(credentials.set_value(self.config, name, value), str)
         self.assertEqual(credentials.read(self.config.server.state_dir), {})
         self.assertIsNone(credentials.set_value(self.config, "PLANE_BASE_URL", "u"))     # a non-secret may be short
+
+    def test_a_value_json_accepts_but_an_environment_cannot_carry_is_refused_not_a_crash(self):
+        self.assertIsInstance(credentials.set_value(self.config, "PLANE_BASE_URL", "\ud800x"), str)
+        self.assertEqual(credentials.read(self.config.server.state_dir), {})
+
+    def test_a_login_in_a_shown_value_is_refused_a_token_belongs_in_a_secret(self):
+        self.assertIsInstance(credentials.set_value(self.config, "PLANE_BASE_URL", "https://user:tok@plane.example"), str)
+        self.assertIsNone(credentials.set_value(self.config, "PLANE_BASE_URL", "https://plane.example/a@b"))
+
+    def test_the_temporary_file_is_random_and_synced_and_a_stale_one_is_removed(self):
+        os.makedirs(self.config.server.state_dir, mode=0o700)
+        stale = credentials.path(self.config.server.state_dir) + ".deadbeef.tmp"
+        with open(stale, "w") as f:
+            f.write("old secrets")
+        names, synced = [], []
+        real_rename, real_fsync = os.rename, os.fsync
+        with mock.patch("os.rename", side_effect=lambda a, b: (names.append(a), real_rename(a, b))[1]), \
+                mock.patch("os.fsync", side_effect=lambda fd: (synced.append(fd), real_fsync(fd))[1]):
+            credentials.set_value(self.config, "PLANE_API_KEY", "first-key-0001")
+            credentials.set_value(self.config, "PLANE_API_KEY", "second-key-0002")
+        self.assertEqual(len(set(names)), 2)
+        self.assertTrue(all(re.search(r"\.[0-9a-f]{16}\.tmp$", n) for n in names))
+        self.assertEqual(len(synced), 4)                               # the file and the directory, twice
+        self.assertFalse(os.path.exists(stale))
+
+    def test_a_symbolic_link_as_state_dir_is_not_written_through(self):
+        real = os.path.join(self.dir, "real")
+        os.mkdir(real, 0o755)
+        os.symlink(real, os.path.join(self.dir, "state"))
+        with self.assertRaises(credentials.CredentialsError):
+            credentials.write_all(os.path.join(self.dir, "state"), {})
+        self.assertEqual(stat.S_IMODE(os.stat(real).st_mode), 0o755)
+
+    def test_a_damaged_file_is_repaired_by_the_next_save_or_clear(self):
+        os.makedirs(self.config.server.state_dir, mode=0o700)
+        for repair in (lambda: credentials.set_value(self.config, "PLANE_BASE_URL", "http://x"),
+                       lambda: credentials.clear_value(self.config, "PLANE_BASE_URL")):
+            with open(credentials.path(self.config.server.state_dir), "w") as f:
+                f.write("not json")
+            self.assertIsNotNone(credentials.listing(self.config)["error"])           # the page shows it
+            self.assertIsNone(repair())
+            credentials.read(self.config.server.state_dir)                                 # readable again
+            self.assertIsNone(credentials.listing(self.config)["error"])
 
     def test_concurrent_writes_lose_nothing(self):
         def put(name, value):
@@ -239,6 +312,38 @@ class Scrubbing(Base):
         message = self.run_mode("leak_quoted")
         self.assertNotIn(urllib.parse.quote(secret, safe=""), message)
 
+    def test_a_secret_with_quotes_and_backslashes_is_replaced_in_its_json_form(self):
+        secret = 'ab"cd\\ef-12345'
+        credentials.set_value(self.config, "PLANE_API_KEY", secret)
+        text = credentials.scrub("body: " + json.dumps({"key": secret}), self.config.trackers["plane"], {"PLANE_API_KEY": secret})
+        self.assertNotIn(json.dumps(secret)[1:-1], text)
+        self.assertNotIn(secret, text)
+
+    def test_every_encoding_listed_in_the_design_is_replaced(self):
+        secret = "Secret Key/99+x"
+        env = {"PLANE_API_KEY": secret}
+        for form in (urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret), re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), urllib.parse.quote(secret, safe=""))):
+            with self.subTest(form=form):
+                self.assertNotIn(form, credentials.scrub(f"GET /x?k={form}", self.config.trackers["plane"], env))
+
+    def test_the_longest_value_is_replaced_first(self):
+        cfg = make_config(self.dir, self.adapter, trackers={"plane": {"command": [self.adapter], "secrets": ["PLANE_A_KEY", "PLANE_B_KEY"]}})
+        env = {"PLANE_A_KEY": "abcdefgh", "PLANE_B_KEY": "abcdefgh-and-more"}
+        self.assertEqual(credentials.scrub("x abcdefgh-and-more y", cfg.trackers["plane"], env), "x *** y")
+
+    def test_a_short_environment_value_is_left_alone_so_messages_survive(self):
+        text = credentials.scrub("a banana", self.config.trackers["plane"], {"PLANE_API_KEY": "a"})
+        self.assertEqual(text, "a banana")
+
+    def test_the_value_the_adapter_was_given_is_scrubbed_even_if_it_changed_meanwhile(self):
+        credentials.set_value(self.config, "PLANE_API_KEY", SECRET)
+        os.environ["SWYD_MODE"] = "slow_leak"
+        threading.Timer(0.6, lambda: credentials.clear_value(self.config, "PLANE_API_KEY")).start()     # while the adapter sleeps
+        with self.assertRaises(tracker.TrackerError) as ctx:
+            tracker.list_states(self.config.trackers["plane"], "P")
+        self.assertNotIn(SECRET, str(ctx.exception))
+        self.assertIn("***", str(ctx.exception))
+
     def test_the_log_the_event_store_and_the_collector_state_hold_no_secret(self):
         credentials.set_value(self.config, "PLANE_API_KEY", SECRET)
         os.environ["SWYD_MODE"] = "leak_straddle"
@@ -319,9 +424,28 @@ class Api(Base):
                 self.assertEqual(self.call(method, path, body, token=None)[0], 401)
                 self.assertEqual(self.call(method, path, body, host="evil.example")[0], 403)
                 self.assertEqual(self.call(method, path, body, headers={"X-Switchyard-Origin": "mcp"})[0], 403)
-                if method == "POST":
-                    self.assertEqual(self.call(method, path, body, headers={"Origin": "http://evil.example"})[0], 403)
+                self.assertEqual(self.call(method, path, body, headers={"Origin": "http://evil.example"})[0], 403)
         self.assertEqual(credentials.read(self.config.server.state_dir), {})        # nothing was stored by a refused request
+
+    def test_the_real_mcp_client_sends_the_header_so_the_guard_fires_for_it(self):
+        with mock.patch.dict(os.environ, {"SWITCHYARD_URL": f"http://127.0.0.1:{self.port}", "SWITCHYARD_TOKEN": TOKEN}):
+            with self.assertRaisesRegex(mcp.ApiError, "403"):
+                mcp.api_get("/api/credentials")
+            self.assertIn("projects", mcp.api_get("/api/state"))                  # the same client still reads the state
+
+    def test_a_lone_surrogate_is_a_400_not_a_dropped_connection(self):
+        status, body = self.call("POST", "/api/credentials", b'{"name": "PLANE_BASE_URL", "value": "\\ud800x"}')
+        self.assertEqual(status, 400)
+
+    def test_a_secret_is_not_in_a_502_body_or_in_state_over_http(self):
+        credentials.set_value(self.config, "PLANE_API_KEY", SECRET)
+        os.environ["SWYD_MODE"] = "leak"
+        status, body = self.call("GET", "/api/tasks/ex/r1")
+        self.assertEqual(status, 502)
+        self.assertNotIn(SECRET, json.dumps(body))
+        self.collector.sources["tasks"] = self.collector.read_tasks
+        self.collector.run_source("tasks")
+        self.assertNotIn(SECRET, json.dumps(self.call("GET", "/api/state")[1]))
 
     def test_no_mcp_tool_reaches_settings(self):
         for tool in mcp.TOOLS:
@@ -365,6 +489,15 @@ class Agents(Base):
         for tool in ("Read", "Edit", "Write"):
             self.assertIn(f"{tool}(/{state}/**)", deny)
         store.close()
+
+    def test_the_marker_follows_the_state_rules(self):
+        from switchyard import enforce, selftest
+        self.assertGreaterEqual(selftest.SELFTEST_VERSION, 3)
+        before = selftest.marker_key(self.config.__class__ and make_config(self.dir, self.adapter, extra={"agents": raw_config("/tmp")["agents"]}), "1", "1")["hash"]
+        real = enforce.deny_rules
+        with mock.patch.object(enforce, "deny_rules", side_effect=lambda repo, worktree, hooks, state_dir=None: real(repo, worktree, hooks)):
+            after = selftest.marker_key(make_config(self.dir, self.adapter, extra={"agents": raw_config("/tmp")["agents"]}), "1", "1")["hash"]
+        self.assertNotEqual(before, after)
 
     def test_the_selftest_tries_to_read_and_write_the_state_directory(self):
         from switchyard import selftest

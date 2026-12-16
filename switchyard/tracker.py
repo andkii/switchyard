@@ -26,12 +26,13 @@ def run(command, request, timeout):
     (an error text, a log line) has the declared secrets replaced by `***`, the whole text before any truncation."""
     op = request.get("op")
 
-    def clean(text):
-        return credentials.scrub(text, command)
     try:
         env = credentials.env_for(command)
     except credentials.CredentialsError as err:
         raise TrackerError(f"{op}: {err}") from None
+
+    def clean(text):                                # with the values this very call was given, not a second read of the file
+        return credentials.scrub(text, command, env)
     try:
         proc = subprocess.run(list(command), input=json.dumps(request), capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as err:

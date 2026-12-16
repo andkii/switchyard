@@ -104,7 +104,10 @@ def parse_server(raw):
     state_dir = raw.get("state_dir", "~/.local/state/switchyard")
     if not isinstance(state_dir, str) or not state_dir:
         raise ConfigError("[server].state_dir must be a non-empty string")
-    return ServerConfig(port=port, state_dir=os.path.abspath(os.path.expanduser(state_dir)))
+    state_dir = os.path.realpath(os.path.expanduser(state_dir))        # the deny rule for agents must name the real path
+    if "," in state_dir:
+        raise ConfigError("[server].state_dir must not contain a comma (it is part of a comma-joined tool rule)")
+    return ServerConfig(port=port, state_dir=state_dir)
 
 
 def parse_ask(raw):
