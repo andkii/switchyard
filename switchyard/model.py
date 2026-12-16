@@ -2,7 +2,7 @@
 
 Only the types the current phase uses are defined here; later phases add theirs.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 AgentName = Literal["claude", "codex"]
@@ -10,6 +10,10 @@ AGENT_NAMES = ("claude", "codex")
 UsageWindowName = Literal["five_hour", "seven_day"]
 UsageSource = Literal["claude_rate_limit_event", "claude_statusline", "codex_app_server"]
 Checks = Literal["passing", "failing", "pending", "none"]
+Role = Literal["write", "read"]                          # read: read-only tools
+StageWhen = Literal["always", "on_findings", "after_fix"]
+StageStatus = Literal["queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped"]
+Outcome = Literal["review_ready", "checks_failed", "capped", "failed", "stopped"]
 StateCategory = Literal["backlog", "unstarted", "started", "completed", "cancelled"]
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")    # design workflow.md section 5B.1
 OPEN_CATEGORIES = ("backlog", "unstarted", "started")
@@ -26,12 +30,60 @@ class Project:
     author: AgentName = "claude"
     state_in_progress: str | None = None    # the tracker's name for work started (section 5B.3)
     state_in_review: str | None = None      # the tracker's name for a PR open
+    worktree_setup: tuple[tuple[str, ...], ...] = ()
+    auto_dispatch: bool = False
+    default_kind: str = "deliver"           # pipeline for tasks the tracker does not tag with a kind
+    worktree_dir: str = ".claude/worktrees"  # relative to repo
+    branch: str = "agent/{key}-{run8}"       # must contain {run8}: every run, re-runs included, gets a new branch
+    extra_allow: dict = field(default_factory=dict)   # {Role: tuple of tool patterns}, added to the role's allow list
 
 
 @dataclass(frozen=True)
-class AgentConfig:                 # P1 reads only the command; roles, guard_plugin and plugins come with P2
+class RoleTools:
+    allow: tuple[str, ...]
+    deny: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AgentConfig:
     name: AgentName
     command: str
+    roles: dict = field(default_factory=dict)       # {Role: RoleTools}; empty for an agent that runs no stages
+    guard_plugin: str | None = None                 # Claude: required in every stage's init line
+    plugins: dict = field(default_factory=dict)     # {plugin id: bool}, written into the stage settings file
+
+
+@dataclass(frozen=True)
+class Caps:
+    turns: int                     # Claude --max-turns
+    seconds: int                   # wall clock of the stage process; run caps sum stage values only
+
+
+@dataclass(frozen=True)
+class StageSpec:
+    name: str
+    role: Role
+    agent: str                     # "author" = the project's author agent, or an AgentName
+    prompt: str                    # template path
+    caps: Caps
+    when: StageWhen = "always"
+    asks: bool = False             # may stop with questions for the owner; only such stages are resumed by an answer
+    model: str | None = None
+    effort: str | None = None
+
+
+@dataclass(frozen=True)
+class Pipeline:                    # one per task kind, from [pipelines.<kind>]
+    output: Literal["pr", "report"]    # pr: at least one write stage; report: read stages only
+    run_caps: Caps
+    stages: tuple[StageSpec, ...]
+
+
+@dataclass(frozen=True)
+class Limits:                      # [limits]; initial values of design section 14.2, not measurements
+    max_parallel: int = 2
+    max_parallel_per_agent: dict = field(default_factory=lambda: {"claude": 2})
+    max_diff_bytes: int = 200000
 
 
 @dataclass(frozen=True)

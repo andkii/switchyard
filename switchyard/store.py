@@ -1,0 +1,146 @@
+"""The store (design switchyard.md section 6.4): runs, stages and events in one sqlite file under state_dir.
+
+Nothing here copies what a source of truth owns (D5): the tracker owns the task, the git host the PR. A run keeps
+only what it needs to be audited: the task as the agents were told it, the branch, and what each stage did.
+"""
+import json
+import sqlite3
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+  id            TEXT PRIMARY KEY,
+  project       TEXT NOT NULL,
+  task_ref      TEXT NOT NULL,
+  task_snapshot TEXT NOT NULL,
+  author        TEXT NOT NULL,
+  worktree      TEXT NOT NULL,
+  branch        TEXT NOT NULL,
+  base_commit   TEXT NOT NULL,
+  started_at    INTEGER NOT NULL,
+  ended_at      INTEGER,
+  outcome       TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs(project, task_ref) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS stages (
+  run_id      TEXT NOT NULL REFERENCES runs(id),
+  seq         INTEGER NOT NULL,
+  name        TEXT NOT NULL,
+  agent       TEXT NOT NULL,
+  session_id  TEXT,
+  status      TEXT NOT NULL,
+  started_at  INTEGER,
+  ended_at    INTEGER,
+  turns       INTEGER,
+  exit_code   INTEGER,
+  output      TEXT,
+  cli_version TEXT,
+  PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS events (
+  id     INTEGER PRIMARY KEY,
+  at     INTEGER NOT NULL,
+  run_id TEXT,
+  kind   TEXT NOT NULL,
+  data   TEXT NOT NULL
+);
+"""
+OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped")
+STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
+EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
+               "tracker_error", "owner_action", "guard_missing", "run_audit", "run_ended")
+
+
+class StoreError(RuntimeError):
+    pass
+
+
+class ActiveRun(StoreError):
+    """The claim: the task already has a run that has not ended."""
+
+
+class Store:
+    def __init__(self, path, clock=time.time):
+        self.clock = clock
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.executescript(SCHEMA)
+
+    def now(self):
+        return int(self.clock())
+
+    def close(self):
+        self.db.close()
+
+    def start_run(self, run_id, project, task_ref, task_snapshot, author, worktree, branch, base_commit):
+        """Insert the run, which is the claim on the task; ActiveRun when the task already has an active one."""
+        try:
+            self.db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (run_id, project, task_ref, json.dumps(task_snapshot, sort_keys=True), author, worktree, branch,
+                             base_commit, self.now()))
+        except sqlite3.IntegrityError as err:
+            if "runs.project" in str(err) or "one_active_run" in str(err):
+                raise ActiveRun(f"{project}/{task_ref} already has an active run") from None
+            raise
+        self.event("run_started", {"project": project, "task_ref": task_ref, "branch": branch}, run_id)
+
+    def end_run(self, run_id, outcome):
+        """Set the outcome once. A run that has ended keeps its first outcome: a second call raises."""
+        if outcome not in OUTCOMES:
+            raise StoreError(f"outcome must be one of {OUTCOMES}, not {outcome!r}")
+        cur = self.db.execute("UPDATE runs SET outcome = ?, ended_at = ? WHERE id = ? AND ended_at IS NULL",
+                              (outcome, self.now(), run_id))
+        if cur.rowcount != 1:
+            raise StoreError(f"run {run_id!r} does not exist or has already ended")
+        self.event("run_ended", {"outcome": outcome}, run_id)
+
+    def run(self, run_id):
+        row = self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    def active_run(self, project, task_ref):
+        row = self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? AND ended_at IS NULL",
+                              (project, task_ref)).fetchone()
+        return dict(row) if row else None
+
+    def runs(self, active_only=False):
+        where = " WHERE ended_at IS NULL" if active_only else ""
+        return [dict(r) for r in self.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at, id")]
+
+    def add_stage(self, run_id, seq, name, agent, status="queued", session_id=None):
+        if status not in STATUSES:
+            raise StoreError(f"status must be one of {STATUSES}, not {status!r}")
+        self.db.execute("INSERT INTO stages (run_id, seq, name, agent, session_id, status) VALUES (?, ?, ?, ?, ?, ?)",
+                        (run_id, seq, name, agent, session_id, status))
+
+    def update_stage(self, run_id, seq, **fields):
+        allowed = {"status", "session_id", "started_at", "ended_at", "turns", "exit_code", "output", "cli_version"}
+        if not fields or set(fields) - allowed:
+            raise StoreError(f"a stage update sets some of {sorted(allowed)}")
+        if "status" in fields and fields["status"] not in STATUSES:
+            raise StoreError(f"status must be one of {STATUSES}, not {fields['status']!r}")
+        cur = self.db.execute(f"UPDATE stages SET {', '.join(k + ' = ?' for k in fields)} WHERE run_id = ? AND seq = ?",
+                              (*fields.values(), run_id, seq))
+        if cur.rowcount != 1:
+            raise StoreError(f"run {run_id!r} has no stage {seq}")
+
+    def stages(self, run_id):
+        return [dict(r) for r in self.db.execute("SELECT * FROM stages WHERE run_id = ? ORDER BY seq", (run_id,))]
+
+    def event(self, kind, data, run_id=None):
+        """Append to the record of what Switchyard did; nothing updates or deletes a row."""
+        if kind not in EVENT_KINDS:
+            raise StoreError(f"event kind must be one of {EVENT_KINDS}, not {kind!r}")
+        self.db.execute("INSERT INTO events (at, run_id, kind, data) VALUES (?, ?, ?, ?)",
+                        (self.now(), run_id, kind, json.dumps(data, sort_keys=True)))
+
+    def events(self, run_id=None, kind=None):
+        clauses, args = [], []
+        if run_id is not None:
+            clauses.append("run_id = ?"); args.append(run_id)
+        if kind is not None:
+            clauses.append("kind = ?"); args.append(kind)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return [dict(r, data=json.loads(r["data"])) for r in self.db.execute(f"SELECT * FROM events{where} ORDER BY id", args)]

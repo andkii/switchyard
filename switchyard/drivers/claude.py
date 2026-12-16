@@ -311,3 +311,39 @@ def session_activity(session):
         return activity(transcript_path(session.session_id), session.status, session.waiting_for)
     except Exception:                  # best effort: one odd session must not fail the whole refresh
         return None
+
+
+# --- stage processes (design section 7.2); the runner of P2c-3 starts them, nothing here does ---------------------
+
+STAGE_ENV = ("HOME", "PATH", "LANG", "TERM", "USER")     # the only variables a stage inherits
+
+
+def stage_env(environ):
+    """The environment of a stage: the allow-list of section 7.2, never Switchyard's own, so the tracker adapter's
+    credentials never reach an agent."""
+    return {k: environ[k] for k in STAGE_ENV if k in environ}
+
+
+def stage_settings(guard_plugin, plugins):
+    """The `--settings` file's content: the guard plugin on, and the agent's `plugins` map, so the guard does not
+    depend on where the owner enabled it (research doc section 7.1)."""
+    enabled = dict(plugins)
+    if guard_plugin:
+        enabled[guard_plugin] = True
+    return {"enabledPlugins": enabled}
+
+
+def stage_argv(command, spec, allow, deny, settings_path, session_id, resume=False):
+    """`claude -p` for one stage, prompt on stdin. `allow` and `deny` are the role's lists with the project's extra
+    entries and the rules of enforce.deny_rules already added by the caller. Never `--bare` (it would leave the
+    subscription), never a permission-mode override."""
+    argv = [command, "-p", "--output-format", "stream-json", "--verbose", "--max-turns", str(spec.caps.turns),
+            "--resume" if resume else "--session-id", session_id,
+            "--strict-mcp-config", "--permission-prompts", "none",
+            "--allowedTools", ",".join(allow), "--disallowedTools", ",".join(deny),
+            "--settings", settings_path]
+    if spec.model:
+        argv += ["--model", spec.model]
+    if spec.effort:
+        argv += ["--effort", spec.effort]
+    return argv
