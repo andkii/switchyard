@@ -53,6 +53,7 @@ class Collector:
         self.values, self.errors, self.refreshed_at = {}, {}, {}
         self.version = 0
         self.cond = threading.Condition()
+        self.extras = {}                  # name -> callable: parts of the state that live outside the sources (runs, pending actions)
 
     def default_sources(self):
         agents, projects, usage = self.config.agents, self.config.projects, self.config.usage
@@ -120,22 +121,34 @@ class Collector:
         for name in self.sources:
             threading.Thread(target=self.loop, args=(name,), name=f"collector-{name}", daemon=True).start()
 
+    def poke(self):
+        """Something outside the sources changed (a run, a pending action): the page reads the state again."""
+        with self.cond:
+            self.version += 1
+            self.cond.notify_all()
+
     def state(self):
         with self.cond:
-            return self.version, {
-                "server_time": int(time.time()),
-                "projects": [{"id": p.id, "repo": p.repo, "default_branch": p.default_branch, "tracker": p.tracker,
-                              "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review}
-                             for p in self.config.projects],
-                "hand_sessions": self.values.get("hand_sessions") or [],
-                "tasks": {pid: v.get("tasks", v) for pid, v in (self.values.get("tasks") or {}).items()},
-                "task_states": {pid: v["states"] for pid, v in (self.values.get("tasks") or {}).items() if "states" in v},
-                "prs": self.values.get("prs") or {},
-                "usage": (self.values.get("claude_usage") or []) + (self.values.get("codex_usage") or []),
-                "usage_limits": {"ceiling_pct": self.config.usage.ceiling_pct, "max_age_s": self.config.usage.max_age_s},
-                "errors": dict(self.errors),
-                "refreshed_at": dict(self.refreshed_at),
-            }
+            version, state = self.version, self.base_state()
+        for name, fn in self.extras.items():       # outside the lock: they read the store, whose writes call `poke`
+            state[name] = fn()
+        return version, state
+
+    def base_state(self):
+        return {
+            "server_time": int(time.time()),
+            "projects": [{"id": p.id, "repo": p.repo, "default_branch": p.default_branch, "tracker": p.tracker,
+                          "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review}
+                         for p in self.config.projects],
+            "hand_sessions": self.values.get("hand_sessions") or [],
+            "tasks": {pid: v.get("tasks", v) for pid, v in (self.values.get("tasks") or {}).items()},
+            "task_states": {pid: v["states"] for pid, v in (self.values.get("tasks") or {}).items() if "states" in v},
+            "prs": self.values.get("prs") or {},
+            "usage": (self.values.get("claude_usage") or []) + (self.values.get("codex_usage") or []),
+            "usage_limits": {"ceiling_pct": self.config.usage.ceiling_pct, "max_age_s": self.config.usage.max_age_s},
+            "errors": dict(self.errors),
+            "refreshed_at": dict(self.refreshed_at),
+        }
 
     def wait(self, version, timeout):
         """Block until the state changes past `version` or `timeout` passes; return the current state."""

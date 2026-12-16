@@ -26,6 +26,7 @@ from . import credentials, endpoint, taskview, term, tracker
 from .ask import Asker
 from .drivers import claude
 from .model import CLOSED_CATEGORIES
+from .pending import Pending
 from .runner import Runner
 from .store import Store
 
@@ -117,20 +118,54 @@ class Handler(BaseHTTPRequestHandler):
                 return self.clear_credential(parts[0])
             return self.send_error(404)
         if path == "/api/ask":
-            action = self.ask
-        elif path == "/api/runs":
-            action = self.start_run
-        elif path.startswith("/api/runs/") and len(parts) == 2 and parts[1] in ("stop", "answer"):
-            action = lambda: self.run_action(parts[0], parts[1])     # noqa: E731
-        elif path.startswith("/api/worktrees/") and len(parts) == 2 and parts[1] == "remove":
-            action = lambda: self.run_action(parts[0], "remove")     # noqa: E731
-        elif path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "stop":
-            action = lambda: self.stop_session(parts[0])     # noqa: E731
-        else:
+            if not self.origin_ok():
+                return self.send_json(403, {"error": "Origin not allowed"})
+            return self.ask()
+        if path.startswith("/api/pending/") and len(parts) == 2 and parts[1] in ("confirm", "cancel"):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "a pending action is confirmed on the page only"})
+            return self.settle_pending(parts[0], parts[1])
+        action = self.action_for(path, parts)
+        if action is None:
             return self.send_error(404)
         if not self.origin_ok():
             return self.send_json(403, {"error": "Origin not allowed"})
-        return action()
+        body = {}
+        if action["body"]:
+            body, error = self.read_json_body()
+            if error:
+                return self.send_json(error[0], {"error": error[1]})
+        if self.from_mcp():                      # a model's proposal: checked as the page's would be, then it waits for the owner
+            if action["tool"] is None:
+                return self.send_json(403, {"error": "this action is for the page only"})
+            code, message = action["check"](body)
+            if code:
+                return self.send_json(code, {"error": message})
+            proposed = self.server.pending.propose(action["tool"], "POST", path, body, action["summary"](body))
+            self.log_message("action proposed: %s %s", proposed.tool, proposed.id)
+            return self.send_json(200, {"pending": proposed.id, "summary": proposed.summary})
+        code, value = action["perform"](body)
+        return self.send_json(code, value)
+
+    def action_for(self, path, parts):
+        """The action a POST path names: {tool (the MCP tool that may propose it, or None), body (read one), check, perform, summary}."""
+        none = lambda body: (None, None)     # noqa: E731
+        if path == "/api/runs":
+            return {"tool": "start_run", "body": True, "check": self.check_start, "perform": self.start_run,
+                    "summary": lambda b: f"Start a run on {b['project']}/{b['task_ref']}"}
+        if path.startswith("/api/runs/") and len(parts) == 2 and parts[1] in ("stop", "answer"):
+            run_id, what = parts
+            return {"tool": "stop_run" if what == "stop" else "answer_run", "body": what == "answer",
+                    "check": lambda b: self.check_run_action(run_id, what, b),
+                    "perform": lambda b: self.run_action(run_id, what, b),
+                    "summary": lambda b: self.run_summary(run_id, what, b)}
+        if path.startswith("/api/worktrees/") and len(parts) == 2 and parts[1] == "remove":
+            return {"tool": None, "body": False, "check": none, "perform": lambda b: self.run_action(parts[0], "remove", b), "summary": None}
+        if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "stop":
+            return {"tool": "stop_session", "body": False, "check": lambda b: self.check_session(parts[0]),
+                    "perform": lambda b: self.stop_session(parts[0]),
+                    "summary": lambda b: f"Stop the session {(self.session(lambda s: s.get('id') == parts[0]) or {}).get('name') or parts[0]}"}
+        return None
 
     def read_json_body(self):
         try:
@@ -235,6 +270,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, state)
         if path == "/api/events":
             return self.stream_events()
+        if path.startswith("/api/runs/") and len(parts) == 1:
+            detail = self.server.runner.run_detail(parts[0]) if self.server.runner is not None else None
+            return self.send_json(200, detail) if detail else self.send_json(404, {"error": f"no run {parts[0]!r}"})
         if path.startswith("/api/tasks/") and len(parts) == 2:
             return self.task_detail(*parts, fresh="fresh" in urllib.parse.parse_qs(query))
         if path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] == "view":
@@ -349,50 +387,100 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": False, "project": project.id, "error": str(err)})
         return self.send_json(200, {"ok": True, "project": project.id, "states": len(states)})
 
-    def start_run(self):
-        """POST /api/runs {project, task_ref}: the gates of S§7.1, then a run; 409 with the refusing gate when one refuses."""
-        runner = self.server.runner
-        if runner is None:
-            return self.send_json(404, {"error": "runs are not configured (no [pipelines] or no [agents.claude])"})
-        body, error = self.read_json_body()
-        if error:
-            return self.send_json(error[0], {"error": error[1]})
-        if not isinstance(body, dict) or not all(isinstance(body.get(k), str) and body[k] for k in ("project", "task_ref")):
-            return self.send_json(400, {"error": "body must be {project, task_ref}, both strings"})
-        out = runner.dispatch(body["project"], body["task_ref"])
-        self.log_message("run %s/%s: %s", body["project"], body["task_ref"], out.get("run_id") or f"refused at {out['refused']}")
-        return self.send_json(409 if "refused" in out else 200, out)
+    def no_runner(self):
+        return 404, {"error": "runs are not configured (no [pipelines] or no [agents.claude])"}
 
-    def run_action(self, run_id, action):
-        """POST /api/runs/<id>/stop, /api/runs/<id>/answer {text}, /api/worktrees/<id>/remove."""
+    def check_start(self, body, proposing=True):
         runner = self.server.runner
         if runner is None:
-            return self.send_json(404, {"error": "runs are not configured"})
-        if runner.store.run(run_id) is None:
-            return self.send_json(404, {"error": f"no run {run_id!r}"})
+            return self.no_runner()[0], self.no_runner()[1]["error"]
+        if not isinstance(body, dict) or not all(isinstance(body.get(k), str) and body[k] for k in ("project", "task_ref")):
+            return 400, "body must be {project, task_ref}, both strings"
+        if body["project"] not in runner.projects:
+            return 404, f"unknown project {body['project']!r}"
+        if proposing and runner.store.active_run(body["project"], body["task_ref"]):
+            return 409, "that task already has an active run"      # a proposal is refused early; a start meets the claim gate itself
+        return None, None
+
+    def start_run(self, body):
+        """POST /api/runs {project, task_ref}: the gates of S§7.1, then a run; 409 with the refusing gate when one refuses."""
+        code, message = self.check_start(body, proposing=False)
+        if code:
+            return code, {"error": message}
+        out = self.server.runner.dispatch(body["project"], body["task_ref"])
+        self.log_message("run %s/%s: %s", body["project"], body["task_ref"], out.get("run_id") or f"refused at {out['refused']}")
+        return (409 if "refused" in out else 200), out
+
+    def check_run_action(self, run_id, action, body):
+        runner = self.server.runner
+        if runner is None:
+            return self.no_runner()[0], self.no_runner()[1]["error"]
+        run = runner.store.run(run_id)
+        if run is None:
+            return 404, f"no run {run_id!r}"
         if action == "answer":
-            body, error = self.read_json_body()
-            if error:
-                return self.send_json(error[0], {"error": error[1]})
-            if not isinstance(body, dict) or not isinstance(body.get("text"), str):
-                return self.send_json(400, {"error": "body must be {text}, a string"})
+            if not isinstance(body, dict) or not isinstance(body.get("text"), str) or not body["text"].strip():
+                return 400, "body must be {text}, a non-empty string"
+            if runner.run_status(run) != "waiting":
+                return 409, "that run is not waiting for an answer"
+        elif action == "stop" and run["ended_at"]:
+            return 409, "that run has ended"
+        return None, None
+
+    def run_summary(self, run_id, action, body):
+        run = self.server.runner.store.run(run_id)
+        label = f"run {run_id[:8]} ({run['project']}/{run['task_ref']})"
+        if action == "answer":
+            text = body["text"].strip()
+            return f"Answer {label}: {text[:200]}" + ("..." if len(text) > 200 else "")
+        return f"Stop {label}"
+
+    def run_action(self, run_id, action, body):
+        """POST /api/runs/<id>/stop, /api/runs/<id>/answer {text}, /api/worktrees/<id>/remove."""
+        code, message = self.check_run_action(run_id, action, body)
+        if code:
+            return code, {"error": message}
+        runner = self.server.runner
+        if action == "answer":
             out = runner.answer(run_id, body["text"])
         else:
             out = runner.stop(run_id) if action == "stop" else runner.remove_worktree(run_id)
         self.log_message("run %s %s: %s", run_id[:8], action, "error" if "error" in out else "ok")
-        return self.send_json(409 if "error" in out else 200, out)
+        return (409 if "error" in out else 200), out
+
+    def check_session(self, session_id):
+        if self.session(lambda s: s.get("id") == session_id) is None:
+            return 404, f"no background session {session_id!r}"
+        return None, None
 
     def stop_session(self, session_id):
         """POST /api/sessions/<id>/stop: `claude stop <id>` for a background session in the current list."""
-        if self.session(lambda s: s.get("id") == session_id) is None:
-            return self.send_json(404, {"error": f"no background session {session_id!r}"})
+        code, message = self.check_session(session_id)
+        if code:
+            return code, {"error": message}
         try:
             claude.stop_session(session_id, self.server.collector.config.agents["claude"].command)
         except claude.ClaudeError as err:
             self.log_message("session %s stop: %s", session_id, err)
-            return self.send_json(502, {"error": str(err)})
+            return 502, {"error": str(err)}
         self.log_message("session %s stopped", session_id)
-        return self.send_json(200, {"id": session_id, "stopped": True})
+        return 200, {"id": session_id, "stopped": True}
+
+    def settle_pending(self, action_id, how):
+        """POST /api/pending/<id>/confirm or /cancel (the page only). Confirm runs the action as the page's own request would:
+        the same gates, checked now."""
+        pending = self.server.pending
+        action = pending.take(action_id)
+        if action is None:
+            return self.send_json(404, {"error": "no such pending action (it may have expired)"})
+        self.server.record("action_confirmed" if how == "confirm" else "action_cancelled", {"id": action.id, "tool": action.tool})
+        pending.on_change()
+        if how == "cancel":
+            return self.send_json(200, {"cancelled": action.id})
+        parts = [urllib.parse.unquote(p) for p in action.path.split("/")[3:]]
+        found = self.action_for(action.path, parts)
+        code, value = found["perform"](action.body)
+        return self.send_json(code, dict(value, confirmed=action.id))
 
     def task_detail(self, project_id, ref, fresh=False):
         """GET /api/tasks/<project>/<ref>: the tracker's `fetch` for one task (brief and criteria included)."""
@@ -469,6 +557,11 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     block_on_close = False         # event streams never end on their own; handler threads are daemon threads
 
+    def record(self, kind, data):
+        """An event for the audit trail when there is a store (runs are configured), else nothing."""
+        if self.runner is not None:
+            self.runner.store.event(kind, data)
+
     def handle_error(self, request, client_address):
         """The type of the failure only: a traceback can carry request text, and a settings request carries a secret."""
         kind, _, tb = sys.exc_info()
@@ -480,9 +573,15 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.collector = collector
         self.runner = runner
+        self.pending = Pending(record=self.record, on_change=collector.poke)
+        if runner is not None:
+            runner.store.on_change = collector.poke        # a run, a stage or an event is a change of the page's state
+        collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
+        collector.extras["pending"] = self.pending.listing
+        collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
-        self.task_views = taskview.TaskViews(collector)
+        self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None)
         config = collector.config
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)

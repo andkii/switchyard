@@ -19,7 +19,7 @@ from . import config as config_module
 from . import endpoint
 
 SERVER_INFO = {"name": "switchyard", "version": "0.1"}
-SHIPPED_PHASES = {"P1.6"}
+SHIPPED_PHASES = {"P1.6", "P2"}
 TIMEOUT_S = 60                     # longer than `claude logs` (30 s) and a tracker fetch
 config_path = config_module.DEFAULT_PATH       # set by main(); locates the endpoint file
 
@@ -67,6 +67,9 @@ def view_overview(state, args):
             "needs_you": [s for s in sessions if needs_you(s)],
             "busy_sessions": sum(1 for s in sessions if s.get("status") == "busy"),
             "not_running_sessions": sum(1 for s in sessions if not live(s) and s.get("state") not in ("done", "stopped", "failed")),
+            "runs": [{"id": r["id"], "project": r["project"], "key": r["key"], "status": r["status"], "stage": (r["stage"] or {}).get("name"),
+                      "outcome": r["outcome"]} for r in state.get("runs", []) if r["status"] != "ended"],
+            "pending_actions": len(state.get("pending", [])),
             "usage": state["usage"], "usage_limits": state["usage_limits"], "errors": state["errors"]}
 
 
@@ -117,7 +120,8 @@ def schema(properties=None, required=()):
 PROJECT = {"type": "string", "description": "project id from get_overview; omit for all projects"}
 TOOLS = (
     McpTool("get_overview", "Start here. Per project: task counts by state, open PRs and the numbers of those with "
-            "failing checks. Also the sessions that need the owner, busy and not-running session counts, plan usage "
+            "failing checks. Also the sessions that need the owner, busy and not-running session counts, the agent runs "
+            "in progress or waiting for an answer, how many proposed actions wait for the owner's confirmation, plan usage "
             "against its ceilings, and source errors.", schema(), "GET", "/api/state", False, "P1.6", view_overview),
     McpTool("list_sessions", "Claude Code sessions the owner started by hand: name, project, state, status (present "
             "only while the process runs), waiting_for, started_at (unix ms) and id (background sessions only).",
@@ -140,6 +144,21 @@ TOOLS = (
     McpTool("get_usage", "Plan usage per agent and window (five_hour, seven_day): used_pct, resets_at (unix s), "
             "source, observed_at; and the ceilings and maximum reading age Switchyard enforces.", schema(),
             "GET", "/api/state", False, "P1.6", view_usage),
+    McpTool("get_run", "One run by id (from get_overview's `runs`): its status, the stage now, turns and seconds against the caps, every "
+            "stage with its output, the end-of-run summary, the pull request and recent events.",
+            schema({"id": {"type": "string"}}, ["id"]), "GET", "/api/runs/{id}", False, "P2"),
+    McpTool("start_run", "Propose starting an agent run on one task (project id and task ref from list_tasks). It changes nothing until the "
+            "owner confirms it on the page; the answer is the pending action's id and what will happen. The gates (ready, selftest, usage) "
+            "are checked again when the owner confirms.",
+            schema({"project": {"type": "string"}, "task_ref": {"type": "string"}}, ["project", "task_ref"]),
+            "POST", "/api/runs", True, "P2"),
+    McpTool("stop_run", "Propose stopping a run. Nothing happens until the owner confirms it on the page.",
+            schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/runs/{id}/stop", True, "P2"),
+    McpTool("answer_run", "Propose an answer to a run that is waiting for one (its `questions` in get_run). Nothing happens until the "
+            "owner confirms it on the page. Give only an answer the owner has told you, never one you made up.",
+            schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"]), "POST", "/api/runs/{id}/answer", True, "P2"),
+    McpTool("stop_session", "Propose stopping a hand-started background session (id from list_sessions). Nothing happens until the owner "
+            "confirms it on the page.", schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/sessions/{id}/stop", True, "P2"),
 )
 
 
@@ -165,8 +184,17 @@ def locate():
 
 
 def api_get(path):
+    return api_call("GET", path)
+
+
+def api_call(method, path, body=None):
     url, token = locate()
-    req = urllib.request.Request(url.rstrip("/") + path, headers={"X-Switchyard-Token": token, "X-Switchyard-Origin": "mcp"})
+    headers = {"X-Switchyard-Token": token, "X-Switchyard-Origin": "mcp"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url.rstrip("/") + path, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as res:
             return json.load(res)
@@ -198,7 +226,8 @@ def call_tool(tool, args):
             elif not isinstance(value, str) or ("enum" in spec and value not in spec["enum"]):
                 raise ApiError(f"argument {key} must be " + (f"one of {spec['enum']}" if "enum" in spec else "a string"))
         path = tool.path.format(**{k: urllib.parse.quote(v, safe="") for k, v in args.items() if isinstance(v, str)})
-        body = api_get(path)
+        sent = {k: v for k, v in args.items() if "{" + k + "}" not in tool.path}     # what the path does not use goes in the body
+        body = api_call(tool.method, path, sent if tool.method == "POST" else None)
         value = tool.view(body, args) if tool.view else body
         return {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}
     except ApiError as err:

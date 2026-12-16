@@ -81,7 +81,7 @@ async function api(path, method, payload) {
                                  body: payload === undefined ? undefined : JSON.stringify(payload)});
   const body = await res.json().catch(() => ({}));
   if (res.status === 401) forgetToken();
-  if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
+  if (!res.ok) throw new Error(body.error || (body.refused ? `refused at the ${body.refused} gate: ${body.message}` : "HTTP " + res.status));
   return body;
 }
 
@@ -134,10 +134,142 @@ function renderNeeds(st) {
   const sessions = sessionsShown(st);
   const needs = sessions.filter(needsYou);
   const stale = sessions.filter(notRunning);
-  document.getElementById("n-needs").textContent = needs.length;
+  const pending = (st.pending || []).filter(p => p.expires_at > now());
+  const runs = (st.runs || []).filter(r => show(r.project) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome))));
+  const total = pending.length + runs.length + needs.length;
+  document.getElementById("n-needs").textContent = total;
   document.getElementById("needs").replaceChildren(
-    ...(needs.length ? needs.map(sessionRow) : [empty("Nothing is waiting for you.")]),
+    ...pending.map(pendingCard),
+    ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r), answerForm(r)) : runRow(r)),
+    ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
     ...(stale.length ? [fold("not-running", stale.length + " not running", stale.map(sessionRow))] : []));
+}
+
+// --- runs: the Running panel, pending actions, the run detail (design workflow.md P2c-4, S§8, S§9.5) ------------
+
+const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed"]);
+const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped"};
+let runDetail = null;              // {id} while the drawer shows a run
+let noticeTimer = null;
+
+function notice(text, bad) {
+  const n = document.getElementById("notice");
+  n.textContent = text;
+  n.className = "notice" + (bad ? " bad" : "");
+  n.hidden = !text;
+  clearTimeout(noticeTimer);
+  if (text) noticeTimer = setTimeout(() => { n.hidden = true; }, 20000);
+}
+
+// A POST the owner chose to make; a refusal (a gate, a claim) is shown as it came, not as an error page.
+async function act(path, body, done) {
+  try {
+    const out = await api(path, "POST", body);
+    notice(done || "Done.");
+    return out;
+  } catch (err) {
+    notice(err.message, true);
+    return null;
+  }
+}
+
+function startRun(project, task) {
+  if (!confirm(`Start an agent run on ${task.key} (${task.title})?\nIt uses your Claude plan and ends in a pull request for you to review.`)) return;
+  act("/api/runs", {project, task_ref: task.ref}, `Run started on ${task.key}.`);
+}
+
+const runLabel = r => el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openRun(r.id); }}, [r.key, " ", r.title].join(""));
+const mmss = s => { s = Math.max(0, Math.round(s)); return s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`; };
+
+function capsText(r) {
+  const st = r.stage;
+  if (!st) return "starting";
+  const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
+  const c = st.caps;
+  return [st.name, `${mmss(sec)}${c ? "/" + mmss(c.seconds) : ""}`, `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`].join(" ");
+}
+
+function runRow(r) {
+  const lampKind = r.status === "running" ? "green" : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
+  const side = [r.status === "ended" ? (OUTCOME_LABEL[r.outcome] || r.outcome) : r.status === "waiting" ? "waiting for your answer" : capsText(r),
+                r.pr_url ? link(r.pr_url, "pull request") : null];
+  if (r.status === "running" || r.status === "waiting")
+    side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
+  return row(lamp(lampKind, r.status), [r.project + " ", runLabel(r)], side);
+}
+
+function renderRuns(st) {
+  const runs = (st.runs || []).filter(r => show(r.project));
+  const active = runs.filter(r => r.status === "running" || r.status === "lost");
+  const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome));
+  document.getElementById("n-runs").textContent = active.length;
+  document.getElementById("runs").replaceChildren(
+    ...(active.length ? active.map(runRow) : [empty("No run in progress.")]),
+    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", rest.map(runRow))] : []));
+}
+
+function pendingCard(p) {
+  const left = Math.max(0, Math.round(p.expires_at - now()));
+  return el("div", {class: "pending"},
+            el("div", null, el("b", null, "A model proposed: "), p.summary),
+            el("div", {class: "pending-act"},
+               el("button", {type: "button", onclick: () => act(`/api/pending/${encodeURIComponent(p.id)}/confirm`, undefined, "Confirmed and done.")}, "Confirm"),
+               el("button", {type: "button", onclick: () => act(`/api/pending/${encodeURIComponent(p.id)}/cancel`, undefined, "Cancelled.")}, "Cancel"),
+               el("span", {class: "muted"}, `expires in ${Math.floor(left / 60)}m${String(left % 60).padStart(2, "0")}s; nothing happens until you confirm`)));
+}
+
+function answerForm(run) {
+  const text = el("textarea", {rows: "3", maxlength: "4000", "aria-label": "Your answer", placeholder: "Your answer"});
+  return el("div", {class: "answer"},
+            el("div", {class: "muted"}, "The agent asked:"),
+            el("pre", {class: "log"}, run.questions || "(no questions found in its output)"),
+            text, el("button", {type: "button", onclick: async () => {
+              const v = text.value.trim();
+              if (!v) return;
+              if (await act(`/api/runs/${encodeURIComponent(run.id)}/answer`, {text: v}, "Answer sent.")) text.value = "";
+            }}, "Send answer"));
+}
+
+function runDetailNodes(d) {
+  const meta = [d.project, d.key, d.branch, d.status === "ended" ? (OUTCOME_LABEL[d.outcome] || d.outcome) : d.status];
+  const caps = d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`;
+  const stage = s => el("details", {open: openFolds.has("stage:" + d.id + s.seq)},
+    el("summary", null, `${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
+       (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))),
+    el("pre", {class: "log"}, s.output || "(no output)"));
+  const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
+                 el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
+                    d.status === "running" || d.status === "waiting"
+                      ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
+  if (d.status === "waiting") nodes.push(answerForm(d));
+  nodes.push(el("h3", null, "Stages", el("span", null, d.stages.length)),
+             ...(d.stages.length ? d.stages.map(stage) : [empty("No stage has started.")]));
+  nodes.push(el("h3", null, "Summary"), d.summary ? el("pre", {class: "log"}, d.summary) : empty(d.status === "ended" ? "No summary was written." : "Written when the run ends."));
+  nodes.push(fold("events:" + d.id, d.events.length + " events", d.events.map(e =>
+    el("div", {class: "event"}, el("span", {class: "muted"}, new Date(e.at * 1000).toLocaleTimeString() + " "), e.kind + " ", el("span", {class: "muted"}, JSON.stringify(e.data).slice(0, 300))))));
+  return nodes;
+}
+
+function openRun(id) {
+  openDrawer("Run " + id.slice(0, 8), async () => runDetailNodes(await api("/api/runs/" + encodeURIComponent(id))));
+  runDetail = {id};
+}
+
+// While a run is open in the drawer the page keeps it current: it is fetched again after every change of the state.
+async function refreshRunDetail() {
+  const open = runDetail;
+  if (!open) return;
+  const seq = drawerSeq;
+  try {
+    const nodes = runDetailNodes(await api("/api/runs/" + encodeURIComponent(open.id)));
+    if (runDetail === open && seq === drawerSeq) {
+      const body = document.getElementById("drawer-body");
+      const typed = body.querySelector(".answer textarea") ? body.querySelector(".answer textarea").value : "";
+      body.replaceChildren(...nodes);
+      const box = body.querySelector(".answer textarea");
+      if (box && typed) box.value = typed;                  // a half-written answer survives the refresh
+    }
+  } catch (err) { /* the next change tries again */ }
 }
 
 function renderSessions(st) {
@@ -191,7 +323,8 @@ async function loadClosed(projectId) {
 
 const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
   el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
-  t.kind ? el("span", {class: "tag"}, t.kind) : null);
+  [t.kind ? el("span", {class: "tag"}, t.kind) : null,
+   t.ready && last && last.runner ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null]);
 
 function closedFold(projectId) {
   const got = closedTasks[projectId];
@@ -296,13 +429,15 @@ function render() {
   document.getElementById("errors").replaceChildren(
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
-  renderNeeds(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  if (runDetail && !document.getElementById("drawer").hidden) refreshRunDetail();
 }
 
 // --- drawer ----------------------------------------------------------------------------------------------
 
 // Shows the drawer with a title and stops whatever filled it before.
 function showDrawer(title, reloadable) {
+  runDetail = null;
   stopAsk();
   drawerSeq++;
   drawerLoad = null;
@@ -333,6 +468,7 @@ async function reloadDrawer(fresh) {
 }
 
 function closeDrawer() {
+  runDetail = null;
   document.getElementById("drawer").hidden = true;
   document.getElementById("drawer-body").replaceChildren();        // nothing typed into a field stays in a hidden page
   drawerLoad = null;
@@ -424,7 +560,8 @@ function openTask(projectId, t) {
     return [
       el("div", {class: "meta"}, link(task.url, task.key, "key"), task.state, task.kind && "kind " + task.kind,
          el("span", null, lamp(task.plan_approved ? "green" : "", ""), task.plan_approved ? " plan approved" : " not approved")),
-      el("p", null, el("button", {type: "button", onclick: () => openTaskView(projectId, task.ref)}, "Task view")),
+      el("p", null, el("button", {type: "button", onclick: () => openTaskView(projectId, task.ref)}, "Task view"), " ",
+         last && last.runner ? el("button", {type: "button", onclick: () => startRun(projectId, task)}, "Run") : null),
       el("h3", null, "Brief"), el("p", {class: "brief"}, task.brief || "No brief."),
       el("h3", null, "Acceptance criteria"),
       task.criteria.length ? el("ol", null, task.criteria.map(c => el("li", null, c))) : empty("No criteria."),
@@ -513,6 +650,7 @@ function renderTaskView(project, v) {
           el("h3", null, "Acceptance criteria"),
           t.criteria.length ? el("ol", null, t.criteria.map(c => el("li", null, c))) : empty("No criteria."),
           ...children,
+          ...list("Runs", (v.runs || []).map(runRow), "No runs on this task."),
           ...(v.prs_error ? [el("h3", null, "Pull requests"), el("div", {class: "bad"}, v.prs_error)]
                           : list("Pull requests", prs, "No open PRs.")),
           ...list("Sessions", v.sessions.map(sessionRow), "No sessions.")];
@@ -926,6 +1064,7 @@ function start() {
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", () => reloadDrawer(true));   // Reload skips caches
   document.getElementById("settings-open").addEventListener("click", openSettings);
+  setInterval(() => { if (last && ((last.runs || []).some(r => r.status === "running") || (last.pending || []).length)) { renderRuns(last); renderNeeds(last); } }, 5000);   // elapsed time, expiry
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();
     const input = document.getElementById("ask-input");
