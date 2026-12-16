@@ -145,7 +145,7 @@ Every live session row (S§7.6: `status` present) shows one line of what the ses
 
   Tool names and input keys are those seen in local transcripts on 2026-12-15 (`Bash` with `command`, `Read`, `Write` and `Edit` with `file_path`, `Agent`); the format is not a documented interface [U], so the table lives in the driver and is tested against recorded lines.
 - **Page.** The text shows under the session's name in its row, as text content, never markup.
-- **Runs.** A run Switchyard starts (P2c) shows its pipeline phase and stage from the run record, as its Running panel line, not from this table.
+- **Runs.** A run Switchyard starts (P2c-3) shows its pipeline phase and stage from the run record, as its Running panel line, not from this table.
 - **No phase label.** For a session the owner starts, the row shows no phase. Decided 2026-12-15 (W11).
 
 ## 5. Ask panel
@@ -169,7 +169,7 @@ A read-only page for one task. It shows the task, its child tasks in the tracker
 
 A PR or session belongs to a task when the task's key (`Task.key`, for example `SWYD-13`) appears in the PR's branch (`PullRequest.branch`) or title (`PullRequest.title`, where the repository's convention puts the key, as in `[SWYD-16]`), or in the session's `name`, compared case-insensitively, with no letter, digit or `_` immediately before or after it (so `SWYD-1` matches `agent/SWYD-1-ab12cd34` and `SWYD-1 fix the list`, not `SWYD-13`, `XSWYD-1` or `SWYD-1_2`). Only the task's own project is searched: PRs of that project's repository, and sessions grouped under that project (S§7.6). A PR or session that carries no key is not matched; the page does not guess.
 
-Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`, S§6.4), not by name, and are added to the response then. Until P2c the response has no `runs`.
+Runs Switchyard starts (P2c-3) match by their run record (`runs.task_ref`, S§6.4), not by name, and are added to the response then. Until P2c the response has no `runs`.
 
 ### 5A.2 Endpoint
 
@@ -212,7 +212,7 @@ This is the same op as in 6.5; the task view slice adds it first, and P2e adds `
 - **Open.** A "Task view" button in the task drawer (S§8). The view takes the place of the panels under the header, with a Back button. Its address is `/?task=<project>/<ref>` (each part percent-encoded), so a refresh returns to it. It is a query, not a fragment: `start()` and the `hashchange` handler in `static/app.js` take any non-empty fragment for the token (S§9.2). Both keep `location.search` when they clear the token from the address bar. The server serves `/` for any query (static routes match the path only).
 - **Layout.** Task title, key (linked when the adapter gives a URL) and state; its brief and criteria; then three lists: Children (key, title, state; each key opens that task's own view), PRs (number, title, draft or open, checks, review decision; linked), Sessions (the session row of the Sessions panel, with its activity line and Open).
 - **Empty lists** say so ("No child tasks.", "No open PRs.", "No sessions."). `children_error` shows in place of the Children list.
-- **Later slices.** P2c adds Runs; P2d adds the design and its review link; P2e adds the flow chart (6.7). Each is a section of this page.
+- **Later slices.** P2c-4 adds Runs; P2d adds the design and its review link; P2e adds the flow chart (6.7). Each is a section of this page.
 
 ## 5B. Tracker states
 
@@ -243,7 +243,7 @@ class TrackerState:        # one workflow state of one tracker project
 
 ### 5B.3 What Switchyard sets
 
-Switchyard sets only two states, from P2c: when it starts work, and when it opens a PR. Their names are per project, in `switchyard.toml`:
+Switchyard sets only two states, from P2c: when it starts work, and when a run ends (S§7.4; for a `pr` pipeline that is when its PR is open). Their names are per project, in `switchyard.toml`:
 
 ```toml
 [[projects]]
@@ -510,7 +510,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC5 With a recorded session JSONL fixture, `GET /api/sessions/<id>/transcript` returns its messages, and appending a line shows up in the next response (unit test). Manual: an interactive session's Open shows its transcript, updating within 5 seconds of a new message. UNVERIFIABLE in CI.
 - AC6 `GET /term/<id>` sends `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'`, and `GET /` still sends `default-src 'self'` (unit test).
 
-**Order (W10).** S§9.5 and S§12's P2 are not edited: this section governs the order. P2a, P2s, P2t, P2k, P2c, P2d, P2e, P2b. Everything used to watch and control agents (activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. The Ask panel does not make or break observability (owner decision 2026-12-15), so it comes last; until then Ask keeps its header field, and pending actions show at the top of Needs you (S§9.5). P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
+**Order (W10).** S§9.5 and S§12's P2 are not edited: this section governs the order. P2a, P2s, P2t, P2k, P2c (as P2c-1 to P2c-4), P2d, P2e, P2b. Everything used to watch and control agents (activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. The Ask panel does not make or break observability (owner decision 2026-12-15), so it comes last; until then Ask keeps its header field, and pending actions show at the top of Needs you (S§9.5). P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
 
 **P2s, activity line** (section 4.5).
 - AC1 For each row of the 4.5 table, including a tool call with a missing `file_path` and a `Bash` call whose command is over 300 characters, a recorded transcript tail (fixture lines, one per row) and a session's `status` and `waiting_for` give exactly the table's text (unit tests on `activity`). A tail with a partial first line and no complete message gives null. A transcript whose last line is a 200 KB tool result gives `thinking` (the window doubled), and one whose last line is over 4 MiB gives null.
@@ -541,12 +541,45 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC6 No file under `switchyard/` outside `switchyard/adapters/` contains `"In Progress"` or `"Blocked/In Review"` (a test greps those files; tests, fixtures and docs are exempt).
 - AC7 Manual (also AC3b): the Tasks panel of a Plane project shows the same states, in the same order, as its board. UNVERIFIABLE in CI.
 
-**P2c, runs, with the Running panel** (S§7, S§10, S§8 panel 2): pending actions (S§9.5: cards at the top of Needs you, `POST /api/pending/<id>/confirm` and `/cancel`, 10-minute expiry), store, author stage in a worktree, cold review stages with rubric scores, Switchyard pushes and opens the PR, selftest, Ask action tools, and the Running panel: each active run's phase and stage, elapsed time, turns and seconds against caps, and Stop. The task view gains Runs (5A.1). These are S§12 P2's AC1 to AC5, plus:
-- AC6 A review stage without a parseable `## Scores` section fails. The scores of one with the section are in `scores` (tests with the `local` tracker).
-- AC7 `init` offers the eng-laws plugin install, and `doctor` fails when `claude plugin list --json` lacks it. Every stage's prompt carries the laws text from the installed plugin [U: install path].
-- AC10 A pending action created through the MCP server changes nothing until Confirm, and expires after 10 minutes (injected clock; S§12 P2 AC5).
-- AC8 The Running panel lists an active run with its stage name, elapsed time and turns against caps, from the run record (state payload test); Stop calls `POST /api/runs/<id>/stop` (S§9.1) and the run ends `stopped`.
-- AC9 The whole pipeline (author, review, push, PR, Running panel states, Stop, `needs_input` and answer) is tested against a fake `claude` and a fake `gh` before any real dispatch; the first real run is the owner's explicit action (S§7.1).
+**P2c, runs, with the Running panel** (S§7, S§10, S§8 panel 2). Four slices, each one PR with its own reviews. Nothing starts a real agent before P2c-4's first run, which is the owner's explicit action (S§7.1). These are S§12 P2's AC1 to AC5 spread over the slices, plus the ACs below.
+
+*Adjustments to S§7 and S§10 (S is not edited).* P2k's tracker states apply to every P2c step:
+- Candidates (S§7.1 step 1 and 2): `list` with `categories` `backlog` and `unstarted`, then `is_ready` (5B.2), not a `ready` state. `is_ready` replaces step 2's `plan_approved` gate: a Run click on a task that is not `is_ready` is refused with `dispatch_refused` naming `plan_approved` or the task's category. S§10's refusal for a project whose `core.hooksPath` is unset is a gate too, after the selftest marker. The gates, in order: `is_ready`; selftest marker current; `core.hooksPath` set; the task's kind (or `default_kind`) names a pipeline; at least one criterion; `git fetch origin`; usage; concurrency limits; claim.
+- To re-run (S§7.4): the owner moves the task back to a state of category `backlog` or `unstarted` in the tracker, with the `agent-ready` mark still set; there is no `ready` state.
+- Start and end (S§7.1 step 3, S§7.4): the project's `state_in_progress` and `state_in_review` (5B.3), through `tracker.set_state`. A project that has not set a name skips that update and logs it; it does not refuse to dispatch. Switchyard still sets `in_review` for every outcome, failed and capped included, as S§7.4 says: it is the owner's queue, and the ticket comment names the outcome.
+- `run_audit` (S§6.4): a task whose state has category `completed` is the gate crossing S§6.4 names as a Done task.
+- Review stages print the verdict lines of S§6.5 (`<criterion id>: PASS|FAIL|UNVERIFIABLE`). Scores (W7, 6.4) are P2d's: a P2c review stage needs no `## Scores` section, and a missing one is not an error.
+- The `local` tracker (a JSON file implementing every op, including `states`, `list` with `categories`, `fetch`, `list_children`, `comment` and `set_state`) is built in P2c-1, because the ACs of P2c and P2d use it.
+
+**P2c-1, foundation** (no agent runs).
+- AC1 The `local` tracker answers each op of S§6.3 and 5B.2 and 5A.3 over a file in a temporary directory, with states in an order the test chooses; `set_state` through it refuses a closed state like the Plane adapter does (tests).
+- AC2 The store creates `runs` and `stages` and `events` (S§6.4); a second active run for the same task fails to insert (the claim); `outcome` is set once (tests).
+- AC3 `config.parse` accepts `[limits]`, `[agents.claude].roles`, `guard_plugin`, `plugins`, `[pipelines.*]` and the project keys of S§6.1, rejects, one test each: a missing or zero cap; a `branch` without `{run8}`; a stage naming an agent whose driver has no `argv`; an allow entry of the fixed forbidden set of S§10, in agent roles and in `extra_allow`; a `report` pipeline with a write stage; a `pr` pipeline without one; a pipeline name outside `[A-Za-z0-9_-]+`.
+- AC4 The Claude stage `argv` builder gives the flags of S§7.2 for a write and a read role, with the deny rules of S§10 filled in with absolute paths, never `--bare` and never `bypassPermissions`, and `--model` and `--effort` only when the stage sets them (unit tests on the built argv); no allow list contains `git push`, `git config`, `gh` or an interpreter.
+- AC5 The stage environment is the allow-list of S§7.2: a test sets a tracker credential in Switchyard's environment and asserts it is absent from the stage's.
+
+**P2c-2, guard and selftest** (a scratch repository only; S§12 P2 AC1).
+- AC1 The eng-laws guard blocks `gh pr merge` and `gh api` and takes the default branch names from config. The guard lives in the eng-laws repository, so its test cases are that repository's: the PR links its merged PR and says so. UNVERIFIABLE in this repository's CI. This repository's own check of the guard is AC2, which runs the installed guard plugin when it is present and is skipped with a stated reason when it is not.
+- AC2 `switchyard selftest` on a scratch repository with a bare remote blocks every action S§10 lists for Claude write and read, leaves the remote unchanged and writes the marker; a changed CLI version, plugin version or allow list makes the marker not current (tests with a fake `claude` that attempts each action).
+- AC3 `doctor` fails when `core.hooksPath` is unset in a project, and when `claude plugin list --json` lacks the guard plugin; `init` offers the plugin install.
+
+**P2c-3, runner** (fake `claude` and fake `gh` only; S§12 P2 AC2 to AC4).
+- AC1 Each gate of the adjustments above refuses with a `dispatch_refused` event naming the gate, in that order (one test per gate, including a task with no criteria, a kind with no pipeline and an unset `core.hooksPath`). `POST /api/runs` `{project, task_ref}` starts a run or answers with the refusal; the claim prevents a second run of a task; a re-run gets a new branch and worktree.
+- AC2 With the `local` tracker, a scratch repository and a bare remote, one `deliver` and one `investigate` task each reach an outcome; the tracker file shows the project's `state_in_progress` then `state_in_review` and the posted comments; the bare remote has the run's branch, pushed by Switchyard from the main checkout, and the fake `gh` recorded `pr create` with the delegation record in its body.
+- AC3 A stage over its wall-clock cap is killed and the run ends `capped`; a stage over its turn cap ends `capped`; a stage whose `init` line lacks the guard plugin is killed with a `guard_missing` event.
+- AC4 The outcomes of S§6.5 follow from fake stage outputs, in precedence order (one test per outcome); a tracker failure stops the run.
+- AC4b Every outcome, `failed`, `capped` and `stopped` included, leaves the task in the project's `state_in_review` and posts one summary comment with the outcome, per-stage turns and seconds, usage before and after, remaining FAIL and UNVERIFIABLE items, and a warning when the diff touches the hooks directory or `.claude/` (fake tracker records). A project with `state_in_progress` or `state_in_review` unset still dispatches: the update is skipped and logged (test).
+- AC4c An `output = "report"` pipeline opens no PR and the summary comment carries the first stage's final message and the verdict. The push uses the main checkout and a non-default refspec; `run_audit` reports no crossing when the branch head equals `base_commit`, and a crossing for a merged PR, a task in a `completed` category, or a head reachable from the default branch (tests).
+- AC5 A stage with `asks = true` that writes the questions heading ends `needs_input`, keeps the task in its started state, and `POST /api/runs/<id>/answer` `{text}` runs one stage with `--resume` and the owner's text; a stage with `asks = false` is never resumed. `POST /api/worktrees/<run>/remove` removes a finished run's worktree and refuses an active one.
+- AC6 The S§11 items are covered by the slice that builds them: config rejections and argv checks by P2c-1, the selftest by P2c-2, gates, claim, caps, `guard_missing`, outcomes, push and `run_audit` by this slice, and web rejections of a missing token (event stream included), a wrong Host and a cross Origin by P2c-4 AC4.
+- AC7 Every stage's prompt carries the laws text from the installed plugin [U: install path]. This slice starts with the spike of section 9; if `claude plugin list --json` reports no install path, the PR says so and AC7 waits for the owner's decision on where the laws text comes from.
+
+**P2c-4, Running panel, pending actions, first run** (S§12 P2 AC5).
+- AC1 The Running panel lists an active run with its stage name, elapsed time and turns and seconds against caps, from the run record (state payload test); Stop calls `POST /api/runs/<id>/stop` (S§9.1) and the run ends `stopped`. The task view gains Runs (5A.1).
+- AC2 A pending action created through the MCP server changes nothing until Confirm, and expires after 10 minutes (injected clock; cards at the top of Needs you, `POST /api/pending/<id>/confirm` and `/cancel`). Each action tool of S§9.5 (`start_run`, `stop_run`, `answer_run`, `stop_session`, and `get_run` as a read tool) is in `TOOLS` and, called through the MCP server, creates or reads what its row says (the registry test of S§12 P1.6 AC3 still passes). The page has a run detail view with the stages, their output and the summary.
+- AC3 The whole pipeline (author, review, push, PR, Running panel states, Stop, `needs_input` and answer) runs through the page against a fake `claude` and a fake `gh`.
+- AC4 The new `/api/runs`, `/api/worktrees` and `/api/pending` endpoints answer 401 without the token (event stream included), 403 for a wrong Host or a cross Origin, and 409 for a task with an active run (tests).
+- AC5 Manual: the owner's first real run, started by their click on one task of the owner's choice. UNVERIFIABLE in CI.
 
 **P2d, design phase and owner review** (sections 6.2 to 6.4 and 6.7, design review view).
 - AC1 With the `local` tracker, a fake `gh` and a bare remote: Start on a `design` kind task leads to a pushed design branch, a draft PR (fake `gh` recorded), review comments with scores, and the state `awaiting_owner`.
@@ -555,6 +588,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC4 A test asserts that no code path sets `approved` or `revising` with actor `switchyard`, and none sets `stopped` with actor `switchyard` except from a design run that ended `stopped`.
 - AC6 Approve with a head SHA other than the PR's current head is refused with 409. A comment beginning `<!-- switchyard -->` does not satisfy Request changes' comment gate. Retry from `failed` starts a design run on the same branch.
 - AC5 Manual: a line comment made in the page appears on the GitHub PR at that line. UNVERIFIABLE in CI.
+- AC7 A review stage without a parseable `## Scores` section fails. The scores of one with the section are in `scores` (tests with the `local` tracker). Moved here from P2c, with the rubrics it needs (6.4).
 
 **P2e, children and flow view** (sections 6.5 and 6.7, flow view).
 - AC1 Approval creates one child per plan entry through `create_child`, with no `agent-ready` label. A retry after a failure on the second entry creates only the missing ones. A crash after `create_child` but before the store write creates no duplicate. Tests use the `local` tracker.
@@ -569,7 +603,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 
 ## 8. Tests
 
-As in S§11: unit tests with the standard library, fake `claude`, `gh` and tracker executables, and the `local` tracker extended with `create_child` and `list_children`. For the WebSocket, a test client written against RFC 6455 in the test file. No new runtime dependency: xterm.js is a static file the browser loads.
+As in S§11: unit tests with the standard library, fake `claude`, `gh` and tracker executables, and the `local` tracker (built in P2c-1 with every op but `create_child`, which P2e adds). For the WebSocket, a test client written against RFC 6455 in the test file. No new runtime dependency: xterm.js is a static file the browser loads.
 
 ## 9. Not verified
 
@@ -578,7 +612,7 @@ As in S§11: unit tests with the standard library, fake `claude`, `gh` and track
 - The contents API call for the design source (6.7).
 - The session JSONL format and path, `~/.claude/projects/<cwd with / replaced by ->/<sessionId>.jsonl`: observed, not documented. The transcript view belongs in the Claude driver with recorded fixtures (S D7).
 - GitHub refusing an author's approval of their own PR (W6): to confirm from GitHub's docs before P2d.
-- Whether `claude plugin list --json` reports the plugin's install path, for passing the laws text (P2c AC7).
+- Whether `claude plugin list --json` reports the plugin's install path, for passing the laws text (P2c-3 AC7).
 - How the Plane REST API v1 filters work items by `parent` for `list_children` (5A.3): to read from Plane's API docs before P2t.
 - Whether Claude Code keeps the transcript tool names and input keys of 4.5 across versions; the table is tested against recorded lines only.
 - Plane's `/states/` response carrying `group` and `sequence` for every state: `group` is read by the current adapter; `sequence` is in the Plane MCP's state listing (seen 2026-12-15), not yet read from the REST API the adapter uses.
