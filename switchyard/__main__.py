@@ -1,9 +1,9 @@
-"""switchyard serve | mcp | init | doctor | url | service install   (design section 9.6)"""
+"""switchyard serve | mcp | init | doctor | selftest | url | service install   (design section 9.6, 10)"""
 import argparse
 import sys
 
 from . import config as config_module
-from . import doctor, endpoint, init, mcp, service
+from . import doctor, endpoint, init, mcp, selftest, service
 from .collector import Collector
 from .web import serve
 
@@ -16,6 +16,7 @@ def main(argv=None):
                        ("mcp", "MCP server on stdio for a running serve"),
                        ("init", "write a new config from a few questions"),
                        ("doctor", "check what Switchyard needs, one line each"),
+                       ("selftest", "try every blocked action in a scratch repository with a real claude (uses plan turns)"),
                        ("url", "print the page's URL with the token, for a new browser")):
         commands.add_parser(name, help=text).add_argument("--config", default=config_module.DEFAULT_PATH, help=config_help)
     service_parser = commands.add_parser("service", help="write a systemd user service (action: install)")
@@ -38,6 +39,8 @@ def main(argv=None):
     except config_module.ConfigError as err:
         print(f"switchyard: invalid config: {err}", file=sys.stderr)
         return 2
+    if args.command == "selftest":
+        return selftest.run(config)
     if args.command == "url":
         kept = endpoint.read(config.server.state_dir)
         if not kept:

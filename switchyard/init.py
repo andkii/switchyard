@@ -78,6 +78,20 @@ def render(port, projects, claude, codex):
     return "\n".join(lines) + "\n"
 
 
+GUARD_PLUGIN = "eng-laws@eng-laws"
+
+
+def plugin_missing(plugin_id, command):
+    """True when `claude plugin list --json` answers and lacks the plugin; False when it is there or cannot be asked."""
+    try:
+        proc = subprocess.run([command, "plugin", "list", "--json"], capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL)
+        listed = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return False
+    return isinstance(listed, list) and not any(isinstance(p, dict) and p.get("id") == plugin_id for p in listed)
+
+
 def plane_states(tracker_project):
     """The project's states from the Plane adapter, or [] when it does not answer (no credentials in this shell)."""
     try:
@@ -139,4 +153,8 @@ def run(path, ask=input, states_of=plane_states):
         print(f"switchyard init: {path} appeared meanwhile; not overwritten", file=sys.stderr)
         return 1
     print(f"Wrote {path}. Next: switchyard doctor")
+    missing = plugin_missing(GUARD_PLUGIN, shutil.which("claude") or "claude")
+    if missing:
+        print(f"The guard plugin {GUARD_PLUGIN} is not installed. Runs need it (design section 10). To install it:\n"
+              f"  claude plugin install {GUARD_PLUGIN}\nthen set guard_plugin = \"{GUARD_PLUGIN}\" under [agents.claude].")
     return 0
