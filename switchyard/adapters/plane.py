@@ -10,6 +10,10 @@ SWYD_PLANE_KIND_PREFIX [kind:], SWYD_PLANE_STATE_IN_PROGRESS [In Progress],
 SWYD_PLANE_STATE_IN_REVIEW [Blocked/In Review], SWYD_PLANE_TASK_URL [unset: url is ""], a template
 with {base}, {workspace}, {project}, {id} and {key}.
 
+`list_children` (design workflow.md section 5A.3) lists the project's work items and keeps those whose `parent` is
+the task. Plane's v1 docs document no parent filter, so the filter runs here; that v1 items carry `parent` is not
+yet verified against the real API.
+
 The request's `project` and `ref` are Plane ids (uuids); anything else is refused. `ready` means:
 the ready label is present and the state's group is backlog or unstarted. A task with two or more
 kind labels gets `kind` = the names joined by ",", which names no pipeline, so Switchyard refuses it.
@@ -206,7 +210,7 @@ def handle(req):
     if op == "list" and (not isinstance(req.get("states"), list) or not req["states"]
                          or any(s not in ("ready",) + SETTABLE for s in req["states"])):
         raise Refused(f"list: states must be a non-empty list of ready, in_progress, in_review, not {req.get('states')!r}")
-    if op not in ("list", "fetch", "comment", "set_state"):
+    if op not in ("list", "fetch", "comment", "set_state", "list_children"):
         raise Refused(f"unknown op {op!r}")
     require_uuid(req, "project")
     if op != "list":
@@ -221,6 +225,9 @@ def handle(req):
     if op == "list":       # one read of the project for every requested state (design section 6.3)
         items = plane.pages(plane.root + "/work-items/")
         return {"tasks": {state: select(items, state, ctx) for state in req["states"]}}
+    if op == "list_children":      # the project's items whose `parent` is the task; the filter is local [U]
+        items = plane.pages(plane.root + "/work-items/")
+        return {"tasks": [to_task(item, ctx) for item in items if item.get("parent") == req["ref"]]}
     if op == "fetch":
         return to_task(plane.call("GET", f"{plane.root}/work-items/{req['ref']}/"), ctx)
     target = state_names()[req["state"]]

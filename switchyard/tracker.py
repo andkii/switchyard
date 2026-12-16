@@ -59,3 +59,12 @@ def list_tasks(command, project, states):
     if not isinstance(tasks, dict) or set(tasks) != set(states) or not all(isinstance(v, list) for v in tasks.values()):
         raise TrackerError("list: tasks must map each requested state to a list")
     return {state: [to_task(t) for t in tasks[state]] for state in states}
+
+
+def list_children(command, project, ref):
+    """The child tasks of one task, from `list_children`: [Task, ...] (design workflow.md section 5A.3)."""
+    out = call(command, {"op": "list_children", "project": project, "ref": ref})
+    tasks = out.get("tasks")
+    if not isinstance(tasks, list):
+        raise TrackerError("list_children: tasks must be a list")
+    return [to_task(t) for t in tasks]

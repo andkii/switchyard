@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- P2t: task view. A "Task view" button in the task drawer opens one task with its child tasks, the open PRs and the sessions whose branch or name carries the task key (`/?task=<project>/<ref>`, so a refresh keeps it). New: `GET /api/tasks/<project>/<ref>/view`, the tracker op `list_children` (Plane adapter: the project's items whose `parent` is the task).
 - P2s: activity line. Every live session row shows what the session is doing ("editing app.js", "running pytest", "waiting for your answer"), from the last entry of its transcript by a fixed table, with no model call. `hand_sessions` entries gain `activity`.
 - Transcripts render Markdown (headings, lists, code, tables, links) and shade each message by who wrote it: you, Claude, tools, notes. Tool calls in a row fold into one line ("6 tool calls  Bash ×3, Read, …"). Bare URLs are links. Lines Claude Code writes itself (task notifications, messages from other sessions, summaries, commands, reminders) show as folded notes, not as yours, with their text as Markdown.
 - Session windows: each opened session is its own window, which can be moved, resized and minimized to a tab in a dock at the bottom of the screen; several can be open at once. In transcripts, tool calls fold to one line, with their result inside and ok or failed shown.

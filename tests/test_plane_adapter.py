@@ -121,6 +121,8 @@ class Refusals(unittest.TestCase):
             {"op": "fetch", "project": "../members", "ref": project},
             {"op": "set_state", "project": project, "ref": "../../members/x", "state": "in_progress"},
             {"op": "comment", "project": project, "ref": project, "body": None},
+            {"op": "list_children", "project": project, "ref": "../x"},
+            {"op": "list_children", "project": "../members", "ref": project},
         ]
         for req in cases:
             proc = self.run_adapter(req)
@@ -138,6 +140,40 @@ class Refusals(unittest.TestCase):
         self.assertIn("plane adapter: failed", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
         self.assertNotIn("secret-test-key", proc.stdout + proc.stderr)
+
+
+class ListChildren(unittest.TestCase):
+    """list_children against a synthetic response in the shape the adapter reads (REST v1 list pages). That real
+    v1 items carry `parent` is not verified (design workflow.md section 9)."""
+    PROJECT = "acf81054-f4ef-42a4-a5f8-4cb9cda8362b"
+    PARENT = "303ffb0e-10a8-46e4-95ea-889467fc1b77"
+
+    def test_only_items_whose_parent_is_the_task(self):
+        items = [dict(item(2, "s-todo", []), parent=self.PARENT), dict(item(3, "s-prog", []), parent="other"),
+                 dict(item(4, "s-done", []), parent=None), item(5, "s-todo", []),
+                 dict(item(6, "s-prog", ["l-ready"]), parent=self.PARENT)]
+
+        def call(self_, method, path, body=None):
+            page = {"/": {"identifier": "EX"}}.get(path[len(self_.root):])
+            if page is not None:
+                return page
+            results = {"/states/": [{"id": k, "name": v["name"], "group": v["group"]} for k, v in CTX["states"].items()],
+                       "/labels/": [{"id": k, "name": v} for k, v in CTX["labels"].items()],
+                       "/work-items/": items}[path[len(self_.root):].split("?")[0]]
+            return {"results": results, "next_page_results": False}
+
+        env = {"PLANE_API_KEY": "k", "PLANE_BASE_URL": "https://plane.example", "PLANE_WORKSPACE_SLUG": "ws"}
+        saved_env, saved_call = dict(os.environ), plane.Plane.call
+        os.environ.update(env)
+        plane.Plane.call = call
+        try:
+            out = plane.handle({"op": "list_children", "project": self.PROJECT, "ref": self.PARENT})
+        finally:
+            plane.Plane.call = saved_call
+            os.environ.clear()
+            os.environ.update(saved_env)
+        self.assertEqual([t["key"] for t in out["tasks"]], ["EX-2", "EX-6"])
+        self.assertEqual(out["tasks"][1]["plan_approved"], True)
 
 
 class Comment(unittest.TestCase):

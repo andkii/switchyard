@@ -378,11 +378,93 @@ function openTask(projectId, t) {
     return [
       el("div", {class: "meta"}, link(task.url, task.key, "key"), task.state, task.kind && "kind " + task.kind,
          el("span", null, lamp(task.plan_approved ? "green" : "", ""), task.plan_approved ? " plan approved" : " not approved")),
+      el("p", null, el("button", {type: "button", onclick: () => openTaskView(projectId, task.ref)}, "Task view")),
       el("h3", null, "Brief"), el("p", {class: "brief"}, task.brief || "No brief."),
       el("h3", null, "Acceptance criteria"),
       task.criteria.length ? el("ol", null, task.criteria.map(c => el("li", null, c))) : empty("No criteria."),
     ];
   });
+}
+
+// --- task view: one task with its children, open PRs and sessions (design workflow.md section 5A) -----------
+// It takes the place of the panels. Its address is ?task=<project>/<ref>, a query because the fragment carries the
+// token. The tracker part is cached by the server for 30 s, so asking again on every state event is cheap.
+
+let taskView = null;               // {project, ref} while the view is open
+let taskViewSeq = 0;               // only the latest request may fill the view
+
+function taskViewFromAddress() {
+  const m = /[?&]task=([^&]*)/.exec(location.search);
+  const parts = m ? m[1].split("/") : [];
+  if (parts.length !== 2) return null;
+  try { return {project: decodeURIComponent(parts[0]), ref: decodeURIComponent(parts[1])}; } catch { return null; }
+}
+
+function showTaskView(target) {
+  const changed = !target !== !taskView || (target && taskView && (target.project !== taskView.project || target.ref !== taskView.ref));
+  taskView = target;
+  document.querySelector("main.board").hidden = !!target;
+  document.getElementById("taskview").hidden = !target;
+  if (!changed) return;
+  taskViewSeq++;
+  if (target) {
+    document.getElementById("taskview").replaceChildren(empty("Loading."));
+    refreshTaskView();
+  }
+}
+
+function openTaskView(project, ref) {
+  closeDrawer();
+  history.pushState(null, "", location.pathname + "?task=" + encodeURIComponent(project) + "/" + encodeURIComponent(ref));
+  showTaskView({project, ref});
+}
+
+function closeTaskView() {
+  history.pushState(null, "", location.pathname);
+  showTaskView(null);
+}
+
+function syncTaskView() { showTaskView(taskViewFromAddress()); }
+
+async function refreshTaskView() {
+  if (!taskView) return;
+  const seq = ++taskViewSeq, target = taskView;
+  let nodes;
+  try {
+    nodes = renderTaskView(target.project, await api(
+      `/api/tasks/${encodeURIComponent(target.project)}/${encodeURIComponent(target.ref)}/view`));
+  } catch (err) {
+    nodes = [taskViewBar(null), el("div", {class: "bad"}, err.message)];
+  }
+  if (seq === taskViewSeq && taskView === target) document.getElementById("taskview").replaceChildren(...nodes);
+}
+
+function taskViewBar(task) {
+  return el("div", {class: "tv-head"}, el("button", {type: "button", onclick: closeTaskView}, "Back"),
+            task ? el("h2", null, link(task.url, task.key, "key"), " ", task.title) : el("h2", null, "Task view"));
+}
+
+function renderTaskView(project, v) {
+  const t = v.task;
+  const list = (title, rows, none) => [el("h3", null, title, el("span", null, rows.length)), ...(rows.length ? rows : [empty(none)])];
+  const children = v.children === null
+    ? [el("h3", null, "Children"), el("div", {class: "bad"}, v.children_error)]
+    : list("Children", v.children.map(c => row(null,
+        [el("a", {href: "#", class: "key", onclick: e => { e.preventDefault(); openTaskView(project, c.ref); }}, c.key), c.title],
+        [c.state, link(c.url, "tracker")])), "No child tasks.");
+  const prs = v.prs.map(pr => {
+    const [kind, title] = CHECK_LAMP[pr.checks];
+    return row(lamp(kind, title), [link(pr.url, "#" + pr.number, "key"), pr.title],
+               [pr.draft ? "draft" : "open", REVIEW[pr.review] || ""], pr.draft ? "draft" : null);
+  });
+  return [taskViewBar(t),
+          el("div", {class: "meta"}, t.state, t.kind && "kind " + t.kind),
+          el("h3", null, "Brief"), el("p", {class: "brief"}, t.brief || "No brief."),
+          el("h3", null, "Acceptance criteria"),
+          t.criteria.length ? el("ol", null, t.criteria.map(c => el("li", null, c))) : empty("No criteria."),
+          ...children,
+          ...list("Pull requests", prs, "No open PRs."),
+          ...list("Sessions", v.sessions.map(sessionRow), "No sessions.")];
 }
 
 function openLogs(s) {
@@ -681,6 +763,7 @@ function handleBlock(block) {
   last = JSON.parse(data.join("\n"));
   clockOffset = last.server_time - Date.now() / 1000;
   render();
+  refreshTaskView();
   setStatus("live " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}), "live");
 }
 
@@ -724,7 +807,7 @@ function start() {
   const fromHash = location.hash.slice(1);
   if (fromHash) {
     localStorage.setItem(TOKEN_KEY, fromHash);
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", location.pathname + location.search);   // keep ?task=
   }
   token = localStorage.getItem(TOKEN_KEY);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
@@ -737,12 +820,14 @@ function start() {
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
   // A rotated token: opening the new URL in the same tab changes only the hash.
   window.addEventListener("hashchange", () => {
-    if (location.hash.length > 1) { localStorage.setItem(TOKEN_KEY, location.hash.slice(1)); location.replace(location.pathname); }
+    if (location.hash.length > 1) { localStorage.setItem(TOKEN_KEY, location.hash.slice(1)); location.replace(location.pathname + location.search); }
   });
   if (!token) {
     setStatus("no token: open the URL that switchyard serve printed", "down");
     return;
   }
+  window.addEventListener("popstate", syncTaskView);
+  syncTaskView();
   setInterval(render, 15000);      // keep ages current between events
   stream();
 }

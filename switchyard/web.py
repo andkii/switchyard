@@ -19,7 +19,7 @@ import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import endpoint, term, tracker
+from . import endpoint, taskview, term, tracker
 from .ask import Asker
 from .drivers import claude
 
@@ -206,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.stream_events()
         if path.startswith("/api/tasks/") and len(parts) == 2:
             return self.task_detail(*parts)
+        if path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] == "view":
+            return self.task_view(*parts[:2])
         if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "logs":
             return self.session_logs(parts[0])
         if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "transcript":
@@ -285,6 +287,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(502, {"error": str(err)})
         return self.send_json(200, asdict(task))
 
+    def task_view(self, project_id, ref):
+        """GET /api/tasks/<project>/<ref>/view: the task, its children, and its open PRs and sessions (workflow.md 5A)."""
+        try:
+            return self.send_json(200, self.server.task_views.view(project_id, ref))
+        except taskview.UnknownProject:
+            return self.send_json(404, {"error": f"unknown project {project_id!r}"})
+        except tracker.TrackerError as err:
+            self.log_message("task view %s/%s: %s", project_id, ref, err)
+            return self.send_json(502, {"error": str(err)})
+
     def session_logs(self, session_id):
         """GET /api/sessions/<id>/logs: `claude logs <id>` for a background session in the current list only,
         so no other value reaches the CLI's argv."""
@@ -326,6 +338,7 @@ class Server(ThreadingHTTPServer):
         self.collector = collector
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
+        self.task_views = taskview.TaskViews(collector)
         config = collector.config
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)
