@@ -347,7 +347,7 @@ CREATE TABLE events (                      -- append-only; the "logs what it did
 );
 ```
 
-Event kinds: `dispatch_refused` (with the gate that refused), `run_started`, `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`. The current usage per agent and window is the newest `usage` event; nothing else stores it.
+Event kinds: `dispatch_refused` (with the gate that refused), `run_started`, `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `settings_changed` (a credential or setting changed: the name only, never a value; from P2m), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`. The current usage per agent and window is the newest `usage` event; nothing else stores it.
 
 ### 6.5 State machines
 
@@ -588,7 +588,7 @@ Each phase starts only when the owner accepts the previous one.
 **P1.7, install and run** (section 9.6).
 - AC1 `pipx install git+<repo>@<ref>` in a clean environment gives a `switchyard` command with no third-party dependencies; `switchyard --help` lists `serve`, `mcp`, `init`, `doctor`, `service`.
 - AC2 `switchyard init` writes a config that `config.load` accepts and refuses to overwrite an existing one.
-- AC3 `switchyard doctor` prints one line per `CHECKS` entry and exits non-zero when a required check fails; a unit test with fake executables on `PATH` covers each check and asserts the commands it runs, none of which reads a credential file.
+- AC3 `switchyard doctor` prints one line per `CHECKS` entry and exits non-zero when a required check fails; a unit test with fake executables on `PATH` covers each check and asserts the commands it runs, none of which reads a Claude or Codex credential file.
 - AC4 `serve` writes the endpoint file with mode 0600 (test asserts `stat`), replaces it atomically on start, and reuses its token on the next start (test: two starts, one token); `switchyard mcp` reads it when `SWITCHYARD_URL` and `SWITCHYARD_TOKEN` are unset and fails with a clear message when it is missing or the server does not answer.
 - AC5 `switchyard service install` writes the user unit and prints the `systemctl --user` commands; with systemd not PID 1 it writes nothing and says why.
 - AC6 Manual: on a second Linux or WSL host the README steps work without editing any file but the config and the env file. UNVERIFIABLE in CI.
