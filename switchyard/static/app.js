@@ -180,7 +180,7 @@ const closedLoading = new Set();
 async function loadClosed(projectId) {
   if (closedLoading.has(projectId)) return;       // a re-render's toggle event must not start a second read
   closedLoading.add(projectId);
-  try { closedTasks[projectId] = await api("/api/closed/" + encodeURIComponent(projectId)); }
+  try { closedTasks[projectId] = Object.assign(await api("/api/closed/" + encodeURIComponent(projectId)), {at: now()}); }
   catch (err) { closedTasks[projectId] = {error: err.message, at: now()}; }
   finally { closedLoading.delete(projectId); }
   render();
@@ -192,12 +192,15 @@ const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
 
 function closedFold(projectId) {
   const got = closedTasks[projectId];
-  const rows = !got ? [empty("Opens to load.")] : got.error ? [el("div", {class: "err"}, got.error)]
+  const rows = !got ? [empty(closedLoading.has(projectId) ? "Loading." : "Opens to load.")] : got.error ? [el("div", {class: "err"}, got.error)]
              : got.tasks.length ? got.tasks.map(t => taskRow(projectId, t)) : [empty("None.")];
+  const reopened = openFolds.has("closed:" + projectId);     // a fold drawn open fires a toggle: not the owner's click
+  let drawn = reopened;
   const d = fold("closed:" + projectId, el("span", null, "Closed", got && got.tasks ? el("span", null, got.tasks.length) : null), rows);
-  d.addEventListener("toggle", () => {       // a failed read is tried again on a later open, not on every re-render
+  d.addEventListener("toggle", () => {       // read again on an open 30 s after the last read, not on every re-render
+    if (drawn) { drawn = false; return; }
     const got = closedTasks[projectId];
-    if (d.open && (!got || (got.error && now() - got.at > 30))) loadClosed(projectId);
+    if (d.open && (!got || now() - got.at > 30)) loadClosed(projectId);
   });
   return d;
 }

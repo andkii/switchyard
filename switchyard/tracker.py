@@ -111,7 +111,10 @@ def is_ready(task):
 def set_state(command, project, ref, state):
     """Set a task's state by the tracker's name for it. Refuses a name that is not among the project's states and
     one whose category is closed, so Switchyard cannot send Done or cancelled (S§1), whatever the adapter does."""
-    named = {s.name: s for s in list_states(command, project)}
+    states = list_states(command, project)
+    named = {s.name: s for s in states}
+    if len(named) != len(states):
+        raise TrackerError("set_state: two states of this project share a name; refusing to guess which")
     if state not in named:
         raise TrackerError(f"set_state: {state!r} is not a state of this project")
     if named[state].category in CLOSED_CATEGORIES:

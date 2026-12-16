@@ -74,6 +74,11 @@ class Config(unittest.TestCase):
                 with self.subTest(key=key, value=value), self.assertRaises(config.ConfigError):
                     config.parse(self.changed(lambda r: r["projects"][0].update({key: value})))
 
+    def test_the_two_state_names_must_differ(self):
+        raw = self.changed(lambda r: r["projects"][0].update(state_in_progress="Doing", state_in_review="Doing"))
+        with self.assertRaisesRegex(config.ConfigError, "must be different"):
+            config.parse(raw)
+
     def test_snapshot_path_expanded(self):
         raw = self.changed(lambda r: r["usage"].update(claude_snapshot="~/snap.json"))
         self.assertEqual(config.parse(raw).usage.claude_snapshot, os.path.expanduser("~/snap.json"))

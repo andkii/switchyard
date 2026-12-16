@@ -45,7 +45,7 @@ class Task:                        # from the tracker command, section 6.3
     brief: str
     criteria: tuple[str, ...]
     plan_approved: bool
-    category: StateCategory = "unstarted"    # of `state` (section 5B.1); every tracker answer carries it
+    category: StateCategory                  # of `state` (section 5B.1); every tracker answer carries it
     parent_ref: str | None = None            # the ref of the parent task, when it has one
 
 

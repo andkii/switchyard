@@ -186,6 +186,8 @@ def parse_projects(raw, agents, trackers):
                 names[key] = need(where, table, key, str)
                 if not names[key].strip():
                     raise ConfigError(f"{where}.{key} must not be empty")
+        if names.get("state_in_progress") is not None and names.get("state_in_progress") == names.get("state_in_review"):
+            raise ConfigError(f"{where}: state_in_progress and state_in_review must be different states")
         projects.append(Project(id=pid, repo=os.path.realpath(repo), default_branch=need(where, table, "default_branch", str),
                                 tracker=tracker, tracker_project=need(where, table, "tracker_project", str), author=author,
                                 **names))

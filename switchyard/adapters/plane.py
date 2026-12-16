@@ -149,7 +149,9 @@ def of_categories(items, categories, ctx, limit=None):
     items carry it]."""
     chosen = [item for item in items if ctx["states"][item["state"]]["group"] in categories]
     if limit is not None:
-        chosen = sorted(chosen, key=lambda item: item.get("updated_at") or "", reverse=True)[:limit]
+        if any(not item.get("updated_at") for item in chosen):
+            raise RuntimeError("a work item has no updated_at, so the newest cannot be chosen (design workflow.md section 9)")
+        chosen = sorted(chosen, key=lambda item: (item.get("updated_at") or "", item.get("sequence_id") or 0), reverse=True)[:limit]
     return [to_task(item, ctx) for item in chosen]
 
 
@@ -242,7 +244,7 @@ class Plane:
                 "base": self.base, "workspace": self.workspace, "project": self.project,
                 "identifier": project.result()["identifier"],
                 "states": {s["id"]: {"name": s["name"], "group": known_group(s)}      # in Plane's `sequence` order
-                           for s in sorted(states.result(), key=lambda s: s.get("sequence", 0))},
+                           for s in ordered(states.result())},
                 "labels": {label["id"]: label["name"] for label in labels.result()},
             }
 
@@ -250,6 +252,14 @@ class Plane:
         """Results of independent reads (callables), made at the same time, in order. The first failure is raised."""
         with concurrent.futures.ThreadPoolExecutor(len(reads)) as pool:
             return [f.result() for f in [pool.submit(read) for read in reads]]
+
+
+def ordered(states):
+    """The project's states by Plane's `sequence`; a state without one fails, not guessed [U: section 9]."""
+    for s in states:
+        if not isinstance(s.get("sequence"), (int, float)):
+            raise RuntimeError(f"state {s.get('name')!r} has no sequence, so the board order is unknown")
+    return sorted(states, key=lambda s: s["sequence"])
 
 
 def known_group(state):

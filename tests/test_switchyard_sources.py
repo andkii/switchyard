@@ -221,13 +221,13 @@ class Tracker(TempDirTest):
 class SetState(TempDirTest):
     """tracker.set_state refuses what Switchyard must never send, whatever the adapter would accept (design 5B.3)."""
 
-    def adapter(self):
+    def adapter(self, states=STATES):
         record = os.path.join(self.dir, "requests.jsonl")
         path = write_exe(self.dir, "tracker", f"""
             import json, sys
             req = json.load(sys.stdin)
             open({record!r}, "a").write(json.dumps(req) + "\\n")
-            print(json.dumps({{"states": {STATES!r}}} if req["op"] == "states" else {{}}))
+            print(json.dumps({{"states": {states!r}}} if req["op"] == "states" else {{}}))
             """)
         return [path], record
 
@@ -238,6 +238,12 @@ class SetState(TempDirTest):
         command, record = self.adapter()
         tracker.set_state(command, "P", "r1", "Triage")
         self.assertEqual(self.sent(record)[-1], {"op": "set_state", "project": "P", "ref": "r1", "state": "Triage"})
+
+    def test_duplicate_state_names_are_refused(self):
+        command, record = self.adapter(states=STATES + [{"name": "QA", "category": "started"}])
+        with self.assertRaisesRegex(tracker.TrackerError, "share a name"):
+            tracker.set_state(command, "P", "r1", "QA")
+        self.assertEqual([r["op"] for r in self.sent(record)], ["states"])
 
     def test_refuses_an_unknown_name_and_a_closed_one_before_calling_set_state(self):
         command, record = self.adapter()

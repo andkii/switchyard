@@ -173,6 +173,23 @@ class States(unittest.TestCase):
         out = handle_with(items, {"op": "list", "project": PROJECT, "categories": ["completed"], "limit": 2})
         self.assertEqual([t["key"] for t in out["tasks"]], ["EX-3", "EX-2"])
 
+    def test_a_state_without_sequence_fails(self):
+        states = [dict(s) for s in plane_states()]
+        del states[0]["sequence"]
+        with self.assertRaisesRegex(RuntimeError, "no sequence"):
+            handle_with([], {"op": "states", "project": PROJECT}, states=states)
+
+    def test_limit_without_updated_at_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "updated_at"):
+            handle_with([item(1, "s-done", [])], {"op": "list", "project": PROJECT, "categories": ["completed"], "limit": 5})
+
+    def test_fetch_and_list_children_name_the_parent_too(self):
+        parent = "303ffb0e-10a8-46e4-95ea-889467fc1b77"
+        child = item(2, "s-todo", [], parent=parent)
+        out = handle_with([child], {"op": "list_children", "project": PROJECT, "ref": parent})
+        self.assertEqual([t["parent_ref"] for t in out["tasks"]], [parent])
+        self.assertEqual(plane.to_task(child, CTX)["parent_ref"], parent)
+
     def test_a_task_names_its_parent(self):
         items = [item(1, "s-todo", [], parent="pp"), item(2, "s-todo", [], parent=None), item(3, "s-todo", [])]
         out = handle_with(items, {"op": "list", "project": PROJECT, "categories": ["unstarted"]})
@@ -313,7 +330,7 @@ class Transport(unittest.TestCase):
                 time.sleep(outer.DELAY)
                 path = self.path.split("?")[0].rstrip("/")
                 if path.endswith("/states"):
-                    body = {"results": [{"id": "s-todo", "name": "Todo", "group": "unstarted"}], "next_page_results": False}
+                    body = {"results": [{"id": "s-todo", "name": "Todo", "group": "unstarted", "sequence": 1}], "next_page_results": False}
                 elif path.endswith("/labels"):
                     body = {"results": [], "next_page_results": False}
                 elif "/work-items/" in self.path + "/" and path.split("/")[-2:-1] == ["work-items"]:

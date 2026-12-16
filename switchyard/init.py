@@ -119,7 +119,11 @@ def run(path, ask=input, states_of=plane_states):
             for i, name in enumerate(started, 1):
                 print(f"    {i}. {name}")
             project["state_in_progress"] = choose_state(ask, started, "  Number of the state Switchyard sets when it starts work (empty: none)")
-            project["state_in_review"] = choose_state(ask, started, "  Number of the state it sets when a PR is open (empty: none)")
+            while True:
+                project["state_in_review"] = choose_state(ask, started, "  Number of the state it sets when a PR is open (empty: none)")
+                if not project["state_in_review"] or project["state_in_review"] != project["state_in_progress"]:
+                    break
+                print("    must differ from the state set when work starts")
         projects.append(project)
     text = render(int(port), projects, shutil.which("claude") or "claude", shutil.which("codex"))
     try:
