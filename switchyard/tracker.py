@@ -29,6 +29,9 @@ def run(command, request, timeout):
         raise TrackerError(f"{request.get('op')}: {err}") from None
     if proc.returncode != 0:
         raise TrackerError(f"{request.get('op')}: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    for line in proc.stderr.strip().splitlines()[-5:]:      # an adapter's diagnostics, kept in the log
+        print(time.strftime("%H:%M:%S"), f"tracker {request.get('op')} {request.get('project')}: {line[:200]}",
+              file=sys.stderr, flush=True)
     try:
         out = json.loads(proc.stdout)
     except ValueError as err:

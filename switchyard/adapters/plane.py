@@ -25,6 +25,7 @@ import json
 import os
 import sys
 import threading
+import time
 import urllib.parse
 import uuid
 from html.parser import HTMLParser
@@ -33,6 +34,11 @@ SETTABLE = ("in_progress", "in_review")      # no Done, no closed: Switchyard ca
 READY_GROUPS = ("backlog", "unstarted")      # plus the ready label; in_progress/in_review are by name
 PAGE = 100                                   # Plane's v1 page size (per_page)
 CRITERIA_HEADING = "acceptance criteria"     # matched case-insensitively at the start of a heading
+
+
+def note(message):
+    """A diagnostic line on stderr; Switchyard's tracker call logs it (switchyard/tracker.py)."""
+    print(f"plane: {message}", file=sys.stderr, flush=True)
 
 
 class Refused(Exception):
@@ -196,8 +202,11 @@ class Plane:
         `<per_page>:<page>:0` (Plane's v1 docs, "Migrating from v1": `next_cursor` "20:1:0"). When the first page's
         own `next_cursor` matches that form, the other pages are asked for at the same time; a result count that
         differs from `total_count` falls back to following the cursors one by one."""
+        started = time.monotonic()
         first = self.call("GET", f"{path}?per_page={PAGE}")
         results = list(first["results"])
+        note(f"first page {time.monotonic() - started:.2f}s, total_pages={first.get('total_pages')!r}, "
+             f"next_cursor={first.get('next_cursor')!r}")
         if not first.get("next_page_results"):
             return results
         pages = first.get("total_pages")
@@ -207,7 +216,9 @@ class Plane:
                 rest = list(pool.map(lambda c: self.call("GET", self.page_path(path, c)), cursors))
             together = results + [r for page in rest for r in page["results"]]
             if len(together) == first.get("total_count"):
+                note(f"{pages} pages, later ones at the same time, {time.monotonic() - started:.2f}s")
                 return together
+            note(f"count {len(together)} differs from total_count {first.get('total_count')!r}: one by one")
         cursor = first["next_cursor"]
         while True:
             page = self.call("GET", self.page_path(path, cursor))
