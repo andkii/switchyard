@@ -252,3 +252,4 @@ body.dragging iframe { pointer-events: none; }
 .answer { margin: .2rem 0 .6rem 1.4rem; }
 .answer textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: .3rem .4rem; margin: .3rem 0; }
 .event { font-size: .85em; }
+.pending-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; margin: .25rem 0; padding: .25rem .4rem; background: var(--bg); border-radius: 3px; }

@@ -138,11 +138,23 @@ function renderNeeds(st) {
   const runs = (st.runs || []).filter(r => show(r.project) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome))));
   const total = pending.length + runs.length + needs.length;
   document.getElementById("n-needs").textContent = total;
-  document.getElementById("needs").replaceChildren(
+  const box = document.getElementById("needs");
+  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, needs, stale.map(s => s.id)]);
+  if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
+  box.dataset.sig = sig;
+  const typed = new Map([...box.querySelectorAll(".answer textarea")].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
+                                                                                               from: t.selectionStart, to: t.selectionEnd}]));
+  box.replaceChildren(
     ...pending.map(pendingCard),
     ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r), answerForm(r)) : runRow(r)),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
     ...(stale.length ? [fold("not-running", stale.length + " not running", stale.map(sessionRow))] : []));
+  for (const t of box.querySelectorAll(".answer textarea")) {
+    const k = typed.get(t.dataset.run);
+    if (!k) continue;
+    t.value = k.v;
+    if (k.focus) { t.focus(); t.setSelectionRange(k.from, k.to); }
+  }
 }
 
 // --- runs: the Running panel, pending actions, the run detail (design workflow.md P2c-4, S§8, S§9.5) ------------
@@ -191,7 +203,8 @@ function capsText(r) {
 
 function runRow(r) {
   const lampKind = r.status === "running" ? "green" : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
-  const side = [r.status === "ended" ? (OUTCOME_LABEL[r.outcome] || r.outcome) : r.status === "waiting" ? "waiting for your answer" : capsText(r),
+  const side = [r.status === "ended" ? (OUTCOME_LABEL[r.outcome] || r.outcome) : r.status === "waiting" ? "waiting for your answer" :
+                el("span", {"data-run-id": r.id}, capsText(r)),
                 r.pr_url ? link(r.pr_url, "pull request") : null];
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
@@ -203,23 +216,46 @@ function renderRuns(st) {
   const active = runs.filter(r => r.status === "running" || r.status === "lost");
   const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome));
   document.getElementById("n-runs").textContent = active.length;
+  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url]));
+  if (document.getElementById("runs").dataset.sig === sig) return;
+  document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(
     ...(active.length ? active.map(runRow) : [empty("No run in progress.")]),
     ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", rest.map(runRow))] : []));
 }
 
+const expiry = p => { const left = Math.max(0, Math.round(p.expires_at - now())); return `expires in ${Math.floor(left / 60)}m${String(left % 60).padStart(2, "0")}s; nothing happens until you confirm`; };
+
 function pendingCard(p) {
-  const left = Math.max(0, Math.round(p.expires_at - now()));
+  const once = how => async e => {                      // one press: the action is spent whatever comes of it
+    for (const b of e.target.parentNode.querySelectorAll("button")) b.disabled = true;
+    await act(`/api/pending/${encodeURIComponent(p.id)}/${how}`, undefined, how === "confirm" ? "Confirmed." : "Cancelled.");
+  };
   return el("div", {class: "pending"},
-            el("div", null, el("b", null, "A model proposed: "), p.summary),
+            el("div", null, el("b", null, "A model proposed:")),
+            el("div", {class: "pending-text"}, p.summary),
             el("div", {class: "pending-act"},
-               el("button", {type: "button", onclick: () => act(`/api/pending/${encodeURIComponent(p.id)}/confirm`, undefined, "Confirmed and done.")}, "Confirm"),
-               el("button", {type: "button", onclick: () => act(`/api/pending/${encodeURIComponent(p.id)}/cancel`, undefined, "Cancelled.")}, "Cancel"),
-               el("span", {class: "muted"}, `expires in ${Math.floor(left / 60)}m${String(left % 60).padStart(2, "0")}s; nothing happens until you confirm`)));
+               el("button", {type: "button", onclick: once("confirm")}, "Confirm"),
+               el("button", {type: "button", onclick: once("cancel")}, "Cancel"),
+               el("span", {class: "muted", "data-pending-id": p.id}, expiry(p))));
+}
+
+// Once a second only the clocks change: elapsed time and expiry are rewritten in place, nothing is rebuilt.
+function tick() {
+  if (!last) return;
+  for (const n of document.querySelectorAll("[data-run-id]")) {
+    const r = (last.runs || []).find(x => x.id === n.dataset.runId);
+    if (r && r.status === "running") n.textContent = capsText(r);
+  }
+  for (const n of document.querySelectorAll("[data-pending-id]")) {
+    const p = (last.pending || []).find(x => x.id === n.dataset.pendingId);
+    if (p) n.textContent = expiry(p);
+  }
+  if ((last.pending || []).some(p => p.expires_at <= now())) renderNeeds(last);
 }
 
 function answerForm(run) {
-  const text = el("textarea", {rows: "3", maxlength: "4000", "aria-label": "Your answer", placeholder: "Your answer"});
+  const text = el("textarea", {rows: "3", maxlength: "4000", "aria-label": "Your answer", placeholder: "Your answer", "data-run": run.id});
   return el("div", {class: "answer"},
             el("div", {class: "muted"}, "The agent asked:"),
             el("pre", {class: "log"}, run.questions || "(no questions found in its output)"),
@@ -233,9 +269,9 @@ function answerForm(run) {
 function runDetailNodes(d) {
   const meta = [d.project, d.key, d.branch, d.status === "ended" ? (OUTCOME_LABEL[d.outcome] || d.outcome) : d.status];
   const caps = d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`;
-  const stage = s => el("details", {open: openFolds.has("stage:" + d.id + s.seq)},
-    el("summary", null, `${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
-       (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))),
+  const stage = s => fold("stage:" + d.id + ":" + s.seq,
+    [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
+       (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))],
     el("pre", {class: "log"}, s.output || "(no output)"));
   const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
@@ -430,7 +466,10 @@ function render() {
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
   renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
-  if (runDetail && !document.getElementById("drawer").hidden) refreshRunDetail();
+  if (runDetail && !document.getElementById("drawer").hidden) {
+    const sig = JSON.stringify((st.runs || []).find(r => r.id === runDetail.id) || null);
+    if (sig !== runDetail.sig) { runDetail.sig = sig; refreshRunDetail(); }       // only when this run changed, not on every tick of the state
+  }
 }
 
 // --- drawer ----------------------------------------------------------------------------------------------
@@ -1064,7 +1103,7 @@ function start() {
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", () => reloadDrawer(true));   // Reload skips caches
   document.getElementById("settings-open").addEventListener("click", openSettings);
-  setInterval(() => { if (last && ((last.runs || []).some(r => r.status === "running") || (last.pending || []).length)) { renderRuns(last); renderNeeds(last); } }, 5000);   // elapsed time, expiry
+  setInterval(tick, 1000);
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();
     const input = document.getElementById("ask-input");

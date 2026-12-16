@@ -6,6 +6,7 @@ only what it needs to be audited: the task as the agents were told it, the branc
 import json
 import contextlib
 import sqlite3
+import sys
 import threading
 import time
 
@@ -97,6 +98,8 @@ class Store:
     def __init__(self, path, clock=time.time):
         self.clock = clock
         self.on_change = None               # called after any write that changes what the page shows (the collector's `poke`)
+        self.changes = 0                    # counts those writes, so a cached view knows it is stale
+        self.warned = False
         self.lock = threading.RLock()       # one connection shared by the runner and the web server threads
         self.db = Locked(sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10), self.lock)
         self.db.raw.row_factory = sqlite3.Row
@@ -120,11 +123,14 @@ class Store:
         return int(self.clock())
 
     def changed(self):
+        self.changes += 1
         if self.on_change:
             try:
                 self.on_change()
-            except Exception:               # a page that cannot be told must not fail a write
-                pass
+            except Exception as err:        # a page that cannot be told must not fail a write
+                if not self.warned:
+                    self.warned = True
+                    print(f"store: telling the page failed: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
 
     def close(self):
         self.db.close()
@@ -202,7 +208,8 @@ class Store:
             raise StoreError(f"event kind must be one of {EVENT_KINDS}, not {kind!r}")
         self.db.execute("INSERT INTO events (at, run_id, kind, data) VALUES (?, ?, ?, ?)",
                         (self.now(), run_id, kind, json.dumps(data, sort_keys=True)))
-        self.changed()
+        if kind != "usage":                 # a usage reading changes nothing the run views show
+            self.changed()
 
     def events(self, run_id=None, kind=None, limit=None):
         """Events in order; with `limit`, the newest `limit` of them (still in order)."""

@@ -127,6 +127,12 @@ class Collector:
             self.version += 1
             self.cond.notify_all()
 
+    def snapshot(self):
+        """The state of the sources only, without the runs and pending actions (no store read): for the callers that need sessions,
+        PRs or usage."""
+        with self.cond:
+            return self.version, self.base_state()
+
     def state(self):
         with self.cond:
             version, state = self.version, self.base_state()

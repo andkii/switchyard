@@ -7,6 +7,11 @@ import time
 from dataclasses import dataclass
 
 TTL_S = 600
+MAX_PENDING = 20       # a model cannot bury the one real card under others
+
+
+class TooMany(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -40,9 +45,12 @@ class Pending:
         return bool(gone)
 
     def propose(self, tool, method, path, body, summary):
+        self.prune()
         now = self.clock()
         action = PendingAction(secrets.token_urlsafe(8), tool, method, path, body, summary, now, now + TTL_S)
         with self.lock:
+            if len(self.items) >= MAX_PENDING:
+                raise TooMany(f"{MAX_PENDING} actions already wait for the owner: confirm or cancel some first")
             self.items[action.id] = action
         self.record("action_proposed", {"id": action.id, "tool": tool, "path": path, "summary": summary})
         self.on_change()

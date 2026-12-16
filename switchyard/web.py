@@ -26,7 +26,7 @@ from . import credentials, endpoint, taskview, term, tracker
 from .ask import Asker
 from .drivers import claude
 from .model import CLOSED_CATEGORIES
-from .pending import Pending
+from .pending import Pending, TooMany
 from .runner import Runner
 from .store import Store
 
@@ -141,7 +141,10 @@ class Handler(BaseHTTPRequestHandler):
             code, message = action["check"](body)
             if code:
                 return self.send_json(code, {"error": message})
-            proposed = self.server.pending.propose(action["tool"], "POST", path, body, action["summary"](body))
+            try:
+                proposed = self.server.pending.propose(action["tool"], "POST", path, body, action["summary"](body))
+            except TooMany as err:
+                return self.send_json(429, {"error": str(err)})
             self.log_message("action proposed: %s %s", proposed.tool, proposed.id)
             return self.send_json(200, {"pending": proposed.id, "summary": proposed.summary})
         code, value = action["perform"](body)
@@ -152,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
         none = lambda body: (None, None)     # noqa: E731
         if path == "/api/runs":
             return {"tool": "start_run", "body": True, "check": self.check_start, "perform": self.start_run,
-                    "summary": lambda b: f"Start a run on {b['project']}/{b['task_ref']}"}
+                    "summary": self.start_summary}
         if path.startswith("/api/runs/") and len(parts) == 2 and parts[1] in ("stop", "answer"):
             run_id, what = parts
             return {"tool": "stop_run" if what == "stop" else "answer_run", "body": what == "answer",
@@ -182,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
     def usage_refusal(self):
         """Why the usage gate refuses a Claude session now, or None. Readings older than max_age_s count as unknown (D11)."""
         usage = self.server.collector.config.usage
-        _, state = self.server.collector.state()
+        _, state = self.server.collector.snapshot()
         for r in state["usage"]:
             if (r["agent"] == "claude" and time.time() - r["observed_at"] <= usage.max_age_s
                     and r["used_pct"] >= usage.ceiling_pct[r["window"]]):
@@ -290,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
         CLI's argv or a file path."""
         if "claude" not in self.server.collector.config.agents:
             return None
-        _, state = self.server.collector.state()
+        _, state = self.server.collector.snapshot()
         return next((s for s in state["hand_sessions"] if match(s)), None)
 
     def transcript(self, session_id, since):
@@ -387,6 +390,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": False, "project": project.id, "error": str(err)})
         return self.send_json(200, {"ok": True, "project": project.id, "states": len(states)})
 
+    MAX_FIELD = 200            # a project id or task ref in a proposal
+    MAX_ANSWER = 4000          # the page's own limit for an answer
+
+    @staticmethod
+    def plain(text, limit=None, keep_newlines=False):
+        """Text for a line the owner reads and confirms: no control characters, so nothing in it can be hidden or rewritten."""
+        out = "".join(c if c.isprintable() or (keep_newlines and c == "\n") else " " for c in text)
+        return out if limit is None or len(out) <= limit else out[:limit] + "..."
+
+    def open_task(self, project, ref):
+        """The open task of the collector's last read, or None."""
+        tasks = self.server.collector.snapshot()[1]["tasks"].get(project)
+        return next((t for t in tasks if t["ref"] == ref), None) if isinstance(tasks, list) else None
+
     def no_runner(self):
         return 404, {"error": "runs are not configured (no [pipelines] or no [agents.claude])"}
 
@@ -398,8 +415,13 @@ class Handler(BaseHTTPRequestHandler):
             return 400, "body must be {project, task_ref}, both strings"
         if body["project"] not in runner.projects:
             return 404, f"unknown project {body['project']!r}"
-        if proposing and runner.store.active_run(body["project"], body["task_ref"]):
-            return 409, "that task already has an active run"      # a proposal is refused early; a start meets the claim gate itself
+        if proposing:                                                # a proposal is refused early; a start meets the gates itself
+            if len(body["task_ref"]) > self.MAX_FIELD or not body["task_ref"].isprintable():
+                return 400, "task_ref is a short printable string"
+            if self.open_task(body["project"], body["task_ref"]) is None:
+                return 404, f"no open task {self.plain(body['task_ref'], 40)!r} in {body['project']}"
+            if runner.store.active_run(body["project"], body["task_ref"]):
+                return 409, "that task already has an active run"
         return None, None
 
     def start_run(self, body):
@@ -421,6 +443,8 @@ class Handler(BaseHTTPRequestHandler):
         if action == "answer":
             if not isinstance(body, dict) or not isinstance(body.get("text"), str) or not body["text"].strip():
                 return 400, "body must be {text}, a non-empty string"
+            if len(body["text"]) > self.MAX_ANSWER:
+                return 400, f"an answer is at most {self.MAX_ANSWER} characters"
             if runner.run_status(run) != "waiting":
                 return 409, "that run is not waiting for an answer"
         elif action == "stop" and run["ended_at"]:
@@ -431,9 +455,12 @@ class Handler(BaseHTTPRequestHandler):
         run = self.server.runner.store.run(run_id)
         label = f"run {run_id[:8]} ({run['project']}/{run['task_ref']})"
         if action == "answer":
-            text = body["text"].strip()
-            return f"Answer {label}: {text[:200]}" + ("..." if len(text) > 200 else "")
+            return f"Answer {label}, in full:\n" + self.plain(body["text"].strip(), keep_newlines=True)     # all of it: it is what the agent will read
         return f"Stop {label}"
+
+    def start_summary(self, body):
+        task = self.open_task(body["project"], body["task_ref"])
+        return f"Start a run on {body['project']}: {self.plain(task['key'], 60)} {self.plain(task['title'], 200)}"
 
     def run_action(self, run_id, action, body):
         """POST /api/runs/<id>/stop, /api/runs/<id>/answer {text}, /api/worktrees/<id>/remove."""
@@ -473,13 +500,14 @@ class Handler(BaseHTTPRequestHandler):
         action = pending.take(action_id)
         if action is None:
             return self.send_json(404, {"error": "no such pending action (it may have expired)"})
-        self.server.record("action_confirmed" if how == "confirm" else "action_cancelled", {"id": action.id, "tool": action.tool})
         pending.on_change()
         if how == "cancel":
+            self.server.record("action_cancelled", {"id": action.id, "tool": action.tool})
             return self.send_json(200, {"cancelled": action.id})
         parts = [urllib.parse.unquote(p) for p in action.path.split("/")[3:]]
         found = self.action_for(action.path, parts)
-        code, value = found["perform"](action.body)
+        code, value = found["perform"](action.body)          # the action is spent either way; the audit says what came of it
+        self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
         return self.send_json(code, dict(value, confirmed=action.id))
 
     def task_detail(self, project_id, ref, fresh=False):

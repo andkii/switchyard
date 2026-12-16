@@ -25,8 +25,10 @@ class Fixture(Base):
     def serve(self, r=None, sessions=None, clock=None):
         r = r or self.make()
         self.runner = r
-        self.collector = collector.Collector(r.config, sources={"hand_sessions": lambda: sessions or []})
-        self.collector.run_source("hand_sessions")
+        self.collector = collector.Collector(r.config, sources={"hand_sessions": lambda: sessions or [], "tasks": None})
+        self.collector.sources["tasks"] = self.collector.read_tasks
+        for name in ("hand_sessions", "tasks"):
+            self.collector.run_source(name)
         self.server = web.Server(0, self.collector, token=TOKEN, runner=r)
         if clock:
             self.server.pending.clock = clock
@@ -82,6 +84,8 @@ class RunningPanel(Fixture):
         self.assertEqual((run["status"], run["project"], run["key"], run["stage"]["name"], run["stage"]["agent"]), ("running", "ex", "L-1", "author", "claude"))
         self.assertEqual(run["stage"]["caps"], {"turns": 50, "seconds": 2700})
         self.assertEqual(run["run_caps"], {"turns": 215, "seconds": 9900})
+        self.assertIsInstance(run["turns"], int)
+        self.assertGreaterEqual(run["seconds"], 0)
         self.assertGreater(run["stage"]["started_at"], 0)
         self.assertIsNone(run["outcome"])
         self.assertTrue(self.state()["runner"])
@@ -176,7 +180,8 @@ class RunningPanel(Fixture):
 class Rejections(Fixture):
     def test_the_new_routes_refuse_a_missing_token_a_wrong_host_and_a_cross_origin(self):
         self.serve()
-        routes = [("GET", "/api/runs/x", None), ("POST", "/api/pending/x/confirm", None), ("POST", "/api/pending/x/cancel", None),
+        routes = [("GET", "/api/runs/x", None), ("POST", "/api/runs/x/stop", None), ("POST", "/api/runs/x/answer", {"text": "a"}),
+                  ("POST", "/api/sessions/x/stop", None), ("POST", "/api/pending/x/confirm", None), ("POST", "/api/pending/x/cancel", None),
                   ("POST", "/api/runs", {}), ("POST", "/api/worktrees/x/remove", None), ("GET", "/api/events", None)]
         for method, path, body in routes:
             with self.subTest(route=f"{method} {path}"):
@@ -207,11 +212,11 @@ class PendingActions(Fixture):
         self.behavior({"review": {"text": PASS}})
         r = self.serve()
         out = self.propose("/api/runs", {"project": "ex", "task_ref": "1"})
-        self.assertEqual(out["summary"], "Start a run on ex/1")
+        self.assertEqual(out["summary"], "Start a run on ex: L-1 Task 1")
         self.assertEqual(r.store.runs(), [])                                            # nothing happened
         self.assertEqual(self.task_state("1"), "Todo")
         listed = self.state()["pending"]
-        self.assertEqual([(p["id"], p["tool"], p["summary"]) for p in listed], [(out["pending"], "start_run", "Start a run on ex/1")])
+        self.assertEqual([(p["id"], p["tool"], p["summary"]) for p in listed], [(out["pending"], "start_run", "Start a run on ex: L-1 Task 1")])
         self.assertNotIn("body", listed[0])
         status, done = self.call("POST", f"/api/pending/{out['pending']}/confirm")
         self.assertEqual(status, 200, done)
@@ -278,8 +283,7 @@ class PendingActions(Fixture):
         run_id = self.start_over_http()
         self.wait_for(lambda: (x := self.run_of(run_id)) and x["status"] == "waiting", "a waiting run")
         answer = self.propose(f"/api/runs/{run_id}/answer", {"text": "notes.txt " + "x" * 300})
-        self.assertTrue(answer["summary"].startswith(f"Answer run {run_id[:8]} (ex/1): notes.txt "))
-        self.assertTrue(answer["summary"].endswith("..."))
+        self.assertEqual(answer["summary"], f"Answer run {run_id[:8]} (ex/1), in full:\nnotes.txt " + "x" * 300)       # all of it, nothing hidden
         self.assertEqual(self.run_of(run_id)["status"], "waiting")                          # not answered yet
         stop = self.propose(f"/api/runs/{run_id}/stop")
         self.assertEqual(stop["summary"], f"Stop run {run_id[:8]} (ex/1)")
@@ -287,6 +291,42 @@ class PendingActions(Fixture):
         self.runner.join(run_id, 60)
         self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
         self.assertEqual(self.call("POST", f"/api/pending/{stop['pending']}/confirm")[0], 409)       # the run has ended since
+
+    def test_a_model_cannot_flood_the_owner_with_proposals(self):
+        self.serve()
+        for _ in range(pending.MAX_PENDING):
+            self.propose("/api/runs", {"project": "ex", "task_ref": "1"})
+        status, out = self.call("POST", "/api/runs", {"project": "ex", "task_ref": "1"}, headers=self.MCP)
+        self.assertEqual(status, 429, out)
+        self.assertEqual(len(self.state()["pending"]), pending.MAX_PENDING)
+
+    def test_a_proposal_names_a_real_task_by_its_title_and_has_no_hidden_text(self):
+        self.serve()
+        self.assertEqual(self.call("POST", "/api/runs", {"project": "ex", "task_ref": "nonexistent"}, headers=self.MCP)[0], 404)
+        self.assertEqual(self.call("POST", "/api/runs", {"project": "ex", "task_ref": "x" * 5000}, headers=self.MCP)[0], 400)
+        self.assertEqual(self.call("POST", "/api/runs", {"project": "ex", "task_ref": "1\nline"}, headers=self.MCP)[0], 400)
+        self.assertEqual(self.call("POST", "/api/runs/none/answer", {"text": "x" * 4001}, headers=self.MCP)[0], 404)       # the run is looked up first
+        self.behavior({"author": {"texts": [ASKS]}})
+        run_id = self.start_over_http()
+        self.wait_for(lambda: (x := self.run_of(run_id)) and x["status"] == "waiting", "a waiting run")
+        self.assertEqual(self.call("POST", f"/api/runs/{run_id}/answer", {"text": "x" * 4001}, headers=self.MCP)[0], 400)
+        out = self.propose(f"/api/runs/{run_id}/answer", {"text": "ok\u202e\x1b[2Jevil\nsecond line"})
+        self.assertNotIn("\u202e", out["summary"])
+        self.assertNotIn("\x1b", out["summary"])
+        self.assertTrue(out["summary"].endswith("second line"))
+        self.call("POST", f"/api/runs/{run_id}/stop")
+        self.runner.join(run_id, 15)
+
+    def test_the_audit_says_what_came_of_a_confirm_and_a_second_confirm_finds_nothing(self):
+        r = self.serve()
+        out = self.propose("/api/runs", {"project": "ex", "task_ref": "1"})
+        data = self.tracker_data()
+        next(t for t in data["tasks"] if t["ref"] == "1")["plan_approved"] = False
+        self.write_tracker(data["tasks"])
+        self.assertEqual(self.call("POST", f"/api/pending/{out['pending']}/confirm")[0], 409)
+        self.assertEqual(self.call("POST", f"/api/pending/{out['pending']}/confirm")[0], 404)
+        confirmed = [e for e in r.store.events() if e["kind"] == "action_confirmed"]
+        self.assertEqual([e["data"]["status"] for e in confirmed], [409])
 
     def test_a_session_stop_proposal_names_the_session(self):
         self.serve(sessions=[{"id": "live1", "name": "refactor", "status": "busy"}])
@@ -316,9 +356,9 @@ class McpTools(Fixture):
         self.wait_for(lambda: (x := self.run_of(run_id)) and x["status"] == "waiting", "a waiting run")
         before = len(self.state()["pending"])
         for name, args, summary in (
-                ("start_run", {"project": "ex", "task_ref": "2"}, "Start a run on ex/2"),
+                ("start_run", {"project": "ex", "task_ref": "2"}, "Start a run on ex: L-2 Task 2"),
                 ("stop_run", {"id": run_id}, f"Stop run {run_id[:8]} (ex/1)"),
-                ("answer_run", {"id": run_id, "text": "notes.txt"}, f"Answer run {run_id[:8]} (ex/1): notes.txt"),
+                ("answer_run", {"id": run_id, "text": "notes.txt"}, f"Answer run {run_id[:8]} (ex/1), in full:\nnotes.txt"),
                 ("stop_session", {"id": "live1"}, "Stop the session refactor")):
             with self.subTest(tool=name):
                 error, out = self.tool(name, args)

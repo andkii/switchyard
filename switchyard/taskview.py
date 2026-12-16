@@ -87,7 +87,7 @@ class TaskViews:
             raise UnknownProject(project_id)
         part = self.tracker_part(project, ref)
         key = part["task"]["key"]
-        _, state = self.collector.state()
+        _, state = self.collector.snapshot()
         prs = state["prs"].get(project.id)
         return dict(part,
                     prs=[pr for pr in prs if matches(key, pr["branch"]) or matches(key, pr["title"])] if isinstance(prs, list) else [],

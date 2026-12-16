@@ -89,8 +89,7 @@ class Runner:
         self.lock = threading.RLock()
         self.laws = None
         self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
-        if collector is not None:
-            store.on_change = collector.poke  # a run, a stage or an event is a change of the page's state
+        self.runs_cache = None                # (store.changes, time, views) of runs_state
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
@@ -127,7 +126,7 @@ class Runner:
             if r.get("agent") == agent and (r["window"] not in newest or r["observed_at"] >= newest[r["window"]]["observed_at"]):
                 newest[r["window"]] = r
         if self.collector is not None:
-            _, state = self.collector.state()
+            _, state = self.collector.snapshot()
             for r in state["usage"]:
                 if r["agent"] == agent and (r["window"] not in newest or r["observed_at"] > newest[r["window"]]["observed_at"]):
                     newest[r["window"]] = r
@@ -746,7 +745,9 @@ class Runner:
             return "ended"
         if run["id"] in self.active:
             return "running"
-        return "waiting" if self.waiting_run(run["id"]) is not None else "lost"
+        if self.waiting_run(run["id"]) is not None:
+            return "waiting"
+        return "running" if self.clock() - run["started_at"] < 5 else "lost"      # a claim just made has no thread for a moment
 
     def run_view(self, run):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
@@ -769,14 +770,23 @@ class Runner:
                           "started_at": current["started_at"], "turns": current["turns"],
                           "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
                 "turns": sum(s["turns"] or 0 for s in stages),
-                "seconds": sum((s["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
+                "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
                 "pr_url": pr, "questions": questions}
 
     def runs_state(self, ended=10):
-        """For `/api/state`: every active run and the newest `ended` that ended."""
+        """For `/api/state`: every active run and the newest `ended` that ended. Kept until the store changes again, since every
+        event stream client asks for it on every change."""
+        with self.lock:
+            kept = self.runs_cache
+        if kept and kept[0] == self.store.changes and self.clock() - kept[1] < 2:
+            return kept[2]
+        changes = self.store.changes
         rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
-        return [self.run_view(r) for r in rows]
+        views = [self.run_view(r) for r in rows]
+        with self.lock:
+            self.runs_cache = (changes, self.clock(), views)
+        return views
 
     def runs_of_task(self, project_id, task_ref):
         return [self.run_view(r) for r in self.store.runs_of(project_id, task_ref)]
