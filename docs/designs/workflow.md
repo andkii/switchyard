@@ -213,7 +213,7 @@ This is the same op as in 6.5; the task view slice adds it first, and P2e adds `
 
 ## 5B. Tracker states
 
-Replaces the abstract task states of S§6.3 (`ready`, `in_progress`, `in_review`) for listing. Dispatch and the tracker updates Switchyard makes keep using them (5B.3).
+Replaces the abstract task states of S§6.3 (`ready`, `in_progress`, `in_review`) everywhere. Dispatch finds ready tasks with `list` (`categories` `backlog` and `unstarted`) and `is_ready` (5B.2); `set_state` takes the project's configured state names (5B.3).
 
 ### 5B.1 Model
 
@@ -249,16 +249,17 @@ state_in_progress = "In Progress"        # the tracker's name for work started
 state_in_review   = "Blocked/In Review"  # the tracker's name for a PR open
 ```
 
-- Both default to unset. `doctor` fails for a project whose names are set and not among the tracker's `states`, or whose category is `completed` or `cancelled`. The Plane adapter's environment variables `SWYD_PLANE_STATE_IN_PROGRESS` and `SWYD_PLANE_STATE_IN_REVIEW` are dropped.
+- Both default to unset. The Plane adapter exits with an error naming the replacement key when `SWYD_PLANE_STATE_IN_PROGRESS` or `SWYD_PLANE_STATE_IN_REVIEW` is still set, so an old setup is never ignored silently. `doctor` fails for a project whose names are set and not among the tracker's `states`, or whose category is `completed` or `cancelled`. Those two environment variables of the Plane adapter are dropped.
 - `set_state` (S§6.3) takes a `state` that is a tracker state name. The adapter refuses a name that is not among the project's states and any name whose category is `completed` or `cancelled`, so Switchyard still cannot send Done or closed (S§1).
 
 ### 5B.4 Page and API
 
+- **Size.** The `tasks` source already pages the whole project every 60 seconds (S§6.3), so the open tasks add no tracker request; they add payload, in proportion to the open tasks (not measured). The Closed fold's `limit` bounds closed ones only.
 - `GET /api/state` carries, per project, `task_states` (the `states` result) next to `tasks`: a flat list of tasks, as `list` returns it for the open categories `backlog`, `unstarted` and `started`.
 - The Tasks panel shows, per project, one group per state in `task_states` order, with its count, for the open categories. A project's states may differ from another's, so the groups are per project. A state with no tasks shows `None.`. The `agent-ready` mark stays a lamp on a task, not a group.
-- The header's track keeps three stations: ready (`is_ready`), in progress and in review (the tasks in the project's `state_in_progress` and `state_in_review`; a station with no configured name counts none).
+- The header's track keeps three stations: ready (`is_ready`); in progress (the tasks in the project's `state_in_progress`, or when it is unset, the tasks of category `started` that are not in `state_in_review`); in review (the tasks in `state_in_review`; with no name set, the station shows no count and says "not set").
 - **Closed tasks** (`completed`, `cancelled`) are history, not work in flight. The panel shows a "Closed" fold per project that loads, when opened, the newest 50 (`list` with `limit`). Its count shows only once loaded. This is the one exception to the rule that nothing is hidden without a count (S§8).
-- MCP `list_tasks` (S§9.5): its `state` argument takes a state name of the project, or `ready`. Its result is grouped by state name.
+- MCP `list_tasks` (S§9.5): its `state` argument takes a state name of the project, and a separate boolean `ready` selects `is_ready` tasks (a state may itself be named "Ready"). Its result is grouped by state name.
 
 ## 6. Task workflow
 
@@ -506,7 +507,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC5 With a recorded session JSONL fixture, `GET /api/sessions/<id>/transcript` returns its messages, and appending a line shows up in the next response (unit test). Manual: an interactive session's Open shows its transcript, updating within 5 seconds of a new message. UNVERIFIABLE in CI.
 - AC6 `GET /term/<id>` sends `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'`, and `GET /` still sends `default-src 'self'` (unit test).
 
-**Order (W10).** P2a, P2s, P2t, P2k, P2c, P2d, P2e, P2b. Everything used to watch and control agents (activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. The Ask panel does not make or break observability (owner decision 2026-12-15), so it comes last; until then Ask keeps its header field, and pending actions show at the top of Needs you (S§9.5). P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
+**Order (W10).** S§9.5 and S§12's P2 are not edited: this section governs the order. P2a, P2s, P2t, P2k, P2c, P2d, P2e, P2b. Everything used to watch and control agents (activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. The Ask panel does not make or break observability (owner decision 2026-12-15), so it comes last; until then Ask keeps its header field, and pending actions show at the top of Needs you (S§9.5). P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
 
 **P2s, activity line** (section 4.5).
 - AC1 For each row of the 4.5 table, including a tool call with a missing `file_path` and a `Bash` call whose command is over 300 characters, a recorded transcript tail (fixture lines, one per row) and a session's `status` and `waiting_for` give exactly the table's text (unit tests on `activity`). A tail with a partial first line and no complete message gives null. A transcript whose last line is a 200 KB tool result gives `thinking` (the window doubled), and one whose last line is over 4 MiB gives null.
@@ -529,8 +530,9 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC2 `list` returns only tasks whose category is in `categories`, each with `state` and `category`; with `limit`, only that many, newest first (adapter tests, recorded responses).
 - AC3 The collector's state carries `task_states` and the flat open tasks per project, and the Tasks panel renders one group per state in order, with counts (fake tracker with two projects of different states; a headless browser check of the page).
 - AC4 `set_state` refuses a name not among the project's states and a name of category `completed` or `cancelled` (adapter tests). `doctor` fails for a configured `state_in_progress` or `state_in_review` that is missing or closed.
+- AC4b The Plane adapter exits non-zero with a message naming `state_in_progress` when `SWYD_PLANE_STATE_IN_PROGRESS` is set.
 - AC5 `is_ready` is true exactly for a task with `plan_approved` and category `backlog` or `unstarted` (unit test over all five categories).
-- AC6 No file outside `switchyard/adapters/` and the docs contains `"In Progress"` or `"Blocked/In Review"` (a test greps the package).
+- AC6 No file under `switchyard/` outside `switchyard/adapters/` contains `"In Progress"` or `"Blocked/In Review"` (a test greps those files; tests, fixtures and docs are exempt).
 - AC7 Manual: the Tasks panel of a Plane project shows the same states, in the same order, as its board. UNVERIFIABLE in CI.
 
 **P2c, runs, with the Running panel** (S§7, S§10, S§8 panel 2): store, author stage in a worktree, cold review stages with rubric scores, Switchyard pushes and opens the PR, selftest, Ask action tools, and the Running panel: each active run's phase and stage, elapsed time, turns and seconds against caps, and Stop. The task view gains Runs (5A.1). These are S§12 P2's AC1 to AC5, plus:
