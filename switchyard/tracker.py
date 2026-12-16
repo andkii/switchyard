@@ -1,6 +1,8 @@
 """Run a tracker command and validate its JSON (design section 6.3)."""
 import json
 import subprocess
+import sys
+import time
 
 from .model import Task
 
@@ -12,6 +14,15 @@ class TrackerError(RuntimeError):
 
 
 def call(command, request, timeout=60):
+    started = time.monotonic()
+    try:
+        return run(command, request, timeout)
+    finally:      # how long each tracker call takes, so a slow one is seen in the log and not guessed
+        print(time.strftime("%H:%M:%S"), f"tracker {request.get('op')} {request.get('project')}: "
+              f"{time.monotonic() - started:.2f}s", file=sys.stderr, flush=True)
+
+
+def run(command, request, timeout):
     try:
         proc = subprocess.run(list(command), input=json.dumps(request), capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as err:

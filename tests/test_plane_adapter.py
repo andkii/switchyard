@@ -176,6 +176,83 @@ class ListChildren(unittest.TestCase):
         self.assertEqual(out["tasks"][1]["plan_approved"], True)
 
 
+class Transport(unittest.TestCase):
+    """The adapter's reads are made at the same time and over kept-open connections (a call is at least 0.55 s
+    away from the real Plane; sequential calls with a new handshake each made a task view take about 10 s)."""
+    PROJECT = "acf81054-f4ef-42a4-a5f8-4cb9cda8362b"
+    DELAY = 0.3
+
+    def setUp(self):
+        import http.server
+        import threading
+        import time
+        outer = self
+        self.requests, self.connections = [], []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                outer.connections.append(self.client_address)
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                outer.requests.append(self.path)
+                time.sleep(outer.DELAY)
+                path = self.path.split("?")[0].rstrip("/")
+                if path.endswith("/states"):
+                    body = {"results": [{"id": "s-todo", "name": "Todo", "group": "unstarted"}], "next_page_results": False}
+                elif path.endswith("/labels"):
+                    body = {"results": [], "next_page_results": False}
+                elif "/work-items/" in self.path + "/" and path.split("/")[-2:-1] == ["work-items"]:
+                    body = item(7, "s-todo", [])
+                elif path.endswith("/work-items"):
+                    cursor = self.path.split("cursor=")[-1] if "cursor=" in self.path else "0"
+                    n = int(cursor.split("%3A")[0]) if cursor != "0" else 0
+                    body = {"results": [item(n * 10 + 1, "s-todo", [])], "next_page_results": n < 2, "next_cursor": f"{n + 1}:0"}
+                else:
+                    body = {"identifier": "EX"}
+                raw = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.env = {"PLANE_API_KEY": "k", "PLANE_BASE_URL": f"http://127.0.0.1:{self.server.server_address[1]}",
+                    "PLANE_WORKSPACE_SLUG": "ws"}
+        self.saved = dict(os.environ)
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.saved)
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_fetch_reads_at_the_same_time(self):
+        import time
+        started = time.monotonic()
+        out = plane.handle({"op": "fetch", "project": self.PROJECT, "ref": "303ffb0e-10a8-46e4-95ea-889467fc1b77"})
+        took = time.monotonic() - started
+        self.assertEqual(out["key"], "EX-7")
+        self.assertEqual(len(self.requests), 4)
+        self.assertLess(took, 3 * self.DELAY)          # four sequential reads would take 4 * DELAY
+
+    def test_pages_share_one_connection(self):
+        out = plane.handle({"op": "list_children", "project": self.PROJECT, "ref": "303ffb0e-10a8-46e4-95ea-889467fc1b77"})
+        self.assertEqual(out, {"tasks": []})
+        items = [r for r in self.requests if "/work-items/" in r]
+        self.assertEqual(len(items), 3)                # three pages of items
+        self.assertLessEqual(len(self.connections), 4)  # one connection per concurrent read, not one per request
+        self.assertEqual(len(self.requests), 6)
+
+
 class Comment(unittest.TestCase):
     def test_text_escaped_into_paragraphs(self):
         self.assertEqual(plane.text_to_html("a <b>\nline2\n\nnext"), "<p>a &lt;b&gt;<br>line2</p><p>next</p>")

@@ -83,7 +83,9 @@ class View(unittest.TestCase):
                     {"session_id": "s3", "name": "EX-1 in another project", "project": "other"},
                     {"session_id": "s4", "name": "EX-1 no project", "project": None},
                     {"session_id": "s5", "name": None, "project": "ex"}]
-        prs = {"ex": [pr(9, "agent/EX-1-ab12cd34"), pr(10, "agent/EX-13-ab12cd34"), pr(11, "feature/x")],
+        prs = {"ex": [pr(9, "agent/EX-1-ab12cd34"), pr(10, "agent/EX-13-ab12cd34"), pr(11, "feature/x"),
+                      dict(pr(12, "feat/task-view"), title="feat(page): task view [EX-1]"),
+                      dict(pr(13, "feat/other"), title="fix: EX-13 only")],
                "other": [pr(5, "agent/EX-1-aaaa")]}
         self.c = collector.Collector(cfg, sources={"hand_sessions": lambda: sessions, "prs": lambda: prs})
         self.c.run_source("hand_sessions")
@@ -103,7 +105,7 @@ class View(unittest.TestCase):
         self.assertEqual(v["task"]["key"], "EX-1")
         self.assertEqual([t["key"] for t in v["children"]], ["EX-2", "EX-3"])
         self.assertIsNone(v["children_error"])
-        self.assertEqual([p["number"] for p in v["prs"]], [9])
+        self.assertEqual([p["number"] for p in v["prs"]], [9, 12])      # by branch, and by title
         self.assertEqual([s["session_id"] for s in v["sessions"]], ["s1"])
         self.assertEqual(v["sessions"][0]["activity"], "editing a.py")
 
@@ -122,7 +124,7 @@ class View(unittest.TestCase):
         self.assertIsNone(v["children"])
         self.assertIn("list_children is down", v["children_error"])
         self.assertEqual(v["task"]["key"], "EX-1")
-        self.assertEqual([p["number"] for p in v["prs"]], [9])
+        self.assertEqual([p["number"] for p in v["prs"]], [9, 12])
 
     def test_cache_30_seconds_with_injected_clock(self):
         self.views.view("ex", "r1")
@@ -155,6 +157,12 @@ class View(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual((len(results), self.count("fetch"), self.count("list_children")), (6, 1, 1))
+
+    def test_task_is_fetched_once_for_the_drawer_and_the_view(self):
+        project = self.c.config.projects[0]
+        self.views.task(project, "r1")              # the drawer
+        self.views.view("ex", "r1")                 # the view
+        self.assertEqual((self.count("fetch"), self.count("list_children")), (1, 1))
 
     def test_drop_forgets_the_entry(self):
         self.views.view("ex", "r1")
@@ -194,7 +202,7 @@ class Endpoint(View):
         status, body, _ = self.get("/api/tasks/ex/r1/view")
         self.assertEqual(status, 200)
         self.assertEqual(body["task"]["ref"], "r1")
-        self.assertEqual([p["number"] for p in body["prs"]], [9])
+        self.assertEqual([p["number"] for p in body["prs"]], [9, 12])
 
     def test_needs_token(self):
         self.assertEqual(self.get("/api/tasks/ex/r1/view", token=None)[0], 401)
@@ -210,6 +218,14 @@ class Endpoint(View):
         status, body, _ = self.get("/api/tasks/ex/r1/view")
         self.assertEqual(status, 502)
         self.assertIn("fetch is down", body["error"])
+
+    def test_drawer_task_uses_the_cache_and_fresh_skips_it(self):
+        self.assertEqual(self.get("/api/tasks/ex/r1")[0], 200)
+        self.assertEqual(self.get("/api/tasks/ex/r1")[0], 200)
+        self.assertEqual(self.get("/api/tasks/ex/r1/view")[0], 200)
+        self.assertEqual(self.count("fetch"), 1)
+        self.assertEqual(self.get("/api/tasks/ex/r1?fresh=1")[0], 200)
+        self.assertEqual(self.count("fetch"), 2)
 
     def test_page_is_served_for_a_task_query(self):
         status, body, headers = self.get("/?task=ex/r1")

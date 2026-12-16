@@ -46,24 +46,29 @@ class TaskViews:
         with flight:                    # one tracker read per task at a time; a waiting request then hits the cache
             return self.read_tracker_part(project, ref)
 
+    def task(self, project, ref):
+        """The task as a dict, from the cache when it is under TTL_S old, else from the tracker's `fetch`. The
+        drawer and the view use it both, so opening a task fetches it once."""
+        key, now = (project.id, ref), self.clock()
+        with self.lock:
+            kept = self.tasks.get(key)
+        if kept and now - kept[0] < TTL_S:
+            return kept[1]
+        command = self.collector.config.trackers[project.tracker]
+        task = asdict(tracker.fetch_task(command, project.tracker_project, ref))   # TrackerError: no view
+        with self.lock:
+            self.tasks = {k: v for k, v in self.tasks.items() if now - v[0] < TTL_S}
+            self.tasks[key] = (now, task)
+        return task
+
     def read_tracker_part(self, project, ref):
         key, now = (project.id, ref), self.clock()
         with self.lock:
             hit = self.cache.get(key)
             if hit and now - hit[0] < TTL_S:
                 return hit[1]
-        config = self.collector.config
-        command = config.trackers[project.tracker]
-        with self.lock:
-            kept = self.tasks.get(key)
-        if kept and now - kept[0] < TTL_S:
-            task = kept[1]
-        else:
-            task = asdict(tracker.fetch_task(command, project.tracker_project, ref))   # TrackerError: no view
-            with self.lock:
-                self.tasks = {k: v for k, v in self.tasks.items() if now - v[0] < TTL_S}
-                self.tasks[key] = (now, task)
-        part = {"task": task}
+        command = self.collector.config.trackers[project.tracker]
+        part = {"task": self.task(project, ref)}
         try:
             part.update(children=[asdict(t) for t in tracker.list_children(command, project.tracker_project, ref)],
                         children_error=None)
@@ -84,7 +89,7 @@ class TaskViews:
         _, state = self.collector.state()
         prs = state["prs"].get(project.id)
         return dict(part,
-                    prs=[pr for pr in prs if matches(key, pr["branch"])] if isinstance(prs, list) else [],
+                    prs=[pr for pr in prs if matches(key, pr["branch"]) or matches(key, pr["title"])] if isinstance(prs, list) else [],
                     prs_error=prs.get("error") if isinstance(prs, dict) else None,
                     sessions=[s for s in state["hand_sessions"]
                               if s.get("project") == project.id and matches(key, s.get("name"))])

@@ -166,7 +166,7 @@ A read-only page for one task. It shows the task, its child tasks in the tracker
 
 ### 5A.1 Matching
 
-A PR or session belongs to a task when the task's key (`Task.key`, for example `SWYD-13`) appears in the PR's branch (`PullRequest.branch`) or the session's `name`, compared case-insensitively, with no letter, digit or `_` immediately before or after it (so `SWYD-1` matches `agent/SWYD-1-ab12cd34` and `SWYD-1 fix the list`, not `SWYD-13`, `XSWYD-1` or `SWYD-1_2`). Only the task's own project is searched: PRs of that project's repository, and sessions grouped under that project (S§7.6). A PR or session that carries no key is not matched; the page does not guess.
+A PR or session belongs to a task when the task's key (`Task.key`, for example `SWYD-13`) appears in the PR's branch (`PullRequest.branch`) or title (`PullRequest.title`, where the repository's convention puts the key, as in `[SWYD-16]`), or in the session's `name`, compared case-insensitively, with no letter, digit or `_` immediately before or after it (so `SWYD-1` matches `agent/SWYD-1-ab12cd34` and `SWYD-1 fix the list`, not `SWYD-13`, `XSWYD-1` or `SWYD-1_2`). Only the task's own project is searched: PRs of that project's repository, and sessions grouped under that project (S§7.6). A PR or session that carries no key is not matched; the page does not guess.
 
 Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`, S§6.4), not by name, and are added to the response then. Until P2c the response has no `runs`.
 

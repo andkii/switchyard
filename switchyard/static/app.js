@@ -274,13 +274,13 @@ function openDrawer(title, load) {
   reloadDrawer();
 }
 
-async function reloadDrawer() {
+async function reloadDrawer(fresh) {
   const seq = ++drawerSeq;
   const body = document.getElementById("drawer-body");
   body.replaceChildren(empty("Loading."));
   let nodes;
   try {
-    nodes = [await drawerLoad()].flat();
+    nodes = [await drawerLoad(fresh === true)].flat();
   } catch (err) {
     nodes = [el("div", {class: "bad"}, err.message)];
   }
@@ -373,8 +373,8 @@ async function ask(text, followUp) {
 }
 
 function openTask(projectId, t) {
-  openDrawer(t.key + " " + t.title, async () => {
-    const task = await api(`/api/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(t.ref)}`);
+  openDrawer(t.key + " " + t.title, async fresh => {
+    const task = await api(`/api/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(t.ref)}` + (fresh ? "?fresh=1" : ""));
     return [
       el("div", {class: "meta"}, link(task.url, task.key, "key"), task.state, task.kind && "kind " + task.kind,
          el("span", null, lamp(task.plan_approved ? "green" : "", ""), task.plan_approved ? " plan approved" : " not approved")),
@@ -816,7 +816,7 @@ function start() {
   }
   token = localStorage.getItem(TOKEN_KEY);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
-  document.getElementById("drawer-reload").addEventListener("click", reloadDrawer);
+  document.getElementById("drawer-reload").addEventListener("click", () => reloadDrawer(true));   // Reload skips caches
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();
     const input = document.getElementById("ask-input");

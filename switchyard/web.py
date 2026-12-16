@@ -205,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/events":
             return self.stream_events()
         if path.startswith("/api/tasks/") and len(parts) == 2:
-            return self.task_detail(*parts)
+            return self.task_detail(*parts, fresh="fresh" in urllib.parse.parse_qs(query))
         if path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] == "view":
             return self.task_view(*parts[:2])
         if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "logs":
@@ -274,18 +274,20 @@ class Handler(BaseHTTPRequestHandler):
         self.log_message("session %s stopped", session_id)
         return self.send_json(200, {"id": session_id, "stopped": True})
 
-    def task_detail(self, project_id, ref):
+    def task_detail(self, project_id, ref, fresh=False):
         """GET /api/tasks/<project>/<ref>: the tracker's `fetch` for one task (brief and criteria included)."""
         config = self.server.collector.config
         project = next((p for p in config.projects if p.id == project_id), None)
         if project is None:
             return self.send_json(404, {"error": f"unknown project {project_id!r}"})
+        if fresh:
+            self.server.task_views.drop(project_id, ref)       # the drawer's Reload asks for a new read
         try:
-            task = tracker.fetch_task(config.trackers[project.tracker], project.tracker_project, ref)
+            task = self.server.task_views.task(project, ref)
         except tracker.TrackerError as err:
             self.log_message("task %s/%s: %s", project_id, ref, err)
             return self.send_json(502, {"error": str(err)})
-        return self.send_json(200, asdict(task))
+        return self.send_json(200, task)
 
     def task_view(self, project_id, ref):
         """GET /api/tasks/<project>/<ref>/view: the task, its children, and its open PRs and sessions (workflow.md 5A)."""
