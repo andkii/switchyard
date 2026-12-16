@@ -51,3 +51,103 @@ def open_prs(repo, command="gh", timeout=60):
         return parse_prs(json.loads(proc.stdout))
     except (ValueError, KeyError, TypeError, AttributeError) as err:
         raise GitHostError(f"gh pr list: unexpected output: {err!r}") from None
+
+
+# --- git and gh for runs (design S§7.1, S§7.4) -----------------------------------------------------------------------
+
+def git(repo, *args, timeout=120, check=True):
+    """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails)."""
+    try:
+        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"git {args[0]}: {err}") from None
+    if check and proc.returncode != 0:
+        raise GitHostError(f"git {' '.join(args[:2])}: exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-300:]}")
+    return proc
+
+
+def fetch_origin(repo):
+    git(repo, "fetch", "origin")
+
+
+def rev(repo, ref):
+    return git(repo, "rev-parse", "--verify", "-q", ref).stdout.strip()
+
+
+def add_worktree(repo, path, branch, start):
+    git(repo, "worktree", "add", "-q", path, "-b", branch, start)
+
+
+def remove_worktree(repo, path):
+    git(repo, "worktree", "remove", "--force", path)
+
+
+def mark_new_files(worktree):
+    """Intent-to-add every untracked file (it runs no hook), so a diff against the base shows files the author created and
+    did not `git add`."""
+    git(worktree, "add", "-N", ".", check=False)
+
+
+def diff_text(worktree, base_commit):
+    """What the run changed since `base_commit`, committed or not, new files included, as text."""
+    mark_new_files(worktree)
+    return git(worktree, "diff", base_commit).stdout
+
+
+def changed_paths(worktree, base_commit):
+    mark_new_files(worktree)
+    return [p for p in git(worktree, "diff", "--name-only", base_commit).stdout.splitlines() if p]
+
+
+def is_dirty(worktree):
+    """Uncommitted changes (tracked or new) in the worktree: work the pushed branch does not contain."""
+    return bool(git(worktree, "status", "--porcelain").stdout.strip())
+
+
+def hooks_path(repo):
+    proc = git(repo, "config", "--get", "core.hooksPath", check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def is_ancestor(repo, ancestor, descendant):
+    proc = git(repo, "merge-base", "--is-ancestor", ancestor, descendant, check=False)
+    if proc.returncode not in (0, 1):
+        raise GitHostError(f"git merge-base: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+    return proc.returncode == 0
+
+
+def push_branch(repo, branch, default_branch):
+    """Push `branch` from the main checkout, so the project's unmodified hooks run: never a default-branch refspec, never
+    force (S§7.4)."""
+    if branch == default_branch or branch.startswith("-") or ":" in branch:
+        raise GitHostError(f"refusing to push {branch!r}")
+    git(repo, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300)
+
+
+def create_pr(repo, branch, base, title, body, command="gh"):
+    """`gh pr create`; the PR's URL (the last line it prints)."""
+    try:
+        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body],
+                              cwd=repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh pr create: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr create: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    lines = proc.stdout.strip().splitlines()
+    return lines[-1].strip() if lines else ""
+
+
+def prs_of_branch(repo, branch, command="gh"):
+    """[{number, state, mergedAt}] of every PR, open or not, whose head is `branch`."""
+    try:
+        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt"],
+                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            raise GitHostError(f"gh pr list: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        data = json.loads(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as err:
+        raise GitHostError(f"gh pr list: {err}") from None
+    if not isinstance(data, list):
+        raise GitHostError("gh pr list: not a list")
+    return data

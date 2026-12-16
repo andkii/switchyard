@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import select
+import signal
 import socket
 import threading
 import time
@@ -23,6 +24,8 @@ from . import endpoint, taskview, term, tracker
 from .ask import Asker
 from .drivers import claude
 from .model import CLOSED_CATEGORIES
+from .runner import Runner
+from .store import Store
 
 CLOSED_LIMIT = 50                  # workflow.md 5B.4
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -99,6 +102,12 @@ class Handler(BaseHTTPRequestHandler):
         parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
         if path == "/api/ask":
             action = self.ask
+        elif path == "/api/runs":
+            action = self.start_run
+        elif path.startswith("/api/runs/") and len(parts) == 2 and parts[1] in ("stop", "answer"):
+            action = lambda: self.run_action(parts[0], parts[1])     # noqa: E731
+        elif path.startswith("/api/worktrees/") and len(parts) == 2 and parts[1] == "remove":
+            action = lambda: self.run_action(parts[0], "remove")     # noqa: E731
         elif path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "stop":
             action = lambda: self.stop_session(parts[0])     # noqa: E731
         else:
@@ -266,6 +275,39 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.server.terminals.serve(session_id, self.connection, self.rfile, self.log_message)
 
+    def start_run(self):
+        """POST /api/runs {project, task_ref}: the gates of S§7.1, then a run; 409 with the refusing gate when one refuses."""
+        runner = self.server.runner
+        if runner is None:
+            return self.send_json(404, {"error": "runs are not configured (no [pipelines] or no [agents.claude])"})
+        body, error = self.read_json_body()
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        if not isinstance(body, dict) or not all(isinstance(body.get(k), str) and body[k] for k in ("project", "task_ref")):
+            return self.send_json(400, {"error": "body must be {project, task_ref}, both strings"})
+        out = runner.dispatch(body["project"], body["task_ref"])
+        self.log_message("run %s/%s: %s", body["project"], body["task_ref"], out.get("run_id") or f"refused at {out['refused']}")
+        return self.send_json(409 if "refused" in out else 200, out)
+
+    def run_action(self, run_id, action):
+        """POST /api/runs/<id>/stop, /api/runs/<id>/answer {text}, /api/worktrees/<id>/remove."""
+        runner = self.server.runner
+        if runner is None:
+            return self.send_json(404, {"error": "runs are not configured"})
+        if runner.store.run(run_id) is None:
+            return self.send_json(404, {"error": f"no run {run_id!r}"})
+        if action == "answer":
+            body, error = self.read_json_body()
+            if error:
+                return self.send_json(error[0], {"error": error[1]})
+            if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+                return self.send_json(400, {"error": "body must be {text}, a string"})
+            out = runner.answer(run_id, body["text"])
+        else:
+            out = runner.stop(run_id) if action == "stop" else runner.remove_worktree(run_id)
+        self.log_message("run %s %s: %s", run_id[:8], action, "error" if "error" in out else "ok")
+        return self.send_json(409 if "error" in out else 200, out)
+
     def stop_session(self, session_id):
         """POST /api/sessions/<id>/stop: `claude stop <id>` for a background session in the current list."""
         if self.session(lambda s: s.get("id") == session_id) is None:
@@ -353,9 +395,10 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     block_on_close = False         # event streams never end on their own; handler threads are daemon threads
 
-    def __init__(self, port, collector, token=None):
+    def __init__(self, port, collector, token=None, runner=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.collector = collector
+        self.runner = runner
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
         self.task_views = taskview.TaskViews(collector)
@@ -367,9 +410,20 @@ class Server(ThreadingHTTPServer):
                           if "claude" in config.agents else None)
 
 
+def make_runner(config, collector):
+    """The runner, when runs are configured: pipelines and Claude. Its store is `state_dir/switchyard.sqlite3` (S§6.4)."""
+    if not config.pipelines or "claude" not in config.agents:
+        return None
+    os.makedirs(config.server.state_dir, exist_ok=True)
+    runner = Runner(config, Store(os.path.join(config.server.state_dir, "switchyard.sqlite3")), collector)
+    runner.recover()
+    return runner
+
+
 def serve(config, collector):
     kept = endpoint.read(config.server.state_dir)
-    server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32))
+    server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32),
+                    runner=make_runner(config, collector))
     port = server.server_address[1]
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
@@ -382,8 +436,14 @@ def serve(config, collector):
     print(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above", flush=True)
     collector.start()
     try:
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))   # systemd stops a service with SIGTERM
+    except ValueError:
+        pass                                                     # not the main thread (tests)
+    try:
         server.serve_forever()
     except KeyboardInterrupt:
         print(time.strftime("%H:%M:%S"), "stopped", flush=True)
     finally:
+        if server.runner:
+            server.runner.shutdown()
         server.server_close()

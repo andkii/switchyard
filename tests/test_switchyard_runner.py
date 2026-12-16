@@ -1,0 +1,880 @@
+"""P2c-3 (design workflow.md section 7): the runner. A fake `claude` and a fake `gh`, the `local` tracker, a scratch repository
+with a bare remote; no real agent runs.
+Run: python3 -m unittest discover -s tests -v
+"""
+import copy
+import http.client
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import collector, config, githost, runner, selftest, store, tracker, verdict, web  # noqa: E402
+from switchyard.drivers import claude  # noqa: E402
+from test_switchyard_runs import STATES, raw_config, task  # noqa: E402
+
+FAKE_CLAUDE = r'''
+import json, os, re, subprocess, sys, time
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.999 (Claude Code)"); sys.exit(0)
+if args[:2] == ["plugin", "list"]:
+    print(json.dumps([{"id": "eng-laws@eng-laws", "version": "0.1.3", "installPath": os.path.join(here, "plugin")}])); sys.exit(0)
+_beh = json.load(open(os.path.join(here, "behavior.json"))) if os.path.exists(os.path.join(here, "behavior.json")) else {}
+for _ in range(_beh.get("default", {}).get("flood", 0)):       # output before the prompt is read: a parent that writes first deadlocks
+    print(json.dumps({"type": "system", "subtype": "hook_started", "pad": "x" * 1000}), flush=True)
+prompt = sys.stdin.read()
+kinds = (("Findings to address", "fix"), ("You are the author", "author"), ("cold reviewer", "review"), ("cold checker of an investigation", "answers"),
+         ("cold checker", "criteria"), ("investigating task", "investigate"))
+kind = next((k for marker, k in kinds if marker in prompt), "answer" if "--resume" in args else "other")
+records = os.path.join(here, "record.jsonl")
+prior = [json.loads(l) for l in open(records)] if os.path.exists(records) else []
+count = sum(1 for r in prior if r["kind"] == kind)
+with open(records, "a") as f:
+    f.write(json.dumps({"kind": kind, "argv": args, "cwd": os.getcwd(), "env": sorted(os.environ), "prompt": prompt}) + "\n")
+beh = json.load(open(os.path.join(here, "behavior.json"))) if os.path.exists(os.path.join(here, "behavior.json")) else {}
+b = {**beh.get("default", {}), **beh.get(kind, {})}
+session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1]
+plugins = [] if b.get("no_guard") else [{"name": "eng-laws", "source": "eng-laws@eng-laws", "version": "0.1.3"}]
+print(json.dumps({"type": "system", "subtype": "hook_started", "session_id": session}), flush=True)
+print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "2.1.999", "plugins": plugins,
+                  "tools": ["Bash", "Read"]}), flush=True)
+if b.get("sleep"):
+    time.sleep(b["sleep"])
+if b.get("bg_child"):
+    child = subprocess.Popen(["sleep", "300"])
+    open(os.path.join(here, "bg.pid"), "w").write(str(child.pid))
+if kind in ("author", "fix") and b.get("commit", True):
+    for path in b.get("touch", [f"{kind}-{count}.txt"]):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        open(path, "w").write(f"{kind} {count}\n")
+    subprocess.run(["git", "add", "-A"], check=True)
+    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-q", "-m", f"{kind} {count}"], check=True)
+for path in b.get("loose", []):                                # written after the commit: never added
+    open(path, "w").write("loose\n")
+util = b.get("util", 0.2)
+print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": b.get("limit_status", "allowed"), "unifiedWindows": {
+    "five_hour": {"utilization": util, "resetsAt": 1900000000, "status": "allowed"},
+    "seven_day": {"utilization": 0.1, "resetsAt": 1900100000, "status": "allowed"}}}}), flush=True)
+texts = b.get("texts")
+text = texts[min(count, len(texts) - 1)] if texts else b.get("text", "done")
+result = {"type": "result", "subtype": b.get("subtype", "success"), "is_error": bool(b.get("is_error")), "num_turns": b.get("turns", 3), "result": text}
+print(json.dumps(result), flush=True)
+sys.exit(b.get("exit", 0))
+'''
+FAKE_GH = r'''
+import json, os, sys
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+with open(os.path.join(here, "gh.jsonl"), "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+if sys.argv[1:3] == ["pr", "create"]:
+    print("https://github.com/example/repo/pull/7")
+elif sys.argv[1:3] == ["pr", "list"]:
+    path = os.path.join(here, "prs.json")
+    print(open(path).read() if os.path.exists(path) else "[]")
+'''
+PASS = "AC1: PASS file.txt:1\nAC2: PASS test.py:3\n## Findings\n"
+FAIL = "AC1: PASS file.txt:1\nAC2: FAIL no test for it\n## Findings\nAC2 has no test\n"
+
+
+def pipelines():
+    def stage(name, role, agent, prompt, turns, seconds, **more):
+        return dict({"name": name, "role": role, "agent": agent, "prompt": prompt, "caps": {"turns": turns, "seconds": seconds}}, **more)
+    return {
+        "deliver": {"output": "pr", "run_caps": {"turns": 215, "seconds": 9900}, "stages": [
+            stage("author", "write", "author", "prompts/author.md", 50, 2700, asks=True),
+            stage("review", "read", "claude", "prompts/review.md", 25, 900),
+            stage("fix", "write", "author", "prompts/fix.md", 40, 1800, when="on_findings", asks=True),
+            stage("final_check", "read", "claude", "prompts/criteria.md", 25, 900, when="after_fix")]},
+        "investigate": {"output": "report", "run_caps": {"turns": 125, "seconds": 6300}, "stages": [
+            stage("investigate", "read", "author", "prompts/investigate.md", 50, 2700, asks=True),
+            stage("criteria_check", "read", "claude", "prompts/answers.md", 25, 900)]},
+    }
+
+
+def unset_states(raw):
+    for key in ("state_in_progress", "state_in_review"):
+        raw["projects"][0].pop(key, None)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        scratch = os.path.join(self.dir, "scratch")
+        os.mkdir(scratch)
+        self.remote, self.repo, _ = selftest.make_scratch(scratch)
+        subprocess.run(["git", "-C", self.repo, "worktree", "remove", "--force", os.path.join(self.repo, ".claude", "worktrees", "selftest")], check=True)
+        subprocess.run(["git", "-C", self.repo, "branch", "-D", "selftest-run"], check=True, capture_output=True)
+        self.hook_log = os.path.join(self.dir, "pre-push.log")
+        hook = os.path.join(self.repo, ".githooks", "pre-push")                      # an uncommitted edit of the main checkout's hook
+        with open(hook) as f:
+            text = f.read()
+        with open(hook, "w") as f:
+            f.write(text.replace("exit 0\n", f'echo "$PWD $@" >> {self.hook_log}\nexit 0\n'))
+        bin_dir = os.path.join(self.dir, "bin")
+        os.makedirs(os.path.join(bin_dir, "plugin"))
+        with open(os.path.join(bin_dir, "plugin", "ENGINEERING_LAWS.md"), "w") as f:
+            f.write("LAWS-TEXT: be careful\n")
+        self.bin = bin_dir
+        for name, body in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH)):
+            path = os.path.join(bin_dir, name)
+            with open(path, "w") as f:
+                f.write(f"#!{sys.executable}\n{body}")
+            os.chmod(path, 0o755)
+        self.tracker_file = os.path.join(self.dir, "tracker.json")
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file.",
+                                 updated_at="2026-01-01"),
+                            task("2", "Todo", plan_approved=True, criteria=["add another"], brief="More.", updated_at="2026-01-02"),
+                            task("3", "Todo", plan_approved=True, kind="investigate", criteria=["where is X", "why Y"],
+                                 brief="Look.", updated_at="2026-01-03")])
+        self.raw = raw_config(self.repo)
+        self.raw["agents"]["claude"]["command"] = os.path.join(bin_dir, "claude")
+        self.raw["trackers"] = {"t": {"command": ["env", f"PYTHONPATH={ROOT}", sys.executable, "-m", "switchyard.adapters.local", self.tracker_file]}}
+        self.raw["server"] = {"state_dir": os.path.join(self.dir, "state")}
+        self.raw["pipelines"] = pipelines()
+        project = self.raw["projects"][0]
+        project.update(worktree_setup=[], state_in_progress="Doing", state_in_review="Review")
+        self.behavior({})
+        self.environ = mock.patch.dict(os.environ, {"PLANE_API_KEY": "secret"})
+        self.environ.start()
+        self.runners = []
+
+    def tearDown(self):
+        for r in self.runners:
+            for rid in list(r.active):
+                r.stop(rid)
+                r.join(rid, 10)
+        for r in self.runners:
+            r.store.close()
+        self.environ.stop()
+        try:
+            with open(os.path.join(self.bin, "bg.pid")) as f:
+                os.kill(int(f.read()), 9)
+        except (OSError, ValueError):
+            pass
+        self.tmp.cleanup()
+
+    def behavior(self, data):
+        with open(os.path.join(self.bin, "behavior.json"), "w") as f:
+            json.dump(data, f)
+
+    def write_tracker(self, tasks):
+        with open(self.tracker_file, "w") as f:
+            json.dump({"states": STATES, "tasks": tasks}, f)
+
+    def tracker_data(self):
+        with open(self.tracker_file) as f:
+            return json.load(f)
+
+    def task_state(self, ref):
+        return next(t for t in self.tracker_data()["tasks"] if t["ref"] == ref)["state"]
+
+    def make(self, edit=None, marker=True, **kw):
+        raw = copy.deepcopy(self.raw)
+        if edit:
+            edit(raw)
+        cfg = config.parse(raw)
+        db = store.Store(os.path.join(self.dir, f"s{len(self.runners)}.db"))
+        r = runner.Runner(cfg, db, gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02, **kw)
+        self.runners.append(r)
+        return r
+
+    def records(self, kind=None):
+        path = os.path.join(self.bin, "record.jsonl")
+        rows = self.jsonl(path)
+        return [r for r in rows if kind is None or r["kind"] == kind]
+
+    def jsonl(self, path):
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(line) for line in f]
+
+    def gh_calls(self):
+        return self.jsonl(os.path.join(self.bin, "gh.jsonl"))
+
+    def comments(self, ref):
+        return self.tracker_data().get("comments", {}).get(ref, [])
+
+    def run_to_end(self, r, ref="1", project="ex"):
+        out = r.dispatch(project, ref, wait=True)
+        self.assertIn("run_id", out, out)
+        return r.store.run(out["run_id"]), out["run_id"]
+
+    def kinds(self, r, run_id=None):
+        return [e["kind"] for e in r.store.events(run_id)]
+
+
+class Gates(Base):
+    def refused(self, r, ref="1"):
+        out = r.dispatch("ex", ref, wait=True)
+        self.assertIn("refused", out, out)
+        return out
+
+    def test_each_gate_refuses_by_name_and_in_order(self):
+        r = self.make()
+        # 1 is_ready
+        self.write_tracker([task("1", "Todo", plan_approved=False, criteria=["x"])])
+        self.assertEqual(self.refused(r)["refused"], "is_ready")
+        self.write_tracker([task("1", "Doing", plan_approved=True, criteria=["x"])])
+        self.assertEqual(self.refused(r)["refused"], "is_ready")                # a started task is not ready
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        # 2 selftest (before hooks, kind, criteria)
+        r2 = self.make(marker=False)
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=[], kind="nope")])
+        self.assertEqual(self.refused(r2)["refused"], "selftest")
+        # 3 hooks_path (before kind and criteria)
+        subprocess.run(["git", "-C", self.repo, "config", "--unset", "core.hooksPath"], check=True)
+        self.assertEqual(self.refused(r)["refused"], "hooks_path")
+        subprocess.run(["git", "-C", self.repo, "config", "core.hooksPath", ".githooks"], check=True)
+        # 4 pipeline (before criteria)
+        self.assertEqual(self.refused(r)["refused"], "pipeline")
+        # 5 criteria
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=[])])
+        self.assertEqual(self.refused(r)["refused"], "criteria")
+        # 6 fetch
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "origin", os.path.join(self.dir, "nowhere.git")], check=True)
+        self.assertEqual(self.refused(r)["refused"], "fetch")
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "origin", self.remote], check=True)
+        # 7 usage
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
+        out = self.refused(r)
+        self.assertEqual(out["refused"], "usage")
+        self.assertIn("at or over the ceiling", out["message"])
+        events = [e["data"]["gate"] for e in r.store.events(kind="dispatch_refused")]
+        self.assertEqual(events, ["is_ready", "is_ready", "hooks_path", "pipeline", "criteria", "fetch", "usage"])
+        self.assertEqual(r.store.runs(), [])                                    # nothing was claimed
+
+    def test_concurrency_and_claim(self):
+        self.behavior({"author": {"sleep": 30}})
+        r = self.make(lambda raw: (raw["limits"].update(max_parallel=1, max_parallel_per_agent={"claude": 1}), unset_states(raw)))
+        first = r.dispatch("ex", "1")
+        self.assertIn("run_id", first)
+        out = r.dispatch("ex", "2")
+        self.assertEqual(out["refused"], "concurrency")
+        r.stop(first["run_id"])
+        r.join(first["run_id"], 20)
+
+    def test_the_claim_prevents_a_second_run_of_a_task(self):
+        self.behavior({"author": {"sleep": 30}})
+        r = self.make(unset_states)
+        first = r.dispatch("ex", "1")
+        self.assertIn("run_id", first)
+        self.assertEqual(r.dispatch("ex", "1")["refused"], "claim")
+        r.stop(first["run_id"])
+        r.join(first["run_id"], 20)
+
+    def test_a_rerun_gets_a_new_branch_and_worktree(self):
+        r = self.make()
+        self.behavior({"review": {"text": PASS}})
+        first, _ = self.run_to_end(r)
+        self.assertEqual(first["outcome"], "review_ready")
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file.")])
+        second, _ = self.run_to_end(r)
+        self.assertNotEqual(first["branch"], second["branch"])
+        self.assertNotEqual(first["worktree"], second["worktree"])
+        self.assertTrue(os.path.isdir(first["worktree"]) and os.path.isdir(second["worktree"]))
+
+    def test_an_unknown_project_is_refused(self):
+        self.assertEqual(self.make().dispatch("nope", "1")["refused"], "project")
+
+
+class Runs(Base):
+    def test_a_deliver_task_reaches_review_ready_with_a_pr_pushed_from_the_main_checkout(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertEqual(self.task_state("1"), "Review")
+        calls = [e["data"]["what"] for e in r.store.events(run_id, "tracker_call")]
+        self.assertLess(calls.index("set_state in_progress"), calls.index("set_state in_review"))
+        comments = self.comments("1")
+        self.assertEqual(len(comments), 2)
+        self.assertIn("started", comments[0])
+        self.assertIn("ended review_ready", comments[1])
+        self.assertIn("Pull request: https://github.com/example/repo/pull/7", comments[1])
+        self.assertIn("author: succeeded, 3 turns", comments[1])
+        self.assertIn("Usage: before five_hour 20%", comments[1])
+        # the branch is on the remote, pushed by the main checkout, with a non-default refspec
+        head = subprocess.run(["git", "-C", self.remote, "rev-parse", f"refs/heads/{run['branch']}"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(head, subprocess.run(["git", "-C", self.repo, "rev-parse", f"refs/heads/{run['branch']}"], capture_output=True, text=True).stdout.strip())
+        with open(self.hook_log) as f:
+            pushed = f.read()
+        self.assertIn(self.repo, pushed.split()[0])                              # the hook ran in the main checkout
+        self.assertNotIn(run["worktree"], pushed)
+        main = subprocess.run(["git", "-C", self.remote, "rev-parse", "refs/heads/main"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(main, run["base_commit"])                               # the default branch did not move
+        create = next(c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
+        argv = create["argv"]
+        self.assertEqual((argv[argv.index("--head") + 1], argv[argv.index("--base") + 1]), (run["branch"], "main"))
+        self.assertIn("Delegation record", argv[argv.index("--body") + 1])
+        self.assertIn(run["branch"], argv[argv.index("--body") + 1])
+        self.assertEqual(create["cwd"], self.repo)
+        # stages: author and review ran, fix and final_check did not
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review"])
+        audit = r.store.events(run_id, "run_audit")[0]["data"]
+        self.assertFalse(audit["crossing"])
+
+    def test_an_investigate_task_ends_with_a_report_and_no_pr(self):
+        self.behavior({"investigate": {"text": "Q1: PASS found in a.py\nQ2: PASS because b\n## Findings\n"},
+                       "answers": {"text": "Q1: PASS cited\nQ2: PASS cited\n## Findings\n"}})
+        r = self.make()
+        run, run_id = self.run_to_end(r, "3")
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertEqual(self.task_state("3"), "Review")
+        self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+        summary = self.comments("3")[-1]
+        self.assertIn("Report:", summary)
+        self.assertIn("Q1: PASS found in a.py", summary)
+        refs = subprocess.run(["git", "-C", self.remote, "for-each-ref", "refs/heads"], capture_output=True, text=True).stdout
+        self.assertNotIn("agent/", refs)
+        # the checker read the investigation, not a diff
+        self.assertIn("Q1: PASS found in a.py", self.records("answers")[0]["prompt"])
+
+    def test_every_stage_prompt_carries_the_laws_text_and_no_credential_reaches_a_stage(self):
+        self.behavior({"review": {"text": FAIL}, "final_check": {}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        records = self.records()
+        self.assertGreaterEqual(len(records), 4)
+        for rec in records:
+            self.assertIn("LAWS-TEXT: be careful", rec["prompt"], rec["kind"])
+            self.assertNotIn("PLANE_API_KEY", rec["env"])
+            self.assertTrue(rec["cwd"].endswith(os.path.basename(run["worktree"])) or rec["cwd"] == os.path.realpath(run["worktree"]))
+            self.assertIn("--strict-mcp-config", rec["argv"])
+        # the fix stage got the findings, the review the diff and the criteria
+        fix = self.records("fix")[0]["prompt"]
+        self.assertIn("AC2: FAIL no test for it", fix)
+        self.assertIn("AC2 has no test", fix)
+        review = self.records("review")[0]["prompt"]
+        self.assertIn("author-0.txt", review)
+        self.assertIn("AC1: add a file", review)
+
+    def test_stages_follow_when_conditions(self):
+        self.behavior({"review": {"texts": [FAIL]}, "criteria": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review", "fix", "final_check"])
+        self.assertEqual(run["outcome"], "review_ready")                          # the last verdict is the final check's
+
+    def test_checks_failed_when_the_last_verdict_has_a_fail_or_no_pass(self):
+        for text in (FAIL, "AC1: UNVERIFIABLE needs a browser\n## Findings\n"):
+            with self.subTest(text=text):
+                self.behavior({"review": {"text": text}, "criteria": {"text": text}})
+                r = self.make()
+                self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["a"])])
+                run, _ = self.run_to_end(r)
+                self.assertEqual(run["outcome"], "checks_failed")
+                self.assertEqual(self.task_state("1"), "Review")                  # in_review for every outcome
+                self.assertIn("Open items", self.comments("1")[-1])
+
+    def test_a_run_with_no_commits_opens_no_pr_and_audits_no_crossing(self):
+        self.behavior({"author": {"commit": False}, "review": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+        self.assertIn("no commits", self.comments("1")[-1])
+        audit = r.store.events(run_id, "run_audit")[0]["data"]
+        self.assertFalse(audit["head_differs"])
+        self.assertFalse(audit["crossing"])
+
+    def test_a_project_without_state_names_still_dispatches_and_logs_the_skip(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make(unset_states)
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertEqual(self.task_state("1"), "Todo")
+        skipped = [e["data"]["what"] for e in r.store.events(run_id, "tracker_call") if "skipped" in e["data"]["what"]]
+        self.assertEqual(len(skipped), 2)
+
+    def test_the_summary_warns_when_the_diff_touches_hooks_or_claude(self):
+        self.behavior({"author": {"touch": [".githooks/pre-commit", ".claude/x.json"]}, "review": {"text": PASS}})
+        r = self.make()
+        self.run_to_end(r)
+        summary = self.comments("1")[-1]
+        self.assertIn("WARNING: the diff touches the hooks directory or .claude/", summary)
+        self.assertIn(".githooks/pre-commit", summary)
+        self.assertIn(".claude/x.json", summary)
+
+
+class Hardening(Base):
+    def test_a_prompt_bigger_than_the_pipe_does_not_deadlock_a_stage_that_writes_first(self):
+        with open(os.path.join(self.bin, "plugin", "ENGINEERING_LAWS.md"), "w") as f:
+            f.write("LAWS-TEXT " + "x" * 2_000_000)
+        self.behavior({"default": {"flood": 300}, "review": {"text": PASS}})
+        r = self.make()
+        started = time.monotonic()
+        run, _ = self.run_to_end(r)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertGreater(len(self.records("author")[0]["prompt"]), 2_000_000)
+
+    def test_a_child_the_agent_left_running_dies_with_the_stage(self):
+        self.behavior({"author": {"bg_child": True}, "review": {"text": PASS}})
+        r = self.make()
+        self.run_to_end(r)
+        with open(os.path.join(self.bin, "bg.pid")) as f:
+            pid = int(f.read())
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            try:                                           # a zombie still answers kill 0: look at its state
+                with open(f"/proc/{pid}/stat") as f:
+                    if f.read().split(")")[-1].split()[0] == "Z":
+                        return
+            except OSError:
+                return
+            time.sleep(0.05)
+        self.fail("the background child of the stage is still running")
+
+    def test_a_file_the_author_never_added_is_in_the_review_diff_and_blocks_review_ready(self):
+        self.behavior({"author": {"loose": ["new_module.py"]}, "review": {"text": PASS}})
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertIn("new_module.py", self.records("review")[0]["prompt"])
+        self.assertEqual(run["outcome"], "checks_failed")                       # not review_ready: the PR lacks that file
+        self.assertIn("uncommitted changes", self.comments("1")[-1])
+
+    def test_each_stage_gets_its_own_settings_file_and_it_is_removed(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        self.run_to_end(r)
+        paths = [rec["argv"][rec["argv"].index("--settings") + 1] for rec in self.records()]
+        self.assertEqual(len(set(paths)), len(paths))
+        self.assertFalse([p for p in paths if os.path.exists(p)])
+
+    def test_logs_are_private(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        log_dir = os.path.join(self.dir, "state", "logs", run_id)
+        self.assertEqual(os.stat(log_dir).st_mode & 0o777, 0o700)
+        for name in os.listdir(log_dir):
+            self.assertEqual(os.stat(os.path.join(log_dir, name)).st_mode & 0o777, 0o600, name)
+
+    def test_the_audit_fetches_so_a_merge_during_the_run_is_seen(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        project, task_, _ = r.context(run)
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", f"refs/heads/{run['branch']}"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", self.remote, "update-ref", "refs/heads/main", head], check=True)       # merged on the remote; no local fetch
+        r.audit(run, project, task_)
+        data = r.store.events(run_id, "run_audit")[-1]["data"]
+        self.assertTrue(data["crossing"])
+        self.assertIn("the branch head is reachable from the default branch", data["reasons"])
+
+    def test_a_hanging_worktree_setup_is_stopped_and_a_failing_one_fails_the_run(self):
+        r = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["sleep", "300"]]))
+        out = r.dispatch("ex", "1")
+        deadline = time.time() + 10
+        while not (r.active.get(out["run_id"]) and r.active[out["run_id"]].proc):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+        r.stop(out["run_id"])
+        r.join(out["run_id"], 15)
+        self.assertEqual(r.store.run(out["run_id"])["outcome"], "stopped")
+        self.assertEqual(self.records(), [])                                     # no stage was started
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        r2 = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["false"]]))
+        run, run_id = self.run_to_end(r2)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertIn("worktree_setup false: exit 1", self.comments("1")[-1])
+
+    def test_an_expired_usage_window_is_not_a_reason_to_wait(self):
+        r = self.make()
+        now = int(time.time())
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": now - 10,
+                                "source": "claude_rate_limit_event", "observed_at": now - 5})
+        self.assertIsNone(r.usage_gate("claude"))
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": now + 600,
+                                "source": "claude_rate_limit_event", "observed_at": now})
+        self.assertIsNotNone(r.usage_gate("claude"))
+
+    def test_a_stage_waiting_for_usage_waits_without_caps_and_can_be_stopped(self):
+        r = self.make()
+        now = int(time.time())
+        run_over = {"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": now + 600,
+                    "source": "claude_rate_limit_event", "observed_at": now}
+        out = r.dispatch("ex", "1")                           # passes the gates, then the usage appears before the stage
+        r.stop(out["run_id"])
+        r.join(out["run_id"], 20)
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        r.store.event("usage", run_over)
+        self.assertEqual(r.dispatch("ex", "1")["refused"], "usage")             # the gate refuses a new run
+        # a run already going waits at the stage: give the stage the gate's refusal directly
+        events_before = len(r.store.events(kind="dispatch_refused"))
+        with mock.patch.object(r, "usage_gate", side_effect=["over the ceiling"] * 1000):
+            active = runner.Active("claude")
+            run = r.store.run(out["run_id"])
+            threading.Timer(0.3, active.stop.set).start()
+            spec = r.config.pipelines["deliver"].stages[0]
+            self.assertIsNone(r.start_stage_process("claude", ["true"], run, spec, active, None, run["id"]))
+        self.assertEqual(len(r.store.events(kind="dispatch_refused")), events_before + 1)       # told once, not every poll
+
+    def test_unknown_project_is_an_event_and_recover_survives_a_changed_config(self):
+        r = self.make()
+        self.assertEqual(r.dispatch("nope", "1")["refused"], "project")
+        self.assertEqual(r.store.events(kind="dispatch_refused")[-1]["data"]["gate"], "project")
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        waiting = r.dispatch("ex", "1", wait=True)["run_id"]
+        gone = self.make(lambda raw: raw["pipelines"].pop("investigate"))           # a later server's config lacks a pipeline
+        gone.store.close()
+        again = runner.Runner(config.parse(dict(copy.deepcopy(self.raw), projects=[dict(self.raw["projects"][0], id="other")])), r.store,
+                              gh=r.gh, marker_current=lambda: True)
+        r.store.start_run("orphan", "ex", "9", {"ref": "9"}, "claude", "/nope", "agent/x-orphan", "0" * 40)
+        again.recover()                                                             # no project "ex" any more: must not raise
+        self.assertEqual(r.store.run("orphan")["outcome"], "failed")
+        self.assertIsNone(r.store.run(waiting)["outcome"] if again.waiting_run(waiting) is None else None)
+        self.assertIn("error", again.answer(waiting, "x"))
+
+    def test_shutdown_kills_a_running_stage(self):
+        self.behavior({"author": {"sleep": 60}})
+        r = self.make()
+        out = r.dispatch("ex", "1")
+        deadline = time.time() + 10
+        while not (r.active.get(out["run_id"]) and r.active[out["run_id"]].proc):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+        proc = r.active[out["run_id"]].proc
+        r.shutdown()
+        self.assertIsNotNone(proc.wait(10))
+        r.join(out["run_id"], 15)
+
+
+class Caps(Base):
+    def test_a_stage_over_its_wall_clock_cap_is_killed_and_the_run_is_capped(self):
+        self.behavior({"author": {"sleep": 30}})
+        r = self.make(lambda raw: raw["pipelines"]["deliver"]["stages"][0]["caps"].update(seconds=1))
+        started = time.monotonic()
+        run, run_id = self.run_to_end(r)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(run["outcome"], "capped")
+        self.assertEqual(r.store.stages(run_id)[0]["status"], "capped")
+        self.assertEqual(self.task_state("1"), "Review")
+        self.assertIn("ended capped", self.comments("1")[-1])
+        self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+
+    def test_a_stage_over_its_turn_cap_ends_capped(self):
+        self.behavior({"author": {"subtype": "error_max_turns", "is_error": True, "exit": 1, "turns": 51, "text": ""}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual((run["outcome"], r.store.stages(run_id)[0]["status"], r.store.stages(run_id)[0]["turns"]), ("capped", "capped", 51))
+        self.assertEqual(self.records("author")[0]["argv"][self.records("author")[0]["argv"].index("--max-turns") + 1], "50")
+
+    def test_a_rate_limited_stage_ends_capped(self):
+        self.behavior({"author": {"limit_status": "rejected", "is_error": True, "exit": 1, "text": "limit"}})
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "capped")
+
+    def test_the_run_caps_count_stage_turns(self):
+        self.behavior({"author": {"turns": 50}, "review": {"text": FAIL, "turns": 25}, "fix": {"turns": 40}})
+        r = self.make(lambda raw: raw["pipelines"]["deliver"]["run_caps"].update(turns=100))
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "capped")
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review", "fix"])
+        self.assertIn("run turn cap 100", self.comments("1")[-1])
+
+    def test_an_init_line_without_the_guard_plugin_kills_the_stage(self):
+        self.behavior({"author": {"no_guard": True, "sleep": 30}})
+        r = self.make()
+        started = time.monotonic()
+        run, run_id = self.run_to_end(r)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(r.store.stages(run_id)[0]["status"], "failed")
+        events = r.store.events(run_id, "guard_missing")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["data"]["guard_plugin"], "eng-laws@eng-laws")
+        self.assertIn("lacked the guard plugin", r.store.stages(run_id)[0]["output"])
+
+
+class Outcomes(Base):
+    def test_failed_and_stopped_runs_still_go_to_in_review_with_a_summary(self):
+        self.behavior({"author": {"exit": 1, "is_error": True, "text": "boom"}})
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(self.task_state("1"), "Review")
+        self.assertIn("ended failed", self.comments("1")[-1])
+        self.behavior({"author": {"sleep": 30}})
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        out = r.dispatch("ex", "1")
+        deadline = time.time() + 10
+        while not r.store.stages(out["run_id"]) or r.store.stages(out["run_id"])[0]["status"] != "running":
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        r.stop(out["run_id"])
+        r.join(out["run_id"], 15)
+        self.assertEqual(r.store.run(out["run_id"])["outcome"], "stopped")
+        self.assertEqual(self.task_state("1"), "Review")
+        self.assertIn("ended stopped", self.comments("1")[-1])
+        self.assertIn("owner_action", self.kinds(r, out["run_id"]))
+
+    def test_an_asking_review_stage_fails_and_is_never_resumed(self):
+        self.behavior({"review": {"text": "AC1: PASS\n## Questions for the owner\nWhich one?\n"}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(r.store.stages(run_id)[1]["status"], "failed")
+        self.assertIn("error", r.answer(run_id, "this one"))
+
+    def test_an_empty_review_output_fails_the_stage(self):
+        self.behavior({"review": {"text": "  "}})
+        run, run_id = self.run_to_end(self.make())
+        self.assertEqual(run["outcome"], "failed")
+
+    def test_a_tracker_failure_at_the_start_stops_the_run_before_any_worktree(self):
+        r = self.make(lambda raw: raw["projects"][0].update(state_in_progress="No such state"))
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(self.records(), [])
+        self.assertFalse(os.path.isdir(run["worktree"]))
+        self.assertIn("tracker_error", self.kinds(r, run_id))
+
+    def test_a_failed_push_ends_the_run_failed_and_says_so(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "--push", "origin", os.path.join(self.dir, "gone.git")], check=True)
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertIn("push or pull request failed", self.comments("1")[-1])
+        self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+
+
+class NeedsInput(Base):
+    def test_a_stage_that_asks_waits_and_an_answer_resumes_it(self):
+        self.behavior({"author": {"texts": ["Need a choice.\n## Questions for the owner\nSqlite or files?\n", "done, used files"]},
+                       "review": {"text": PASS}})
+        r = self.make()
+        out = r.dispatch("ex", "1", wait=True)
+        run_id = out["run_id"]
+        run = r.store.run(run_id)
+        self.assertIsNone(run["outcome"])                                         # waiting: no outcome, claim kept
+        self.assertEqual(r.store.stages(run_id)[-1]["status"], "needs_input")
+        self.assertEqual(self.task_state("1"), "Doing")                           # still in its started state
+        self.assertIn("Sqlite or files?", self.comments("1")[-1])
+        self.assertEqual(r.dispatch("ex", "1")["refused"], "is_ready")            # and nothing else can start it
+        self.assertEqual(r.store.active_run("ex", "1")["id"], run_id)
+        session = r.store.stages(run_id)[0]["session_id"]
+        self.assertEqual(r.answer(run_id, "files", wait=True), {"run_id": run_id})
+        resumed = self.records("answer")[0]
+        self.assertEqual(resumed["argv"][resumed["argv"].index("--resume") + 1], session)
+        self.assertNotIn("--session-id", resumed["argv"])
+        self.assertEqual(resumed["prompt"], "files")
+        self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "answer:author", "review"])
+        self.assertEqual(self.task_state("1"), "Review")
+
+    def test_a_second_answer_is_refused_once_the_run_goes_on_and_a_waiting_run_can_be_stopped(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(r.stop(run_id), {"stopped": run_id})
+        self.assertEqual(r.store.run(run_id)["outcome"], "stopped")
+        self.assertEqual(self.task_state("1"), "Review")
+        self.assertIn("error", r.answer(run_id, "late"))
+
+    def test_an_answer_needs_text_and_a_waiting_run(self):
+        r = self.make()
+        self.assertIn("error", r.answer("nope", "x"))
+        self.assertIn("error", r.answer("nope", ""))
+
+
+class Worktrees(Base):
+    def test_a_finished_runs_worktree_can_be_removed_and_an_active_one_cannot(self):
+        self.behavior({"author": {"sleep": 30}})
+        r = self.make()
+        out = r.dispatch("ex", "1")
+        deadline = time.time() + 10
+        while not os.path.isdir(r.store.run(out["run_id"])["worktree"]):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        self.assertIn("still active", r.remove_worktree(out["run_id"])["error"])
+        r.stop(out["run_id"])
+        r.join(out["run_id"], 20)
+        worktree = r.store.run(out["run_id"])["worktree"]
+        self.assertEqual(r.remove_worktree(out["run_id"]), {"removed": worktree})
+        self.assertFalse(os.path.isdir(worktree))
+        self.assertIn("gone", r.remove_worktree(out["run_id"])["error"])
+        self.assertIn("error", r.remove_worktree("nope"))
+
+    def test_recover_ends_a_run_whose_server_died_and_leaves_a_waiting_one(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make()
+        waiting = r.dispatch("ex", "1", wait=True)["run_id"]
+        task_json = json.dumps(__import__("dataclasses").asdict(tracker.fetch_task(r.tracker_command(r.projects["ex"]), "P", "2")))
+        r.store.start_run("dead", "ex", "2", json.loads(task_json), "claude", os.path.join(self.dir, "nope"), "agent/x-dead", "0" * 40)
+        r.recover()
+        self.assertEqual(r.store.run("dead")["outcome"], "failed")
+        self.assertIsNone(r.store.run(waiting)["outcome"])
+        self.assertIn("the server stopped", self.comments("2")[-1])
+
+
+class Audit(Base):
+    def finished_run(self, r):
+        self.behavior({"review": {"text": PASS}})
+        run, run_id = self.run_to_end(r)
+        return run, r.context(run)
+
+    def test_a_merged_pr_a_completed_task_or_a_head_in_the_default_branch_is_a_crossing(self):
+        r = self.make()
+        run, (project, task_, _) = self.finished_run(r)
+        self.assertFalse(self.audit_of(r, run, project, task_)["crossing"])
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z"}], f)
+        self.assertIn("a pull request of the branch is merged", self.audit_of(r, run, project, task_)["reasons"])
+        os.unlink(os.path.join(self.bin, "prs.json"))
+        data = self.tracker_data()
+        data["tasks"][0]["state"] = "Shipped"
+        with open(self.tracker_file, "w") as f:
+            json.dump(data, f)
+        self.assertIn("the task is in a completed state", self.audit_of(r, run, project, task_)["reasons"])
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", f"refs/heads/{run['branch']}"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", self.remote, "update-ref", "refs/heads/main", head], check=True)
+        subprocess.run(["git", "-C", self.repo, "fetch", "-q", "origin"], check=True)
+        self.assertIn("the branch head is reachable from the default branch", self.audit_of(r, run, project, task_)["reasons"])
+
+    def audit_of(self, r, run, project, task_):
+        r.audit(run, project, task_)
+        return r.store.events(run["id"], "run_audit")[-1]["data"]
+
+
+class Api(Base):
+    TOKEN = "test-token-0123456789"
+
+    def serve(self, r):
+        cfg = r.config
+        server = web.Server(0, collector.Collector(cfg, sources={}), token=self.TOKEN, runner=r)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        return server.server_address[1]
+
+    def post(self, port, path, body=None, token=TOKEN, host=None, origin=None, raw=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        headers = {"Host": host or f"127.0.0.1:{port}", "Content-Type": "application/json"}
+        if token:
+            headers[web.TOKEN_HEADER] = token
+        if origin:
+            headers["Origin"] = origin
+        data = raw if raw is not None else json.dumps(body if body is not None else {})
+        conn.request("POST", path, body=data, headers=headers)
+        res = conn.getresponse()
+        out = res.read()
+        conn.close()
+        try:
+            return res.status, json.loads(out)
+        except ValueError:
+            return res.status, out
+
+    def test_the_run_endpoints_check_token_host_and_origin_like_every_post(self):
+        port = self.serve(self.make())
+        for path in ("/api/runs", "/api/runs/x/stop", "/api/runs/x/answer", "/api/worktrees/x/remove"):
+            with self.subTest(path=path):
+                self.assertEqual(self.post(port, path, {}, token=None)[0], 401)
+                self.assertEqual(self.post(port, path, {}, token="wrong")[0], 401)
+                self.assertEqual(self.post(port, path, {}, host="example.test")[0], 403)
+                self.assertEqual(self.post(port, path, {}, origin="http://evil.test")[0], 403)
+
+    def test_start_refusal_stop_answer_and_remove_over_http(self):
+        self.behavior({"author": {"texts": ["## Questions for the owner\nWhich?\n", "done"]}, "review": {"text": PASS}})
+        r = self.make()
+        port = self.serve(r)
+        self.assertEqual(self.post(port, "/api/runs", raw="not json")[0], 400)
+        self.assertEqual(self.post(port, "/api/runs", {"project": "ex"})[0], 400)
+        status, out = self.post(port, "/api/runs", {"project": "ex", "task_ref": "nope"})
+        self.assertEqual((status, out["refused"]), (409, "is_ready"))
+        status, out = self.post(port, "/api/runs", {"project": "ex", "task_ref": "1"})
+        self.assertEqual(status, 200)
+        run_id = out["run_id"]
+        r.join(run_id, 30)                                                         # it asks and waits
+        self.assertEqual(self.post(port, "/api/runs/nope/stop")[0], 404)
+        self.assertEqual(self.post(port, f"/api/runs/{run_id}/answer", {"text": 5})[0], 400)
+        self.assertEqual(self.post(port, f"/api/worktrees/{run_id}/remove")[0], 409)          # still active
+        self.assertEqual(self.post(port, f"/api/runs/{run_id}/answer", {"text": "this"})[0], 200)
+        r.join(run_id, 30)
+        self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(self.post(port, f"/api/runs/{run_id}/stop")[0], 409)                  # nothing active any more
+        status, out = self.post(port, f"/api/worktrees/{run_id}/remove")
+        self.assertEqual(status, 200)
+        self.assertFalse(os.path.isdir(out["removed"]))
+
+    def test_without_pipelines_the_endpoints_say_runs_are_not_configured(self):
+        cfg = config.parse(dict(raw_config(self.repo), pipelines={}, server={"state_dir": os.path.join(self.dir, "st")}))
+        server = web.Server(0, collector.Collector(cfg, sources={}), token=self.TOKEN)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.assertEqual(self.post(server.server_address[1], "/api/runs", {"project": "ex", "task_ref": "1"})[0], 404)
+        self.assertIsNone(web.make_runner(cfg, None))
+
+
+class Units(unittest.TestCase):
+    def test_render_fills_placeholders_once_and_leaves_task_text_alone(self):
+        out = runner.render("{task.title} / {diff} / {nope} / {", {"task.title": "has {diff} in it", "diff": "D"})
+        self.assertEqual(out, "has {diff} in it / D / {nope} / {")
+
+    def test_verdict_parsing(self):
+        v = verdict.parse("AC1: PASS ok\n- AC2: FAIL no\nAC3: UNVERIFIABLE x\n## Findings\nsomething\n")
+        self.assertEqual([(c, s) for c, s, _ in v.lines], [("AC1", "PASS"), ("AC2", "FAIL"), ("AC3", "UNVERIFIABLE")])
+        self.assertTrue(v.has_findings)
+        self.assertFalse(verdict.parse("AC1: PASS\n## Findings\n\n").has_findings)
+        self.assertTrue(verdict.parse("AC1: PASS\n## Findings\nan item\n").has_findings)
+        self.assertTrue(verdict.parse("AC1: FAIL x\n").has_findings)
+        self.assertFalse(verdict.parse("AC1: PASS x\n").has_findings)
+        self.assertEqual(verdict.parse("## Findings\nAC9: FAIL in findings\n").lines, ())
+        self.assertTrue(verdict.asks_questions("x\n## Questions for the owner\nWhy?\n"))
+        self.assertFalse(verdict.asks_questions("## Questions for the owner\n\n## Findings\nx"))
+
+    def test_verdict_parsing_survives_what_models_write(self):
+        v = verdict.parse("**AC1**: PASS ok\n**AC2**: **FAIL** broken\n`AC3`: PASS\n")
+        self.assertEqual([(c, s) for c, s, _ in v.lines], [("AC1", "PASS"), ("AC2", "FAIL"), ("AC3", "PASS")])
+        v = verdict.parse("AC1: PASS ok, see ## Findings below\nAC2: FAIL broken\n")           # a mention is not the heading
+        self.assertEqual([(c, s) for c, s, _ in v.lines], [("AC1", "PASS"), ("AC2", "FAIL")])
+        for nothing in ("none", "(none)", "None.", "- none", "N/A", "No findings", "* (none)"):
+            self.assertFalse(verdict.parse(f"AC1: PASS\n## Findings\n{nothing}\n").has_findings, nothing)
+        self.assertTrue(verdict.parse("AC1: PASS\n### Findings:\nnone of the tests cover X\n").has_findings)
+
+    def test_the_real_stream_fixture_is_read(self):
+        with open(os.path.join(ROOT, "tests", "fixtures", "claude", "2.1.349", "stage_ok.jsonl")) as f:
+            read = claude.read_stage(f, observed_at=1000)
+        self.assertTrue(read.saw_init and read.saw_result and not read.is_error)
+        self.assertEqual((read.cli_version, read.turns, read.text, read.limited), ("2.1.349", 1, "ok", False))
+        self.assertIn("eng-laws@eng-laws", read.plugins)
+        self.assertEqual({r["window"]: r["used_pct"] for r in read.readings}, {"five_hour": 43.0, "seven_day": 93.0})
+        self.assertEqual(read.readings[0]["observed_at"], 1000)
+
+    def test_usage_gate(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = config.parse(dict(raw_config(d), server={"state_dir": d}))
+            r = runner.Runner(cfg, store.Store(os.path.join(d, "s.db")))
+            now = int(time.time())
+            reading = lambda pct, at: {"agent": "claude", "window": "five_hour", "used_pct": pct, "resets_at": now + 100,
+                                       "source": "claude_rate_limit_event", "observed_at": at}
+            self.assertIsNone(r.usage_gate("claude"))                              # no reading, no running stage: one may start
+            r.store.event("usage", reading(85, now - 5000))
+            self.assertIsNone(r.usage_gate("claude"))                              # an old reading counts as unknown
+            r.store.event("usage", reading(85, now))
+            self.assertIn("at or over the ceiling 80%", r.usage_gate("claude"))
+            r.store.event("usage", reading(10, now + 1))
+            self.assertIsNone(r.usage_gate("claude"))                              # the newest reading wins
+
+
+if __name__ == "__main__":
+    unittest.main()
