@@ -12,6 +12,7 @@ from dataclasses import asdict
 
 from . import githost, tracker
 from .drivers import claude, codex
+from .model import OPEN_CATEGORIES
 
 # Seconds from the start of one refresh of a source to the start of the next. Sessions and the snapshot file
 # are cheap local reads; a Codex probe starts `codex app-server`. Tasks: one tracker `list` per project per
@@ -71,8 +72,9 @@ class Collector:
         for project in self.config.projects:
             command = self.config.trackers[project.tracker]
             try:
-                by_state = tracker.list_tasks(command, project.tracker_project, tracker.STATES)
-                out[project.id] = {state: [asdict(t) for t in tasks] for state, tasks in by_state.items()}
+                tasks, states = tracker.list_tasks(command, project.tracker_project, OPEN_CATEGORIES)
+                out[project.id] = {"tasks": [dict(asdict(t), ready=tracker.is_ready(t)) for t in tasks],
+                                   "states": [asdict(s) for s in states]}
             except Exception as err:
                 log(f"tasks for {project.id}: {describe(err)}")
                 out[project.id] = {"error": describe(err)}
@@ -122,10 +124,12 @@ class Collector:
         with self.cond:
             return self.version, {
                 "server_time": int(time.time()),
-                "projects": [{"id": p.id, "repo": p.repo, "default_branch": p.default_branch, "tracker": p.tracker}
+                "projects": [{"id": p.id, "repo": p.repo, "default_branch": p.default_branch, "tracker": p.tracker,
+                              "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review}
                              for p in self.config.projects],
                 "hand_sessions": self.values.get("hand_sessions") or [],
-                "tasks": self.values.get("tasks") or {},
+                "tasks": {pid: v.get("tasks", v) for pid, v in (self.values.get("tasks") or {}).items()},
+                "task_states": {pid: v["states"] for pid, v in (self.values.get("tasks") or {}).items() if "states" in v},
                 "prs": self.values.get("prs") or {},
                 "usage": (self.values.get("claude_usage") or []) + (self.values.get("codex_usage") or []),
                 "usage_limits": {"ceiling_pct": self.config.usage.ceiling_pct, "max_age_s": self.config.usage.max_age_s},

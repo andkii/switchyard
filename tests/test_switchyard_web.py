@@ -107,7 +107,8 @@ class Web(unittest.TestCase):
 
 
 TASK = {"ref": "r1", "key": "EX-1", "title": "One", "url": "https://example.test/EX-1", "state": "Todo",
-        "kind": None, "brief": "Do one.", "criteria": ["AC1 one"], "plan_approved": True}
+        "category": "unstarted", "parent_ref": None, "kind": None, "brief": "Do one.", "criteria": ["AC1 one"],
+        "plan_approved": True}
 
 
 def write_exe(directory, name, body):
@@ -116,6 +117,92 @@ def write_exe(directory, name, body):
         f.write(f"#!{sys.executable}\n" + textwrap.dedent(body))
     os.chmod(path, 0o755)
     return path
+
+
+class TrackerStates(unittest.TestCase):
+    """GET /api/state and GET /api/closed/<project> with two projects whose trackers have different states (design 5B.4)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.log = os.path.join(d, "requests")
+
+        def tracker(name, states, closed):
+            return write_exe(d, name, f"""
+                import json, sys
+                req = json.load(sys.stdin)
+                open({self.log!r}, "a").write(json.dumps([{name!r}, req]) + "\\n")
+                if req["op"] == "list" and req["categories"] == ["completed", "cancelled"]:
+                    print(json.dumps({{"tasks": {closed!r}, "states": {states!r}}}))
+                elif req["op"] == "list":
+                    print(json.dumps({{"tasks": [{TASK!r}], "states": {states!r}}}))
+                else:
+                    sys.exit(1)
+                """)
+        states_a = [{"name": "Todo", "category": "unstarted"}, {"name": "Done", "category": "completed"}]
+        states_b = [{"name": "Triage", "category": "started"}, {"name": "QA", "category": "started"},
+                    {"name": "Shipped", "category": "completed"}]
+        old = dict(TASK, ref="r9", key="EX-9", state="Done", category="completed")
+        cfg = config.parse({
+            "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+            "agents": {"claude": {"command": "claude"}},
+            "trackers": {"a": {"command": [tracker("a", states_a, [old])]}, "b": {"command": [tracker("b", states_b, [])]},
+                         "broken": {"command": ["false"]}},
+            "projects": [{"id": "one", "repo": d, "default_branch": "main", "tracker": "a", "tracker_project": "P1"},
+                         {"id": "two", "repo": d, "default_branch": "main", "tracker": "b", "tracker_project": "P2",
+                          "state_in_progress": "Triage", "state_in_review": "QA"},
+                         {"id": "bad", "repo": d, "default_branch": "main", "tracker": "broken", "tracker_project": "P3"}],
+        })
+        c = collector.Collector(cfg)
+        c.run_source("tasks")
+        self.server = web.Server(0, c, token=TOKEN)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def get(self, path, token=TOKEN):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", path, headers={web.TOKEN_HEADER: token} if token else {})
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, (json.loads(body) if res.getheader("Content-Type") == "application/json" else body)
+
+    def test_state_carries_each_projects_states_and_open_tasks(self):
+        status, state = self.get("/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual({p: [s["name"] for s in v] for p, v in state["task_states"].items()},
+                         {"one": ["Todo", "Done"], "two": ["Triage", "QA", "Shipped"]})
+        self.assertEqual([(t["key"], t["state"], t["category"], t["ready"]) for t in state["tasks"]["one"]],
+                         [("EX-1", "Todo", "unstarted", True)])
+        self.assertIn("error", state["tasks"]["bad"])                  # one failing tracker does not take the others
+        self.assertNotIn("bad", state["task_states"])
+        self.assertEqual([(p["id"], p["state_in_progress"], p["state_in_review"]) for p in state["projects"]],
+                         [("one", None, None), ("two", "Triage", "QA"), ("bad", None, None)])
+
+    def test_open_tasks_are_listed_by_open_categories_once_per_project(self):
+        with open(self.log) as f:
+            sent = [json.loads(line) for line in f]
+        self.assertEqual(sorted(name for name, _ in sent if name != "false"), ["a", "b"])
+        for _, req in sent:
+            self.assertEqual(req, {"op": "list", "project": req["project"], "categories": ["backlog", "unstarted", "started"]})
+
+    def test_closed_tasks_are_read_when_asked_not_by_the_collector(self):
+        status, body = self.get("/api/closed/one")
+        self.assertEqual(status, 200)
+        self.assertEqual([t["key"] for t in body["tasks"]], ["EX-9"])
+        with open(self.log) as f:
+            last = json.loads(f.readlines()[-1])
+        self.assertEqual(last, ["a", {"op": "list", "project": "P1", "categories": ["completed", "cancelled"], "limit": 50}])
+
+    def test_closed_errors(self):
+        self.assertEqual(self.get("/api/closed/one", token=None)[0], 401)
+        self.assertEqual(self.get("/api/closed/nope"), (404, {"error": "unknown project 'nope'"}))
+        self.assertEqual(self.get("/api/closed/bad")[0], 502)
 
 
 class Detail(unittest.TestCase):

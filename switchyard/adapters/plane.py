@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Switchyard tracker adapter for Plane (REST API v1). Design: docs/designs/switchyard.md section 6.3.
+"""Switchyard tracker adapter for Plane (REST API v1). Design: docs/designs/switchyard.md section 6.3 and
+docs/designs/workflow.md section 5B.
 
 Reads one JSON request on stdin, writes one JSON response on stdout. Exit 1 on failure, 2 on a
 refused request; the reason goes to stderr. Never prints the API key.
 
+Ops: `states`, `list` (by state category), `fetch`, `list_children`, `comment`, `set_state`.
+
 Environment (required): PLANE_API_KEY, PLANE_BASE_URL, PLANE_WORKSPACE_SLUG.
 Environment (optional, defaults in brackets): SWYD_PLANE_READY_LABEL [agent-ready],
-SWYD_PLANE_KIND_PREFIX [kind:], SWYD_PLANE_STATE_IN_PROGRESS [In Progress],
-SWYD_PLANE_STATE_IN_REVIEW [Blocked/In Review], SWYD_PLANE_TASK_URL [unset: url is ""], a template
+SWYD_PLANE_KIND_PREFIX [kind:], SWYD_PLANE_TASK_URL [unset: url is ""], a template
 with {base}, {workspace}, {project}, {id} and {key}.
+The state names Switchyard sets are no longer here: they are `state_in_progress` and `state_in_review` of the
+project in switchyard.toml. SWYD_PLANE_STATE_IN_PROGRESS and SWYD_PLANE_STATE_IN_REVIEW are refused, not ignored.
 
-`list_children` (design workflow.md section 5A.3) lists the project's work items and keeps those whose `parent` is
-the task. Plane's v1 docs document no parent filter, so the filter runs here; that v1 items carry `parent` is not
-yet verified against the real API.
+A task's `category` is its state's Plane group (backlog, unstarted, started, completed, cancelled); its
+`plan_approved` is the presence of the ready label. `list_children` (workflow.md section 5A.3) lists the project's
+work items and keeps those whose `parent` is the task. Plane's v1 docs document no parent filter, so the filter
+runs here; that v1 items carry `parent` is not yet verified against the real API.
 
-The request's `project` and `ref` are Plane ids (uuids); anything else is refused. `ready` means:
-the ready label is present and the state's group is backlog or unstarted. A task with two or more
+The request's `project` and `ref` are Plane ids (uuids); anything else is refused. A task with two or more
 kind labels gets `kind` = the names joined by ",", which names no pipeline, so Switchyard refuses it.
 """
 import concurrent.futures
@@ -30,8 +34,9 @@ import urllib.parse
 import uuid
 from html.parser import HTMLParser
 
-SETTABLE = ("in_progress", "in_review")      # no Done, no closed: Switchyard cannot send them
-READY_GROUPS = ("backlog", "unstarted")      # plus the ready label; in_progress/in_review are by name
+CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")   # Plane's state groups
+CLOSED = ("completed", "cancelled")          # Switchyard sets no state in these (design workflow.md section 5B.3)
+REMOVED_ENV = {"SWYD_PLANE_STATE_IN_PROGRESS": "state_in_progress", "SWYD_PLANE_STATE_IN_REVIEW": "state_in_review"}
 PAGE = 100                                   # Plane's v1 page size (per_page)
 CRITERIA_HEADING = "acceptance criteria"     # matched case-insensitively at the start of a heading
 
@@ -47,11 +52,6 @@ class Refused(Exception):
 
 def setting(name, default):
     return os.environ.get(name) or default
-
-
-def state_names():
-    return {"in_progress": setting("SWYD_PLANE_STATE_IN_PROGRESS", "In Progress"),
-            "in_review": setting("SWYD_PLANE_STATE_IN_REVIEW", "Blocked/In Review")}
 
 
 HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
@@ -135,6 +135,8 @@ def to_task(item, ctx):
         "url": template.format(base=ctx["base"], workspace=ctx["workspace"], project=ctx["project"],
                                id=item["id"], key=key) if template else "",
         "state": ctx["states"][item["state"]]["name"],
+        "category": ctx["states"][item["state"]]["group"],
+        "parent_ref": item["parent"] if isinstance(item.get("parent"), str) else None,
         "kind": ",".join(kinds) or None,      # two or more kinds: a name no pipeline has
         "brief": brief,
         "criteria": list(criteria),
@@ -142,18 +144,19 @@ def to_task(item, ctx):
     }
 
 
-def select(items, state, ctx):
-    """Tasks in an abstract state: ready, in_progress or in_review."""
-    names = state_names()
-    out = []
-    for item in items:
-        task = to_task(item, ctx)
-        if state == "ready":
-            if task["plan_approved"] and ctx["states"][item["state"]]["group"] in READY_GROUPS:
-                out.append(task)
-        elif task["state"] == names[state]:
-            out.append(task)
-    return out
+def of_categories(items, categories, ctx, limit=None):
+    """Tasks whose state's group is in `categories`; with `limit`, the newest by `updated_at` [U: that Plane work
+    items carry it]."""
+    chosen = [item for item in items if ctx["states"][item["state"]]["group"] in categories]
+    if limit is not None:
+        if any(not item.get("updated_at") for item in chosen):
+            raise RuntimeError("a work item has no updated_at, so the newest cannot be chosen (design workflow.md section 9)")
+        chosen = sorted(chosen, key=lambda item: (item.get("updated_at") or "", item.get("sequence_id") or 0), reverse=True)[:limit]
+    return [to_task(item, ctx) for item in chosen]
+
+
+def listed_states(ctx):
+    return [{"name": s["name"], "category": s["group"]} for s in ctx["states"].values()]
 
 
 class Plane:
@@ -240,7 +243,8 @@ class Plane:
             return {
                 "base": self.base, "workspace": self.workspace, "project": self.project,
                 "identifier": project.result()["identifier"],
-                "states": {s["id"]: {"name": s["name"], "group": s["group"]} for s in states.result()},
+                "states": {s["id"]: {"name": s["name"], "group": known_group(s)}      # in Plane's `sequence` order
+                           for s in ordered(states.result())},
                 "labels": {label["id"]: label["name"] for label in labels.result()},
             }
 
@@ -248,6 +252,20 @@ class Plane:
         """Results of independent reads (callables), made at the same time, in order. The first failure is raised."""
         with concurrent.futures.ThreadPoolExecutor(len(reads)) as pool:
             return [f.result() for f in [pool.submit(read) for read in reads]]
+
+
+def ordered(states):
+    """The project's states by Plane's `sequence`; a state without one fails, not guessed [U: section 9]."""
+    for s in states:
+        if not isinstance(s.get("sequence"), (int, float)):
+            raise RuntimeError(f"state {s.get('name')!r} has no sequence, so the board order is unknown")
+    return sorted(states, key=lambda s: s["sequence"])
+
+
+def known_group(state):
+    if state["group"] not in CATEGORIES:
+        raise RuntimeError(f"state {state['name']!r} has the group {state['group']!r}, which is not one of {CATEGORIES}")
+    return state["group"]
 
 
 def text_to_html(body):
@@ -267,16 +285,22 @@ def require_uuid(req, field):
 def handle(req):
     if not isinstance(req, dict):
         raise Refused("request must be a JSON object")
+    for name, key in REMOVED_ENV.items():
+        if os.environ.get(name):
+            raise RuntimeError(f"{name} is no longer read: set {key} on the project in switchyard.toml and unset it")
     op = req.get("op")
-    if op == "set_state" and req.get("state") not in SETTABLE:
-        raise Refused(f"set_state: state {req.get('state')!r} is not one of {SETTABLE}")
-    if op == "list" and (not isinstance(req.get("states"), list) or not req["states"]
-                         or any(s not in ("ready",) + SETTABLE for s in req["states"])):
-        raise Refused(f"list: states must be a non-empty list of ready, in_progress, in_review, not {req.get('states')!r}")
-    if op not in ("list", "fetch", "comment", "set_state", "list_children"):
+    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children"):
         raise Refused(f"unknown op {op!r}")
+    if op == "list":
+        categories, limit = req.get("categories"), req.get("limit")
+        if not isinstance(categories, list) or not categories or any(c not in CATEGORIES for c in categories):
+            raise Refused(f"list: categories must be a non-empty list of {CATEGORIES}, not {categories!r}")
+        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
+            raise Refused(f"list: limit must be a positive integer, not {limit!r}")
+    if op == "set_state" and not isinstance(req.get("state"), str):
+        raise Refused(f"set_state: state must be a state name, not {req.get('state')!r}")
     require_uuid(req, "project")
-    if op != "list":
+    if op not in ("list", "states"):
         require_uuid(req, "ref")
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
@@ -284,9 +308,11 @@ def handle(req):
     if op == "comment":
         plane.call("POST", f"{plane.root}/work-items/{req['ref']}/comments/", {"comment_html": text_to_html(req["body"])})
         return {}
-    if op == "list":       # one read of the project for every requested state (design section 6.3)
+    if op == "states":
+        return {"states": listed_states(plane.context())}
+    if op == "list":       # one read of the project answers the tasks and the states (design workflow.md section 5B.2)
         ctx, items = plane.together(plane.context, lambda: plane.pages(plane.root + "/work-items/"))
-        return {"tasks": {state: select(items, state, ctx) for state in req["states"]}}
+        return {"tasks": of_categories(items, req["categories"], ctx, req.get("limit")), "states": listed_states(ctx)}
     if op == "list_children":      # the project's items whose `parent` is the task; the filter is local [U]
         ctx, items = plane.together(plane.context, lambda: plane.pages(plane.root + "/work-items/"))
         return {"tasks": [to_task(item, ctx) for item in items if item.get("parent") == req["ref"]]}
@@ -294,10 +320,11 @@ def handle(req):
         ctx, item = plane.together(plane.context, lambda: plane.call("GET", f"{plane.root}/work-items/{req['ref']}/"))
         return to_task(item, ctx)
     ctx = plane.context()
-    target = state_names()[req["state"]]
-    ids = [sid for sid, s in ctx["states"].items() if s["name"] == target]
+    ids = [sid for sid, s in ctx["states"].items() if s["name"] == req["state"]]
     if len(ids) != 1:
-        raise RuntimeError(f"set_state: expected one Plane state named {target!r}, found {len(ids)}")
+        raise Refused(f"set_state: expected one state named {req['state']!r} in this project, found {len(ids)}")
+    if ctx["states"][ids[0]]["group"] in CLOSED:
+        raise Refused(f"set_state: {req['state']!r} is a {ctx['states'][ids[0]]['group']} state; Switchyard never closes a task")
     plane.call("PATCH", f"{plane.root}/work-items/{req['ref']}/", {"state": ids[0]})
     return {}
 

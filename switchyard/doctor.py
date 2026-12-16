@@ -14,6 +14,7 @@ from typing import Callable
 
 from . import config as config_module
 from . import endpoint, tracker
+from .model import CLOSED_CATEGORIES
 
 TIMEOUT_S = 30
 
@@ -34,16 +35,27 @@ def python_version(_config):
 
 
 def trackers_answer(config):
-    """One `list` per tracker, for its first project: the adapter runs and reaches its tracker."""
+    """One `states` call per tracker, for its first project: the adapter runs and reaches its tracker. For every
+    project that names `state_in_progress` or `state_in_review`, the name must be one of its states and not a
+    closed one (design workflow.md section 5B.3)."""
     failures, seen = [], set()
     for project in config.projects:
-        if project.tracker in seen:
+        names = {"state_in_progress": project.state_in_progress, "state_in_review": project.state_in_review}
+        if project.tracker in seen and not any(names.values()):
             continue
         seen.add(project.tracker)
         try:
-            tracker.list_tasks(config.trackers[project.tracker], project.tracker_project, ("ready",))
+            states = {s.name: s for s in tracker.list_states(config.trackers[project.tracker], project.tracker_project)}
         except (tracker.TrackerError, ValueError) as err:
             failures.append(f"{project.tracker} for {project.id}: {err}")
+            continue
+        for key, name in names.items():
+            if name is None:
+                continue
+            if name not in states:
+                failures.append(f"{project.id}.{key} {name!r} is not a state of its tracker project")
+            elif states[name].category in CLOSED_CATEGORIES:
+                failures.append(f"{project.id}.{key} {name!r} is a {states[name].category} state")
     return "; ".join(failures) or None
 
 

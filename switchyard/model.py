@@ -10,6 +10,10 @@ AGENT_NAMES = ("claude", "codex")
 UsageWindowName = Literal["five_hour", "seven_day"]
 UsageSource = Literal["claude_rate_limit_event", "claude_statusline", "codex_app_server"]
 Checks = Literal["passing", "failing", "pending", "none"]
+StateCategory = Literal["backlog", "unstarted", "started", "completed", "cancelled"]
+CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")    # design workflow.md section 5B.1
+OPEN_CATEGORIES = ("backlog", "unstarted", "started")
+CLOSED_CATEGORIES = ("completed", "cancelled")
 
 
 @dataclass(frozen=True)
@@ -20,6 +24,8 @@ class Project:
     tracker: str                   # key of [trackers.<name>]
     tracker_project: str           # passed through to the tracker command
     author: AgentName = "claude"
+    state_in_progress: str | None = None    # the tracker's name for work started (section 5B.3)
+    state_in_review: str | None = None      # the tracker's name for a PR open
 
 
 @dataclass(frozen=True)
@@ -39,6 +45,14 @@ class Task:                        # from the tracker command, section 6.3
     brief: str
     criteria: tuple[str, ...]
     plan_approved: bool
+    category: StateCategory                  # of `state` (section 5B.1); every tracker answer carries it
+    parent_ref: str | None = None            # the ref of the parent task, when it has one
+
+
+@dataclass(frozen=True)
+class TrackerState:                # one workflow state of one tracker project, in the tracker's own order
+    name: str
+    category: StateCategory
 
 
 @dataclass(frozen=True)

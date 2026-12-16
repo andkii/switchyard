@@ -26,9 +26,46 @@ DESC = ("<h2>Brief</h2><p>Add a hello file.</p><h2>Acceptance criteria</h2>"
         "<ol><li>AC1 hello.txt exists.</li><li>AC2 It contains &quot;hello&quot;.</li></ol>")
 
 
-def item(seq, state, labels, desc=DESC):
-    return {"id": f"id-{seq}", "sequence_id": seq, "name": f"Task {seq}", "state": state,
-            "labels": labels, "description_html": desc}
+def item(seq, state, labels, desc=DESC, **more):
+    return dict({"id": f"id-{seq}", "sequence_id": seq, "name": f"Task {seq}", "state": state,
+                 "labels": labels, "description_html": desc}, **more)
+
+
+PROJECT = "acf81054-f4ef-42a4-a5f8-4cb9cda8362b"
+ENV = {"PLANE_API_KEY": "k", "PLANE_BASE_URL": "https://plane.example", "PLANE_WORKSPACE_SLUG": "ws"}
+
+
+def plane_states(order=None):
+    """The `/states/` results for CTX, in the given id order, each with Plane's `sequence`."""
+    ids = order or list(CTX["states"])
+    return [{"id": k, "name": CTX["states"][k]["name"], "group": CTX["states"][k]["group"], "sequence": 15000 + 10000 * i}
+            for i, k in enumerate(ids)]
+
+
+def handle_with(items, req, states=None, env=ENV, calls=None):
+    """plane.handle(req) against a synthetic Plane (the shape of the REST v1 list pages); `calls` collects (method, path, body)."""
+    def call(self_, method, path, body=None):
+        if calls is not None:
+            calls.append((method, path[len(self_.root):], body))
+        results = {"/": {"identifier": "EX"}, "/states/": states or plane_states(),
+                   "/labels/": [{"id": k, "name": v} for k, v in CTX["labels"].items()],
+                   "/work-items/": items}
+        key = path[len(self_.root):].split("?")[0]
+        if key == "/":
+            return results["/"]
+        if method != "GET":
+            return {}
+        return {"results": results[key], "next_page_results": False}
+
+    saved_env, saved_call = dict(os.environ), plane.Plane.call
+    os.environ.update(env)
+    plane.Plane.call = call
+    try:
+        return plane.handle(req)
+    finally:
+        plane.Plane.call = saved_call
+        os.environ.clear()
+        os.environ.update(saved_env)
 
 
 class SplitDescription(unittest.TestCase):
@@ -80,19 +117,121 @@ class ToTask(unittest.TestCase):
         self.assertEqual((task["kind"], task["plan_approved"]), (None, False))
 
 
-class Select(unittest.TestCase):
+class OfCategories(unittest.TestCase):
     ITEMS = [item(1, "s-todo", ["l-ready"]), item(2, "s-todo", []), item(3, "s-prog", ["l-ready"]),
              item(4, "s-rev", ["l-ready"]), item(5, "s-done", ["l-ready"])]
 
-    def keys(self, state):
-        return [t["key"] for t in plane.select(self.ITEMS, state, CTX)]
+    def keys(self, categories, limit=None, items=None):
+        return [t["key"] for t in plane.of_categories(items or self.ITEMS, categories, CTX, limit)]
 
-    def test_ready_needs_label_and_open_unstarted_state(self):
-        self.assertEqual(self.keys("ready"), ["EX-1"])
+    def test_by_state_category(self):
+        self.assertEqual(self.keys(["unstarted"]), ["EX-1", "EX-2"])
+        self.assertEqual(self.keys(["started"]), ["EX-3", "EX-4"])
+        self.assertEqual(self.keys(["completed"]), ["EX-5"])
+        self.assertEqual(self.keys(["cancelled"]), [])
+        self.assertEqual(self.keys(["unstarted", "started"]), ["EX-1", "EX-2", "EX-3", "EX-4"])
 
-    def test_in_progress_and_in_review_by_name(self):
-        self.assertEqual(self.keys("in_progress"), ["EX-3"])
-        self.assertEqual(self.keys("in_review"), ["EX-4"])
+    def test_each_task_carries_its_state_and_category(self):
+        tasks = plane.of_categories(self.ITEMS, ["started"], CTX)
+        self.assertEqual([(t["state"], t["category"]) for t in tasks],
+                         [("In Progress", "started"), ("Blocked/In Review", "started")])
+
+    def test_limit_keeps_the_newest_by_update_time(self):
+        items = [item(1, "s-done", [], updated_at="2026-01-01T00:00:00Z"), item(2, "s-done", [], updated_at="2026-03-01T00:00:00Z"),
+                 item(3, "s-done", [], updated_at="2026-02-01T00:00:00Z"), item(4, "s-todo", [], updated_at="2026-04-01T00:00:00Z")]
+        self.assertEqual(self.keys(["completed"], limit=2, items=items), ["EX-2", "EX-3"])
+
+
+class States(unittest.TestCase):
+    """`states` and `list` against a synthetic `/states/` response in the shape the adapter reads (REST v1 list page
+    with `sequence`). That the real response carries `sequence` is not verified (design workflow.md section 9)."""
+
+    def test_states_in_sequence_order_with_category(self):
+        out = handle_with([], {"op": "states", "project": PROJECT},
+                          states=plane_states(["s-done", "s-prog", "s-todo", "s-rev"]))
+        self.assertEqual(out["states"], [{"name": "Done", "category": "completed"}, {"name": "In Progress", "category": "started"},
+                                         {"name": "Todo", "category": "unstarted"}, {"name": "Blocked/In Review", "category": "started"}])
+
+    def test_sequence_decides_not_the_order_received(self):
+        states = list(reversed(plane_states()))
+        out = handle_with([], {"op": "states", "project": PROJECT}, states=states)
+        self.assertEqual([s["name"] for s in out["states"]], ["Todo", "In Progress", "Blocked/In Review", "Done"])
+
+    def test_a_group_outside_the_five_fails(self):
+        states = plane_states() + [{"id": "s-x", "name": "Odd", "group": "triage", "sequence": 99999}]
+        with self.assertRaisesRegex(RuntimeError, "triage"):
+            handle_with([], {"op": "states", "project": PROJECT}, states=states)
+
+    def test_list_returns_the_asked_categories_and_the_states(self):
+        items = [item(1, "s-todo", ["l-ready"]), item(2, "s-prog", []), item(3, "s-done", [])]
+        out = handle_with(items, {"op": "list", "project": PROJECT, "categories": ["unstarted", "started"]})
+        self.assertEqual([(t["key"], t["category"]) for t in out["tasks"]], [("EX-1", "unstarted"), ("EX-2", "started")])
+        self.assertEqual([s["name"] for s in out["states"]], ["Todo", "In Progress", "Blocked/In Review", "Done"])
+
+    def test_list_limit(self):
+        items = [item(n, "s-done", [], updated_at=f"2026-01-0{n}T00:00:00Z") for n in (1, 2, 3)]
+        out = handle_with(items, {"op": "list", "project": PROJECT, "categories": ["completed"], "limit": 2})
+        self.assertEqual([t["key"] for t in out["tasks"]], ["EX-3", "EX-2"])
+
+    def test_a_state_without_sequence_fails(self):
+        states = [dict(s) for s in plane_states()]
+        del states[0]["sequence"]
+        with self.assertRaisesRegex(RuntimeError, "no sequence"):
+            handle_with([], {"op": "states", "project": PROJECT}, states=states)
+
+    def test_limit_without_updated_at_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "updated_at"):
+            handle_with([item(1, "s-done", [])], {"op": "list", "project": PROJECT, "categories": ["completed"], "limit": 5})
+
+    def test_fetch_and_list_children_name_the_parent_too(self):
+        parent = "303ffb0e-10a8-46e4-95ea-889467fc1b77"
+        child = item(2, "s-todo", [], parent=parent)
+        out = handle_with([child], {"op": "list_children", "project": PROJECT, "ref": parent})
+        self.assertEqual([t["parent_ref"] for t in out["tasks"]], [parent])
+        self.assertEqual(plane.to_task(child, CTX)["parent_ref"], parent)
+
+    def test_a_task_names_its_parent(self):
+        items = [item(1, "s-todo", [], parent="pp"), item(2, "s-todo", [], parent=None), item(3, "s-todo", [])]
+        out = handle_with(items, {"op": "list", "project": PROJECT, "categories": ["unstarted"]})
+        self.assertEqual([t["parent_ref"] for t in out["tasks"]], ["pp", None, None])
+
+
+class SetState(unittest.TestCase):
+    def send(self, state, calls):
+        return handle_with([], {"op": "set_state", "project": PROJECT, "ref": PROJECT, "state": state}, calls=calls)
+
+    def test_sets_a_state_by_name(self):
+        calls = []
+        self.send("In Progress", calls)
+        self.assertEqual([c for c in calls if c[0] == "PATCH"], [("PATCH", f"/work-items/{PROJECT}/", {"state": "s-prog"})])
+
+    def test_a_name_not_in_the_project_is_refused(self):
+        for name in ("Doing", "in_progress", "ready"):
+            calls = []
+            with self.assertRaisesRegex(plane.Refused, "found 0"):
+                self.send(name, calls)
+            self.assertEqual([c for c in calls if c[0] == "PATCH"], [], name)
+
+    def test_completed_and_cancelled_states_are_refused(self):
+        states = plane_states() + [{"id": "s-can", "name": "Cancelled", "group": "cancelled", "sequence": 99999}]
+        for name in ("Done", "Cancelled"):
+            calls = []
+            with self.assertRaisesRegex(plane.Refused, "never closes"):
+                handle_with([], {"op": "set_state", "project": PROJECT, "ref": PROJECT, "state": name}, states=states, calls=calls)
+            self.assertEqual([c for c in calls if c[0] == "PATCH"], [], name)
+
+    def test_the_old_state_environment_variables_are_not_ignored(self):
+        for name, key in (("SWYD_PLANE_STATE_IN_PROGRESS", "state_in_progress"), ("SWYD_PLANE_STATE_IN_REVIEW", "state_in_review")):
+            with self.assertRaisesRegex(RuntimeError, key):
+                handle_with([], {"op": "states", "project": PROJECT}, env=dict(ENV, **{name: "In Progress"}))
+
+    def test_the_old_variable_exits_non_zero_naming_the_new_key(self):
+        env = {"PATH": os.environ["PATH"], "PLANE_API_KEY": "k", "PLANE_BASE_URL": "http://127.0.0.1:9",
+               "PLANE_WORKSPACE_SLUG": "ws", "SWYD_PLANE_STATE_IN_PROGRESS": "In Progress"}
+        proc = subprocess.run([sys.executable, "-I", os.path.join(ADAPTERS, "plane.py")],
+                              input=json.dumps({"op": "states", "project": PROJECT}), capture_output=True, text=True, env=env)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("state_in_progress", proc.stderr)
 
 
 class Refusals(unittest.TestCase):
@@ -115,9 +254,13 @@ class Refusals(unittest.TestCase):
         cases = [
             ["not", "an", "object"],
             {"op": "list", "project": project, "state": "ready"},
-            {"op": "list", "project": project, "states": []},
-            {"op": "list", "project": project, "states": ["ready", "done"]},
-            {"op": "list", "project": project, "states": "ready"},
+            {"op": "list", "project": project, "states": ["ready"]},
+            {"op": "list", "project": project, "categories": []},
+            {"op": "list", "project": project, "categories": ["ready"]},
+            {"op": "list", "project": project, "categories": "started"},
+            {"op": "list", "project": project, "categories": ["started"], "limit": 0},
+            {"op": "list", "project": project, "categories": ["started"], "limit": True},
+            {"op": "states", "project": "../members"},
             {"op": "fetch", "project": "../members", "ref": project},
             {"op": "set_state", "project": project, "ref": "../../members/x", "state": "in_progress"},
             {"op": "comment", "project": project, "ref": project, "body": None},
@@ -153,25 +296,7 @@ class ListChildren(unittest.TestCase):
                  dict(item(4, "s-done", []), parent=None), item(5, "s-todo", []),
                  dict(item(6, "s-prog", ["l-ready"]), parent=self.PARENT)]
 
-        def call(self_, method, path, body=None):
-            page = {"/": {"identifier": "EX"}}.get(path[len(self_.root):])
-            if page is not None:
-                return page
-            results = {"/states/": [{"id": k, "name": v["name"], "group": v["group"]} for k, v in CTX["states"].items()],
-                       "/labels/": [{"id": k, "name": v} for k, v in CTX["labels"].items()],
-                       "/work-items/": items}[path[len(self_.root):].split("?")[0]]
-            return {"results": results, "next_page_results": False}
-
-        env = {"PLANE_API_KEY": "k", "PLANE_BASE_URL": "https://plane.example", "PLANE_WORKSPACE_SLUG": "ws"}
-        saved_env, saved_call = dict(os.environ), plane.Plane.call
-        os.environ.update(env)
-        plane.Plane.call = call
-        try:
-            out = plane.handle({"op": "list_children", "project": self.PROJECT, "ref": self.PARENT})
-        finally:
-            plane.Plane.call = saved_call
-            os.environ.clear()
-            os.environ.update(saved_env)
+        out = handle_with(items, {"op": "list_children", "project": self.PROJECT, "ref": self.PARENT})
         self.assertEqual([t["key"] for t in out["tasks"]], ["EX-2", "EX-6"])
         self.assertEqual(out["tasks"][1]["plan_approved"], True)
 
@@ -205,7 +330,7 @@ class Transport(unittest.TestCase):
                 time.sleep(outer.DELAY)
                 path = self.path.split("?")[0].rstrip("/")
                 if path.endswith("/states"):
-                    body = {"results": [{"id": "s-todo", "name": "Todo", "group": "unstarted"}], "next_page_results": False}
+                    body = {"results": [{"id": "s-todo", "name": "Todo", "group": "unstarted", "sequence": 1}], "next_page_results": False}
                 elif path.endswith("/labels"):
                     body = {"results": [], "next_page_results": False}
                 elif "/work-items/" in self.path + "/" and path.split("/")[-2:-1] == ["work-items"]:

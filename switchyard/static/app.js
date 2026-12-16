@@ -8,7 +8,6 @@ const TOKEN_HEADER = "X-Switchyard-Token";
 const RETRY_MS = 5000;
 const SILENCE_MS = 45000;          // the server sends at least a keepalive every 15 s
 const ENDED = new Set(["done", "stopped", "failed"]);
-const TASK_STATES = [["ready", "Ready"], ["in_progress", "In progress"], ["in_review", "In review"]];
 const WINDOW_LABEL = {five_hour: "5h", seven_day: "7d"};
 const OTHER = "other";             // sessions outside every configured project
 const TRANSCRIPT_MS = 3000;        // how often an open transcript asks for new lines
@@ -173,23 +172,58 @@ function renderPrs(st) {
   document.getElementById("prs").replaceChildren(...(out.length ? out : [empty("No projects.")]));
 }
 
+// Closed tasks of a project, read when its Closed fold first opens (workflow.md 5B.4): {tasks} or {error}.
+const closedTasks = {};
+
+const closedLoading = new Set();
+
+async function loadClosed(projectId) {
+  if (closedLoading.has(projectId)) return;       // a re-render's toggle event must not start a second read
+  closedLoading.add(projectId);
+  try { closedTasks[projectId] = Object.assign(await api("/api/closed/" + encodeURIComponent(projectId)), {at: now()}); }
+  catch (err) { closedTasks[projectId] = {error: err.message, at: now()}; }
+  finally { closedLoading.delete(projectId); }
+  render();
+}
+
+const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
+  el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
+  t.kind ? el("span", {class: "tag"}, t.kind) : null);
+
+function closedFold(projectId) {
+  const got = closedTasks[projectId];
+  const rows = !got ? [empty(closedLoading.has(projectId) ? "Loading." : "Opens to load.")] : got.error ? [el("div", {class: "err"}, got.error)]
+             : got.tasks.length ? got.tasks.map(t => taskRow(projectId, t)) : [empty("None.")];
+  const reopened = openFolds.has("closed:" + projectId);     // a fold drawn open fires a toggle: not the owner's click
+  let drawn = reopened;
+  const d = fold("closed:" + projectId, el("span", null, "Closed", got && got.tasks ? el("span", null, got.tasks.length) : null), rows);
+  d.addEventListener("toggle", () => {       // read again on an open 30 s after the last read, not on every re-render
+    if (drawn) { drawn = false; return; }
+    const got = closedTasks[projectId];
+    if (d.open && (!got || now() - got.at > 30)) loadClosed(projectId);
+  });
+  return d;
+}
+
+// One group per state of the project, in the tracker's order (workflow.md 5B.4). States differ per project.
 function renderTasks(st) {
   const out = [];
   let total = 0;
-  for (const [state, label] of TASK_STATES) {
-    const rows = [];
-    for (const p of st.projects.filter(p => show(p.id))) {
-      const tasks = st.tasks[p.id];
-      if (tasks === undefined) continue;
-      if (tasks.error) { if (state === "ready") out.push(el("h3", null, p.id, el("span", {class: "err"}, tasks.error))); continue; }
-      for (const t of tasks[state]) {
-        rows.push(row(null, [link(t.url, t.key, "key"),
-                             el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(p.id, t); }}, t.title)],
-                      t.kind ? el("span", {class: "tag"}, t.kind) : null));
-      }
+  for (const p of st.projects.filter(p => show(p.id))) {
+    const tasks = st.tasks[p.id];
+    if (tasks === undefined) continue;
+    out.push(el("h3", null, p.id, tasks.error ? el("span", {class: "err"}, tasks.error) : null));
+    if (tasks.error) continue;
+    const states = st.task_states[p.id] || [];
+    const names = new Set(states.map(s => s.name));
+    const groups = states.filter(s => s.category !== "completed" && s.category !== "cancelled").map(s => s.name);
+    for (const t of tasks) if (!names.has(t.state) && !groups.includes(t.state)) groups.push(t.state);   // a state the list did not name
+    for (const name of groups) {
+      const rows = tasks.filter(t => t.state === name).map(t => taskRow(p.id, t));
+      total += rows.length;
+      out.push(el("h4", null, name, el("span", null, rows.length)), ...(rows.length ? rows : [empty("None.")]));
     }
-    total += rows.length;
-    out.push(el("h3", null, label, el("span", null, rows.length)), ...(rows.length ? rows : [empty("None.")]));
+    out.push(closedFold(p.id));
   }
   if (!st.projects.some(p => show(p.id) && st.tasks[p.id] !== undefined)) out.unshift(empty("Loading tasks."));
   document.getElementById("n-tasks").textContent = total;
@@ -226,16 +260,24 @@ function renderUsage(st) {
 
 function renderTrack(st) {
   const count = {ready: 0, in_progress: 0, in_review: 0};
-  let prs = 0, failing = 0;
+  let prs = 0, failing = 0, reviewSet = false;
   for (const p of st.projects.filter(p => show(p.id))) {
     const tasks = st.tasks[p.id];
-    if (tasks && !tasks.error) for (const s in count) count[s] += tasks[s].length;
+    if (Array.isArray(tasks)) {
+      for (const t of tasks) {
+        if (t.ready) count.ready++;
+        if (t.state === p.state_in_review) count.in_review++;
+        else if (p.state_in_progress ? t.state === p.state_in_progress : t.category === "started") count.in_progress++;
+      }
+    }
+    if (p.state_in_review) reviewSet = true;
     const list = st.prs[p.id];
     if (Array.isArray(list)) { prs += list.length; failing += list.filter(pr => pr.checks === "failing").length; }
   }
   const station = (n, label, extra) => el("li", null, el("span", {class: "count"}, n), el("span", {class: "label"}, label), extra);
   document.getElementById("track").replaceChildren(
-    ...TASK_STATES.map(([s, label]) => station(count[s], label)),
+    station(count.ready, "Ready"), station(count.in_progress, "In progress"),
+    reviewSet ? station(count.in_review, "In review") : station("–", "In review", el("span", {class: "sub"}, "not set")),
     station(prs, "Open PRs", failing ? el("span", {class: "bad"}, failing + " failing") : null));
   const sessions = sessionsShown(st);
   const signal = (kind, n, label) => el("span", null, lamp(kind, label), el("b", null, n), label);
