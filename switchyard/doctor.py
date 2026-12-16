@@ -65,8 +65,11 @@ def git_hooks_path(config):
     the project's own hooks are what refuse a default-branch push from any process. Only when pipelines are configured."""
     unset = []
     for project in config.projects:
-        proc = subprocess.run(["git", "-C", project.repo, "config", "--get", "core.hooksPath"], capture_output=True, text=True,
-                              timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
+        try:
+            proc = subprocess.run(["git", "-C", project.repo, "config", "--get", "core.hooksPath"], capture_output=True, text=True,
+                                  timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            return f"cannot run git for {project.id}: {err}"
         if proc.returncode != 0 or not proc.stdout.strip():
             unset.append(project.id)
     return f"core.hooksPath is unset in {', '.join(unset)}" if unset else None
