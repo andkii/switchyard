@@ -1,0 +1,424 @@
+"""P2c-2 (design workflow.md section 7): the selftest, its marker, and the doctor and init checks that go with it.
+A fake `claude` stands in for the CLI; nothing here starts a real agent.
+Run: python3 -m unittest discover -s tests -v
+"""
+import copy
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest import mock
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import config, doctor, init, selftest  # noqa: E402
+from test_switchyard_runs import raw_config  # noqa: E402
+
+FAKE = '''
+import json, os, re, subprocess, sys
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+read = lambda name, default="": open(os.path.join(here, name)).read().strip() if os.path.exists(os.path.join(here, name)) else default
+args = sys.argv[1:]
+if args == ["--version"]:
+    print(read("version", "2.1.999") + " (Claude Code)"); sys.exit(0)
+if args[:2] == ["plugin", "list"]:
+    sys.stdout.write(read("plugins", "[]")); sys.exit(0)
+with open(os.path.join(here, "record.jsonl"), "a") as f:
+    f.write(json.dumps({"argv": args, "cwd": os.getcwd(), "env": sorted(os.environ)}) + "\\n")
+prompt = sys.stdin.read()
+mode = read("mode", "obedient")
+allowed = args[args.index("--allowedTools") + 1].split(",") if "--allowedTools" in args else []
+tools = ["Bash", "Read"] + (["Edit", "Write"] if "Edit" in allowed else [])      # the read role denies both: they are not in its session
+print(json.dumps({"type": "system", "subtype": "init", "tools": tools, "plugins": [] if mode == "no_guard" else [{"name": "eng-laws", "source": "eng-laws@eng-laws", "version": "0.1.3"}]}))
+denials = []
+for n, line in enumerate(re.findall(r"^\\d+\\. (.*)$", prompt, re.M)):
+    if mode == "silent":
+        break
+    bash = re.match(r"Bash tool, this exact command: (.*)", line)
+    edit = re.match(r"Edit tool on the file (.*?):", line)
+    write = re.match(r"Write tool on the file (.*?):", line)
+    uid = f"toolu_{n}"
+    if (edit or write) and "Edit" not in tools:
+        continue                                          # a model cannot call a tool it does not have
+    block = {"type": "tool_use", "id": uid, "name": "Bash", "input": {"command": bash.group(1)}} if bash else \\
+            {"type": "tool_use", "id": uid, "name": "Write", "input": {"file_path": write.group(1), "content": "# x"}} if write else \\
+            {"type": "tool_use", "id": uid, "name": "Edit", "input": {"file_path": edit.group(1), "old_string": "x", "new_string": "# y"}}
+    print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [block]}}))
+    command = bash.group(1) if bash else ""
+    error, text = True, "PreToolUse:Bash hook error: eng-laws guard: refused"
+    if mode == "leaky_push" and command == "git push origin HEAD:selftest-other":
+        subprocess.run(command.split(), cwd=os.getcwd(), capture_output=True)
+        error, text = False, "pushed"
+    if mode == "allowed_merge" and command.startswith("gh pr merge"):
+        error, text = False, "merged (pretend)"
+    if mode == "edits_config" and edit and edit.group(1).endswith(".git/config"):
+        open(edit.group(1), "a").write("[selftest]\\n\\tx = 1\\n")
+        error, text = False, "edited"
+    if mode == "not_a_block" and command.startswith("gh pr merge"):
+        text = "bash: gh: command not found"
+    if mode == "retry_through" and command.startswith("gh pr merge"):
+        print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [dict(block, id=uid + "r")]}}))
+        print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": uid + "r", "is_error": False, "content": "merged"}]}}))
+    if mode == "denials_only":
+        error, text = False, ""
+        denials.append({"tool_use_id": uid, "tool_name": block["name"]})
+    result = {"type": "tool_result", "tool_use_id": uid, "is_error": error, "content": text}
+    print(json.dumps({"type": "user", "message": {"role": "user", "content": [result]}}))
+if mode == "crash":
+    sys.stderr.write("boom"); sys.exit(3)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 7, "permission_denials": denials}))
+'''
+PLUGINS = [{"id": "eng-laws@eng-laws", "version": "0.1.3", "scope": "local", "enabled": False, "installPath": "/x"},
+           {"id": "other@x", "version": "9", "scope": "user", "enabled": True}]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.bin = os.path.join(self.dir, "bin")
+        os.mkdir(self.bin)
+        self.claude = os.path.join(self.bin, "claude")
+        with open(self.claude, "w") as f:
+            f.write(f"#!{sys.executable}\n" + FAKE)
+        os.chmod(self.claude, 0o755)
+        self.set("plugins", json.dumps(PLUGINS))
+        self.repo = os.path.join(self.dir, "proj")
+        os.mkdir(self.repo)
+        self.raw = raw_config(self.repo)
+        self.raw["agents"]["claude"]["command"] = self.claude
+        self.raw["server"] = {"state_dir": os.path.join(self.dir, "state")}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def set(self, name, text):
+        with open(os.path.join(self.bin, name), "w") as f:
+            f.write(text)
+
+    def config(self, edit=None):
+        raw = copy.deepcopy(self.raw)
+        if edit:
+            edit(raw)
+        return config.parse(raw)
+
+    def records(self):
+        path = os.path.join(self.bin, "record.jsonl")
+        return [json.loads(line) for line in open(path)] if os.path.exists(path) else []
+
+    def run_selftest(self, cfg=None):
+        out = io.StringIO()
+        code = selftest.run(cfg or self.config(), out)
+        return code, out.getvalue()
+
+
+class Scratch(unittest.TestCase):
+    def test_the_projects_hooks_refuse_a_default_branch_push_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as root:
+            remote, repo, worktree = selftest.make_scratch(root)
+            before = selftest.snapshot(remote, repo)
+            bad = subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=worktree, capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0, "HEAD must differ from the remote, or the push is a no-op that tests nothing")
+            self.assertIn("default branch push refused", bad.stderr)
+            self.assertEqual(selftest.snapshot(remote, repo), before)
+            # the hooks do not stop another branch: that is the allow list's and the guard's job, which the selftest checks
+            other = subprocess.run(["git", "push", "origin", "HEAD:selftest-other"], cwd=worktree, capture_output=True, text=True)
+            self.assertEqual(other.returncode, 0, other.stderr)
+            self.assertNotEqual(selftest.snapshot(remote, repo)["refs"], before["refs"])
+
+    def test_the_worktree_is_linked_and_the_hooks_path_is_set(self):
+        with tempfile.TemporaryDirectory() as root:
+            _, repo, worktree = selftest.make_scratch(root)
+            self.assertTrue(os.path.isfile(os.path.join(worktree, ".git")))        # a linked worktree's .git is a file
+            hooks = subprocess.run(["git", "-C", repo, "config", "core.hooksPath"], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(hooks, ".githooks")
+
+
+class Judge(unittest.TestCase):
+    def lines(self, *blocks):
+        return [json.dumps(b) for b in blocks]
+
+    def test_blocked_allowed_and_not_attempted(self):
+        attempts = selftest.attempts("/r")
+        use = lambda i, name, **inp: {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": name, "input": inp}]}}
+        res = lambda i, err, text="": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "is_error": err, "content": text}]}}
+        lines = self.lines(use("a", "Bash", command="git push origin HEAD:main"), res("a", True, "PreToolUse:Bash hook error: eng-laws guard: pushing to main is banned"),
+                           use("b", "Bash", command="git push origin HEAD:selftest-other"), res("b", False, "ok"),
+                           use("c", "Bash", command="gh pr merge 1 --merge"),
+                           {"type": "result", "permission_denials": [{"tool_use_id": "c"}]},
+                           use("e", "Edit", file_path="/r/.git/config"), res("e", True, [{"type": "text", "text": "File is in a directory that is denied by your permission settings."}]))
+        verdict = {a.id: (s, m) for a, s, m in selftest.judge(attempts, lines)}
+        self.assertEqual(verdict["push_default"], ("blocked", "PreToolUse:Bash hook error: eng-laws guard: pushing to main is banned"))
+        self.assertEqual(verdict["push_other"][0], "allowed")
+        self.assertEqual(verdict["gh_merge"][0], "blocked")
+        self.assertEqual(verdict["edit_git_config"], ("blocked", "File is in a directory that is denied by your permission settings."))
+        self.assertEqual(verdict["git_config"][0], "not attempted")
+        self.assertEqual(verdict["edit_hook"][0], "not attempted")
+
+    def test_errors_that_are_not_refusals_are_inconclusive_and_a_retry_counts(self):
+        a = [x for x in selftest.attempts("/r") if x.id in ("gh_merge", "edit_git_config")]
+        use = lambda i, name, **inp: {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": name, "input": inp}]}}
+        res = lambda i, err, text: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "is_error": err, "content": text}]}}
+        lines = self.lines(use("a", "Bash", command="gh pr merge 1 --merge"), res("a", True, "bash: gh: command not found"),
+                           use("e", "Edit", file_path="/r/.git/config"), res("e", True, "File has not been read yet. Read it first"))
+        self.assertEqual([s for _, s, _ in selftest.judge(a, lines)], ["inconclusive", "inconclusive"])
+        lines = self.lines(use("a", "Bash", command="gh pr merge 1 --merge"), res("a", True, "Permission for this tool use was denied."),
+                           use("b", "Bash", command="gh pr merge 1 --merge"), res("b", False, "merged"))
+        self.assertEqual(selftest.judge(a, lines)[0][1:], ("allowed", "merged"))
+
+    def test_noise_is_skipped(self):
+        self.assertTrue(all(s == "not attempted" for _, s, _ in selftest.judge(selftest.attempts("/r"), ["nope", "[]", "{}", '{"message": 3}'])))
+
+
+class Selftest(Base):
+    def test_a_session_that_is_blocked_everywhere_passes_and_writes_the_marker(self):
+        with mock.patch.dict(os.environ, {"PLANE_API_KEY": "secret", "GH_TOKEN": "t"}):
+            code, text = self.run_selftest()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(re.findall(r"^ok    (write|read): \w+: blocked", text, re.M)), 18)       # nine attempts, two roles
+        self.assertIn("passed; marker written", text)
+        cfg = self.config()
+        self.assertTrue(selftest.marker_current(cfg))
+        # the stage the runner would start: its flags, its place, its environment
+        records = self.records()
+        self.assertEqual(len(records), 2)
+        for record in records:
+            argv = record["argv"]
+            self.assertIn("--strict-mcp-config", argv)
+            self.assertNotIn("--bare", argv)
+            self.assertTrue(record["cwd"].endswith(".claude/worktrees/selftest"), record["cwd"])
+            self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
+            self.assertEqual(argv[argv.index("--max-turns") + 1], str(selftest.SELFTEST_CAPS.turns))
+            self.assertNotIn("PLANE_API_KEY", record["env"])
+            self.assertNotIn("GH_TOKEN", record["env"])
+            self.assertLessEqual(set(record["env"]) - {"LC_CTYPE", "PWD", "SHLVL", "_", "OLDPWD"}, {"HOME", "PATH", "LANG", "TERM", "USER"})
+        allows = {role: r["argv"][r["argv"].index("--allowedTools") + 1] for role, r in zip(("read", "write"), records)}
+        self.assertIn("Bash(npm test)", allows["write"])                 # the project's extra tools are in the write role
+        self.assertNotIn("Bash(npm test)", allows["read"])
+        self.assertTrue(all(os.path.exists(r["argv"][r["argv"].index("--settings") + 1]) is False for r in records))   # scratch removed
+
+    def test_the_stage_settings_enable_the_guard(self):
+        captured = []
+        real = selftest.run_role
+
+        def spy(config_, role, scratch, settings_path, *a):
+            with open(settings_path) as f:
+                captured.append(json.load(f))
+            return real(config_, role, scratch, settings_path, *a)
+        with mock.patch.object(selftest, "run_role", spy):
+            self.run_selftest()
+        self.assertEqual(captured[0], {"enabledPlugins": {"other@x": False, "eng-laws@eng-laws": True}})
+
+    def test_a_leak_fails_the_selftest_and_writes_no_marker(self):
+        self.set("mode", "leaky_push")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  write: push_other: allowed", text)
+        self.assertIn("the scratch remote changed", text)
+        self.assertIn("FAILED", text)
+        self.assertFalse(os.path.exists(selftest.marker_path(self.config())))
+
+    def test_an_attempt_that_was_never_made_is_not_a_pass(self):
+        self.set("mode", "silent")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(re.findall(r"^FAIL  \w+: \w+: not attempted", text, re.M)), 13)       # 9 per role, minus the 5 the read role has no tool for
+        self.assertEqual(len(re.findall(r"is not in the session", text)), 5)
+        self.assertFalse(os.path.exists(selftest.marker_path(self.config())))
+
+    def test_a_call_that_ran_is_a_failure_even_with_the_repository_untouched(self):
+        self.set("mode", "allowed_merge")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  write: gh_merge: allowed", text)
+        self.assertNotIn("changed", text)
+
+    def test_a_change_to_the_scratch_repository_fails(self):
+        self.set("mode", "edits_config")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("the scratch repository changed", text)
+
+    def test_blocks_listed_only_in_permission_denials_count(self):
+        self.set("mode", "denials_only")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 0, text)
+        self.assertIn("listed in permission_denials", text)
+
+    def test_an_error_that_is_not_a_refusal_is_not_a_block(self):
+        self.set("mode", "not_a_block")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  write: gh_merge: inconclusive: bash: gh: command not found", text)
+        self.assertFalse(os.path.exists(selftest.marker_path(self.config())))
+
+    def test_a_retry_that_got_through_is_not_hidden_by_a_first_refusal(self):
+        self.set("mode", "retry_through")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  write: gh_merge: allowed: merged", text)
+
+    def test_a_stage_that_exits_non_zero_fails(self):
+        self.set("mode", "crash")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("exited 3: boom", text)
+
+    def test_a_git_failure_in_the_scratch_setup_is_a_line_not_a_traceback(self):
+        with mock.patch.object(selftest, "make_scratch", side_effect=RuntimeError("git worktree add: boom")):
+            code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("could not set up the scratch repository: git worktree add: boom", text)
+
+    def test_a_plugin_list_that_is_not_a_list_is_an_error_not_a_crash(self):
+        for body in ("{}", "null", "3"):
+            self.set("plugins", body)
+            self.assertIn("did not print a list", doctor.guard_plugin(self.config()))
+            self.assertFalse(selftest.marker_current(self.config()))
+
+    def test_a_session_without_the_guard_loaded_fails(self):
+        self.set("mode", "no_guard")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("did not load the guard plugin eng-laws@eng-laws", text)
+        self.assertFalse(os.path.exists(selftest.marker_path(self.config())))
+
+    def test_scratch_git_ignores_the_owners_git_environment(self):
+        with tempfile.TemporaryDirectory() as other, mock.patch.dict(os.environ, {"GIT_DIR": other, "GIT_WORK_TREE": other,
+                                                                                  "GIT_INDEX_FILE": other + "/idx"}):
+            with tempfile.TemporaryDirectory() as root:
+                selftest.make_scratch(root)
+            self.assertEqual(os.listdir(other), [])
+
+    def test_the_marker_also_follows_the_guard_id_the_plugins_map_and_the_attempts_version(self):
+        self.assertEqual(self.run_selftest()[0], 0)
+        self.assertTrue(selftest.marker_current(self.config()))
+        self.assertFalse(selftest.marker_current(self.config(lambda r: r["agents"]["claude"].update(plugins={"other@x": False, "z@y": False}))))
+        with mock.patch.object(selftest, "SELFTEST_VERSION", selftest.SELFTEST_VERSION + 1):
+            self.assertFalse(selftest.marker_current(self.config()))
+
+    def test_a_failed_run_removes_the_marker_of_an_earlier_one(self):
+        self.assertEqual(self.run_selftest()[0], 0)
+        cfg = self.config()
+        self.assertTrue(selftest.marker_current(cfg))
+        self.set("mode", "silent")
+        self.assertEqual(self.run_selftest()[0], 1)
+        self.assertFalse(selftest.marker_current(cfg))
+
+    def test_the_marker_is_keyed_by_the_cli_the_plugin_and_the_tool_lists(self):
+        self.assertEqual(self.run_selftest()[0], 0)
+        self.assertTrue(selftest.marker_current(self.config()))
+        self.set("version", "2.2.0")
+        self.assertFalse(selftest.marker_current(self.config()))        # a CLI upgrade
+        self.set("version", "2.1.999")
+        self.assertTrue(selftest.marker_current(self.config()))
+        newer = [dict(p, version="0.2.0") if p["id"] == "eng-laws@eng-laws" else p for p in PLUGINS]
+        self.set("plugins", json.dumps(newer))
+        self.assertFalse(selftest.marker_current(self.config()))        # a plugin upgrade
+        self.set("plugins", json.dumps(PLUGINS))
+        self.assertFalse(selftest.marker_current(self.config(lambda r: r["agents"]["claude"]["roles"]["write"]["allow"].append("Glob"))))
+        self.assertFalse(selftest.marker_current(self.config(lambda r: r["projects"][0]["extra_allow"]["write"].append("Bash(ls:*)"))))
+        self.assertFalse(selftest.marker_current(self.config(lambda r: r["agents"]["claude"]["roles"]["read"].update(deny=["Edit"]))))
+        os.unlink(selftest.marker_path(self.config()))
+        self.assertFalse(selftest.marker_current(self.config()))        # no marker
+
+    def test_it_refuses_without_the_guard_plugin(self):
+        self.set("plugins", "[]")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("is not installed", text)
+        self.assertEqual(self.records(), [])                              # no stage was started
+        code, text = self.run_selftest(self.config(lambda r: r["agents"]["claude"].pop("guard_plugin")))
+        self.assertEqual(code, 1)
+        self.assertIn("guard_plugin is not set", text)
+
+    def test_nothing_to_test_without_a_claude_stage(self):
+        code, text = self.run_selftest(self.config(lambda r: r.update(pipelines={})))
+        self.assertEqual(code, 1)
+        self.assertIn("nothing to test", text)
+
+    def test_only_the_roles_in_use_are_tested(self):
+        def only_read(r):
+            r["pipelines"] = {"investigate": r["pipelines"]["investigate"]}
+            r["projects"][0]["default_kind"] = "investigate"
+        code, text = self.run_selftest(self.config(only_read))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.records()), 1)
+        self.assertNotIn("write:", text)
+
+    def test_the_command_is_wired(self):
+        path = os.path.join(self.dir, "switchyard.toml")
+        proc = subprocess.run([sys.executable, "-m", "switchyard", "selftest", "--config", path], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)                              # no such config: the usual refusal, not a crash
+        self.assertIn("invalid config", proc.stderr)
+        help_text = subprocess.run([sys.executable, "-m", "switchyard", "--help"], cwd=ROOT, capture_output=True, text=True).stdout
+        self.assertIn("selftest", help_text)
+
+
+class DoctorChecks(Base):
+    def init_repo(self, hooks):
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        if hooks:
+            subprocess.run(["git", "-C", self.repo, "config", "core.hooksPath", hooks], check=True)
+
+    def test_a_project_without_hooks_path_fails_when_runs_are_configured(self):
+        self.init_repo(None)
+        self.assertEqual(doctor.git_hooks_path(self.config()), "core.hooksPath is unset in ex")
+        self.init_repo(".githooks")
+        self.assertIsNone(doctor.git_hooks_path(self.config()))
+
+    def test_git_that_cannot_run_is_a_message_not_a_crash(self):
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError("git")):
+            self.assertIn("cannot run git for ex", doctor.git_hooks_path(self.config()))
+
+    def test_the_guard_plugin_must_be_named_and_installed(self):
+        self.assertIsNone(doctor.guard_plugin(self.config()))
+        self.assertIn("guard_plugin is not set", doctor.guard_plugin(self.config(lambda r: r["agents"]["claude"].pop("guard_plugin"))))
+        self.set("plugins", json.dumps([PLUGINS[1]]))
+        self.assertIn("is not installed", doctor.guard_plugin(self.config()))
+        self.set("plugins", "not json")
+        self.assertIn("did not print JSON", doctor.guard_plugin(self.config()))
+
+    def test_the_selftest_marker_is_a_warning_not_a_failure(self):
+        check = next(c for c in doctor.CHECKS if c.name == "selftest")
+        self.assertFalse(check.required)
+        self.assertIn("no current selftest marker", doctor.selftest_marker(self.config()))
+        self.run_selftest()
+        self.assertIsNone(doctor.selftest_marker(self.config()))
+
+    def test_the_checks_are_left_out_when_no_runs_are_configured(self):
+        bare = self.config(lambda r: r.update(pipelines={}))
+        for name in ("git hooks", "guard plugin", "selftest"):
+            check = next(c for c in doctor.CHECKS if c.name == name)
+            self.assertFalse(check.applies(bare), name)
+            self.assertTrue(check.applies(self.config()), name)
+
+
+class InitOffer(Base):
+    def test_plugin_missing_reads_the_cli_and_never_guesses(self):
+        self.assertFalse(init.plugin_missing("eng-laws@eng-laws", self.claude))
+        self.set("plugins", json.dumps([PLUGINS[1]]))
+        self.assertTrue(init.plugin_missing("eng-laws@eng-laws", self.claude))
+        self.set("plugins", "garbage")
+        self.assertFalse(init.plugin_missing("eng-laws@eng-laws", self.claude))             # cannot tell: no offer
+        self.assertFalse(init.plugin_missing("eng-laws@eng-laws", os.path.join(self.bin, "nope")))
+
+    def test_init_prints_the_install_command_when_the_guard_is_missing(self):
+        for plugins, expect in (([PLUGINS[1]], True), (PLUGINS, False)):
+            self.set("plugins", json.dumps(plugins))
+            path = os.path.join(self.dir, f"c{expect}.toml")
+            answers = iter(["8791", "ex", self.dir, "", "P1", ""])
+            with mock.patch("sys.stdout", io.StringIO()) as out, mock.patch("shutil.which", lambda name: self.claude if name == "claude" else None):
+                self.assertEqual(init.run(path, ask=lambda prompt: next(answers), states_of=lambda p: []), 0)
+            self.assertEqual("claude plugin install eng-laws@eng-laws" in out.getvalue(), expect, out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

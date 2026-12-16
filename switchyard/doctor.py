@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import config as config_module
-from . import endpoint, tracker
+from . import endpoint, selftest, tracker
 from .model import CLOSED_CATEGORIES
 
 TIMEOUT_S = 30
@@ -28,6 +28,7 @@ class Check:
     test: Callable | None = None       # checks done in Python: test(config) returns None or the failure
     needs: str | None = None           # agent that must be in the config, else the check is skipped
     needs_config: bool = False         # skipped when the config did not parse
+    applies: Callable | None = None    # applies(config) false: the check is left out of the output (nothing to check yet)
 
 
 def python_version(_config):
@@ -57,6 +58,41 @@ def trackers_answer(config):
             elif states[name].category in CLOSED_CATEGORIES:
                 failures.append(f"{project.id}.{key} {name!r} is a {states[name].category} state")
     return "; ".join(failures) or None
+
+
+def git_hooks_path(config):
+    """Every project's `core.hooksPath` is set: Switchyard refuses to dispatch without it (design section 10), because
+    the project's own hooks are what refuse a default-branch push from any process. Only when pipelines are configured."""
+    unset = []
+    for project in config.projects:
+        try:
+            proc = subprocess.run(["git", "-C", project.repo, "config", "--get", "core.hooksPath"], capture_output=True, text=True,
+                                  timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            return f"cannot run git for {project.id}: {err}"
+        if proc.returncode != 0 or not proc.stdout.strip():
+            unset.append(project.id)
+    return f"core.hooksPath is unset in {', '.join(unset)}" if unset else None
+
+
+def guard_plugin(config):
+    """The guard plugin the stages need is named in the config and installed (`claude plugin list --json`)."""
+    agent = config.agents["claude"]
+    if not agent.guard_plugin:
+        return "[agents.claude].guard_plugin is not set, and every stage needs the guard"
+    try:
+        selftest.versions(config)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as err:
+        return str(err)
+    return None
+
+
+def runs_configured(config):
+    return bool(config.pipelines) and "claude" in config.agents
+
+
+def selftest_marker(config):
+    return None if selftest.marker_current(config) else "no current selftest marker (or Claude Code, the guard plugin or a tool list changed)"
 
 
 def port_free(config):
@@ -95,6 +131,11 @@ CHECKS: tuple[Check, ...] = (
           needs="codex"),
     Check("tracker", (), True, "check the adapter's environment (Plane: PLANE_API_KEY, PLANE_BASE_URL, "
           "PLANE_WORKSPACE_SLUG; for the service, ~/.config/switchyard/env)", test=trackers_answer, needs_config=True),
+    Check("git hooks", (), True, "set `git config core.hooksPath <dir>` in each project, with hooks that refuse default-branch pushes",
+          test=git_hooks_path, needs_config=True, applies=lambda c: bool(c.pipelines)),
+    Check("guard plugin", (), True, "install the plugin (`claude plugin install <id>`) and set [agents.claude].guard_plugin",
+          test=guard_plugin, needs_config=True, applies=lambda c: runs_configured(c)),
+    Check("selftest", (), False, "run `switchyard selftest`; no run is dispatched without it", test=selftest_marker, needs_config=True, applies=lambda c: runs_configured(c)),
     Check("port", (), True, "set another [server] port, or stop the program that holds it", test=port_free,
           needs_config=True),
 )
@@ -121,6 +162,8 @@ def run(path, out=sys.stdout):
             problem = config_error
         elif (check.needs_config or check.needs) and config is None:
             out.write(f"skip  {check.name}: no valid config\n")
+            continue
+        elif check.applies and not check.applies(config):
             continue
         elif check.needs and check.needs not in config.agents:
             if check.needs == "claude":        # the Ask box and every stage need it
