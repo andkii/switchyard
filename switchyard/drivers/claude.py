@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 
+from .. import enforce
 from ..model import HandSession, UsageReading
 
 WINDOWS = ("five_hour", "seven_day")
@@ -336,7 +337,14 @@ def stage_settings(guard_plugin, plugins):
 def stage_argv(command, spec, allow, deny, settings_path, session_id, resume=False):
     """`claude -p` for one stage, prompt on stdin. `allow` and `deny` are the role's lists with the project's extra
     entries and the rules of enforce.deny_rules already added by the caller. Never `--bare` (it would leave the
-    subscription), never a permission-mode override."""
+    subscription), never a permission-mode override. An entry of the fixed forbidden set, or a comma, in `allow` is
+    refused here too, so the guarantee does not rest on config.parse alone."""
+    for entry in allow:
+        reason = enforce.forbidden(entry)
+        if reason:
+            raise ValueError(f"allow entry {entry!r} {reason}")
+    if any("," in d for d in deny):
+        raise ValueError("a deny entry contains a comma, which would split it in the comma-joined --disallowedTools")
     argv = [command, "-p", "--output-format", "stream-json", "--verbose", "--max-turns", str(spec.caps.turns),
             "--resume" if resume else "--session-id", session_id,
             "--strict-mcp-config", "--permission-prompts", "none",

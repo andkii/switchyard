@@ -4,7 +4,9 @@ Nothing here copies what a source of truth owns (D5): the tracker owns the task,
 only what it needs to be audited: the task as the agents were told it, the branch, and what each stage did.
 """
 import json
+import contextlib
 import sqlite3
+import threading
 import time
 
 SCHEMA = """
@@ -59,13 +61,58 @@ class ActiveRun(StoreError):
     """The claim: the task already has a run that has not ended."""
 
 
+class Result:
+    def __init__(self, rows, rowcount):
+        self.rows, self.rowcount = rows, rowcount
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+class Locked:
+    """The one connection behind a lock: every statement, from any thread, runs and is fetched whole under it, so a
+    reader never lands inside another thread's transaction half way."""
+
+    def __init__(self, raw, lock):
+        self.raw, self.lock = raw, lock
+
+    def execute(self, sql, args=()):
+        with self.lock:
+            cur = self.raw.execute(sql, args)
+            return Result(cur.fetchall() if cur.description else [], cur.rowcount)
+
+    def executescript(self, sql):
+        with self.lock:
+            self.raw.executescript(sql)
+
+    def close(self):
+        self.raw.close()
+
+
 class Store:
     def __init__(self, path, clock=time.time):
         self.clock = clock
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
+        self.lock = threading.RLock()       # one connection shared by the runner and the web server threads
+        self.db = Locked(sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10), self.lock)
+        self.db.raw.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("PRAGMA busy_timeout = 10000")
         self.db.executescript(SCHEMA)
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """A row and its audit event together or not at all, one writer at a time (other processes wait)."""
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.execute("COMMIT")
 
     def now(self):
         return int(self.clock())
@@ -76,25 +123,28 @@ class Store:
     def start_run(self, run_id, project, task_ref, task_snapshot, author, worktree, branch, base_commit):
         """Insert the run, which is the claim on the task; ActiveRun when the task already has an active one."""
         try:
-            self.db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (run_id, project, task_ref, json.dumps(task_snapshot, sort_keys=True), author, worktree, branch,
-                             base_commit, self.now()))
-        except sqlite3.IntegrityError as err:
-            if "runs.project" in str(err) or "one_active_run" in str(err):
+            with self.transaction():
+                self.db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at)"
+                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (run_id, project, task_ref, json.dumps(task_snapshot, sort_keys=True), author, worktree, branch,
+                                 base_commit, self.now()))
+                self.event("run_started", {"project": project, "task_ref": task_ref, "branch": branch}, run_id)
+        except sqlite3.IntegrityError:
+            # the claim, not a reused run id or a missing column: the open run of this task is there to be seen
+            if self.active_run(project, task_ref):
                 raise ActiveRun(f"{project}/{task_ref} already has an active run") from None
             raise
-        self.event("run_started", {"project": project, "task_ref": task_ref, "branch": branch}, run_id)
 
     def end_run(self, run_id, outcome):
         """Set the outcome once. A run that has ended keeps its first outcome: a second call raises."""
         if outcome not in OUTCOMES:
             raise StoreError(f"outcome must be one of {OUTCOMES}, not {outcome!r}")
-        cur = self.db.execute("UPDATE runs SET outcome = ?, ended_at = ? WHERE id = ? AND ended_at IS NULL",
-                              (outcome, self.now(), run_id))
-        if cur.rowcount != 1:
-            raise StoreError(f"run {run_id!r} does not exist or has already ended")
-        self.event("run_ended", {"outcome": outcome}, run_id)
+        with self.transaction():
+            cur = self.db.execute("UPDATE runs SET outcome = ?, ended_at = ? WHERE id = ? AND ended_at IS NULL",
+                                  (outcome, self.now(), run_id))
+            if cur.rowcount != 1:
+                raise StoreError(f"run {run_id!r} does not exist or has already ended")
+            self.event("run_ended", {"outcome": outcome}, run_id)
 
     def run(self, run_id):
         row = self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()

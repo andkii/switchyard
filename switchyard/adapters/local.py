@@ -11,8 +11,10 @@ a refused request, the reason on stderr. The file is the first argument:
 A task needs `ref`, `key`, `title` and `state`; `url`, `kind`, `brief`, `criteria`, `plan_approved`, `parent_ref` and
 `updated_at` default to "", null, "", [], false, null and "". `category` is the category of its state.
 """
+import fcntl
 import json
 import os
+import stat
 import sys
 import tempfile
 
@@ -38,9 +40,15 @@ def load(path):
 
 def save(path, data):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+        os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))     # keep the file's own mode, not mkstemp's 0600
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def to_task(t, data):
@@ -71,8 +79,9 @@ def handle(req, path):
             raise Refused(f"list: categories must be a non-empty list of {CATEGORIES}")
         if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
             raise Refused("list: limit must be a positive integer")
-        tasks = [to_task(t, data) | {"_at": t.get("updated_at", "")} for t in data["tasks"]]
-        chosen = [t for t in tasks if t["category"] in categories]
+        named = {s["name"]: s["category"] for s in data["states"]}
+        wanted = [t for t in data["tasks"] if named.get(t.get("state")) in categories]     # a task in an unlisted state is skipped here
+        chosen = [to_task(t, data) | {"_at": t.get("updated_at", "")} for t in wanted]
         if limit is not None:
             chosen = sorted(chosen, key=lambda t: t["_at"], reverse=True)[:limit]
         return {"tasks": [{k: v for k, v in t.items() if k != "_at"} for t in chosen], "states": data["states"]}
@@ -106,7 +115,10 @@ def main():
         print("usage: python3 -m switchyard.adapters.local <file>", file=sys.stderr)
         return 1
     try:
-        out = handle(json.load(sys.stdin), sys.argv[1])
+        request = json.load(sys.stdin)
+        with open(sys.argv[1] + ".lock", "w") as lock:        # one adapter process at a time reads, changes and writes
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            out = handle(request, sys.argv[1])
     except Refused as err:
         print(f"refused: {err}", file=sys.stderr)
         return 2

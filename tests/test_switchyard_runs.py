@@ -97,9 +97,23 @@ class LocalTracker(unittest.TestCase):
                     {"op": "comment", "ref": "1", "body": 3}, {"op": "delete"}, ["x"]):
             self.assertEqual(self.run_adapter(req).returncode, 2, req)
 
-    def test_a_task_in_an_unlisted_state_is_refused(self):
-        self.write({"states": STATES, "tasks": [task("9", "Unknown")]})
+    def test_a_task_in_an_unlisted_state_is_refused_by_fetch_but_does_not_break_list(self):
+        self.write({"states": STATES, "tasks": [task("9", "Unknown"), task("8", "Todo")]})
         self.assertEqual(self.run_adapter({"op": "fetch", "ref": "9"}).returncode, 2)
+        out = tracker.call(self.command, {"op": "list", "project": "P", "categories": ["unstarted"]})
+        self.assertEqual([t["ref"] for t in out["tasks"]], ["8"])
+
+    def test_concurrent_writers_lose_no_comment_and_keep_the_file_mode(self):
+        os.chmod(self.path, 0o644)
+        procs = [subprocess.Popen([sys.executable, "-m", "switchyard.adapters.local", self.path], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, cwd=ROOT) for _ in range(8)]
+        for i, proc in enumerate(procs):
+            proc.stdin.write(json.dumps({"op": "comment", "ref": "1", "body": f"c{i}"}))
+            proc.stdin.close()
+        self.assertEqual([p.wait() for p in procs], [0] * 8)
+        self.assertEqual(sorted(self.read()["comments"]["1"]), sorted(f"c{i}" for i in range(8)))
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o644)
+        self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith("tmp")], [])
 
 
 class Store(unittest.TestCase):
@@ -166,6 +180,44 @@ class Store(unittest.TestCase):
         self.assertEqual(self.store.events(kind="dispatch_refused")[0]["data"], {"gate": "usage"})
         with self.assertRaises(store.StoreError):
             self.store.event("made_up", {})
+
+    def test_a_run_and_its_event_are_written_together(self):
+        original = self.store.event
+
+        def failing(kind, data, run_id=None):
+            raise RuntimeError("disk full")
+        self.store.event = failing
+        with self.assertRaises(RuntimeError):
+            self.start("r1")
+        self.store.event = original
+        self.assertIsNone(self.store.run("r1"))                # no run without its event: the claim is not held
+        self.start("r1")                                       # and the task is free
+        self.store.event = failing
+        with self.assertRaises(RuntimeError):
+            self.store.end_run("r1", "failed")
+        self.store.event = original
+        self.assertIsNone(self.store.run("r1")["outcome"])     # still active, not half ended
+
+    def test_one_of_many_threads_gets_the_claim(self):
+        import threading
+        wins, losses = [], []
+
+        def go(n):
+            try:
+                self.start(f"r{n}")
+                wins.append(n)
+            except store.ActiveRun:
+                losses.append(n)
+        threads = [threading.Thread(target=go, args=(n,)) for n in range(12)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual((len(wins), len(losses)), (1, 11))
+        self.assertEqual([e["kind"] for e in self.store.events()], ["run_started"])
+
+    def test_a_reused_run_id_is_not_reported_as_a_claim(self):
+        self.start("r1", task_ref="t1")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.start("r1", task_ref="t2")
 
     def test_reopening_keeps_the_rows(self):
         self.start("r1")
@@ -266,7 +318,14 @@ class PipelineConfig(unittest.TestCase):
 
     def test_a_stage_naming_an_agent_whose_driver_has_no_argv(self):
         self.rejected("no stages yet|without argv", lambda r: self.stage(r, i=1).update(agent="codex"))
-        self.rejected("not defined in", lambda r: r["agents"].pop("claude") and None or self.stage(r, i=1).update(agent="claude"))
+        def only_codex(r):
+            del r["agents"]["claude"]
+            r["projects"][0]["author"] = "codex"
+            r["pipelines"] = {"deliver": r["pipelines"]["deliver"]}
+            for s in r["pipelines"]["deliver"]["stages"]:
+                s["agent"] = "claude" if s["agent"] == "author" else s["agent"]
+        self.rejected(r"\[agents\]", only_codex)                    # the stage-level check: the agent is named but not defined
+        self.rejected("no stages yet", lambda r: (r["projects"][0].update(author="codex")))        # `author` resolves per project
 
     def test_a_forbidden_allow_entry_in_roles_and_in_extra_allow(self):
         for entry in ("Bash", "Bash(*)", "Bash(git push:*)", "Bash(git config:*)", "Bash(gh pr:*)", "Bash(python3:*)", "Bash(bash:*)"):
@@ -275,6 +334,47 @@ class PipelineConfig(unittest.TestCase):
                 self.rejected("forbidden set", lambda r: r["agents"]["claude"]["roles"]["read"]["allow"].append(entry))
                 self.rejected("forbidden set", lambda r: r["projects"][0]["extra_allow"]["write"].append(entry))
                 self.rejected("forbidden set", lambda r: r["projects"][0]["extra_allow"]["read"].append(entry))
+
+    def test_a_stage_needs_a_role_its_agent_has(self):
+        self.rejected("has no roles.read", lambda r: r["agents"]["claude"]["roles"].pop("read"))
+        self.rejected("has no roles.write", lambda r: r["agents"]["claude"]["roles"].pop("write"))
+
+    def test_bypasses_of_the_forbidden_set(self):
+        for entry in ("Bash(git:*)", "Bash(git *)", "Bash(git p*)", "Bash(g*)", "Bash(*gh*)", "Bash(/usr/bin/gh:*)",
+                      "Bash(/usr/bin/git push:*)", "Bash(/usr/bin/python3:*)", "Bash(command gh:*)", "Bash(sudo gh:*)",
+                      "Bash(nohup gh:*)", "Bash(xargs gh:*)", "Bash(xargs:*)", "Bash(time python3:*)", 'Bash("gh":*)',
+                      "Bash('git' push:*)", "Bash(find . -exec:*)", "Bash(npm exec:*)", "Bash(pnpm exec:*)", "Bash(uv run:*)",
+                      "Bash(curl:*)", "Bash(ssh:*)", "Bash(docker:*)", "Bash(git -c x=y push:*)", "Bash(git -C . config:*)",
+                      "Bash(  git   push:*)", "Bash(GH pr:*)", "Bash(Python3:*)", "Bash(env:*)", "Bash(sh -c:*)", "Bash(npx:*)",
+                      "*", "mcp__plane__workitem", "mcp__*", "Bash(git log --format=%H,%s:*)"):
+            with self.subTest(entry=entry):
+                self.assertIsNotNone(enforce.forbidden(entry), entry)
+
+    def test_what_the_forbidden_set_leaves_alone(self):
+        for entry in ("Bash(git commit -m push)", "Bash(git -c user.name=x commit:*)", "Bash(git -C /tmp status:*)",
+                      "Bash(git stash list)", "Bash(npm test)", "Bash(npm run build)", "Bash(pytest:*)", "Bash(ls:*)", "Read",
+                      "Glob", "Bash(git diff:*)"):
+            with self.subTest(entry=entry):
+                self.assertIsNone(enforce.forbidden(entry), entry)
+
+    def test_the_read_role_is_read_only(self):
+        for entry in ("Write", "Edit", "NotebookEdit", "Edit(//x/**)", "Bash(git commit:*)", "Bash(git -C . add:*)", "Bash(rm:*)"):
+            with self.subTest(entry=entry):
+                self.rejected("read role is read-only", lambda r: r["agents"]["claude"]["roles"]["read"]["allow"].append(entry))
+                self.rejected("read role is read-only", lambda r: r["projects"][0]["extra_allow"]["read"].append(entry))
+        config.parse(self.changed(lambda r: r["agents"]["claude"]["roles"]["write"]["allow"].append("Edit")))   # write may
+
+    def test_a_role_with_only_deny_still_parses(self):
+        config.parse(self.changed(lambda r: r["agents"]["claude"]["roles"]["read"].pop("allow")))
+
+    def test_branch_templates(self):
+        for template in ("agent/{key}-{run8:.0}", "agent/{key}-{run8!r}", "agent/{run8", "a}b{run8}", "agent/{key}"):
+            with self.subTest(template=template):
+                self.rejected("branch", lambda r: r["projects"][0].update(branch=template))
+        config.parse(self.changed(lambda r: r["projects"][0].update(branch="x/{run8}")))
+
+    def test_default_kind_names_a_pipeline(self):
+        self.rejected("default_kind", lambda r: r["projects"][0].update(default_kind="build"))
 
     def test_report_and_pr_pipelines(self):
         self.rejected("read stages only", lambda r: self.stage(r, "investigate").update(role="write"))
@@ -349,8 +449,23 @@ class StageArgv(unittest.TestCase):
                 self.assertIn(f"{tool}(/{path})", deny)
         self.assertTrue(all(d.split("(", 1)[1].startswith("//") for d in deny if "(" in d))
         absolute = enforce.deny_rules(self.REPO, self.WORKTREE, "/etc/hooks")
-        self.assertIn("Edit(///etc/hooks/**)".replace("///", "//"), absolute)
+        self.assertIn("Edit(//etc/hooks/**)", absolute)
         self.assertFalse(any(".githooks" in d for d in absolute))
+
+    def test_paths_are_normalised_and_a_comma_is_refused(self):
+        rules = enforce.deny_rules("/repo/", "/repo/w//", ".githooks/")
+        self.assertIn("Edit(//repo/w/.githooks/**)", rules)
+        self.assertFalse(any("//" in r.split("(", 1)[1][2:] for r in rules))
+        with self.assertRaises(ValueError):
+            enforce.deny_rules("/a b,c", "/a b,c/w", ".githooks")
+
+    def test_stage_argv_refuses_what_config_would_have_refused(self):
+        spec = self.spec()
+        for allow in (("Bash(git push:*)",), ("Bash(gh pr:*)",), ("Edit", "Bash"), ("Bash(git log --format=%H,%s:*)",)):
+            with self.assertRaises(ValueError, msg=allow):
+                claude.stage_argv("claude", spec, allow, (), "/s.json", "11111111-2222-3333-4444-555555555555")
+        with self.assertRaises(ValueError):
+            claude.stage_argv("claude", spec, ("Read",), ("Edit(//a,b/**)",), "/s.json", "11111111-2222-3333-4444-555555555555")
 
     def test_the_role_deny_list_comes_with_it(self):
         deny = self.value(self.argv(self.spec(), role="read"), "--disallowedTools").split(",")
