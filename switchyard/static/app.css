@@ -221,3 +221,8 @@ body.dragging iframe { pointer-events: none; }
 .transcript details.note > summary .text { font-style: italic; }
 .transcript details.note .note-body { margin: .1rem .6rem .5rem 5.8rem; max-width: 80ch; }
 .activity { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.board[hidden], .taskview[hidden] { display: none; }
+.taskview { padding: 0 .9rem 1rem; overflow-y: auto; flex: 1; min-height: 0; max-width: 60rem; }
+.tv-head { display: flex; gap: .6rem; align-items: center; padding: .5rem 0; }
+.tv-head h2 { margin: 0; font-size: 1.05rem; }

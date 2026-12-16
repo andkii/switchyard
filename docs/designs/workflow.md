@@ -166,7 +166,7 @@ A read-only page for one task. It shows the task, its child tasks in the tracker
 
 ### 5A.1 Matching
 
-A PR or session belongs to a task when the task's key (`Task.key`, for example `SWYD-13`) appears in the PR's branch (`PullRequest.branch`) or the session's `name`, compared case-insensitively, with no letter, digit or `_` immediately before or after it (so `SWYD-1` matches `agent/SWYD-1-ab12cd34` and `SWYD-1 fix the list`, not `SWYD-13`, `XSWYD-1` or `SWYD-1_2`). Only the task's own project is searched: PRs of that project's repository, and sessions grouped under that project (S§7.6). A PR or session that carries no key is not matched; the page does not guess.
+A PR or session belongs to a task when the task's key (`Task.key`, for example `SWYD-13`) appears in the PR's branch (`PullRequest.branch`) or title (`PullRequest.title`, where the repository's convention puts the key, as in `[SWYD-16]`), or in the session's `name`, compared case-insensitively, with no letter, digit or `_` immediately before or after it (so `SWYD-1` matches `agent/SWYD-1-ab12cd34` and `SWYD-1 fix the list`, not `SWYD-13`, `XSWYD-1` or `SWYD-1_2`). Only the task's own project is searched: PRs of that project's repository, and sessions grouped under that project (S§7.6). A PR or session that carries no key is not matched; the page does not guess.
 
 Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`, S§6.4), not by name, and are added to the response then. Until P2c the response has no `runs`.
 
@@ -181,6 +181,7 @@ Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`, S§6.4)
   "children": [{"ref": "...", "key": "SWYD-15", "title": "...", "url": "...", "state": "...", "kind": null,
                 "brief": "", "criteria": [], "plan_approved": false}],
   "children_error": null,
+  "prs_error": null,
   "prs":      [{"number": 9, "title": "...", "url": "...", "branch": "agent/SWYD-13-ab12cd34", "draft": false,
                 "review": "", "checks": "...", "updated_at": "..."}],
   "sessions": [{"agent": "claude", "project": "...", "cwd": "...", "session_id": "...", "id": "...", "kind": "background", "name": "SWYD-13 ...", "state": "working",
@@ -191,7 +192,9 @@ Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`, S§6.4)
 - `task` and `children` come from the tracker (`fetch`, and `list_children` of 5A.3). `prs` and `sessions` come from the collector's last read (the `prs` source, 60 s, and the `hand_sessions` source, 10 s), filtered by 5A.1. The endpoint starts no `gh` or `claude` process.
 - **Errors.** An unknown `<project>`: 404. A failing `fetch`: 502 with the adapter's message (as `GET /api/tasks/<project>/<ref>`). A failing `list_children`, including an adapter that does not know the op: 200 with `children` null and `children_error` set to the message, so the rest still shows.
 - **Cache.** (30 seconds: chosen, not measured.) The tracker part (`task`, `children`, `children_error`) is cached in memory for 30 seconds per `(project, ref)`. The page asks again on every `state` event, so an open view makes at most one `fetch` and one `list_children` per 30 seconds. For Plane each op first reads the project context (3 requests, S§6.3) and then the item or list, so about 8 requests per 30 seconds, inside the 60 a minute shared with the owner's other tools. Counted from the adapter, not measured.
-- **Cache details.** A failed `fetch` or `list_children` is not cached. Any Switchyard action that changes the task (from P2c: `set_state`, comment) drops its `(project, ref)` entry.
+- **PR source error.** When the `prs` source failed for the project, `prs` is empty and `prs_error` holds the message, which the page shows in place of the list.
+- **One read at a time.** Requests for the same `(project, ref)` wait for one tracker read, then use its cache entry.
+- **Cache details.** A failed `fetch` or `list_children` is not cached; when only `list_children` fails, the `fetch` result stays cached for its 30 seconds, so the failing call alone is asked again. Any Switchyard action that changes the task (from P2c: `set_state`, comment) drops its `(project, ref)` entry.
 - **Links.** The page links a `url` of `task`, `children` or `prs` only when it starts with `http://` or `https://`; otherwise it shows the text unlinked.
 - **Limits.** `prs` holds open PRs only, at most 100 per repository (`githost.open_prs`: `--state open --limit 100`), so a merged PR drops out of the view and a PR beyond the 100th is missed. Child states are the tracker's own state names.
 
@@ -473,7 +476,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC2 With a fake tracker command (one task, two children) and fixture PRs and sessions of two projects, `GET /api/tasks/<project>/<ref>/view` returns the task, both children, only the matching PRs and sessions of that project, and none of the other project's.
 - AC3 An unknown project gives 404, a failing `fetch` gives 502, and a failing `list_children` gives 200 with `children` null and `children_error` set (fake tracker commands).
 - AC4 The cache takes a clock as a parameter, and tests inject one. Two requests within 30 seconds call the tracker once; a request after 30 seconds (injected clock) calls it again. A failing tracker call is retried by the next request, not served from the cache.
-- AC4b A task, child or PR `url` of `javascript:alert(1)` from a fake tracker is not rendered as a link (page test on the link helper).
+- AC4b Every `url` the page shows goes through its one `link()` helper, which links only `http://` and `https://` and shows other values as text. Checked by reading; the page has no JS test harness, so this is UNVERIFIED by test.
 - AC5 The Plane adapter refuses a `ref` that is not a Plane id and, against a recorded response, returns the items whose `parent` is the task. UNVERIFIED until the Plane filter is confirmed (section 9).
 - AC6 `GET /?task=a/b` serves the page with the same headers as `GET /` (unit test); the token handling of `app.js` keeps `?task=` when it removes the fragment.
 - AC7 Manual: the drawer's "Task view" opens the view, a refresh returns to it, and a key in Children opens that child's view. UNVERIFIABLE in CI.

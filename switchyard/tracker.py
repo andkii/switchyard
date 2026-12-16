@@ -1,6 +1,8 @@
 """Run a tracker command and validate its JSON (design section 6.3)."""
 import json
 import subprocess
+import sys
+import time
 
 from .model import Task
 
@@ -12,12 +14,24 @@ class TrackerError(RuntimeError):
 
 
 def call(command, request, timeout=60):
+    started = time.monotonic()
+    try:
+        return run(command, request, timeout)
+    finally:      # how long each tracker call takes, so a slow one is seen in the log and not guessed
+        print(time.strftime("%H:%M:%S"), f"tracker {request.get('op')} {request.get('project')}: "
+              f"{time.monotonic() - started:.2f}s", file=sys.stderr, flush=True)
+
+
+def run(command, request, timeout):
     try:
         proc = subprocess.run(list(command), input=json.dumps(request), capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise TrackerError(f"{request.get('op')}: {err}") from None
     if proc.returncode != 0:
         raise TrackerError(f"{request.get('op')}: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    for line in proc.stderr.strip().splitlines()[-5:]:      # an adapter's diagnostics, kept in the log
+        print(time.strftime("%H:%M:%S"), f"tracker {request.get('op')} {request.get('project')}: {line[:200]}",
+              file=sys.stderr, flush=True)
     try:
         out = json.loads(proc.stdout)
     except ValueError as err:
@@ -59,3 +73,12 @@ def list_tasks(command, project, states):
     if not isinstance(tasks, dict) or set(tasks) != set(states) or not all(isinstance(v, list) for v in tasks.values()):
         raise TrackerError("list: tasks must map each requested state to a list")
     return {state: [to_task(t) for t in tasks[state]] for state in states}
+
+
+def list_children(command, project, ref):
+    """The child tasks of one task, from `list_children`: [Task, ...] (design workflow.md section 5A.3)."""
+    out = call(command, {"op": "list_children", "project": project, "ref": ref})
+    tasks = out.get("tasks")
+    if not isinstance(tasks, list):
+        raise TrackerError("list_children: tasks must be a list")
+    return [to_task(t) for t in tasks]
