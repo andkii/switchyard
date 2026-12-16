@@ -41,9 +41,10 @@ Decided 2026-12-15:
 | W7 | Review scores are declared as a rubric in config. Review stages must print one score line per dimension, which Switchyard parses and stores. Scores inform the owner but gate nothing. | The laws require cold reviews but define no scores. The owner asked for over-engineering and quality scores. Making them a gate would need thresholds that no data supports yet. |
 | W8 | The implementation plan is not a phase of its own: it is part of the design, a fenced `switchyard-plan` JSON block in the design doc. On approval, Switchyard creates one child work item per entry through the tracker adapter. | The plan is reviewed with the design, in the same file. The children are then visible in the tracker. |
 | W9 | Comments and approvals live on GitHub and in the tracker. The store keeps only workflow state, transitions and parsed review scores. | One owner per fact (S D5). |
-| W10 | Observability ships before delivery. Order: P2b (Ask panel), P2s (activity line), P2t (task view), P2c (runs, with the Running panel), then P2d and P2e (section 7). | Everything used to watch and control agents comes before Switchyard delivers any task work (owner decision 2026-12-15). A plain P2c run (task to PR) needs neither the design review nor the flow chart. |
+| W10 | Observability ships before delivery. Order: P2s (activity line), P2t (task view), P2k (tracker states), P2c (runs, with the Running panel), P2d and P2e, and P2b (Ask panel) last (section 7). | Everything used to watch and control agents comes before Switchyard delivers any task work (owner decision 2026-12-15). A plain P2c run (task to PR) needs neither the design review nor the flow chart. |
 | W11 | A session row shows what the session is doing, taken from the last entry of its transcript by a fixed table, with no model call (section 4.5). Sessions the owner starts show no phase label (investigating, designing, ...). | `claude agents` gives only `status` (busy, waiting, idle) and `state` (working, blocked, done, failed, stopped), checked 2026-12-15. No source gives a phase exactly; a cheap model would cost tokens and can be wrong. Owner decision 2026-12-15: no label. |
 | W12 | The task view is read-only and joins what is already known about one task: its children in the tracker, its open PRs and its sessions, matched by the task key (section 5A). | The owner follows one task across the tracker, GitHub and sessions without three tabs. It leaves room for P2c's runs, P2d's design review and P2e's flow view. |
+| W13 | Switchyard knows a tracker's workflow states by name and by category, per project. The tracker command reports them (`states`), and the Tasks panel shows one group per state, in the tracker's order. Categories are five: `backlog`, `unstarted`, `started`, `completed`, `cancelled`. No code outside an adapter names a state of a particular tracker. | Plane projects define their own states (owner, 2026-12-15: they differ per project), and other trackers (GitHub Issues, ...) must plug in the same way. The three abstract states of S§6.3 (ready, in_progress, in_review) hid every other state. |
 
 ## 4. Live session terminal
 
@@ -158,7 +159,7 @@ Every live session row (S§7.6: `status` present) shows one line of what the ses
   - The `tool` event gains `input`, the tool's arguments.
   - The page shows each tool call as one line (name, arguments, ok or error) that expands to the summary.
   - Errors, including the usage gate's 429 and 409 for a running Ask, show inline with their message.
-- **Proposed actions.** From P2c, actions proposed by Ask's action tools (S§9.5) appear in the panel as cards with Confirm and Cancel.
+- **Proposed actions.** Until this panel exists (P2b), actions proposed by Ask's action tools appear at the top of Needs you (S§9.5). The panel adds cards with Confirm and Cancel, the same pending actions.
 
 ## 5A. Task view
 
@@ -177,9 +178,9 @@ Runs Switchyard starts (P2c) match by their run record (`runs.task_ref`, S§6.4)
 ```json
 {
   "task":     {"ref": "...", "key": "SWYD-13", "title": "...", "url": "...", "state": "...", "kind": null,
-               "brief": "...", "criteria": ["..."], "plan_approved": false},
+               "brief": "...", "criteria": ["..."], "plan_approved": false, "category": "unstarted"},
   "children": [{"ref": "...", "key": "SWYD-15", "title": "...", "url": "...", "state": "...", "kind": null,
-                "brief": "", "criteria": [], "plan_approved": false}],
+                "brief": "", "criteria": [], "plan_approved": false, "category": "started"}],
   "children_error": null,
   "prs_error": null,
   "prs":      [{"number": 9, "title": "...", "url": "...", "branch": "agent/SWYD-13-ab12cd34", "draft": false,
@@ -212,6 +213,56 @@ This is the same op as in 6.5; the task view slice adds it first, and P2e adds `
 - **Layout.** Task title, key (linked when the adapter gives a URL) and state; its brief and criteria; then three lists: Children (key, title, state; each key opens that task's own view), PRs (number, title, draft or open, checks, review decision; linked), Sessions (the session row of the Sessions panel, with its activity line and Open).
 - **Empty lists** say so ("No child tasks.", "No open PRs.", "No sessions."). `children_error` shows in place of the Children list.
 - **Later slices.** P2c adds Runs; P2d adds the design and its review link; P2e adds the flow chart (6.7). Each is a section of this page.
+
+## 5B. Tracker states
+
+Replaces the abstract task states of S§6.3 (`ready`, `in_progress`, `in_review`) everywhere. Dispatch finds ready tasks with `list` (`categories` `backlog` and `unstarted`) and `is_ready` (5B.2); `set_state` takes the project's configured state names (5B.3). This section supersedes S§6.3's `list` and `set_state`, S§7.1 step 3, S§8's task list and S§12 P1 AC2 ("refuses any state outside in_progress and in_review"); S is not edited.
+
+### 5B.1 Model
+
+```python
+StateCategory = Literal["backlog", "unstarted", "started", "completed", "cancelled"]
+
+@dataclass(frozen=True)
+class TrackerState:        # one workflow state of one tracker project
+    name: str              # the tracker's own name, e.g. "Blocked/In Review"
+    category: StateCategory
+```
+
+`Task` gains `category: StateCategory`; `Task.state` stays the tracker's state name. Every op that returns a Task (`fetch`, `list`, `list_children`) returns `category`, and the Task objects of 5A.2 carry it. A tracker state whose category is not one of the five (Plane's triage state, if a listing ever returns it [U]) makes the adapter fail with a message naming it, not guess. The categories are Plane's five state groups (Plane's adapter already reads each state's `group`; that these are all five Plane has is [U]). An adapter for a tracker with fewer states maps into them: a tracker with only open and closed maps open to `unstarted`, closed to `completed`, and `cancelled` when it can tell [U: GitHub Issues' open and closed states and its close reasons, from GitHub's docs, before that adapter].
+
+### 5B.2 Tracker protocol (S§6.3, changes)
+
+| `op` | request | response |
+|---|---|---|
+| `states` (new) | `project` | `{"states": [TrackerState, ...]}` in the tracker's own order for that project |
+| `list` (changed) | `project`, `categories` (non-empty list of `StateCategory`), optional `limit` (a positive integer: only the newest `limit` tasks by update time [U: `updated_at` on Plane work items, not read by the adapter yet]) | `{"tasks": [Task, ...], "states": [TrackerState, ...]}`, flat, each task with `state` and `category`; `states` as the `states` op returns them, so one read of the project serves both (S§6.3's 60 requests a minute); tasks without `brief` and `criteria` if the tracker makes them expensive |
+
+- The old `list` request (`states`: ready, in_progress, in_review) is removed. Readiness is no longer an adapter state: a task is ready when `plan_approved` is true and its `category` is `backlog` or `unstarted` (`is_ready(task)`, `switchyard/tracker.py`). `plan_approved` is still the tracker's own mark (Plane: the `agent-ready` label).
+- The Plane adapter reads the project's states (`/states/`: name, group and sequence [U: `sequence` in the REST response, see section 9]) and returns them in sequence order. It pages the project's items once per `list`, as now.
+
+### 5B.3 What Switchyard sets
+
+Switchyard sets only two states, from P2c: when it starts work, and when it opens a PR. Their names are per project, in `switchyard.toml`:
+
+```toml
+[[projects]]
+# ...
+state_in_progress = "In Progress"        # the tracker's name for work started
+state_in_review   = "Blocked/In Review"  # the tracker's name for a PR open
+```
+
+- Both default to unset. A P2c run whose project has the name unset skips that tracker update and logs it; it does not refuse to dispatch. `init` offers the project's `started`-category states to choose from when the tracker answers. The Plane adapter exits with an error naming the replacement key when `SWYD_PLANE_STATE_IN_PROGRESS` or `SWYD_PLANE_STATE_IN_REVIEW` is still set, so an old setup is never ignored silently. `doctor` fails for a project whose names are set and not among the tracker's `states`, or whose category is `completed` or `cancelled`. Those two environment variables of the Plane adapter are dropped.
+- `set_state` (S§6.3) takes a `state` that is a tracker state name. The adapter refuses a name that is not among the project's states and any name whose category is `completed` or `cancelled`, so Switchyard still cannot send Done or closed (S§1). `tracker.set_state` checks the name against the project's `states` before it calls the adapter, so the guarantee does not rest on the adapter alone; S§6.4's `run_audit` treats a task in a `completed` category as the gate crossing S§6.4 names ("a Done task").
+
+### 5B.4 Page and API
+
+- **Size.** The `tasks` source already pages the whole project every 60 seconds (S§6.3), so the open tasks add no tracker request; they add payload, in proportion to the open tasks (not measured). The Closed fold's `limit` bounds closed ones only.
+- `GET /api/state` carries, per project, `task_states` (the `states` result) next to `tasks`: a flat list of tasks, as `list` returns it for the open categories `backlog`, `unstarted` and `started`.
+- The Tasks panel shows, per project, one group per state in `task_states` order, with its count, for the open categories. A project's states may differ from another's, so the groups are per project. A state with no tasks shows `None.`. The `agent-ready` mark stays a lamp on a task, not a group.
+- The header's track keeps three stations: ready (`is_ready`); in progress (the tasks in the project's `state_in_progress`, or when it is unset, the tasks of category `started` that are not in `state_in_review`); in review (the tasks in `state_in_review`; with no name set, the station shows no count and says "not set").
+- **Closed tasks** (`completed`, `cancelled`) are history, not work in flight. The panel shows a "Closed" fold per project that loads, when opened, the newest 50 (`list` with `limit`). Its count shows only once loaded. This is the one exception to the rule that nothing is hidden without a count (S§8).
+- MCP `list_tasks` (S§9.5): its `state` argument takes a state name of the project, and a separate boolean `ready` selects `is_ready` tasks (a state may itself be named "Ready"). Its result is grouped by state name.
 
 ## 6. Task workflow
 
@@ -459,11 +510,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC5 With a recorded session JSONL fixture, `GET /api/sessions/<id>/transcript` returns its messages, and appending a line shows up in the next response (unit test). Manual: an interactive session's Open shows its transcript, updating within 5 seconds of a new message. UNVERIFIABLE in CI.
 - AC6 `GET /term/<id>` sends `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'`, and `GET /` still sends `default-src 'self'` (unit test).
 
-**Order (W10).** P2a, P2b, P2s, P2t, P2c, P2d, P2e. Everything used to watch and control agents (Ask panel, activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
-
-**P2b, Ask panel** (section 5).
-- AC1 `ask.events` emits `tool` with `input` and `tool_result` with `ok` and `summary` (≤ 200 characters), shown by unit tests on recorded `stream-json` lines.
-- AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`. UNVERIFIABLE in CI.
+**Order (W10).** S§9.5 and S§12's P2 are not edited: this section governs the order. P2a, P2s, P2t, P2k, P2c, P2d, P2e, P2b. Everything used to watch and control agents (activity line, task view, Running panel with Stop) ships before Switchyard delivers any task work. The Ask panel does not make or break observability (owner decision 2026-12-15), so it comes last; until then Ask keeps its header field, and pending actions show at the top of Needs you (S§9.5). P2d and P2e come before the design-first workflow runs, not before plain P2c runs (task to PR).
 
 **P2s, activity line** (section 4.5).
 - AC1 For each row of the 4.5 table, including a tool call with a missing `file_path` and a `Bash` call whose command is over 300 characters, a recorded transcript tail (fixture lines, one per row) and a session's `status` and `waiting_for` give exactly the table's text (unit tests on `activity`). A tail with a partial first line and no complete message gives null. A transcript whose last line is a 200 KB tool result gives `thinking` (the window doubled), and one whose last line is over 4 MiB gives null.
@@ -481,9 +528,22 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC6 `GET /?task=a/b` serves the page with the same headers as `GET /` (unit test); the token handling of `app.js` keeps `?task=` when it removes the fragment.
 - AC7 Manual: the drawer's "Task view" opens the view, a refresh returns to it, and a key in Children opens that child's view. UNVERIFIABLE in CI.
 
-**P2c, runs, with the Running panel** (S§7, S§10, S§8 panel 2): store, author stage in a worktree, cold review stages with rubric scores, Switchyard pushes and opens the PR, selftest, Ask action tools, and the Running panel: each active run's phase and stage, elapsed time, turns and seconds against caps, and Stop. The task view gains Runs (5A.1). These are S§12 P2's AC1 to AC5, plus:
+**P2k, tracker states** (section 5B).
+- AC1 `states` for the Plane adapter, against a recorded `/states/` response, returns each state's name and category in sequence order. A fake tracker command with a different set of states (for example `Triage` and `QA` in `started`) is shown unchanged.
+- AC2 `list` returns only tasks whose category is in `categories`, each with `state` and `category`; with `limit`, only that many, newest first (adapter tests, recorded responses).
+- AC3 The collector's state carries `task_states` and the flat open tasks per project, with a per-project `{"error": ...}` when the tracker fails (fake tracker with two projects of different states; a test on `GET /api/state`). The collector reads states and tasks with one `list` call per project per refresh (a test counts calls).
+- AC3b Manual: the Tasks panel renders one group per state in order, with counts; the Closed fold loads the newest 50 on opening and shows its count then; the header's in-progress station counts `started`-category tasks when no name is set, and the in-review station says "not set". UNVERIFIABLE in CI (the page has no browser test harness).
+- AC4 `set_state` refuses a name not among the project's states and a name of category `completed` or `cancelled`, both in `tracker.set_state` (fake tracker command that would accept anything) and in the Plane adapter (adapter tests). `doctor` fails for a configured `state_in_progress` or `state_in_review` that is missing or closed.
+- AC4b The Plane adapter exits non-zero with a message naming `state_in_progress` when `SWYD_PLANE_STATE_IN_PROGRESS` is set.
+- AC4c MCP `list_tasks` with `state` set to a state name returns that state's tasks; with `ready` true, the `is_ready` tasks; a project config with `state_in_progress` and `state_in_review` parses, and one with an unknown key still fails (tests).
+- AC5 `is_ready` is true exactly for a task with `plan_approved` and category `backlog` or `unstarted` (unit test over all five categories).
+- AC6 No file under `switchyard/` outside `switchyard/adapters/` contains `"In Progress"` or `"Blocked/In Review"` (a test greps those files; tests, fixtures and docs are exempt).
+- AC7 Manual (also AC3b): the Tasks panel of a Plane project shows the same states, in the same order, as its board. UNVERIFIABLE in CI.
+
+**P2c, runs, with the Running panel** (S§7, S§10, S§8 panel 2): pending actions (S§9.5: cards at the top of Needs you, `POST /api/pending/<id>/confirm` and `/cancel`, 10-minute expiry), store, author stage in a worktree, cold review stages with rubric scores, Switchyard pushes and opens the PR, selftest, Ask action tools, and the Running panel: each active run's phase and stage, elapsed time, turns and seconds against caps, and Stop. The task view gains Runs (5A.1). These are S§12 P2's AC1 to AC5, plus:
 - AC6 A review stage without a parseable `## Scores` section fails. The scores of one with the section are in `scores` (tests with the `local` tracker).
 - AC7 `init` offers the eng-laws plugin install, and `doctor` fails when `claude plugin list --json` lacks it. Every stage's prompt carries the laws text from the installed plugin [U: install path].
+- AC10 A pending action created through the MCP server changes nothing until Confirm, and expires after 10 minutes (injected clock; S§12 P2 AC5).
 - AC8 The Running panel lists an active run with its stage name, elapsed time and turns against caps, from the run record (state payload test); Stop calls `POST /api/runs/<id>/stop` (S§9.1) and the run ends `stopped`.
 - AC9 The whole pipeline (author, review, push, PR, Running panel states, Stop, `needs_input` and answer) is tested against a fake `claude` and a fake `gh` before any real dispatch; the first real run is the owner's explicit action (S§7.1).
 
@@ -502,6 +562,10 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC4 The workflow reaches `ready` when every child not dropped has a latest run that is `review_ready`. A re-approval that removes an entry marks its child `dropped_at`; one that changes an entry whose child has a run is refused.
 - AC5 Manual: the flow view of a workflow with three children (one dependency) shows every node of section 6.7 with its state, and a node click opens its detail. UNVERIFIABLE in CI.
 
+**P2b, Ask panel** (section 5).
+- AC1 `ask.events` emits `tool` with `input` and `tool_result` with `ok` and `summary` (≤ 200 characters), shown by unit tests on recorded `stream-json` lines.
+- AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`. UNVERIFIABLE in CI.
+
 ## 8. Tests
 
 As in S§11: unit tests with the standard library, fake `claude`, `gh` and tracker executables, and the `local` tracker extended with `create_child` and `list_children`. For the WebSocket, a test client written against RFC 6455 in the test file. No new runtime dependency: xterm.js is a static file the browser loads.
@@ -516,4 +580,6 @@ As in S§11: unit tests with the standard library, fake `claude`, `gh` and track
 - Whether `claude plugin list --json` reports the plugin's install path, for passing the laws text (P2c AC7).
 - How the Plane REST API v1 filters work items by `parent` for `list_children` (5A.3): to read from Plane's API docs before P2t.
 - Whether Claude Code keeps the transcript tool names and input keys of 4.5 across versions; the table is tested against recorded lines only.
+- Plane's `/states/` response carrying `group` and `sequence` for every state: `group` is read by the current adapter; `sequence` is in the Plane MCP's state listing (seen 2026-12-15), not yet read from the REST API the adapter uses.
+- Plane's work items carrying `updated_at`, and a states listing never returning a state group outside the five (5B.1, 5B.2).
 - Plane `parent` on work item create through the REST API v1 used by the adapter (6.5). The Plane MCP server's `parent` field and the `parent` key in a created item's JSON are evidence, but not of the REST call itself.
