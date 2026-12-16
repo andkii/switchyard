@@ -19,7 +19,7 @@ TOKEN = "test-token-0123456789"
 
 def task(ref, key, **kw):
     return dict({"ref": ref, "key": key, "title": "T " + key, "url": "https://t.example/" + key, "state": "Todo",
-                 "kind": None, "brief": "", "criteria": [], "plan_approved": False}, **kw)
+                 "category": "unstarted", "kind": None, "brief": "", "criteria": [], "plan_approved": False}, **kw)
 
 
 class Matches(unittest.TestCase):

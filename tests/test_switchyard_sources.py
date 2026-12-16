@@ -125,8 +125,10 @@ class OpenPrs(TempDirTest):
             githost.open_prs(self.dir, command=gh)
 
 
-TASK = {"ref": "r1", "key": "EX-1", "title": "One", "url": "https://example.test/EX-1", "state": "Todo",
+TASK = {"ref": "r1", "key": "EX-1", "title": "One", "url": "https://example.test/EX-1", "state": "Todo", "category": "unstarted",
         "kind": None, "brief": "Do one.", "criteria": ["AC1 one"], "plan_approved": True}
+STATES = [{"name": "Todo", "category": "unstarted"}, {"name": "Triage", "category": "started"},
+          {"name": "QA", "category": "started"}, {"name": "Shipped", "category": "completed"}]
 
 
 class Tracker(TempDirTest):
@@ -141,51 +143,108 @@ class Tracker(TempDirTest):
             """)
         return [path], record
 
+    def answer(self, tasks=(), states=STATES):
+        return self.fake(json.dumps({"tasks": list(tasks), "states": states}))
+
     def test_list(self):
-        command, record = self.fake(json.dumps({"tasks": {"ready": [TASK], "in_review": []}}))
-        tasks = tracker.list_tasks(command, "P", ("ready", "in_review"))
-        self.assertEqual(load(record), {"op": "list", "project": "P", "states": ["ready", "in_review"]})
-        self.assertEqual(tasks["ready"][0].key, "EX-1")
-        self.assertEqual(tasks["ready"][0].criteria, ("AC1 one",))
-        self.assertEqual(tasks["in_review"], [])
+        command, record = self.answer([TASK])
+        tasks, states = tracker.list_tasks(command, "P", ("unstarted", "started"))
+        self.assertEqual(load(record), {"op": "list", "project": "P", "categories": ["unstarted", "started"]})
+        self.assertEqual((tasks[0].key, tasks[0].state, tasks[0].category, tasks[0].parent_ref), ("EX-1", "Todo", "unstarted", None))
+        self.assertEqual(tasks[0].criteria, ("AC1 one",))
+        self.assertEqual([(s.name, s.category) for s in states], [(s["name"], s["category"]) for s in STATES])
+
+    def test_a_tracker_with_other_states_is_shown_unchanged(self):
+        command, _ = self.answer([])
+        self.assertEqual([s.name for s in tracker.list_states(command, "P")], ["Todo", "Triage", "QA", "Shipped"])
+
+    def test_list_limit_is_sent(self):
+        command, record = self.answer()
+        tracker.list_tasks(command, "P", ["completed"], limit=50)
+        self.assertEqual(load(record)["limit"], 50)
 
     def test_fetch(self):
-        command, record = self.fake(json.dumps(TASK))
-        self.assertEqual(tracker.fetch_task(command, "P", "r1").brief, "Do one.")
+        command, record = self.fake(json.dumps(dict(TASK, parent_ref="p0")))
+        task = tracker.fetch_task(command, "P", "r1")
+        self.assertEqual((task.brief, task.parent_ref), ("Do one.", "p0"))
         self.assertEqual(load(record), {"op": "fetch", "project": "P", "ref": "r1"})
 
     def test_list_without_brief_and_criteria(self):
         # design 6.3: a list response may leave out brief and criteria
         slim = {k: v for k, v in TASK.items() if k not in ("brief", "criteria")}
-        command, _ = self.fake(json.dumps({"tasks": {"ready": [slim]}}))
-        task = tracker.list_tasks(command, "P", ["ready"])["ready"][0]
+        command, _ = self.answer([slim])
+        task = tracker.list_tasks(command, "P", ["unstarted"])[0][0]
         self.assertEqual((task.brief, task.criteria), ("", ()))
 
     def test_invalid_task(self):
         for bad in ({**TASK, "criteria": "AC1"}, {**TASK, "plan_approved": "yes"}, {**TASK, "kind": 3},
+                    {**TASK, "category": "ready"}, {**TASK, "parent_ref": 5},
+                    {k: v for k, v in TASK.items() if k != "category"},
                     {k: v for k, v in TASK.items() if k != "url"}, "not a task"):
             with self.subTest(bad=bad):
-                command, _ = self.fake(json.dumps({"tasks": {"ready": [bad]}}))
+                command, _ = self.answer([bad])
                 with self.assertRaisesRegex(tracker.TrackerError, "invalid task"):
-                    tracker.list_tasks(command, "P", ["ready"])
+                    tracker.list_tasks(command, "P", ["unstarted"])
 
     def test_exit_code(self):
         command, _ = self.fake("", code=1)
         with self.assertRaisesRegex(tracker.TrackerError, "exit 1: tracker said no"):
-            tracker.list_tasks(command, "P", ["ready"])
+            tracker.list_tasks(command, "P", ["unstarted"])
 
     def test_not_json(self):
-        for out in ("nope", "[]", json.dumps({"tasks": "x"}), json.dumps({"tasks": [TASK]}),
-                    json.dumps({"tasks": {"in_review": []}}), json.dumps({"tasks": {"ready": {}}})):
+        for out in ("nope", "[]", json.dumps({"tasks": "x", "states": []}), json.dumps({"tasks": [TASK]}),
+                    json.dumps({"tasks": {"ready": []}, "states": []}), json.dumps({"tasks": [], "states": "x"}),
+                    json.dumps({"tasks": [], "states": [{"name": "A", "category": "ready"}]}),
+                    json.dumps({"tasks": [], "states": [{"category": "started"}]})):
             with self.subTest(out=out):
                 command, _ = self.fake(out)
                 with self.assertRaises(tracker.TrackerError):
-                    tracker.list_tasks(command, "P", ["ready"])
+                    tracker.list_tasks(command, "P", ["unstarted"])
 
-    def test_unknown_state(self):
-        for states in (["done"], [], ["ready", "closed"]):
-            with self.subTest(states=states), self.assertRaises(ValueError):
-                tracker.list_tasks(["true"], "P", states)
+    def test_unknown_category(self):
+        for categories in (["done"], [], ["unstarted", "closed"], ["ready"]):
+            with self.subTest(categories=categories), self.assertRaises(ValueError):
+                tracker.list_tasks(["true"], "P", categories)
+
+    def test_bad_limit(self):
+        for limit in (0, -1, "5", True):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                tracker.list_tasks(["true"], "P", ["completed"], limit=limit)
+
+    def test_is_ready_exactly_for_an_approved_backlog_or_unstarted_task(self):
+        for category in ("backlog", "unstarted", "started", "completed", "cancelled"):
+            for approved in (True, False):
+                task = tracker.to_task(dict(TASK, category=category, plan_approved=approved))
+                self.assertEqual(tracker.is_ready(task), approved and category in ("backlog", "unstarted"), (category, approved))
+
+
+class SetState(TempDirTest):
+    """tracker.set_state refuses what Switchyard must never send, whatever the adapter would accept (design 5B.3)."""
+
+    def adapter(self):
+        record = os.path.join(self.dir, "requests.jsonl")
+        path = write_exe(self.dir, "tracker", f"""
+            import json, sys
+            req = json.load(sys.stdin)
+            open({record!r}, "a").write(json.dumps(req) + "\\n")
+            print(json.dumps({{"states": {STATES!r}}} if req["op"] == "states" else {{}}))
+            """)
+        return [path], record
+
+    def sent(self, record):
+        return [json.loads(line) for line in open(record)] if os.path.exists(record) else []
+
+    def test_sets_a_named_state(self):
+        command, record = self.adapter()
+        tracker.set_state(command, "P", "r1", "Triage")
+        self.assertEqual(self.sent(record)[-1], {"op": "set_state", "project": "P", "ref": "r1", "state": "Triage"})
+
+    def test_refuses_an_unknown_name_and_a_closed_one_before_calling_set_state(self):
+        command, record = self.adapter()
+        for name in ("Doing", "in_progress", "Shipped"):
+            with self.subTest(name=name), self.assertRaises(tracker.TrackerError):
+                tracker.set_state(command, "P", "r1", name)
+        self.assertEqual([r["op"] for r in self.sent(record)], ["states"] * 3)
 
 
 class ClaudeSessions(TempDirTest):

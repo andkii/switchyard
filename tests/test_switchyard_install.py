@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from switchyard import __main__ as cli  # noqa: E402
-from switchyard import config, doctor, endpoint, init, mcp, service  # noqa: E402
+from switchyard import config, doctor, endpoint, init, mcp, model, service  # noqa: E402
 from test_switchyard_web import write_exe  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -28,7 +28,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-def config_text(port, repo, state_dir, tracker='["true"]', extra=""):
+def config_text(port, repo, state_dir, tracker='["true"]', extra="", project_extra=""):
     return f"""
 [server]
 port = {port}
@@ -47,6 +47,7 @@ repo = "{repo}"
 default_branch = "main"
 tracker = "t"
 tracker_project = "P"
+{project_extra}
 """
 
 
@@ -151,7 +152,7 @@ class Init(Temp):
                            "ex", "two", repo2, "trunk", "P2",          # a duplicate id is refused
                            "")
         with mock.patch("sys.stdout", io.StringIO()) as out:
-            self.assertEqual(init.run(self.config, ask=ask), 0)
+            self.assertEqual(init.run(self.config, ask=ask, states_of=lambda project: []), 0)
         cfg = config.load(self.config)
         self.assertEqual(cfg.server.port, 8791)
         self.assertEqual([(p.id, p.repo, p.default_branch, p.tracker_project) for p in cfg.projects],
@@ -160,6 +161,31 @@ class Init(Temp):
         self.assertEqual(cfg.usage.ceiling_pct, {"five_hour": 80.0, "seven_day": 85.0})
         for refused in ("a port number", "at least one project", "an existing directory", "already used"):
             self.assertIn(refused, out.getvalue())
+
+    def test_offers_the_started_states_and_writes_the_chosen_names(self):
+        states = [model.TrackerState("Todo", "unstarted"), model.TrackerState("Doing", "started"),
+                  model.TrackerState("Review", "started"), model.TrackerState("Done", "completed")]
+        ask = self.answers("8791", "ex", self.dir, "", "P1",
+                           "9", "1",                   # 9 is not offered and is asked again; 1 = Doing
+                           "2",                        # 2 = Review
+                           "")
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(init.run(self.config, ask=ask, states_of=lambda project: states), 0)
+        offered = out.getvalue().split("work has started")[1]
+        self.assertIn("1. Doing", offered)
+        self.assertIn("2. Review", offered)
+        self.assertNotIn("Todo", offered)               # only `started` states are offered
+        self.assertIn("a number from 1 to 2", out.getvalue())
+        project = config.load(self.config).projects[0]
+        self.assertEqual((project.state_in_progress, project.state_in_review), ("Doing", "Review"))
+
+    def test_leaving_the_states_empty_sets_none(self):
+        states = [model.TrackerState("Doing", "started")]
+        ask = self.answers("8791", "ex", self.dir, "", "P1", "", "", "")
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(init.run(self.config, ask=ask, states_of=lambda project: states), 0)
+        project = config.load(self.config).projects[0]
+        self.assertEqual((project.state_in_progress, project.state_in_review), (None, None))
 
     def test_branch_offered_from_origin_head(self):
         subprocess.run(["git", "init", "-q", self.dir], check=True)
@@ -200,7 +226,10 @@ import json, os, sys
 request = json.load(sys.stdin)
 if os.environ.get("DOCTOR_TRACKER_FAIL"):
     sys.stderr.write("PLANE_API_KEY is not set"); sys.exit(1)
-print(json.dumps({"tasks": {s: [] for s in request["states"]}}))
+if request["op"] != "states":
+    sys.stderr.write("doctor asked for " + request["op"]); sys.exit(1)
+print(json.dumps({"states": [{"name": "Todo", "category": "unstarted"}, {"name": "Doing", "category": "started"},
+                             {"name": "Review", "category": "started"}, {"name": "Done", "category": "completed"}]}))
 """
 
 
@@ -246,7 +275,16 @@ class Doctor(Temp):
         self.assertIn("FAIL  gh: exit 1", text)
         self.assertIn("FAIL  gh auth: exit 1", text)
         self.assertIn("fix: run `gh auth login`", text)
-        self.assertIn("FAIL  tracker: t for ex: list: exit 1: PLANE_API_KEY is not set", text)
+        self.assertIn("FAIL  tracker: t for ex: states: exit 1: PLANE_API_KEY is not set", text)
+
+    def test_configured_state_names_must_be_open_states_of_the_tracker(self):
+        code, lines, _ = self.run_doctor(project_extra='state_in_progress = "Doing"\nstate_in_review = "Review"')
+        self.assertEqual(code, 0, lines)
+        for extra, message in (('state_in_progress = "In Progress"', "ex.state_in_progress 'In Progress' is not a state"),
+                               ('state_in_review = "Done"', "ex.state_in_review 'Done' is a completed state")):
+            code, lines, _ = self.run_doctor(project_extra=extra)
+            self.assertEqual(code, 1, extra)
+            self.assertIn(message, "\n".join(lines))
 
     def test_port(self):
         with socket.socket() as taken:

@@ -79,11 +79,13 @@ class Fixture(unittest.TestCase):
                          {"id": "w1", "status": "waiting", "state": "blocked", "project": "ex"},
                          {"id": "gone1", "state": "blocked", "project": None}]
         self.usage = []
-        task = {k: TASK[k] for k in ("ref", "key", "title", "url", "state", "kind", "plan_approved")}
+        task = {k: TASK[k] for k in ("ref", "key", "title", "url", "state", "category", "kind", "plan_approved")}
+        review = dict(task, brief="", criteria=[], state="Blocked/In Review", category="started", ready=False)
         self.c = collector.Collector(cfg, sources={
             "hand_sessions": lambda: list(self.sessions),
             "claude_usage": lambda: list(self.usage),
-            "tasks": lambda: {"ex": {"ready": [], "in_progress": [], "in_review": [dict(task, brief="", criteria=[])]}},
+            "tasks": lambda: {"ex": {"tasks": [dict(task, brief="", criteria=[], ready=True), review],
+                                     "states": [{"name": "Todo", "category": "unstarted"}, {"name": "Blocked/In Review", "category": "started"}]}},
             "prs": lambda: {"ex": [{"number": 7, "title": "t", "checks": "failing"}, {"number": 8, "title": "u", "checks": "passing"}]},
         })
         for name in self.c.sources:
@@ -163,11 +165,15 @@ class McpTools(Fixture):
     def test_each_tool(self):
         err, ov = self.call("get_overview")
         self.assertFalse(err)
-        self.assertEqual(ov["projects"]["ex"], {"tasks": {"ready": 0, "in_progress": 0, "in_review": 1}, "open_prs": 2, "failing_prs": [7]})
+        self.assertEqual(ov["projects"]["ex"], {"tasks": {"Todo": 1, "Blocked/In Review": 1}, "open_prs": 2, "failing_prs": [7]})
         self.assertEqual([s["id"] for s in ov["needs_you"]], ["w1"])
         self.assertEqual((ov["busy_sessions"], ov["not_running_sessions"]), (1, 1))
         self.assertEqual([s["id"] for s in self.call("list_sessions", project="other")[1]], ["gone1"])
-        self.assertEqual(self.call("list_tasks", state="in_review")[1], {"ex": {"in_review": [{"ref": "r1", "key": "EX-1", "title": "One", "url": "https://example.test/EX-1", "kind": None}]}})
+        one = {"ref": "r1", "key": "EX-1", "title": "One", "url": "https://example.test/EX-1", "kind": None}
+        self.assertEqual(self.call("list_tasks", state="Blocked/In Review")[1], {"ex": {"Blocked/In Review": [one]}})
+        self.assertEqual(self.call("list_tasks", ready=True)[1], {"ex": {"Todo": [one]}})
+        self.assertEqual(set(self.call("list_tasks")[1]["ex"]), {"Todo", "Blocked/In Review"})
+        self.assertEqual(self.call("list_tasks", state="No such state")[1], {"ex": {}})
         self.assertEqual(self.call("get_task", project="ex", ref="r1")[1]["criteria"], ["AC1 one"])
         self.assertEqual(self.call("get_session_logs", id="live1")[1]["text"], "building 100%\n")
         self.assertEqual([pr["number"] for pr in self.call("list_prs", project="ex")[1]["ex"]], [7, 8])
@@ -179,7 +185,7 @@ class McpTools(Fixture):
         self.assertTrue(err)
         self.assertIn("no such task", text)
         self.assertEqual(self.call("get_task", project="ex"), (True, "missing argument(s) ['ref']"))
-        self.assertTrue(self.call("list_tasks", state="done")[0])
+        self.assertTrue(self.call("list_tasks", ready="yes")[0])
         self.assertTrue(self.call("list_prs", colour="red")[0])
 
     def test_as_a_process(self):

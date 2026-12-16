@@ -61,6 +61,19 @@ class Config(unittest.TestCase):
         self.assertEqual(set(cfg.agents), {"claude", "codex"})
         self.assertEqual(cfg.projects[0].repo, os.path.normpath(self.repo))
 
+    def test_state_names_per_project(self):
+        cfg = config.parse(self.raw)
+        self.assertEqual((cfg.projects[0].state_in_progress, cfg.projects[0].state_in_review), (None, None))
+        raw = self.changed(lambda r: r["projects"][0].update(state_in_progress="In Progress", state_in_review="Blocked/In Review"))
+        project = config.parse(raw).projects[0]
+        self.assertEqual((project.state_in_progress, project.state_in_review), ("In Progress", "Blocked/In Review"))
+
+    def test_state_names_rejected(self):
+        for key in ("state_in_progress", "state_in_review"):
+            for value in ("", "  ", 3, ["Doing"]):
+                with self.subTest(key=key, value=value), self.assertRaises(config.ConfigError):
+                    config.parse(self.changed(lambda r: r["projects"][0].update({key: value})))
+
     def test_snapshot_path_expanded(self):
         raw = self.changed(lambda r: r["usage"].update(claude_snapshot="~/snap.json"))
         self.assertEqual(config.parse(raw).usage.claude_snapshot, os.path.expanduser("~/snap.json"))

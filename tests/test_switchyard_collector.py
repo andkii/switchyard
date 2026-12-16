@@ -182,21 +182,30 @@ class DefaultSources(unittest.TestCase):
         c.run_source("tasks")
         _, state = c.state()
         self.assertIn("token rejected", state["tasks"]["ex"]["error"])
+        self.assertNotIn("ex", state["task_states"])
         self.assertEqual(state["errors"], {})
 
     def test_tasks_by_state(self):
         script = os.path.join(self.tmp.name, "tracker.py")
-        task = {"ref": "r", "key": "EX-1", "title": "t", "url": "u", "state": "s", "kind": None, "brief": "b",
-                "criteria": ["c"], "plan_approved": False}
+        task = {"ref": "r", "key": "EX-1", "title": "t", "url": "u", "state": "Todo", "category": "unstarted",
+                "kind": None, "brief": "b", "criteria": ["c"], "plan_approved": True}
+        states = [{"name": "Todo", "category": "unstarted"}, {"name": "Triage", "category": "started"}]
+        log = os.path.join(self.tmp.name, "calls")
         with open(script, "w") as f:
             f.write("import json, sys\nreq = json.load(sys.stdin)\n"
-                    f"print(json.dumps({{'tasks': {{s: [dict({task!r}, state=s)] for s in req['states']}}}}))\n")
+                    f"open({log!r}, 'a').write(json.dumps(req) + '\\n')\n"
+                    f"print(json.dumps({{'tasks': [{task!r}, dict({task!r}, state='Triage', category='started', plan_approved=True)], "
+                    f"'states': {states!r}}}))\n")
         c = collector.Collector(make_config(self.tmp.name, [sys.executable, script]))
         c.run_source("tasks")
-        tasks = c.state()[1]["tasks"]["ex"]
-        self.assertEqual({s: [t["state"] for t in tasks[s]] for s in tasks},
-                         {"ready": ["ready"], "in_progress": ["in_progress"], "in_review": ["in_review"]})
-        json.dumps(c.state()[1])     # the state is JSON-serialisable
+        state = c.state()[1]
+        self.assertEqual([(t["state"], t["category"], t["ready"]) for t in state["tasks"]["ex"]],
+                         [("Todo", "unstarted", True), ("Triage", "started", False)])
+        self.assertEqual(state["task_states"]["ex"], states)
+        with open(log) as f:     # one `list` per project per refresh, for the open categories only
+            self.assertEqual([json.loads(line) for line in f],
+                             [{"op": "list", "project": "P", "categories": ["backlog", "unstarted", "started"]}])
+        json.dumps(state)     # the state is JSON-serialisable
 
 
 if __name__ == "__main__":

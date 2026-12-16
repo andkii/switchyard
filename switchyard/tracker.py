@@ -4,9 +4,7 @@ import subprocess
 import sys
 import time
 
-from .model import Task
-
-STATES = ("ready", "in_progress", "in_review")
+from .model import CATEGORIES, CLOSED_CATEGORIES, Task, TrackerState
 
 
 class TrackerError(RuntimeError):
@@ -42,7 +40,7 @@ def run(command, request, timeout):
 
 
 def to_task(d):
-    """A task from a `list` or `fetch` response; `list` may leave out brief and criteria (design section 6.3)."""
+    """A task from a `list`, `fetch` or `list_children` response; `list` may leave out brief and criteria (design section 6.3)."""
     try:
         criteria = d.get("criteria", [])
         if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
@@ -55,7 +53,13 @@ def to_task(d):
             raise TypeError("ref, key, title, url, state and brief must be strings")
         if not isinstance(d["plan_approved"], bool):
             raise TypeError("plan_approved must be a boolean")
-        return Task(**fields, kind=kind, criteria=tuple(criteria), plan_approved=d["plan_approved"])
+        if d["category"] not in CATEGORIES:
+            raise TypeError(f"category must be one of {CATEGORIES}, not {d['category']!r}")
+        parent = d.get("parent_ref")
+        if parent is not None and not isinstance(parent, str):
+            raise TypeError("parent_ref must be a string or null")
+        return Task(**fields, kind=kind, criteria=tuple(criteria), plan_approved=d["plan_approved"],
+                    category=d["category"], parent_ref=parent)
     except (KeyError, TypeError, AttributeError) as err:
         raise TrackerError(f"invalid task {d.get('key', d.get('ref')) if isinstance(d, dict) else d!r}: {err}") from None
 
@@ -64,15 +68,55 @@ def fetch_task(command, project, ref):
     return to_task(call(command, {"op": "fetch", "project": project, "ref": ref}))
 
 
-def list_tasks(command, project, states):
-    """Tasks of each requested state, from one `list` call: {state: [Task, ...]} (design section 6.3)."""
-    if not states or any(s not in STATES for s in states):
-        raise ValueError(f"states must be a non-empty subset of {STATES}, not {states!r}")
-    out = call(command, {"op": "list", "project": project, "states": list(states)})
+def to_state(d):
+    if not isinstance(d, dict) or not isinstance(d.get("name"), str) or not d["name"] or d.get("category") not in CATEGORIES:
+        raise TrackerError(f"invalid state {d!r}: needs a name and a category of {CATEGORIES}")
+    return TrackerState(name=d["name"], category=d["category"])
+
+
+def to_states(out, op):
+    states = out.get("states")
+    if not isinstance(states, list):
+        raise TrackerError(f"{op}: states must be a list")
+    return [to_state(s) for s in states]
+
+
+def list_states(command, project):
+    """The project's workflow states in the tracker's own order (design workflow.md section 5B.2)."""
+    return to_states(call(command, {"op": "states", "project": project}), "states")
+
+
+def list_tasks(command, project, categories, limit=None):
+    """Tasks whose state is in one of `categories`, and the project's states: ([Task, ...], [TrackerState, ...]).
+    `limit` keeps only the newest tasks by update time (section 5B.2)."""
+    if not categories or any(c not in CATEGORIES for c in categories):
+        raise ValueError(f"categories must be a non-empty subset of {CATEGORIES}, not {categories!r}")
+    request = {"op": "list", "project": project, "categories": list(categories)}
+    if limit is not None:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError(f"limit must be a positive integer, not {limit!r}")
+        request["limit"] = limit
+    out = call(command, request)
     tasks = out.get("tasks")
-    if not isinstance(tasks, dict) or set(tasks) != set(states) or not all(isinstance(v, list) for v in tasks.values()):
-        raise TrackerError("list: tasks must map each requested state to a list")
-    return {state: [to_task(t) for t in tasks[state]] for state in states}
+    if not isinstance(tasks, list):
+        raise TrackerError("list: tasks must be a list")
+    return [to_task(t) for t in tasks], to_states(out, "list")
+
+
+def is_ready(task):
+    """Ready for an agent: the tracker's own mark (`plan_approved`) on a task not yet started (section 5B.2)."""
+    return task.plan_approved and task.category in ("backlog", "unstarted")
+
+
+def set_state(command, project, ref, state):
+    """Set a task's state by the tracker's name for it. Refuses a name that is not among the project's states and
+    one whose category is closed, so Switchyard cannot send Done or cancelled (S§1), whatever the adapter does."""
+    named = {s.name: s for s in list_states(command, project)}
+    if state not in named:
+        raise TrackerError(f"set_state: {state!r} is not a state of this project")
+    if named[state].category in CLOSED_CATEGORIES:
+        raise TrackerError(f"set_state: {state!r} is a {named[state].category} state; Switchyard never closes a task")
+    call(command, {"op": "set_state", "project": project, "ref": ref, "state": state})
 
 
 def list_children(command, project, ref):

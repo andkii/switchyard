@@ -22,7 +22,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import endpoint, taskview, term, tracker
 from .ask import Asker
 from .drivers import claude
+from .model import CLOSED_CATEGORIES
 
+CLOSED_LIMIT = 50                  # workflow.md 5B.4
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 # Fixed map from URL path to file: no filesystem path is built from a request (section 9.2).
 STATIC_ROUTES = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -208,6 +210,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.task_detail(*parts, fresh="fresh" in urllib.parse.parse_qs(query))
         if path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] == "view":
             return self.task_view(*parts[:2])
+        if path.startswith("/api/closed/") and len(parts) == 1:
+            return self.closed_tasks(parts[0])
         if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "logs":
             return self.session_logs(parts[0])
         if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "transcript":
@@ -288,6 +292,20 @@ class Handler(BaseHTTPRequestHandler):
             self.log_message("task %s/%s: %s", project_id, ref, err)
             return self.send_json(502, {"error": str(err)})
         return self.send_json(200, task)
+
+    def closed_tasks(self, project_id):
+        """GET /api/closed/<project>: the newest CLOSED_LIMIT completed or cancelled tasks (workflow.md 5B.4). Read on
+        demand when the page's Closed fold opens, never by the collector."""
+        project = next((p for p in self.server.collector.config.projects if p.id == project_id), None)
+        if project is None:
+            return self.send_json(404, {"error": f"unknown project {project_id!r}"})
+        try:
+            tasks, _ = tracker.list_tasks(self.server.collector.config.trackers[project.tracker], project.tracker_project,
+                                          CLOSED_CATEGORIES, limit=CLOSED_LIMIT)
+        except tracker.TrackerError as err:
+            self.log_message("closed %s: %s", project_id, err)
+            return self.send_json(502, {"error": str(err)})
+        return self.send_json(200, {"tasks": [asdict(t) for t in tasks]})
 
     def task_view(self, project_id, ref):
         """GET /api/tasks/<project>/<ref>/view: the task, its children, and its open PRs and sessions (workflow.md 5A)."""

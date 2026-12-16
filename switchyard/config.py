@@ -27,7 +27,8 @@ TERM_MAX_OPEN = 4                  # open session terminals, docs/designs/workfl
 AGENT_KEYS = {"command", "roles", "guard_plugin", "plugins"}
 TRACKER_KEYS = {"command"}
 PROJECT_KEYS = {"id", "repo", "default_branch", "tracker", "tracker_project", "author", "worktree_setup",
-                "auto_dispatch", "default_kind", "worktree_dir", "branch", "extra_allow"}
+                "auto_dispatch", "default_kind", "worktree_dir", "branch", "extra_allow",
+                "state_in_progress", "state_in_review"}
 WINDOWS = ("five_hour", "seven_day")
 
 
@@ -179,8 +180,15 @@ def parse_projects(raw, agents, trackers):
         author = table.get("author", "claude")
         if author not in agents:
             raise ConfigError(f"{where}.author {author!r} is not defined in [agents]")
+        names = {}
+        for key in ("state_in_progress", "state_in_review"):
+            if key in table:
+                names[key] = need(where, table, key, str)
+                if not names[key].strip():
+                    raise ConfigError(f"{where}.{key} must not be empty")
         projects.append(Project(id=pid, repo=os.path.realpath(repo), default_branch=need(where, table, "default_branch", str),
-                                tracker=tracker, tracker_project=need(where, table, "tracker_project", str), author=author))
+                                tracker=tracker, tracker_project=need(where, table, "tracker_project", str), author=author,
+                                **names))
     return tuple(projects)
 
 

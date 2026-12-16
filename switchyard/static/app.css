@@ -85,6 +85,7 @@ h1 { font-size: 15px; font-weight: 650; margin: 0; }
 h2 { position: sticky; top: 0; z-index: 1; background: var(--bg); font-size: 13px; font-weight: 600; margin: 0;
      padding: .45rem 0 .2rem; display: flex; gap: .4rem; align-items: baseline; }
 h2 b { color: var(--muted); font-weight: 600; }
+h4 { font-size: 12px; font-weight: 600; color: var(--muted); margin: .35rem 0 .05rem; padding-left: .6rem; display: flex; gap: .4rem; }
 h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: .35rem 0 .05rem; display: flex; gap: .4rem; }
 h3 .err { color: var(--red); font-weight: 400; }
 

@@ -43,13 +43,23 @@ def by_project(mapping, args):
     return {p: v for p, v in mapping.items() if not project or p == project}
 
 
+def count_by_state(tasks):
+    """Open tasks per tracker state name, or the project's error as it is."""
+    if not isinstance(tasks, list):
+        return tasks
+    counts = {}
+    for t in tasks:
+        counts[t["state"]] = counts.get(t["state"], 0) + 1
+    return counts
+
+
 def view_overview(state, args):
     sessions = state["hand_sessions"]
     per_project = {}
     for p in state["projects"]:
         tasks, prs = state["tasks"].get(p["id"]), state["prs"].get(p["id"])
         per_project[p["id"]] = {
-            "tasks": {k: len(v) for k, v in tasks.items()} if isinstance(tasks, dict) and "error" not in tasks else tasks,
+            "tasks": count_by_state(tasks),
             "open_prs": len(prs) if isinstance(prs, list) else prs,
             "failing_prs": [pr["number"] for pr in prs if pr["checks"] == "failing"] if isinstance(prs, list) else [],
         }
@@ -66,12 +76,16 @@ def view_sessions(state, args):
 
 
 def view_tasks(state, args):
-    wanted = args.get("state")
+    wanted, ready = args.get("state"), args.get("ready")
     out = {}
     for p, tasks in by_project(state["tasks"], args).items():
-        if isinstance(tasks, dict) and "error" not in tasks:
-            tasks = {k: [{f: t[f] for f in ("ref", "key", "title", "url", "kind")} for t in v]
-                     for k, v in tasks.items() if not wanted or k == wanted}
+        if isinstance(tasks, list):
+            grouped = {}
+            for t in tasks:
+                if (wanted and t["state"] != wanted) or (ready and not t.get("ready")):
+                    continue
+                grouped.setdefault(t["state"], []).append({f: t[f] for f in ("ref", "key", "title", "url", "kind")})
+            tasks = grouped
         out[p] = tasks
     return out
 
@@ -111,9 +125,10 @@ TOOLS = (
     McpTool("get_session_logs", "Recent terminal output of a running background session, by the id list_sessions "
             "gives. Fails for a session whose process is gone.", schema({"id": {"type": "string"}}, ["id"]),
             "GET", "/api/sessions/{id}/logs", False, "P1.6"),
-    McpTool("list_tasks", "Tracker tasks per project in the states ready, in_progress and in_review: ref, key, title, "
-            "url, kind. Use get_task for the brief and acceptance criteria.",
-            schema({"project": PROJECT, "state": {"type": "string", "enum": ["ready", "in_progress", "in_review"]}}),
+    McpTool("list_tasks", "Open tracker tasks per project, grouped by the tracker's own state names (they differ per "
+            "project): ref, key, title, url, kind. `state` keeps one state by name; `ready` true keeps the tasks an "
+            "agent may start. Closed tasks are not listed. Use get_task for the brief and acceptance criteria.",
+            schema({"project": PROJECT, "state": {"type": "string"}, "ready": {"type": "boolean"}}),
             "GET", "/api/state", False, "P1.6", view_tasks),
     McpTool("get_task", "One task with its brief, acceptance criteria, state and plan approval. `ref` is the ref "
             "list_tasks gives, not the key.", schema({"project": {"type": "string"}, "ref": {"type": "string"}},
@@ -177,9 +192,12 @@ def call_tool(tool, args):
             raise ApiError(f"missing argument(s) {missing}" if missing else f"unknown argument(s) {unknown}")
         for key, value in args.items():
             spec = tool.input_schema["properties"][key]
-            if not isinstance(value, str) or ("enum" in spec and value not in spec["enum"]):
+            if spec["type"] == "boolean":
+                if not isinstance(value, bool):
+                    raise ApiError(f"argument {key} must be true or false")
+            elif not isinstance(value, str) or ("enum" in spec and value not in spec["enum"]):
                 raise ApiError(f"argument {key} must be " + (f"one of {spec['enum']}" if "enum" in spec else "a string"))
-        path = tool.path.format(**{k: urllib.parse.quote(v, safe="") for k, v in args.items()})
+        path = tool.path.format(**{k: urllib.parse.quote(v, safe="") for k, v in args.items() if isinstance(v, str)})
         body = api_get(path)
         value = tool.view(body, args) if tool.view else body
         return {"content": [{"type": "text", "text": json.dumps(value)}], "isError": False}

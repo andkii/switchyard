@@ -7,6 +7,7 @@ import sys
 import tomllib
 
 from . import config as config_module
+from . import tracker
 
 USAGE_SECTION = """[usage]                     # initial values of design section 14.2, not measurements
 ceiling_pct = { five_hour = 80, seven_day = 85 }   # no new stage at or above
@@ -70,10 +71,29 @@ def render(port, projects, claude, codex):
         lines += ["", "[[projects]]", f"id = {q(p['id'])}", f"repo = {q(p['repo'])}",
                   f"default_branch = {q(p['default_branch'])}", 'tracker = "plane"',
                   f"tracker_project = {q(p['tracker_project'])}   # the Plane project's id (uuid)"]
+        for key, comment in (("state_in_progress", "the tracker's name for work started"),
+                             ("state_in_review", "the tracker's name for a PR open")):
+            if p.get(key):
+                lines.append(f"{key} = {q(p[key])}   # {comment}")
     return "\n".join(lines) + "\n"
 
 
-def run(path, ask=input):
+def plane_states(tracker_project):
+    """The project's states from the Plane adapter, or [] when it does not answer (no credentials in this shell)."""
+    try:
+        return tracker.list_states([sys.executable, "-m", "switchyard.adapters.plane"], tracker_project)
+    except (tracker.TrackerError, ValueError):
+        return []
+
+
+def choose_state(ask, states, prompt):
+    """A `started` state chosen by number, or None to leave it unset."""
+    answer = ask_until(ask, prompt, lambda a: None if not a or (a.isdigit() and 1 <= int(a) <= len(states))
+                       else f"a number from 1 to {len(states)}, or empty")
+    return states[int(answer) - 1] if answer else None
+
+
+def run(path, ask=input, states_of=plane_states):
     path = os.path.abspath(os.path.expanduser(path))
     if os.path.exists(path):
         print(f"switchyard init: {path} exists; not overwritten", file=sys.stderr)
@@ -92,7 +112,15 @@ def run(path, ask=input):
         branch = ask_until(ask, "  Default branch", lambda a: None if a else "a branch name",
                            detected_branch(repo) or "main")
         tracker_project = ask_until(ask, "  Plane project id", lambda a: None if a else "the project's id")
-        projects.append({"id": project_id, "repo": repo, "default_branch": branch, "tracker_project": tracker_project})
+        project = {"id": project_id, "repo": repo, "default_branch": branch, "tracker_project": tracker_project}
+        started = [s.name for s in states_of(tracker_project) if s.category == "started"]
+        if started:
+            print("  States of this project that mean work has started:")
+            for i, name in enumerate(started, 1):
+                print(f"    {i}. {name}")
+            project["state_in_progress"] = choose_state(ask, started, "  Number of the state Switchyard sets when it starts work (empty: none)")
+            project["state_in_review"] = choose_state(ask, started, "  Number of the state it sets when a PR is open (empty: none)")
+        projects.append(project)
     text = render(int(port), projects, shutil.which("claude") or "claude", shutil.which("codex"))
     try:
         config_module.parse(tomllib.loads(text))
