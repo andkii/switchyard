@@ -21,7 +21,7 @@ switchyard serve     # starts the dashboard
 
 Open the link `serve` prints once. After that, `http://127.0.0.1:8790/` is enough. For another browser, `switchyard url` prints the full link.
 
-For Plane, set `PLANE_API_KEY`, `PLANE_BASE_URL` and `PLANE_WORKSPACE_SLUG` where `serve` runs.
+For Plane, declare `env = ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"]` and `secrets = ["PLANE_API_KEY"]` in `[trackers.plane]` and enter the three values under Settings in the page (stored in `<state_dir>/credentials.json`, mode 0600), or set them where `serve` runs: a value stored on the page wins.
 
 To run it in the background, use `switchyard service install` (needs systemd).
 

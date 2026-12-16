@@ -9,7 +9,7 @@ import string
 import tomllib
 from dataclasses import dataclass, field
 
-from . import enforce
+from . import credentials, enforce
 from .model import AGENT_NAMES, AgentConfig, Caps, Limits, Pipeline, Project, RoleTools, StageSpec
 
 SECTIONS = {
@@ -28,7 +28,7 @@ DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
 ASK_DEFAULTS = {"model": "sonnet", "max_turns": 15, "seconds": 180}    # section 6.1
 TERM_MAX_OPEN = 4                  # open session terminals, docs/designs/workflow.md section 4.2
 AGENT_KEYS = {"command", "roles", "guard_plugin", "plugins"}
-TRACKER_KEYS = {"command"}
+TRACKER_KEYS = {"command", "env", "secrets"}
 PROJECT_KEYS = {"id", "repo", "default_branch", "tracker", "tracker_project", "author", "worktree_setup",
                 "auto_dispatch", "default_kind", "worktree_dir", "branch", "extra_allow",
                 "state_in_progress", "state_in_review"}
@@ -319,16 +319,43 @@ def parse_project_extras(where, table):
     return out
 
 
-def parse_trackers(raw):
+class Command(tuple):
+    """A tracker's command, still a tuple of strings for every caller, with the names of the variables it is declared to take
+    (design workflow.md 5C.1). `tracker.run` reads the attributes with `getattr`, so a bare tuple works too."""
+
+    def __new__(cls, parts, env=(), secrets=(), state_dir=None):
+        self = super().__new__(cls, parts)
+        self.env, self.secrets, self.state_dir = tuple(env), tuple(secrets), state_dir
+        return self
+
+
+def parse_names(where, tracker, table, key, claimed):
+    names = table.get(key, [])
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ConfigError(f"{where}.{key} must be a list of strings")
+    for n in names:
+        problem = credentials.check_name(f"{where}.{key}", tracker, n)
+        if problem:
+            raise ConfigError(problem)
+        if n in claimed:
+            raise ConfigError(f"{where}.{key}: {n!r} is already declared ({claimed[n]})")
+        claimed[n] = f"{where}.{key}"
+    return names
+
+
+def parse_trackers(raw, state_dir=None):
     if not isinstance(raw, dict):
         raise ConfigError("[trackers] must be a table")
-    trackers = {}
+    trackers, claimed = {}, {}
     for name, table in raw.items():
         check_keys(f"[trackers.{name}]", table, TRACKER_KEYS)
         command = need(f"[trackers.{name}]", table, "command", list)
         if not command or not all(isinstance(part, str) and part for part in command):
             raise ConfigError(f"[trackers.{name}].command must be a non-empty list of strings")
-        trackers[name] = tuple(command)
+        where = f"[trackers.{name}]"
+        env = parse_names(where, name, table, "env", claimed)
+        secrets = parse_names(where, name, table, "secrets", claimed)
+        trackers[name] = Command(command, env, secrets, state_dir)
     return trackers
 
 
@@ -389,12 +416,13 @@ def check_pipelines_against_projects(projects, pipelines, agents):
 def parse(raw):
     check_keys("config", raw, set(SECTIONS))
     check_keys("[laws]", raw.get("laws", {}), SECTIONS["laws"])
+    server = parse_server(raw.get("server", {}))
     agents = parse_agents(raw.get("agents"))
-    trackers = parse_trackers(raw.get("trackers", {}))
+    trackers = parse_trackers(raw.get("trackers", {}), server.state_dir)
     projects = parse_projects(raw.get("projects"), agents, trackers)
     pipelines = parse_pipelines(raw.get("pipelines", {}), agents)
     check_pipelines_against_projects(projects, pipelines, agents)
-    return Config(server=parse_server(raw.get("server", {})), usage=parse_usage(raw.get("usage", {})),
+    return Config(server=server, usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=projects,
                   ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines)

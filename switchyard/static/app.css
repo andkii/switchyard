@@ -227,3 +227,18 @@ body.dragging iframe { pointer-events: none; }
 .taskview { padding: 0 .9rem 1rem; overflow-y: auto; flex: 1; min-height: 0; max-width: 60rem; }
 .tv-head { display: flex; gap: .6rem; align-items: center; padding: .5rem 0; }
 .tv-head h2 { margin: 0; font-size: 1.05rem; }
+
+/* settings */
+.gear { cursor: pointer; flex: none; }
+.cred { margin: .7rem 0; }
+.cred-name { font-weight: 600; display: flex; gap: .6rem; flex-wrap: wrap; align-items: baseline; }
+.cred-edit { display: flex; gap: .4rem; margin-top: .25rem; }
+.cred-edit input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: .25rem .4rem; }
+.cred-edit input:focus { outline: 2px solid var(--rail); outline-offset: -1px; }
+.cred-edit button, .cred-check button { cursor: pointer; }
+.cred-check { display: flex; gap: .5rem; align-items: center; margin-top: .8rem; flex-wrap: wrap; }
+.src { font-weight: 400; font-size: .85em; }
+.src.unset { color: var(--red); }
+.note { font-size: .85em; }
+.note.good { color: var(--green); }
+.muted { color: var(--muted); font-weight: 400; }

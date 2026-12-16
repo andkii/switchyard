@@ -65,8 +65,10 @@ def render(port, projects, claude, codex):
         lines += ["", "[agents.codex]", f"command = {q(codex)}            # usage panel only until P4"]
     lines += ["", "[trackers.plane]",
               f"command = [{q(sys.executable)}, \"-m\", \"switchyard.adapters.plane\"]",
-              "# The adapter reads PLANE_API_KEY, PLANE_BASE_URL and PLANE_WORKSPACE_SLUG from its environment:",
-              "# the shell that runs `switchyard serve`, or ~/.config/switchyard/env for the service."]
+              "# The adapter reads these from its environment. Enter the values under Settings in the page (stored in",
+              "# <state_dir>/credentials.json, mode 0600), or set them where `switchyard serve` runs; a stored value wins.",
+              'env = ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"]',
+              'secrets = ["PLANE_API_KEY"]']
     for p in projects:
         lines += ["", "[[projects]]", f"id = {q(p['id'])}", f"repo = {q(p['repo'])}",
                   f"default_branch = {q(p['default_branch'])}", 'tracker = "plane"',

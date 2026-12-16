@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import config as config_module
-from . import endpoint, selftest, tracker
+from . import credentials, endpoint, selftest, tracker
 from .model import CLOSED_CATEGORIES
 
 TIMEOUT_S = 30
@@ -120,6 +120,13 @@ def port_free(config):
     return f"127.0.0.1:{port} is used by another program"
 
 
+def credentials_status(config):
+    """Names a tracker declares that have no value anywhere: neither stored on the Settings page nor in the environment."""
+    listing = credentials.listing(config)
+    unset = [row["name"] for row in listing["credentials"] if row["source"] == "unset"]
+    return listing["error"] or (f"unset: {', '.join(unset)}" if unset else None)
+
+
 CHECKS: tuple[Check, ...] = (
     Check("python >= 3.11", (), True, "install Python 3.11 or later (tomllib)", test=python_version),
     Check("config", (), True, "run `switchyard init`, or fix the file"),
@@ -129,6 +136,8 @@ CHECKS: tuple[Check, ...] = (
     Check("claude", ("{claude}", "--version"), True, "install Claude Code, then sign in with `claude`", needs="claude"),
     Check("codex", ("{codex}", "--version"), True, "install Codex, or remove [agents.codex] from the config",
           needs="codex"),
+    Check("credentials", (), False, "enter the values on the Settings page, or set them in the environment of `switchyard serve`",
+          test=credentials_status, needs_config=True, applies=lambda c: bool(credentials.declared(c))),
     Check("tracker", (), True, "check the adapter's environment (Plane: PLANE_API_KEY, PLANE_BASE_URL, "
           "PLANE_WORKSPACE_SLUG; for the service, ~/.config/switchyard/env)", test=trackers_answer, needs_config=True),
     Check("git hooks", (), True, "set `git config core.hooksPath <dir>` in each project, with hooks that refuse default-branch pushes",
@@ -180,4 +189,7 @@ def run(path, out=sys.stdout):
         else:
             failed += check.required
             out.write(f"{'FAIL' if check.required else 'warn'}  {check.name}: {problem}\n      fix: {check.fix}\n")
+        if check.name == "credentials":        # each declared name and where its value comes from, never the value
+            for row in credentials.listing(config)["credentials"]:
+                out.write(f"      {row['name']}: {row['source']}\n")
     return 1 if failed else 0

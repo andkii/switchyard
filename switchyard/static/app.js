@@ -74,8 +74,11 @@ function forgetToken() {
   if (localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
 }
 
-async function api(path, method) {
-  const res = await fetch(path, {method: method || "GET", headers: {[TOKEN_HEADER]: token}, cache: "no-store"});
+async function api(path, method, payload) {
+  const headers = {[TOKEN_HEADER]: token};
+  if (payload !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, {method: method || "GET", headers, cache: "no-store",
+                                 body: payload === undefined ? undefined : JSON.stringify(payload)});
   const body = await res.json().catch(() => ({}));
   if (res.status === 401) forgetToken();
   if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
@@ -523,6 +526,61 @@ function openLogs(s) {
   });
 }
 
+// --- settings: credentials (design workflow.md 5C.1) -----------------------------------------------------------
+// A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
+// page can only show where a value comes from (stored, environment, unset).
+
+function credentialRow(c, reload) {
+  const input = el("input", {type: c.secret ? "password" : "text", autocomplete: c.secret ? "new-password" : "off",
+                             spellcheck: "false", maxlength: "4096", "aria-label": c.name,
+                             placeholder: c.secret ? (c.source === "unset" ? "not set" : "set: type to replace") : "",
+                             value: !c.secret && c.value ? c.value : ""});
+  const note = el("span", {class: "note"});
+  const save = el("button", {type: "button", onclick: async () => {
+    const value = input.value;
+    if (!value) { note.textContent = "Type a value first."; return; }
+    try {
+      await api("/api/credentials", "POST", {name: c.name, value});
+      input.value = "";                                // the secret leaves the page as soon as it is sent
+      await reload();
+    } catch (err) { note.textContent = err.message; }
+  }}, "Save");
+  const clear = el("button", {type: "button", disabled: c.source !== "stored", onclick: async () => {
+    try { await api(`/api/credentials/${encodeURIComponent(c.name)}/clear`, "POST"); await reload(); }
+    catch (err) { note.textContent = err.message; }
+  }}, "Clear");
+  const source = {stored: "stored here", environment: "from the server's environment", unset: "not set"}[c.source];
+  return el("div", {class: "cred"}, el("div", {class: "cred-name"}, c.name, el("span", {class: "src " + c.source}, source),
+            el("span", {class: "muted"}, c.secret ? "secret" : "", " ", c.trackers.join(", "))),
+            el("div", {class: "cred-edit"}, input, save, clear), note);
+}
+
+function checkButton(tracker) {
+  const out = el("span", {class: "note"});
+  const btn = el("button", {type: "button", onclick: async () => {
+    out.textContent = "Checking.";
+    try {
+      const r = await api("/api/credentials/check", "POST", {tracker});
+      out.textContent = r.ok ? `Connected (project ${r.project}, ${r.states} states).` : `Failed (project ${r.project}): ${r.error}`;
+      out.className = "note " + (r.ok ? "good" : "bad");
+    } catch (err) { out.textContent = err.message; out.className = "note bad"; }
+  }}, "Check connection");
+  return el("div", {class: "cred-check"}, el("span", {class: "muted"}, tracker), btn, out);
+}
+
+function openSettings() {
+  openDrawer("Settings", async () => {
+    const data = await api("/api/credentials");
+    const reload = () => reloadDrawer();
+    if (!data.credentials.length) return [el("h3", null, "Credentials"), empty("No tracker declares credentials. Add env and secrets to a [trackers.<id>] table.")];
+    const trackers = [...new Set(data.credentials.flatMap(c => c.trackers))];
+    return [el("h3", null, "Credentials"),
+            data.error ? el("div", {class: "bad"}, data.error) : null,
+            ...data.credentials.map(c => credentialRow(c, reload)),
+            ...trackers.map(checkButton)];
+  });
+}
+
 // --- session windows: a background session's terminal, or any session's transcript (design workflow.md 4.3) ---
 // Each opened session gets a window that can be moved (by its title bar), resized (by its corner) and minimized
 // to a tab in the dock at the bottom. Opening a session again brings its window back. A minimized window keeps
@@ -859,6 +917,7 @@ function start() {
   token = localStorage.getItem(TOKEN_KEY);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", () => reloadDrawer(true));   // Reload skips caches
+  document.getElementById("settings-open").addEventListener("click", openSettings);
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();
     const input = document.getElementById("ask-input");
