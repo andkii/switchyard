@@ -31,6 +31,7 @@ from html.parser import HTMLParser
 
 SETTABLE = ("in_progress", "in_review")      # no Done, no closed: Switchyard cannot send them
 READY_GROUPS = ("backlog", "unstarted")      # plus the ready label; in_progress/in_review are by name
+PAGE = 100                                   # Plane's v1 page size (per_page)
 CRITERIA_HEADING = "acceptance criteria"     # matched case-insensitively at the start of a heading
 
 
@@ -191,13 +192,33 @@ class Plane:
         return json.loads(raw) if raw else {}
 
     def pages(self, path):
-        cursor, results = None, []
+        """Every result of a paged list. Plane's v1 list answers `total_count`, `total_pages` and cursors that read
+        `<per_page>:<page>:0` (Plane's v1 docs, "Migrating from v1": `next_cursor` "20:1:0"). When the first page's
+        own `next_cursor` matches that form, the other pages are asked for at the same time; a result count that
+        differs from `total_count` falls back to following the cursors one by one."""
+        first = self.call("GET", f"{path}?per_page={PAGE}")
+        results = list(first["results"])
+        if not first.get("next_page_results"):
+            return results
+        pages = first.get("total_pages")
+        if isinstance(pages, int) and pages >= 3 and first.get("next_cursor") == f"{PAGE}:1:0":
+            cursors = [f"{PAGE}:{n}:0" for n in range(1, pages)]
+            with concurrent.futures.ThreadPoolExecutor(min(len(cursors), 4)) as pool:
+                rest = list(pool.map(lambda c: self.call("GET", self.page_path(path, c)), cursors))
+            together = results + [r for page in rest for r in page["results"]]
+            if len(together) == first.get("total_count"):
+                return together
+        cursor = first["next_cursor"]
         while True:
-            page = self.call("GET", f"{path}?per_page=100" + (f"&cursor={urllib.parse.quote(cursor, safe='')}" if cursor else ""))
+            page = self.call("GET", self.page_path(path, cursor))
             results.extend(page["results"])
             if not page.get("next_page_results"):
                 return results
             cursor = page["next_cursor"]
+
+    @staticmethod
+    def page_path(path, cursor):
+        return f"{path}?per_page={PAGE}&cursor={urllib.parse.quote(cursor, safe='')}"
 
     def context(self):
         """The project's identifier, states and labels: three independent reads, made at the same time."""

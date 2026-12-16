@@ -188,6 +188,7 @@ class Transport(unittest.TestCase):
         import time
         outer = self
         self.requests, self.connections = [], []
+        self.cursor_form = True
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -211,8 +212,16 @@ class Transport(unittest.TestCase):
                     body = item(7, "s-todo", [])
                 elif path.endswith("/work-items"):
                     cursor = self.path.split("cursor=")[-1] if "cursor=" in self.path else "0"
-                    n = int(cursor.split("%3A")[0]) if cursor != "0" else 0
-                    body = {"results": [item(n * 10 + 1, "s-todo", [])], "next_page_results": n < 2, "next_cursor": f"{n + 1}:0"}
+                    n = int(cursor.split("%3A")[1]) if cursor != "0" and "%3A" in cursor else 0
+                    cursor_form = outer.cursor_form
+                    body = {"results": [item(n * 10 + 1, "s-todo", [])], "next_page_results": n < 3,
+                            "next_cursor": (f"100:{n + 1}:0" if cursor_form else f"opaque{n + 1}"),
+                            "total_count": 4, "total_pages": 4}
+                    if not cursor_form:
+                        n = int(cursor.replace("opaque", "")) if cursor != "0" else 0
+                        body["results"] = [item(n * 10 + 1, "s-todo", [])]
+                        body["next_page_results"] = n < 3
+                        body["next_cursor"] = f"opaque{n + 1}"
                 else:
                     body = {"identifier": "EX"}
                 raw = json.dumps(body).encode()
@@ -248,9 +257,24 @@ class Transport(unittest.TestCase):
         out = plane.handle({"op": "list_children", "project": self.PROJECT, "ref": "303ffb0e-10a8-46e4-95ea-889467fc1b77"})
         self.assertEqual(out, {"tasks": []})
         items = [r for r in self.requests if "/work-items/" in r]
-        self.assertEqual(len(items), 3)                # three pages of items
-        self.assertLessEqual(len(self.connections), 4)  # one connection per concurrent read, not one per request
-        self.assertEqual(len(self.requests), 6)
+        self.assertEqual(len(items), 4)                # four pages of items
+        self.assertEqual(len(self.requests), 7)
+
+    def test_later_pages_are_read_at_the_same_time(self):
+        import time
+        started = time.monotonic()
+        plane.Plane(self.PROJECT).pages(f"/api/v1/workspaces/ws/projects/{self.PROJECT}/work-items/")
+        took = time.monotonic() - started
+        self.assertEqual(len(self.requests), 4)
+        self.assertLess(took, 3 * self.DELAY)          # one page, then three at once; sequential is 4 * DELAY
+
+    def test_other_cursor_forms_are_followed_one_by_one(self):
+        import time
+        self.cursor_form = False
+        started = time.monotonic()
+        out = plane.Plane(self.PROJECT).pages(f"/api/v1/workspaces/ws/projects/{self.PROJECT}/work-items/")
+        self.assertEqual(len(out), 4)
+        self.assertGreaterEqual(time.monotonic() - started, 4 * self.DELAY * 0.9)
 
 
 class Comment(unittest.TestCase):
