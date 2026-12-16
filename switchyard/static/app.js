@@ -415,12 +415,13 @@ function showTaskView(target) {
 
 function openTaskView(project, ref) {
   closeDrawer();
-  history.pushState(null, "", location.pathname + "?task=" + encodeURIComponent(project) + "/" + encodeURIComponent(ref));
+  history.pushState({tv: 1}, "", location.pathname + "?task=" + encodeURIComponent(project) + "/" + encodeURIComponent(ref));
   showTaskView({project, ref});
 }
 
 function closeTaskView() {
-  history.pushState(null, "", location.pathname);
+  if (history.state && history.state.tv) { history.back(); return; }   // opened in this page: step back (popstate follows)
+  history.replaceState(null, "", location.pathname);                  // opened from an address: no entry to step back to
   showTaskView(null);
 }
 
@@ -436,7 +437,10 @@ async function refreshTaskView() {
   } catch (err) {
     nodes = [taskViewBar(null), el("div", {class: "bad"}, err.message)];
   }
-  if (seq === taskViewSeq && taskView === target) document.getElementById("taskview").replaceChildren(...nodes);
+  if (seq !== taskViewSeq || taskView !== target) return;
+  const box = document.getElementById("taskview"), top = box.scrollTop;
+  box.replaceChildren(...nodes);
+  box.scrollTop = top;               // a refresh on a state event must not jump the page to the top
 }
 
 function taskViewBar(task) {
@@ -453,7 +457,7 @@ function renderTaskView(project, v) {
         [el("a", {href: "#", class: "key", onclick: e => { e.preventDefault(); openTaskView(project, c.ref); }}, c.key), c.title],
         [c.state, link(c.url, "tracker")])), "No child tasks.");
   const prs = v.prs.map(pr => {
-    const [kind, title] = CHECK_LAMP[pr.checks];
+    const [kind, title] = CHECK_LAMP[pr.checks] || ["", "checks unknown"];
     return row(lamp(kind, title), [link(pr.url, "#" + pr.number, "key"), pr.title],
                [pr.draft ? "draft" : "open", REVIEW[pr.review] || ""], pr.draft ? "draft" : null);
   });
@@ -463,7 +467,8 @@ function renderTaskView(project, v) {
           el("h3", null, "Acceptance criteria"),
           t.criteria.length ? el("ol", null, t.criteria.map(c => el("li", null, c))) : empty("No criteria."),
           ...children,
-          ...list("Pull requests", prs, "No open PRs."),
+          ...(v.prs_error ? [el("h3", null, "Pull requests"), el("div", {class: "bad"}, v.prs_error)]
+                          : list("Pull requests", prs, "No open PRs.")),
           ...list("Sessions", v.sessions.map(sessionRow), "No sessions.")];
 }
 

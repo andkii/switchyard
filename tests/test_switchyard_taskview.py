@@ -141,15 +141,31 @@ class View(unittest.TestCase):
         self.assertIsNone(v["children_error"])
         self.assertEqual(len(v["children"]), 2)
 
+    def test_failing_list_children_does_not_repeat_fetch(self):
+        open(self.fail + ".list_children", "w").close()
+        self.views.view("ex", "r1")
+        self.views.view("ex", "r1")
+        self.assertEqual((self.count("fetch"), self.count("list_children")), (1, 2))
+
+    def test_concurrent_requests_read_the_tracker_once(self):
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(self.views.view("ex", "r1"))) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual((len(results), self.count("fetch"), self.count("list_children")), (6, 1, 1))
+
     def test_drop_forgets_the_entry(self):
         self.views.view("ex", "r1")
         self.views.drop("ex", "r1")
         self.views.view("ex", "r1")
         self.assertEqual(self.count("fetch"), 2)
 
-    def test_prs_source_error_gives_no_prs(self):
+    def test_prs_source_error_is_reported(self):
         self.c.values["prs"] = {"ex": {"error": "gh failed"}}
-        self.assertEqual(self.views.view("ex", "r1")["prs"], [])
+        v = self.views.view("ex", "r1")
+        self.assertEqual((v["prs"], v["prs_error"]), ([], "gh failed"))
 
 
 class Endpoint(View):
@@ -190,7 +206,7 @@ class Endpoint(View):
         self.assertEqual((status, body["children"]), (200, None))
         self.assertIn("is down", body["children_error"])
         open(self.fail + ".fetch", "w").close()
-        self.views.cache.clear()
+        self.views.drop("ex", "r1")
         status, body, _ = self.get("/api/tasks/ex/r1/view")
         self.assertEqual(status, 502)
         self.assertIn("fetch is down", body["error"])
