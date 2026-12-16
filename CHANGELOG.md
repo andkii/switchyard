@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- P2s: activity line. Every live session row shows what the session is doing ("editing app.js", "running pytest", "waiting for your answer"), from the last entry of its transcript by a fixed table, with no model call. `hand_sessions` entries gain `activity`.
 - Transcripts render Markdown (headings, lists, code, tables, links) and shade each message by who wrote it: you, Claude, tools, notes. Tool calls in a row fold into one line ("6 tool calls  Bash ×3, Read, …"). Bare URLs are links. Lines Claude Code writes itself (task notifications, messages from other sessions, summaries, commands, reminders) show as folded notes, not as yours, with their text as Markdown.
 - Session windows: each opened session is its own window, which can be moved, resized and minimized to a tab in a dock at the bottom of the screen; several can be open at once. In transcripts, tool calls fold to one line, with their result inside and ok or failed shown.
 - P2a: a session's Open button. For a running background session it opens the session's terminal in the page (`claude attach` in a PTY over a WebSocket, xterm.js 6.0.0 vendored under `switchyard/static/vendor/`), with Detach and Stop; for any other session it shows its transcript and follows it. New: `GET /api/sessions/<id>/term`, `GET /term/<id>`, `GET /api/sessions/<session id>/transcript`, `POST /api/sessions/<id>/stop`, and `[term] max_open` (default 4).

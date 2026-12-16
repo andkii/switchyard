@@ -57,7 +57,8 @@ class Collector:
         agents, projects, usage = self.config.agents, self.config.projects, self.config.usage
         sources = {"tasks": self.read_tasks, "prs": self.read_prs}
         if "claude" in agents:
-            sources["hand_sessions"] = lambda: [dict(asdict(s), project=project_of(s.cwd, projects))
+            sources["hand_sessions"] = lambda: [dict(asdict(s), project=project_of(s.cwd, projects),
+                                                      activity=claude.session_activity(s))
                                                 for s in claude.hand_sessions(agents["claude"].command)]
             if usage.claude_snapshot:
                 sources["claude_usage"] = lambda: [asdict(r) for r in claude.read_statusline_snapshot(usage.claude_snapshot)]

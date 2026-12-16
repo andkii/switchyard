@@ -91,7 +91,7 @@ h3 .err { color: var(--red); font-weight: 400; }
 /* Rows: one line each; the title takes the slack and is cut with an ellipsis. */
 .row { display: grid; grid-template-columns: auto minmax(6em, 1fr) minmax(0, max-content); gap: .45rem; align-items: center;
        min-height: var(--row); border-bottom: 1px solid var(--line); white-space: nowrap; }
-.row > .main { overflow: hidden; text-overflow: ellipsis; }
+.row > .main { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .row > .side { display: flex; gap: .45rem; align-items: center; color: var(--muted); overflow: hidden; }
 .row > .side > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .row .key { font: 12px ui-monospace, monospace; margin-right: .35rem; }
@@ -220,3 +220,4 @@ body.dragging iframe { pointer-events: none; }
 .transcript details.note > summary .who { color: var(--amber); }
 .transcript details.note > summary .text { font-style: italic; }
 .transcript details.note .note-body { margin: .1rem .6rem .5rem 5.8rem; max-width: 80ch; }
+.activity { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
