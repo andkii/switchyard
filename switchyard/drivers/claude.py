@@ -7,6 +7,8 @@ import json
 import os
 import re
 import subprocess
+import time
+from dataclasses import dataclass
 
 from .. import enforce
 from ..model import HandSession, UsageReading
@@ -355,3 +357,97 @@ def stage_argv(command, spec, allow, deny, settings_path, session_id, resume=Fal
     if spec.effort:
         argv += ["--effort", spec.effort]
     return argv
+
+
+# --- reading a stage's stream (design S§6.5, S§7.2) ----------------------------------------------------------------
+
+@dataclass
+class StageRead:
+    session_id: str | None = None
+    cli_version: str | None = None
+    plugins: frozenset = frozenset()     # `source` ids (name@marketplace) from the init line
+    saw_init: bool = False
+    saw_result: bool = False
+    is_error: bool = False
+    subtype: str | None = None
+    turns: int | None = None
+    text: str = ""
+    limited: bool = False                # a rate_limit_event refused the call (see rate_limited below)
+    readings: tuple = ()                 # UsageReading dicts from the newest rate_limit_event
+
+
+def usage_readings(message, observed_at):
+    """UsageReading dicts from one `rate_limit_event` line. `utilization` is a fraction (R§7.1): 0.63 is 63 %."""
+    info = message.get("rate_limit_info")
+    windows = info.get("unifiedWindows") if isinstance(info, dict) else None
+    out = []
+    for name in WINDOWS:
+        w = windows.get(name) if isinstance(windows, dict) else None
+        try:
+            out.append({"agent": "claude", "window": name, "used_pct": round(float(w["utilization"]) * 100, 4),
+                        "resets_at": int(w["resetsAt"]), "source": "claude_rate_limit_event", "observed_at": int(observed_at)})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def rate_limited(message):
+    """A `rate_limit_event` that is neither `allowed` nor `allowed_warning`. [U] design S§15: what a run that hits the plan
+    limit prints was not induced, so any other status is taken as a refusal, and counts only together with an error result."""
+    info = message.get("rate_limit_info")
+    status = info.get("status") if isinstance(info, dict) else None
+    return isinstance(status, str) and status not in ("allowed", "allowed_warning")
+
+
+def read_stage(lines, observed_at=None):
+    """Everything a stage's stdout says that the runner needs; lines that are not JSON objects are skipped."""
+    now = observed_at if observed_at is not None else time.time()
+    read = StageRead()
+    for line in lines:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict):
+            continue
+        kind, subtype = message.get("type"), message.get("subtype")
+        if kind == "system" and subtype == "init":
+            plugins = message.get("plugins")
+            read.saw_init = True
+            read.session_id = message.get("session_id") if isinstance(message.get("session_id"), str) else read.session_id
+            read.cli_version = message.get("claude_code_version") if isinstance(message.get("claude_code_version"), str) else None
+            read.plugins = frozenset(p.get("source") for p in plugins if isinstance(p, dict)) if isinstance(plugins, list) else frozenset()
+        elif kind == "rate_limit_event":
+            readings = usage_readings(message, now)
+            if readings:
+                read.readings = tuple(readings)
+            read.limited = read.limited or rate_limited(message)
+        elif kind == "result":
+            read.saw_result = True
+            read.subtype = subtype if isinstance(subtype, str) else None
+            read.is_error = bool(message.get("is_error"))
+            read.turns = message.get("num_turns") if isinstance(message.get("num_turns"), int) else None
+            read.text = message.get("result") if isinstance(message.get("result"), str) else ""
+    return read
+
+
+def laws_text(command, plugin_id, timeout=30):
+    """The laws file (ENGINEERING_LAWS.md) of the installed plugin, found through `claude plugin list --json`
+    `installPath`; ClaudeError when the plugin is not installed or has no such file."""
+    try:
+        proc = subprocess.run([command, "plugin", "list", "--json"], capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+        listed = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError) as err:
+        raise ClaudeError(f"claude plugin list --json: {err}") from None
+    if not isinstance(listed, list):
+        raise ClaudeError("claude plugin list --json did not print a list")
+    for entry in listed:
+        if isinstance(entry, dict) and entry.get("id") == plugin_id and isinstance(entry.get("installPath"), str):
+            path = os.path.join(entry["installPath"], "ENGINEERING_LAWS.md")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return f.read()
+            except OSError:
+                continue
+    raise ClaudeError(f"no ENGINEERING_LAWS.md under an installPath of {plugin_id} in `claude plugin list --json`")

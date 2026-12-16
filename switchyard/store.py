@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS events (
 OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
-               "tracker_error", "owner_action", "guard_missing", "run_audit", "run_ended")
+               "tracker_error", "owner_action", "guard_missing", "run_audit", "run_ended", "run_error")
 
 
 class StoreError(RuntimeError):
