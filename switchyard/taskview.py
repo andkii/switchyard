@@ -24,8 +24,9 @@ class TaskViews:
     """Builds views. The tracker part (task and children) is cached per (project, ref) for TTL_S seconds; a failed
     call is never cached. PRs and sessions come from the collector's last read, so no process is started."""
 
-    def __init__(self, collector, clock=time.monotonic):
+    def __init__(self, collector, clock=time.monotonic, runs=None):
         self.collector = collector
+        self.runs = runs               # runs(project id, task ref) -> the task's runs, newest first; None when runs are not configured
         self.clock = clock
         self.cache = {}        # (project, ref) -> (time, task and children): kept only when both calls worked
         self.tasks = {}        # (project, ref) -> (time, task): kept when fetch worked, so a failing list_children
@@ -86,10 +87,11 @@ class TaskViews:
             raise UnknownProject(project_id)
         part = self.tracker_part(project, ref)
         key = part["task"]["key"]
-        _, state = self.collector.state()
+        _, state = self.collector.snapshot()
         prs = state["prs"].get(project.id)
         return dict(part,
                     prs=[pr for pr in prs if matches(key, pr["branch"]) or matches(key, pr["title"])] if isinstance(prs, list) else [],
                     prs_error=prs.get("error") if isinstance(prs, dict) else None,
+                    runs=self.runs(project.id, ref) if self.runs else [],
                     sessions=[s for s in state["hand_sessions"]
                               if s.get("project") == project.id and matches(key, s.get("name"))])

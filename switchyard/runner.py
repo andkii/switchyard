@@ -89,6 +89,7 @@ class Runner:
         self.lock = threading.RLock()
         self.laws = None
         self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
+        self.runs_cache = None                # (store.changes, time, views) of runs_state
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
@@ -125,7 +126,7 @@ class Runner:
             if r.get("agent") == agent and (r["window"] not in newest or r["observed_at"] >= newest[r["window"]]["observed_at"]):
                 newest[r["window"]] = r
         if self.collector is not None:
-            _, state = self.collector.state()
+            _, state = self.collector.snapshot()
             for r in state["usage"]:
                 if r["agent"] == agent and (r["window"] not in newest or r["observed_at"] > newest[r["window"]]["observed_at"]):
                     newest[r["window"]] = r
@@ -610,6 +611,7 @@ class Runner:
                 githost.push_branch(project.repo, run["branch"], project.default_branch)
                 pr_url = githost.create_pr(project.repo, run["branch"], project.default_branch, f"{task.title} [{task.key}]",
                                            self.pr_body(run, project, task, pipeline, stages, outcome), command=self.gh)
+                self.event("pr_created", {"url": pr_url}, run_id)
             except githost.GitHostError as err:
                 notes.append(f"push or pull request failed: {err}")
                 outcome = "failed"
@@ -617,6 +619,7 @@ class Runner:
         elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed"):
             notes.append("the run made no commits: no branch pushed, no pull request")
         body = self.summary_comment(run, project, task, pipeline, stages, outcome, pr_url, notes, summary)
+        self.event("run_summary", {"body": body}, run_id)
         self.tracker_step(project, run_id, "comment summary", tracker.comment, task.ref, body)
         self.set_state(project, run_id, project.state_in_review, task.ref, "in_review")
         self.audit(run, project, task)
@@ -733,6 +736,72 @@ class Runner:
         project = self.projects[run["project"]]
         task = Task(**json.loads(run["task_snapshot"]) | {"criteria": tuple(json.loads(run["task_snapshot"])["criteria"])})
         return project, task, self.config.pipelines[task.kind or project.default_kind]
+
+    # --- what the page shows ----------------------------------------------------------------------------------
+
+    def run_status(self, run):
+        """running (a stage or its gates are going), waiting (for the owner's answer), ended, or lost (active in the store, no thread)."""
+        if run["ended_at"]:
+            return "ended"
+        if run["id"] in self.active:
+            return "running"
+        if self.waiting_run(run["id"]) is not None:
+            return "waiting"
+        return "running" if self.clock() - run["started_at"] < 5 else "lost"      # a claim just made has no thread for a moment
+
+    def run_view(self, run):
+        """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
+        run_id, stages = run["id"], self.store.stages(run["id"])
+        snap = json.loads(run["task_snapshot"])
+        project = self.projects.get(run["project"])
+        pipeline = self.config.pipelines.get(snap.get("kind") or (project.default_kind if project else None))
+        current = next((s for s in reversed(stages) if s["status"] in ("running", "queued")), stages[-1] if stages else None)
+        spec = None
+        if pipeline and current:
+            base = current["name"].removeprefix("answer:")
+            spec = next((sp for sp in pipeline.stages if sp.name == base), None)
+        status = self.run_status(run)
+        pr = next((e["data"]["url"] for e in reversed(self.store.events(run_id, "pr_created"))), None)
+        questions = verdict.questions(stages[-1]["output"] or "") if status == "waiting" and stages else None
+        return {"id": run_id, "project": run["project"], "task_ref": run["task_ref"], "key": snap.get("key"), "title": snap.get("title"),
+                "author": run["author"], "branch": run["branch"], "started_at": run["started_at"], "ended_at": run["ended_at"],
+                "outcome": run["outcome"], "status": status,
+                "stage": {"seq": current["seq"], "name": current["name"], "agent": current["agent"], "status": current["status"],
+                          "started_at": current["started_at"], "turns": current["turns"],
+                          "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
+                "turns": sum(s["turns"] or 0 for s in stages),
+                "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
+                "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
+                "pr_url": pr, "questions": questions}
+
+    def runs_state(self, ended=10):
+        """For `/api/state`: every active run and the newest `ended` that ended. Kept until the store changes again, since every
+        event stream client asks for it on every change."""
+        with self.lock:
+            kept = self.runs_cache
+        if kept and kept[0] == self.store.changes and self.clock() - kept[1] < 2:
+            return kept[2]
+        changes = self.store.changes
+        rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
+        views = [self.run_view(r) for r in rows]
+        with self.lock:
+            self.runs_cache = (changes, self.clock(), views)
+        return views
+
+    def runs_of_task(self, project_id, task_ref):
+        return [self.run_view(r) for r in self.store.runs_of(project_id, task_ref)]
+
+    def run_detail(self, run_id):
+        """For `GET /api/runs/<id>`: the view, every stage with its output, the end-of-run summary and the events (usage left out)."""
+        run = self.store.run(run_id)
+        if run is None:
+            return None
+        events = [e for e in self.store.events(run_id) if e["kind"] != "usage"]
+        summary = next((e["data"]["body"] for e in reversed(events) if e["kind"] == "run_summary"), None)
+        return dict(self.run_view(run), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
+                    stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output")}
+                            for s in self.store.stages(run_id)],
+                    events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]])
 
     def stop(self, run_id):
         with self.lock:

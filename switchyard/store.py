@@ -6,6 +6,7 @@ only what it needs to be audited: the task as the agents were told it, the branc
 import json
 import contextlib
 import sqlite3
+import sys
 import threading
 import time
 
@@ -50,7 +51,8 @@ CREATE TABLE IF NOT EXISTS events (
 OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
-               "tracker_error", "owner_action", "settings_changed", "guard_missing", "run_audit", "run_ended", "run_error")
+               "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
+               "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error")
 
 
 class StoreError(RuntimeError):
@@ -95,6 +97,9 @@ class Locked:
 class Store:
     def __init__(self, path, clock=time.time):
         self.clock = clock
+        self.on_change = None               # called after any write that changes what the page shows (the collector's `poke`)
+        self.changes = 0                    # counts those writes, so a cached view knows it is stale
+        self.warned = False
         self.lock = threading.RLock()       # one connection shared by the runner and the web server threads
         self.db = Locked(sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10), self.lock)
         self.db.raw.row_factory = sqlite3.Row
@@ -116,6 +121,16 @@ class Store:
 
     def now(self):
         return int(self.clock())
+
+    def changed(self):
+        self.changes += 1
+        if self.on_change:
+            try:
+                self.on_change()
+            except Exception as err:        # a page that cannot be told must not fail a write
+                if not self.warned:
+                    self.warned = True
+                    print(f"store: telling the page failed: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
 
     def close(self):
         self.db.close()
@@ -159,11 +174,18 @@ class Store:
         where = " WHERE ended_at IS NULL" if active_only else ""
         return [dict(r) for r in self.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at, id")]
 
+    def runs_of(self, project, task_ref):
+        return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? ORDER BY started_at DESC, id", (project, task_ref))]
+
+    def recent_ended(self, limit):
+        return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id LIMIT ?", (int(limit),))]
+
     def add_stage(self, run_id, seq, name, agent, status="queued", session_id=None):
         if status not in STATUSES:
             raise StoreError(f"status must be one of {STATUSES}, not {status!r}")
         self.db.execute("INSERT INTO stages (run_id, seq, name, agent, session_id, status) VALUES (?, ?, ?, ?, ?, ?)",
                         (run_id, seq, name, agent, session_id, status))
+        self.changed()
 
     def update_stage(self, run_id, seq, **fields):
         allowed = {"status", "session_id", "started_at", "ended_at", "turns", "exit_code", "output", "cli_version"}
@@ -175,6 +197,7 @@ class Store:
                               (*fields.values(), run_id, seq))
         if cur.rowcount != 1:
             raise StoreError(f"run {run_id!r} has no stage {seq}")
+        self.changed()
 
     def stages(self, run_id):
         return [dict(r) for r in self.db.execute("SELECT * FROM stages WHERE run_id = ? ORDER BY seq", (run_id,))]
@@ -185,6 +208,8 @@ class Store:
             raise StoreError(f"event kind must be one of {EVENT_KINDS}, not {kind!r}")
         self.db.execute("INSERT INTO events (at, run_id, kind, data) VALUES (?, ?, ?, ?)",
                         (self.now(), run_id, kind, json.dumps(data, sort_keys=True)))
+        if kind != "usage":                 # a usage reading changes nothing the run views show
+            self.changed()
 
     def events(self, run_id=None, kind=None, limit=None):
         """Events in order; with `limit`, the newest `limit` of them (still in order)."""

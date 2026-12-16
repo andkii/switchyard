@@ -242,3 +242,14 @@ body.dragging iframe { pointer-events: none; }
 .note { font-size: .85em; }
 .note.good { color: var(--green); }
 .muted { color: var(--muted); font-weight: 400; }
+
+/* runs, pending actions */
+.notice { margin: .3rem 0; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 3px; background: var(--panel); }
+.notice.bad { color: var(--red); border-color: var(--red); }
+.pending { border: 1px solid var(--amber); border-radius: 3px; padding: .4rem .5rem; margin: .3rem 0; background: var(--panel); }
+.pending-act { display: flex; gap: .5rem; align-items: center; margin-top: .3rem; flex-wrap: wrap; }
+.pending-act button, .row .side button, .answer button { cursor: pointer; }
+.answer { margin: .2rem 0 .6rem 1.4rem; }
+.answer textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: .3rem .4rem; margin: .3rem 0; }
+.event { font-size: .85em; }
+.pending-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; margin: .25rem 0; padding: .25rem .4rem; background: var(--bg); border-radius: 3px; }
