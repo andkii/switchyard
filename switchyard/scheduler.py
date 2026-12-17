@@ -44,6 +44,8 @@ class Scheduler:
         self.last_gate = {}                # "<project>/<ref>" -> gate last recorded as a dispatch_refused event
         self.attempted = {}                # "<project>/<ref>" -> time of the last attempt
         self.refused_now = set()
+        self.crossings_failed = False
+        self.dispatch_error = False        # a dispatch raised in the last tick: last_error stays until a tick has none
         self.observed = {}                 # run id -> time of the last look at its PR
         self.observer_failing = False
         self.enabled = [p.id for p in config.projects if p.auto_dispatch]
@@ -83,6 +85,7 @@ class Scheduler:
     # --- the thread ----------------------------------------------------------------------------------------------
 
     def start(self):
+        self.ensure_state()              # before the thread: a crossing audited from here on is beyond `crossings_seen`
         if self.thread is None:
             self.thread = threading.Thread(target=self.loop, name="scheduler", daemon=True)
             self.thread.start()
@@ -100,14 +103,25 @@ class Scheduler:
 
     def tick(self, now):
         self.last_tick = now
-        for duty in (self.observe, self.dispatch_ready):
+        failed = False
+        # check_crossings is first and its failure stops the dispatch of this tick: a pause that could not be written fails closed
+        for duty in (self.check_crossings, self.rearm, self.observe_prs, self.dispatch_ready):
             if self.stopped.is_set():
                 return
+            if duty == self.dispatch_ready and self.crossings_failed:
+                continue
             try:
-                duty(now)
-            except Exception as err:            # a bug in one duty must not end the thread or the other duty
+                duty(now) if duty != self.check_crossings else duty()
+                if duty == self.check_crossings:
+                    self.crossings_failed = False
+            except Exception as err:            # a bug in one duty must not end the thread or the other duties
+                failed = True
+                if duty == self.check_crossings:
+                    self.crossings_failed = True
                 self.last_error = f"{getattr(duty, '__name__', 'duty')}: {type(err).__name__}: {err}"
                 log(self.last_error)
+        if not failed and not self.dispatch_error:
+            self.last_error = None
 
     def tasks(self):
         with self.collector.cond:
@@ -119,11 +133,6 @@ class Scheduler:
             return self.collector.refreshed_at.get("tasks")
 
     # --- observe: the PR observer, the loop guard, crossings (5D.2, 5D.4) -----------------------------------------
-
-    def observe(self, now):
-        self.rearm(now)
-        self.check_crossings()
-        self.observe_prs(now)
 
     def rearm(self, now):
         """A task whose newest run has ended and that the tracker now lists as not ready (or no longer lists) has been seen leaving the
@@ -193,6 +202,8 @@ class Scheduler:
                 merged = any(p.get("state") == "MERGED" or p.get("mergedAt") for p in prs)
                 at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
                 self.store.event("pr_closed", {"state": "MERGED" if merged else "CLOSED", "at": at}, run["id"])
+        if not due:                 # nothing was looked at this tick: the last answer stands
+            return
         self.observer_error = "; ".join(errors) or None
         if errors and not self.observer_failing:
             self.store.event("tracker_error", {"what": "pr observer", "error": self.observer_error})
@@ -211,10 +222,11 @@ class Scheduler:
     def dispatch_ready(self, now):
         self.waiting = {}
         self.refused_now = set()
+        self.dispatch_error = False
         try:
             self.dispatch_ready_inner(now)
-        finally:                    # a gate that no longer holds is forgotten, so its next refusal is a new event (5D.2)
-            for key in [k for k in self.last_gate if k not in self.refused_now]:
+        finally:                    # a project-level gate that no longer holds is forgotten, so its next refusal is a new event (5D.2);
+            for key in [k for k in self.last_gate if k.endswith("/") and k not in self.refused_now]:   # a task's is forgotten on its success
                 del self.last_gate[key]
 
     def dispatch_ready_inner(self, now):
@@ -254,6 +266,7 @@ class Scheduler:
                 try:
                     result = self.runner.dispatch(project_id, task["ref"], trigger="auto", quiet=True)
                 except Exception as err:            # one candidate's bug must not cost the others their turn (5D.2)
+                    self.dispatch_error = True
                     self.last_error = f"dispatch {key}: {type(err).__name__}: {err}"
                     log(self.last_error)
                     continue
@@ -277,7 +290,8 @@ class Scheduler:
         out = []
         tasks = self.tasks()
         for project_id in self.enabled:
-            for task in tasks.get(project_id, []):
+            listed = tasks.get(project_id, [])
+            for task in listed if isinstance(listed, list) else []:          # a project whose tracker read failed holds {"error": ...}
                 if not task.get("ready"):
                     continue
                 key = f"{project_id}/{task['ref']}"
