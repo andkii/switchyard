@@ -153,7 +153,8 @@ branch = "agent/{key}-{run8}"      # placeholders {key}, {run8}; must contain {r
 extra_allow = { write = [], read = [] }   # project tools added to the agent's role lists, e.g. ["Bash(npm test)"]; see section 10
 
 # One pipeline per task kind; the kind names are the owner's. A missing or zero cap anywhere is rejected at start.
-# Any stage may also set model = "<name>" and effort = "<level>"; unset means the CLI's default.
+# Any stage may also set model = "<name>" and effort = "<level>", and work = "<kind>" (design, investigate, implement, fix, review or check),
+# which takes model and effort from [work.<kind>]; unset means the CLI's default (workflow.md section 5E).
 [pipelines.deliver]
 output = "pr"                     # must contain a write stage; Switchyard pushes and opens the PR
 run_caps = { turns = 215, seconds = 9900 }
