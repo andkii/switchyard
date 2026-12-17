@@ -37,6 +37,7 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 STATIC_ROUTES = {"/": ("index.html", "text/html; charset=utf-8"),
                  "/app.js": ("app.js", "text/javascript; charset=utf-8"),
                  "/app.css": ("app.css", "text/css; charset=utf-8"),
+                 "/logo.png": ("logo.png", "image/png"),
                  "/md.js": ("md.js", "text/javascript; charset=utf-8"),
                  "/term.js": ("term.js", "text/javascript; charset=utf-8"),
                  "/term.css": ("term.css", "text/css; charset=utf-8"),
