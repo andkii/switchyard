@@ -60,29 +60,38 @@ In the order planned:
 
 The details, the decisions behind them and the open questions are in [`docs/designs/switchyard.md`](docs/designs/switchyard.md) and [`docs/designs/workflow.md`](docs/designs/workflow.md).
 
-## Install
+## Set up
 
-You need Linux or WSL, Python 3.11+, `git`, and `gh` and `claude` signed in.
+You need Linux or WSL, Python 3.11 or later, `git`, and `gh` and `claude` signed in.
+
+**1. Install and write a config.**
 
 ```bash
 pipx install "git+https://github.com/andkii/switchyard@main"
-switchyard init      # writes your config
-switchyard doctor    # checks your setup
+switchyard init      # asks a few questions and writes ~/.config/switchyard/switchyard.toml
+switchyard doctor    # checks the setup and says what to fix
 switchyard serve     # starts the dashboard
 ```
 
-Open the link `serve` prints once. After that, `http://127.0.0.1:8790/` is enough. For another browser, `switchyard url` prints the full link.
+`init` asks for a port and, for each project, its repository, its Plane project and which of its states mean "work started" and "in review". It never overwrites an existing file. Open the link `serve` prints once; after that `http://127.0.0.1:8790/` is enough, and `switchyard url` prints the full link for another browser. To keep it running in the background, `switchyard service install` (needs systemd).
 
-For Plane, declare `env = ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"]` and `secrets = ["PLANE_API_KEY"]` in `[trackers.plane]` and enter the three values under Settings in the page (stored in `<state_dir>/credentials.json`, mode 0600), or set them where `serve` runs: a value stored on the page wins. The rest of the config can be edited on the same page: changes are saved to `<state_dir>/settings.json` over your file (which is never written) and applied by `Restart now`.
+**2. Connect your tracker, in the page.** Open Settings and enter your Plane address, workspace and API key under Credentials, then press Check connection. The values are stored in the state directory (`~/.local/state/switchyard`, file mode 0600) and the key is never shown again. You can also set them as environment variables where `serve` runs; a value entered on the page wins.
 
-To run it in the background, use `switchyard service install` (needs systemd).
+**3. Change settings, in the page.** The rest of the configuration (limits, usage ceilings, the model, effort and plugins for each kind of work, pipelines and more) is edited in the same Settings drawer. Your `switchyard.toml` is never written: changes go to an overlay beside the state, and anything that affects what agents may do shows its old and new value and waits for your confirmation. A saved change applies when you press Restart now.
 
-To use Switchyard's data in your own Claude Code: `claude mcp add switchyard -- switchyard mcp`.
+**4. Before the first run.** Runs are refused until these hold, and `switchyard doctor` names whichever does not:
+
+- the guard plugin is installed (`init` prints the command: `claude plugin install eng-laws@eng-laws`);
+- each project repository has `core.hooksPath` set, with hooks that refuse a push to the default branch (this repository's are in `.githooks`: `git config core.hooksPath .githooks`);
+- `switchyard selftest` has passed. It starts real agent sessions in a scratch repository and checks that a push, a merge and a config change are all blocked. It uses a few turns of your plan, and has to be run again after the `claude` CLI, the guard plugin or a tool list changes.
+
+Then approve a task in the page and press Run.
+
+**Use it from your own Claude Code.** `claude mcp add switchyard -- switchyard mcp` gives it your tasks, sessions, pull requests and runs. It can propose actions; nothing happens until you confirm on the page.
 
 ## More
 
 - Design: [`docs/designs/switchyard.md`](docs/designs/switchyard.md) (the system) and [`docs/designs/workflow.md`](docs/designs/workflow.md) (the task lifecycle)
 - Changes: [`CHANGELOG.md`](CHANGELOG.md)
 - The rules its agents follow: [eng-laws](https://github.com/andkii/eng-laws)
-- Tests: `python3 -m unittest discover -s tests`
-- Git hooks (refuse a push to, and a commit on, `main`): `git config core.hooksPath .githooks`. Switchyard refuses to start a run in a repository without a `core.hooksPath`.
+- Tests: `python3 tests/timing_run.py` (parallel, with a timing report) or `python3 -m unittest discover -s tests`
