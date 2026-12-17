@@ -101,6 +101,16 @@ def list_states(command, project):
     return to_states(call(command, {"op": "states", "project": project}), "states")
 
 
+def list_projects(command):
+    """The tracker's projects the credentials can see, [{id, name}] (workflow.md 5C.3), from the `projects` op."""
+    out = call(command, {"op": "projects"})
+    projects = out.get("projects")
+    if not isinstance(projects, list) or not all(isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"]
+                                                  and isinstance(p.get("name"), str) for p in projects):
+        raise TrackerError("projects: needs a list of {id, name}, both strings")
+    return [{"id": p["id"], "name": p["name"]} for p in projects]
+
+
 def list_tasks(command, project, categories, limit=None):
     """Tasks whose state is in one of `categories`, and the project's states: ([Task, ...], [TrackerState, ...]).
     `limit` keeps only the newest tasks by update time (section 5B.2)."""

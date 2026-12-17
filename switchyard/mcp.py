@@ -175,6 +175,8 @@ def locate():
         raise ApiError("set both SWITCHYARD_URL and SWITCHYARD_TOKEN, or neither to use the endpoint file")
     try:
         state_dir = config_module.load(config_path).server.state_dir
+    except config_module.Incomplete:
+        raise ApiError("not set up yet: run `switchyard serve` and open the page") from None
     except config_module.ConfigError as err:
         raise ApiError(f"cannot find switchyard serve: invalid config: {err}") from None
     kept = endpoint.read(state_dir)

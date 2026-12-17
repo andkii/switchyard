@@ -1,0 +1,353 @@
+"""Tests for setup mode, the draft and the tracker ops (docs/designs/workflow.md 5C.3, P2m-3 AC1 to AC3, AC8)."""
+import http.client
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import collector, config, credentials, setup, tracker, web  # noqa: E402
+from switchyard.adapters import local  # noqa: E402
+
+TOKEN = "test-token-0123456789"
+TASKS = {"states": [{"name": "Todo", "category": "unstarted"}, {"name": "Doing", "category": "started"}], "tasks": []}
+
+
+def run_main(home, *args):
+    """`python -m switchyard` with HOME set to a scratch directory, so the default state_dir is not the owner's."""
+    env = {**os.environ, "HOME": home}
+    return subprocess.run([sys.executable, "-m", "switchyard", *args, "--config", os.path.join(home, "none.toml")], cwd=ROOT,
+                          capture_output=True, text=True, timeout=30, env=env)
+
+
+class Missing(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_missing_file_is_an_empty_config_and_a_file_that_does_not_parse_is_an_error(self):
+        path = os.path.join(self.dir, "c.toml")
+        self.assertEqual(config.load_layers(path)[0], {})
+        with open(path, "w") as f:
+            f.write("[servr\n")
+        with self.assertRaises(config.ConfigError):
+            config.load_layers(path)
+
+    def test_a_wrong_type_is_not_incomplete_and_an_overlay_does_not_turn_incomplete_into_an_error(self):
+        for raw in ({"agents": "claude"}, {"agents": {"claude": {"command": "c"}}, "projects": {"id": "x"}}):
+            with self.subTest(raw=raw):
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.parse(raw)
+                self.assertNotIsInstance(caught.exception, config.Incomplete)
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.parse_partial(raw)
+                self.assertNotIsInstance(caught.exception, config.Incomplete)
+        path = os.path.join(self.dir, "c.toml")
+        with open(path, "w") as f:
+            f.write(f'[server]\nstate_dir = "{self.dir}/state"\n')
+        os.makedirs(os.path.join(self.dir, "state"), mode=0o700)
+        with open(os.path.join(self.dir, "state", "settings.json"), "w") as f:
+            json.dump({"limits": {"max_parallel": 3}}, f)
+        with self.assertRaises(config.Incomplete):
+            config.load(path)
+
+    def test_a_part_that_is_not_set_is_incomplete_and_a_wrong_value_is_not(self):
+        with self.assertRaises(config.Incomplete):
+            config.parse({})
+        with self.assertRaises(config.ConfigError) as caught:
+            config.parse({"agents": {"claude": {"command": "claude", "roles": 5}}})
+        self.assertNotIsInstance(caught.exception, config.Incomplete)
+
+    def test_the_partial_config_holds_what_is_set_and_refuses_what_is_wrong(self):
+        state = os.path.join(self.dir, "state")
+        got = config.parse_partial({"server": {"state_dir": state}, "trackers": {"plane": {
+            "command": ["x"], "env": ["PLANE_BASE_URL"], "secrets": ["PLANE_API_KEY"]}}})
+        self.assertEqual((got.agents, got.projects, sorted(got.trackers)), ({}, (), ["plane"]))
+        with self.assertRaises(config.ConfigError):
+            config.parse_partial({"server": {"state_dir": state}, "trackers": {"plane": {"command": ["x"], "env": ["OTHER_X"]}}})
+
+    def test_every_command_but_serve_and_url_says_not_set_up_and_exits_1(self):
+        for command in ("doctor", "selftest"):
+            with self.subTest(command=command):
+                proc = run_main(self.dir, command)
+                self.assertEqual(proc.returncode, 1, proc.stderr + proc.stdout)
+                self.assertIn("not set up yet", proc.stderr + proc.stdout)
+        proc = run_main(self.dir, "url")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("no endpoint file", proc.stderr)           # url got as far as the state directory
+
+    def test_the_mcp_client_says_not_set_up_when_it_looks_for_a_server(self):
+        from unittest import mock
+        from switchyard import mcp
+        with mock.patch.dict(os.environ, {"SWITCHYARD_URL": "", "SWITCHYARD_TOKEN": ""}), \
+                mock.patch.object(mcp, "config_path", os.path.join(self.dir, "none.toml")), \
+                mock.patch.dict(os.environ, {"HOME": self.dir}):
+            with self.assertRaisesRegex(mcp.ApiError, "not set up yet"):
+                mcp.locate()
+
+    def test_a_file_that_exists_and_does_not_parse_still_exits_2(self):
+        with open(os.path.join(self.dir, "none.toml"), "w") as f:
+            f.write("[servr]\n")
+        proc = run_main(self.dir, "serve")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("invalid config", proc.stderr)
+
+
+class ServeInSetupMode(unittest.TestCase):
+    def test_serve_with_only_a_server_table_starts_and_says_it_is_in_setup_mode_and_stops_on_sigterm(self):
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.toml")
+            with open(path, "w") as f:
+                f.write(f'[server]\nport = 0\nstate_dir = "{d}/state"\n')
+            proc = subprocess.Popen([sys.executable, "-m", "switchyard", "serve", "--config", path], cwd=ROOT, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                port = int(proc.stdout.readline().rsplit(":", 1)[1])
+                from switchyard import endpoint
+                token = endpoint.read(os.path.join(d, "state"))["token"]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", "/api/state", headers={web.TOKEN_HEADER: token})
+                state = json.loads(conn.getresponse().read())
+                conn.close()
+                self.assertTrue(state["setup"])
+            finally:
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=10)
+
+
+class Adapters(unittest.TestCase):
+    def test_the_shipped_adapters_describe_themselves_without_being_imported(self):
+        code = ("import sys; sys.path.insert(0, %r)\nfrom switchyard import setup\n"
+                "print([d['name'] for d in setup.shipped()], 'switchyard.adapters.plane' in sys.modules)" % ROOT)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.strip(), "['local', 'plane'] False", out.stderr)
+
+    def test_a_table_is_the_adapters_command_and_declared_names_and_passes_the_config_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            table = setup.tracker_table("plane", {})
+            self.assertEqual(table["command"], [sys.executable, "-m", "switchyard.adapters.plane"])
+            self.assertEqual((table["env"], table["secrets"]), (["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"], ["PLANE_API_KEY"]))
+            self.assertIn("plane", config.parse_trackers({"plane": table}, d))
+            path = os.path.join(d, "tasks.json")
+            with open(path, "w") as f:
+                json.dump(TASKS, f)
+            self.assertEqual(setup.tracker_table("local", {"file": path})["command"][-1], path)
+
+    def test_arguments_are_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            for adapter, values in (("nope", {}), ("local", {}), ("local", {"file": "relative.json"}),
+                                    ("local", {"file": os.path.join(d, "missing.json")}), ("plane", {"x": "y"})):
+                with self.subTest(adapter=adapter, values=values), self.assertRaises(config.ConfigError):
+                    setup.tracker_table(adapter, values)
+
+    def test_an_adapter_whose_description_cannot_be_read_is_skipped_not_fatal(self):
+        for source in ("DESCRIPTION = dict(name='x')\n", "DESCRIPTION = {'name': 1, 'env': [], 'secrets': []}\n", "def (\n"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, "bad.py"), "w") as f:
+                    f.write(source)
+                from unittest import mock
+                with mock.patch.object(setup.importlib.util, "find_spec", lambda name: type("S", (), {"origin": os.path.join(d, "bad.py")})()):
+                    self.assertIsNone(setup.description_of("bad"))
+
+    def test_the_local_adapter_has_one_project_and_the_op_wrapper_checks_the_shape(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tasks.json")
+            with open(path, "w") as f:
+                json.dump(TASKS, f)
+            self.assertEqual(local.handle({"op": "projects"}, path), {"projects": [{"id": "local", "name": "tasks.json"}]})
+            self.assertEqual(tracker.list_projects(setup.tracker_table("local", {"file": path})["command"]),
+                             [{"id": "local", "name": "tasks.json"}])
+            fake = os.path.join(d, "fake.py")
+            with open(fake, "w") as f:
+                f.write("import json,sys\nprint(json.dumps({'projects': [{'id': 1}]}))\n")
+            with self.assertRaises(tracker.TrackerError):
+                tracker.list_projects([sys.executable, fake])
+
+
+class Api(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.state = os.path.join(self.dir, "state")
+        self.running = {"server": {"state_dir": self.state}}
+        self.tasks = os.path.join(self.dir, "tasks.json")
+        with open(self.tasks, "w") as f:
+            json.dump(TASKS, f)
+        self.start(setup_mode=True)
+
+    def start(self, setup_mode):
+        self.collector = collector.Collector(config.parse_partial(self.running), sources={})
+        self.server = web.Server(0, self.collector, token=TOKEN, running=self.running, setup=setup_mode)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def call(self, method, path, body=None, token=TOKEN, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": f"127.0.0.1:{self.port}", **(headers or {})}
+        if token:
+            h[web.TOKEN_HEADER] = token
+        data = json.dumps(body).encode() if body is not None else None
+        if data is not None:
+            h["Content-Length"] = str(len(data))
+        conn.request(method, path, body=data, headers=h)
+        res = conn.getresponse()
+        raw = res.read()
+        conn.close()
+        return res.status, (json.loads(raw) if res.getheader("Content-Type") == "application/json" else raw)
+
+    def test_the_page_is_told_it_is_in_setup_mode_and_what_is_missing(self):
+        self.assertTrue(self.call("GET", "/api/state")[1]["setup"])
+        status, body = self.call("GET", "/api/setup")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["missing"], ["a tracker", "the Claude agent", "a project"])
+        self.assertEqual([a["name"] for a in body["adapters"]], ["local", "plane"])
+
+    def test_a_tracker_in_the_draft_declares_its_credentials_at_once_without_a_restart(self):
+        self.assertEqual(self.call("POST", "/api/credentials", {"name": "PLANE_API_KEY", "value": "abcdefghijkl"})[0], 400)
+        status, body = self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([r["name"] for r in body["declared"]], ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG", "PLANE_API_KEY"])
+        self.assertEqual(self.call("POST", "/api/credentials", {"name": "PLANE_API_KEY", "value": "abcdefghijkl"})[0], 200)
+        self.assertEqual(credentials.read(self.state), {"PLANE_API_KEY": "abcdefghijkl"})
+        self.assertEqual(setup.read_draft(self.state)["trackers"]["plane"]["secrets"], ["PLANE_API_KEY"])
+        self.assertEqual(oct(os.stat(setup.path(self.state)).st_mode & 0o777), "0o600")
+        self.assertEqual(self.call("GET", "/api/setup")[1]["missing"], ["the Claude agent", "a project"])
+
+    def test_projects_and_states_come_from_the_tracker_through_its_own_ops(self):
+        self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})[0], 200)
+        status, body = self.call("POST", "/api/setup/projects", {"tracker": "local"})
+        self.assertEqual((status, body["projects"]), (200, [{"id": "local", "name": "tasks.json"}]))
+        status, body = self.call("POST", "/api/setup/states", {"tracker": "local", "project": "local"})
+        self.assertEqual([s["name"] for s in body["states"]], ["Todo", "Doing"])
+        self.assertEqual(self.call("POST", "/api/setup/projects", {"tracker": "plane"})[0], 404)
+        os.unlink(self.tasks)
+        self.assertFalse(self.call("POST", "/api/setup/projects", {"tracker": "local"})[1]["ok"])
+
+    def test_a_tracker_the_whole_config_rejects_is_not_kept_in_the_draft(self):
+        self.running["agents"] = {"claude": {"command": "claude"}}
+        self.running["trackers"] = {"other": {"command": ["x"]}}
+        self.running["projects"] = [{"id": "p", "repo": self.dir, "default_branch": "main", "tracker": "gone", "tracker_project": "P"}]   # wrong by itself
+        status, body = self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(setup.read_draft(self.state), {})
+
+    def test_a_draft_that_cannot_be_read_does_not_stop_serve_the_page_says_so_and_can_discard_it(self):
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.toml")
+            with open(path, "w") as f:
+                f.write(f'[server]\nport = 0\nstate_dir = "{d}/state"\n')
+            os.makedirs(os.path.join(d, "state"), mode=0o700)
+            with open(os.path.join(d, "state", "setup.json"), "w") as f:
+                f.write("{not json")
+            proc = subprocess.Popen([sys.executable, "-m", "switchyard", "serve", "--config", path], cwd=ROOT, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                port = int(proc.stdout.readline().rsplit(":", 1)[1])
+                from switchyard import endpoint
+                token = endpoint.read(os.path.join(d, "state"))["token"]
+
+                def call(method, route, body=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    data = json.dumps(body).encode() if body is not None else None
+                    conn.request(method, route, body=data, headers={web.TOKEN_HEADER: token, **({"Content-Length": str(len(data))} if data else {})})
+                    res = conn.getresponse()
+                    out = json.loads(res.read())
+                    conn.close()
+                    return res.status, out
+                self.assertIn("setup.json", call("GET", "/api/setup")[1]["draft_error"])
+                self.assertEqual(call("POST", "/api/setup/discard", {})[0], 200)
+                self.assertIsNone(call("GET", "/api/setup")[1]["draft_error"])
+                self.assertFalse(os.path.exists(os.path.join(d, "state", "setup.json")))
+            finally:
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=10)
+
+    def test_setup_mode_starts_no_runner_even_when_pipelines_and_claude_are_configured(self):
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.toml")
+            with open(path, "w") as f:
+                f.write(f'''[server]
+port = 0
+state_dir = "{d}/state"
+[usage]
+ceiling_pct = {{ five_hour = 80, seven_day = 85 }}
+max_age_s = 900
+[agents.claude]
+command = "claude"
+roles.read = {{ allow = ["Read"] }}
+[pipelines.investigate]
+output = "report"
+run_caps = {{ turns = 5, seconds = 60 }}
+stages = [{{ name = "i", role = "read", agent = "claude", prompt = "prompts/investigate.md", caps = {{ turns = 5, seconds = 60 }} }}]
+''')
+            proc = subprocess.Popen([sys.executable, "-m", "switchyard", "serve", "--config", path], cwd=ROOT, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                port = int(proc.stdout.readline().rsplit(":", 1)[1])
+                from switchyard import endpoint
+                token = endpoint.read(os.path.join(d, "state"))["token"]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", "/api/state", headers={web.TOKEN_HEADER: token})
+                state = json.loads(conn.getresponse().read())
+                conn.close()
+                self.assertTrue(state["setup"])
+                self.assertFalse(state["runner"])                                    # no Run buttons
+                self.assertFalse(os.path.exists(os.path.join(d, "state", "switchyard.sqlite3")))
+            finally:
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=10)
+
+    def test_a_tracker_id_that_is_already_in_the_config_is_refused_and_a_bad_tracker_value_is_a_404(self):
+        self.running["trackers"] = {"plane": {"command": ["mine"]}}
+        status, body = self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
+        self.assertEqual(status, 400)
+        self.assertIn("already", body["error"])
+        self.assertEqual(self.call("POST", "/api/setup/projects", {"tracker": ["x"]})[0], 404)
+
+    def test_a_bad_tracker_is_a_400_and_leaves_the_draft_alone(self):
+        for body in ({"adapter": "nope"}, {"adapter": "local", "arguments": {"file": "relative"}}, {}):
+            with self.subTest(body=body):
+                self.assertEqual(self.call("POST", "/api/setup/tracker", body)[0], 400)
+        self.assertEqual(setup.read_draft(self.state), {})
+
+    def test_every_setup_route_needs_the_token_and_refuses_the_mcp_path_and_a_cross_origin(self):
+        routes = [("GET", "/api/setup", None), ("POST", "/api/setup/tracker", {"adapter": "plane"}),
+                  ("POST", "/api/setup/projects", {"tracker": "plane"}), ("POST", "/api/setup/states", {"tracker": "plane", "project": "x"})]
+        for method, path, body in routes:
+            with self.subTest(route=f"{method} {path}"):
+                self.assertEqual(self.call(method, path, body, token=None)[0], 401)
+                self.assertEqual(self.call(method, path, body, headers={"X-Switchyard-Origin": "mcp"})[0], 403)
+                self.assertEqual(self.call(method, path, body, headers={"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(setup.read_draft(self.state), {})
+
+    def test_a_set_up_server_refuses_the_setup_writes(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.start(setup_mode=False)
+        self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "plane"})[0], 409)
+        self.assertFalse(self.call("GET", "/api/setup")[1]["setup"])
+
+    def test_no_mcp_tool_names_setup(self):
+        from switchyard import mcp
+        self.assertFalse([t.name for t in mcp.TOOLS if "setup" in t.path.lower() or "setup" in t.name.lower()])
+
+
+if __name__ == "__main__":
+    unittest.main()

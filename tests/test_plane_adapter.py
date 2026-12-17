@@ -523,5 +523,37 @@ class CreateChild(unittest.TestCase):
                     self.make(**more)
 
 
+class Projects(unittest.TestCase):
+    """The `projects` op of the setup page (workflow.md 5C.3): the workspace's projects as {id, name}. The v1 list answering
+    `results`, like the other lists, is [U] until the owner's first Check connection."""
+
+    def ask(self, results):
+        asked = []
+
+        def call(self_, method, path, body=None):
+            asked.append((method, path))
+            return {"results": results, "next_page_results": False}
+
+        saved_env, saved_call = dict(os.environ), plane.Plane.call
+        os.environ.update(ENV)
+        plane.Plane.call = call
+        try:
+            return plane.handle({"op": "projects"}), asked
+        finally:
+            plane.Plane.call = saved_call
+            os.environ.clear()
+            os.environ.update(saved_env)
+
+    def test_lists_the_workspaces_projects_with_no_project_id_in_the_request(self):
+        got, asked = self.ask([{"id": PROJECT, "name": "Switchyard", "identifier": "SWYD"}, {"id": "p2", "name": "Other"}])
+        self.assertEqual(got, {"projects": [{"id": PROJECT, "name": "Switchyard"}, {"id": "p2", "name": "Other"}]})
+        self.assertEqual(asked, [("GET", "/api/v1/workspaces/ws/projects/?per_page=100")])
+
+    def test_an_entry_without_an_id_and_name_fails_and_is_not_guessed(self):
+        with self.assertRaises(RuntimeError):
+            self.ask([{"id": PROJECT}])
+
+
 if __name__ == "__main__":
     unittest.main()
+

@@ -19,6 +19,8 @@ import stat
 import sys
 import tempfile
 
+DESCRIPTION = {"name": "local", "env": [], "secrets": [],      # what the setup page asks for (workflow.md 5C.3)
+               "arguments": [{"name": "file", "kind": "file", "label": "JSON file of tasks and states (the format above)"}]}
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")
 CLOSED = ("completed", "cancelled")
 
@@ -103,6 +105,8 @@ def handle(req, path):
     if not isinstance(req, dict):
         raise Refused("request must be a JSON object")
     op, data = req.get("op"), load(path)
+    if op == "projects":        # this tracker has one project, which every request names but nothing reads
+        return {"projects": [{"id": "local", "name": os.path.basename(path)}]}
     if op == "states":
         return {"states": data["states"]}
     if op == "list":

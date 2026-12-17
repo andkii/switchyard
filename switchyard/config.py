@@ -52,6 +52,10 @@ class ConfigError(ValueError):
     pass
 
 
+class Incomplete(ConfigError):
+    """The config lacks a part that setup adds (no agent, no project); a wrong value is a plain ConfigError (workflow.md 5C.3)."""
+
+
 @dataclass(frozen=True)
 class ServerConfig:
     port: int
@@ -155,8 +159,10 @@ def parse_usage(raw):
 
 
 def parse_agents(raw):
-    if not isinstance(raw, dict) or not raw:
-        raise ConfigError("[agents] must define at least one agent")
+    if raw is None or raw == {}:
+        raise Incomplete("[agents] must define at least one agent")
+    if not isinstance(raw, dict):
+        raise ConfigError("[agents] must be a table of agents")
     agents = {}
     for name, table in raw.items():
         if name not in AGENT_NAMES:
@@ -446,8 +452,10 @@ def parse_trackers(raw, state_dir=None):
 
 
 def parse_projects(raw, agents, trackers):
-    if not isinstance(raw, list) or not raw:
-        raise ConfigError("[[projects]] must list at least one project")
+    if raw is None or raw == []:
+        raise Incomplete("[[projects]] must list at least one project")
+    if not isinstance(raw, list):
+        raise ConfigError("[[projects]] must be a list of tables")
     projects, seen = [], set()
     for i, table in enumerate(raw):
         where = f"[[projects]] #{i + 1}"
@@ -516,12 +524,31 @@ def parse(raw):
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=work)
 
 
+USAGE_DEFAULTS = {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900}      # S§14.2, as `init` writes them
+
+
+def parse_partial(raw):
+    """The config of what is set so far, for setup mode (workflow.md 5C.3): agents, trackers and projects are parsed when
+    present and empty when not, `[usage]` takes the S§14.2 values when absent. A wrong value is still a ConfigError."""
+    server = parse_server(raw.get("server", {}))
+    agents = parse_agents(raw["agents"]) if raw.get("agents") not in (None, {}) else {}
+    trackers = parse_trackers(raw.get("trackers", {}), server.state_dir)
+    projects = parse_projects(raw["projects"], agents, trackers) if raw.get("projects") not in (None, []) else ()
+    pipelines = parse_pipelines(raw.get("pipelines", {}), agents)
+    return Config(server=server, usage=parse_usage(raw.get("usage", USAGE_DEFAULTS)), agents=agents, trackers=trackers,
+                  projects=projects, ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
+                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})))
+
+
 def load_layers(path):
-    """(the file's raw config, the settings overlay, the two merged). The overlay is found in the state_dir the file names."""
+    """(the file's raw config, the settings overlay, the two merged). The overlay is found in the state_dir the file names.
+    A file that does not exist is an empty config (setup mode, workflow.md 5C.3); one that exists and does not parse is an error."""
     from . import settings
     try:
         with open(path, "rb") as f:
             file_raw = tomllib.load(f)
+    except FileNotFoundError:
+        file_raw = {}
     except (OSError, tomllib.TOMLDecodeError) as err:
         raise ConfigError(f"{path}: {err}") from None
     overlay = settings.read(parse_server(file_raw.get("server", {})).state_dir)
@@ -532,6 +559,8 @@ def load(path):
     file_raw, overlay, merged = load_layers(path)
     try:
         return parse(merged)
+    except Incomplete:
+        raise
     except ConfigError as err:
         if overlay:                    # say where the cause may be, and that the file alone is checked separately
             from . import settings
