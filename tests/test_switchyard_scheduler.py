@@ -24,6 +24,7 @@ class FakeCollector:
     def __init__(self):
         self.cond = threading.Condition()
         self.tasks = {"ex": []}
+        self.refreshed_at = {"tasks": 10 ** 9}
 
     def base_state(self):
         return {"tasks": copy.deepcopy(self.tasks)}
@@ -132,6 +133,45 @@ class Dispatch(Base):
         self.ready("1")
         self.tick(100)
         self.assertEqual(len(self.runner.calls), 2)
+
+    def test_a_task_list_read_before_the_run_ended_does_not_rearm_it(self):
+        self.ready("1")
+        self.resume()
+        self.tick()
+        self.store.end_run("run-1", "review_ready")
+        self.collector.refreshed_at["tasks"] = self.now - 5           # read while the run was still going: it showed the task in progress
+        self.ready()
+        self.tick(100)
+        self.assertEqual(self.store.events(kind="task_rearmed"), [])
+        self.collector.refreshed_at["tasks"] = self.now + 5
+        self.tick(100)
+        self.assertEqual(len(self.store.events(kind="task_rearmed")), 1)
+
+    def test_a_gate_that_stopped_holding_is_recorded_again_when_it_returns(self):
+        self.make(limits={"max_unreviewed": 1})
+        self.resume()
+        self.store.start_run("old", "ex", "9", {}, "claude", "/w", "b9", "base")
+        self.store.event("pr_created", {"url": "u"}, "old")
+        self.store.end_run("old", "review_ready")
+        self.ready("1")
+        self.tick()
+        self.tick(10)
+        self.assertEqual(len(self.store.events(kind="dispatch_refused")), 1)
+        self.store.event("pr_closed", {"state": "MERGED", "at": ""}, "old")
+        self.runner.answers["1"] = {"refused": "is_ready", "message": "x"}
+        self.tick(10)                                                    # free again; the task is refused for another reason
+        self.store.start_run("old2", "ex", "8", {}, "claude", "/w", "b8", "base")
+        self.store.event("pr_created", {"url": "u"}, "old2")
+        self.store.end_run("old2", "review_ready")
+        self.tick(10)
+        self.assertEqual([e["data"]["gate"] for e in self.store.events(kind="dispatch_refused")], ["backlog", "is_ready", "backlog"])
+
+    def test_the_scheduler_module_has_no_nested_same_quote_fstring(self):
+        import re
+        for name in ("scheduler.py",):
+            text = open(os.path.join(ROOT, "switchyard", name)).read()
+            for line in text.splitlines():
+                self.assertIsNone(re.search(r'f"[^"\n]*\{[^}"\n]*"[^"\n]*"[^}\n]*\}', line), line)        # a 3.12 form: 3.11 cannot parse it
 
     def test_max_unreviewed_stops_new_runs_and_says_why(self):
         self.make(limits={"max_unreviewed": 1})

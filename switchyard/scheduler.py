@@ -35,13 +35,15 @@ class Scheduler:
         self.is_restarting = is_restarting
         self.state_dir = config.server.state_dir
         self.store = runner.store
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()         # held around a dispatch and by Pause (5D.2), so a Pause answered means no further start
+        self.state_lock = threading.Lock()   # one read-modify-write of scheduler.json at a time: a crossing's pause and the owner's click
         self.stopped = threading.Event()
         self.thread = None
         self.last_tick = self.last_error = self.observer_error = None
         self.waiting = {}                  # "<project>/<ref>" -> {gate, message}: current, for /api/state
         self.last_gate = {}                # "<project>/<ref>" -> gate last recorded as a dispatch_refused event
         self.attempted = {}                # "<project>/<ref>" -> time of the last attempt
+        self.refused_now = set()
         self.observed = {}                 # run id -> time of the last look at its PR
         self.observer_failing = False
         self.enabled = [p.id for p in config.projects if p.auto_dispatch]
@@ -61,8 +63,9 @@ class Scheduler:
             return {"paused": True, "reason": "no scheduler state yet: resume to start unattended runs", "crossings_seen": self.last_event_id()}
 
     def write_state(self, **changes):
-        state = dict(self.read_state(), **changes)
-        credentials.write_private(self.state_dir, FILE, state)
+        with self.state_lock:
+            state = dict(self.read_state(), **changes)
+            credentials.write_private(self.state_dir, FILE, state)
         self.store.changed()
         return state
 
@@ -103,12 +106,17 @@ class Scheduler:
             try:
                 duty(now)
             except Exception as err:            # a bug in one duty must not end the thread or the other duty
-                self.last_error = f"{getattr(duty, "__name__", "duty")}: {type(err).__name__}: {err}"
+                self.last_error = f"{getattr(duty, '__name__', 'duty')}: {type(err).__name__}: {err}"
                 log(self.last_error)
 
     def tasks(self):
         with self.collector.cond:
             return self.collector.base_state()["tasks"]
+
+    def tasks_read_at(self):
+        """When the collector last read the tasks, or None: a snapshot older than a run's end says nothing about what the run did."""
+        with self.collector.cond:
+            return self.collector.refreshed_at.get("tasks")
 
     # --- observe: the PR observer, the loop guard, crossings (5D.2, 5D.4) -----------------------------------------
 
@@ -120,12 +128,14 @@ class Scheduler:
     def rearm(self, now):
         """A task whose newest run has ended and that the tracker now lists as not ready (or no longer lists) has been seen leaving the
         ready state: write `task_rearmed` once for that run. A project whose tasks were not read (an error) is not judged."""
-        tasks, seen = self.tasks(), set()
+        tasks, read_at, seen = self.tasks(), self.tasks_read_at(), set()
         for run in self.store.recent_ended(200):
             key = (run["project"], run["task_ref"])
             if key in seen or not isinstance(tasks.get(run["project"]), list):
                 continue
             seen.add(key)
+            if read_at is None or read_at <= run["ended_at"]:        # read before the run ended: the task may still show its old state
+                continue
             if any(t.get("ref") == run["task_ref"] and t.get("ready") for t in tasks[run["project"]]) or self.rearmed(run["id"]):
                 continue
             self.store.event("task_rearmed", {"run": run["id"]})
@@ -193,12 +203,21 @@ class Scheduler:
     def refused(self, key, project_id, task_ref, gate, message):
         """Remember the refusal for the state and write a `dispatch_refused` event when the gate of this task changed."""
         self.waiting[key] = {"gate": gate, "message": message}
+        self.refused_now.add(key)
         if self.last_gate.get(key) != gate:
             self.last_gate[key] = gate
             self.store.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message})
 
     def dispatch_ready(self, now):
         self.waiting = {}
+        self.refused_now = set()
+        try:
+            self.dispatch_ready_inner(now)
+        finally:                    # a gate that no longer holds is forgotten, so its next refusal is a new event (5D.2)
+            for key in [k for k in self.last_gate if k not in self.refused_now]:
+                del self.last_gate[key]
+
+    def dispatch_ready_inner(self, now):
         state = self.read_state()
         if state["paused"] or not self.enabled or self.is_restarting() or self.runner.restarting:
             return
