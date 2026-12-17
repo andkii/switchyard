@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import threading
 import time
+import uuid
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -61,6 +62,19 @@ CREATE TABLE IF NOT EXISTS approvals (
   next_try INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (project, task_ref)
 );
+CREATE TABLE IF NOT EXISTS proposals (
+  id         TEXT PRIMARY KEY,
+  run_id     TEXT NOT NULL REFERENCES runs(id),
+  seq        INTEGER NOT NULL,
+  title      TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  brief      TEXT NOT NULL,
+  criteria   TEXT NOT NULL,
+  status     TEXT NOT NULL,
+  task_ref   TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (run_id, seq)
+);
 """
 OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped")
 APPROVAL_STATES = ("approved", "withdrawn")
@@ -68,7 +82,9 @@ APPROVAL_BY = ("owner", "policy")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
-               "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error")
+               "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
+               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed")
+PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 
 
 class StoreError(RuntimeError):
@@ -266,6 +282,50 @@ class Store:
     def pending_mirrors(self, now, limit, max_tries):
         return [dict(r) for r in self.db.execute("SELECT * FROM approvals WHERE mirror = 'pending' AND next_try <= ? AND tries < ? "
                                                  "ORDER BY at LIMIT ?", (now, int(max_tries), int(limit))).rows]
+
+    # --- proposals (design workflow.md 5F.2) ---------------------------------------------------------------------
+
+    @staticmethod
+    def proposal_dict(row):
+        return dict(row, criteria=json.loads(row["criteria"]))
+
+    def add_proposals(self, run_id, entries):
+        """The proposals of one run, in order: [{id, ...}]. Call inside `transaction` with the event that records them."""
+        out = []
+        for seq, e in enumerate(entries, 1):
+            pid = uuid.uuid4().hex[:12]
+            self.db.execute("INSERT INTO proposals (id, run_id, seq, title, kind, brief, criteria, status, task_ref, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', NULL, ?)",
+                            (pid, run_id, seq, e["title"], e["kind"], e["brief"], json.dumps(e["criteria"]), self.now()))
+            out.append(pid)
+        self.changed()
+        return out
+
+    def proposal(self, proposal_id):
+        rows = self.db.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).rows
+        return self.proposal_dict(rows[0]) if rows else None
+
+    def proposals_of(self, run_id):
+        return [self.proposal_dict(r) for r in self.db.execute("SELECT * FROM proposals WHERE run_id = ? ORDER BY seq", (run_id,)).rows]
+
+    def open_proposals(self, limit=50):
+        """The proposals waiting for the owner, oldest first."""
+        return [self.proposal_dict(r) for r in self.db.execute(
+            "SELECT * FROM proposals WHERE status = 'proposed' ORDER BY created_at, seq LIMIT ?", (int(limit),)).rows]
+
+    def update_proposal(self, proposal_id, **fields):
+        """Edit a proposal that is still waiting, or record its task or its end."""
+        allowed = {"title", "kind", "brief", "criteria", "status", "task_ref"}
+        if not fields or set(fields) - allowed:
+            raise StoreError(f"a proposal update sets some of {sorted(allowed)}")
+        if "status" in fields and fields["status"] not in PROPOSAL_STATUSES:
+            raise StoreError(f"status must be one of {PROPOSAL_STATUSES}, not {fields['status']!r}")
+        if "criteria" in fields:
+            fields["criteria"] = json.dumps(fields["criteria"])
+        cur = self.db.execute(f"UPDATE proposals SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?", (*fields.values(), proposal_id))
+        if cur.rowcount != 1:
+            raise StoreError(f"no proposal {proposal_id!r}")
+        self.changed()
 
     def reviewed_runs(self):
         """The ids of the runs the owner marked reviewed (an `owner_action` with the action `reviewed`)."""

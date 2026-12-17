@@ -27,6 +27,7 @@ import html
 import http.client
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -121,11 +122,24 @@ def split_description(description_html):
     return "\n".join(parser.brief), tuple(parser.criteria)
 
 
+MARKER = re.compile(r"switchyard-[a-z]+ [A-Za-z0-9/_-]+")
+MARKER_AT_END = re.compile(r"\s*<p(?:\s[^>]*)?>\s*(switchyard-[a-z]+ [A-Za-z0-9/_-]+)\s*</p>(?:\s*<p(?:\s[^>]*)?>\s*(?:<br\s*/?>)?\s*</p>)*\s*$")      # attributes on the paragraph and empty paragraphs after it are what an editor may add
+
+
+def pull_marker(description_html):
+    """(the description without its marker, the marker or None): Switchyard writes the marker as the description's last paragraph
+    (workflow.md 5F.2); it is not part of the brief or the criteria."""
+    text = description_html or ""
+    m = MARKER_AT_END.search(text)
+    return (text[:m.start()], m.group(1)) if m else (text, None)
+
+
 def to_task(item, ctx):
+    description, marker = pull_marker(item.get("description_html"))
     labels = [ctx["labels"].get(label_id, "") for label_id in item.get("labels") or []]
     prefix = setting("SWYD_PLANE_KIND_PREFIX", "kind:")
     kinds = sorted(name[len(prefix):] for name in labels if name.startswith(prefix))
-    brief, criteria = split_description(item.get("description_html"))
+    brief, criteria = split_description(description)
     key = f"{ctx['identifier']}-{item['sequence_id']}"
     template = os.environ.get("SWYD_PLANE_TASK_URL", "")
     return {
@@ -141,6 +155,7 @@ def to_task(item, ctx):
         "brief": brief,
         "criteria": list(criteria),
         "plan_approved": setting("SWYD_PLANE_READY_LABEL", "agent-ready") in labels,
+        "marker": marker,
     }
 
 
@@ -289,7 +304,7 @@ def handle(req):
         if os.environ.get(name):
             raise RuntimeError(f"{name} is no longer read: set {key} on the project in switchyard.toml and unset it")
     op = req.get("op")
-    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready"):
+    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready", "create_child"):
         raise Refused(f"unknown op {op!r}")
     if op == "list":
         categories, limit = req.get("categories"), req.get("limit")
@@ -300,7 +315,10 @@ def handle(req):
     if op == "set_state" and not isinstance(req.get("state"), str):
         raise Refused(f"set_state: state must be a state name, not {req.get('state')!r}")
     require_uuid(req, "project")
-    if op not in ("list", "states"):
+    if op == "create_child":
+        require_uuid(req, "parent_ref")
+        check_child(req)
+    elif op not in ("list", "states"):
         require_uuid(req, "ref")
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
@@ -309,6 +327,8 @@ def handle(req):
     plane = Plane(req["project"])
     if op == "mark_ready":
         return mark_ready(plane, req["ref"], req["ready"])
+    if op == "create_child":
+        return create_child(plane, req)
     if op == "comment":
         plane.call("POST", f"{plane.root}/work-items/{req['ref']}/comments/", {"comment_html": text_to_html(req["body"])})
         return {}
@@ -331,6 +351,47 @@ def handle(req):
         raise Refused(f"set_state: {req['state']!r} is a {ctx['states'][ids[0]]['group']} state; Switchyard never closes a task")
     plane.call("PATCH", f"{plane.root}/work-items/{req['ref']}/", {"state": ids[0]})
     return {}
+
+
+def check_child(req):
+    title, brief, criteria, kind, marker = (req.get(k) for k in ("title", "brief", "criteria", "kind", "marker"))
+    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
+        raise Refused("create_child: title and brief must be strings, and the title not empty")
+    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
+        raise Refused("create_child: criteria must be a list of strings")
+    if kind is not None and not isinstance(kind, str):
+        raise Refused("create_child: kind must be a string or null")
+    if not isinstance(marker, str) or not MARKER.fullmatch(marker):
+        raise Refused("create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`")
+
+
+def scrub(text):
+    """Text without any line shaped like a marker, so that a brief written by a model cannot imitate one."""
+    return "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))
+
+
+def create_child(plane, req):
+    """A work item under `parent_ref`, in the project's default state, with the kind's label and not the ready label; its
+    description ends with the marker (workflow.md 5F.2). [U: that a create accepts `parent` and `labels`.] {ref, key, url}."""
+    ctx = plane.context()
+    labels = []
+    if req["kind"] is not None:
+        name = setting("SWYD_PLANE_KIND_PREFIX", "kind:") + req["kind"]
+        ids = [label_id for label_id, label in ctx["labels"].items() if label == name]
+        if len(ids) != 1:       # a task without its kind's label would run as the default kind: not created
+            raise Refused(f"create_child: expected one label named {name!r} in this project, found {len(ids)}: create it in Plane, then approve again")
+        labels = ids
+    criteria = [c for c in (scrub(c).strip() for c in req["criteria"]) if c]
+    description = text_to_html(scrub(req["brief"]))
+    if criteria:
+        description += "<h2>Acceptance criteria</h2><ol>" + "".join(f"<li>{html.escape(c)}</li>" for c in criteria) + "</ol>"
+    description += f"<p>{html.escape(req['marker'])}</p>"
+    item = plane.call("POST", f"{plane.root}/work-items/", {"name": " ".join(req["title"].split()), "description_html": description,
+                                                            "parent": req["parent_ref"], "labels": labels})
+    key = f"{ctx['identifier']}-{item['sequence_id']}"
+    template = os.environ.get("SWYD_PLANE_TASK_URL", "")
+    return {"ref": item["id"], "key": key,
+            "url": template.format(base=ctx["base"], workspace=ctx["workspace"], project=ctx["project"], id=item["id"], key=key) if template else ""}
 
 
 def mark_ready(plane, ref, ready):

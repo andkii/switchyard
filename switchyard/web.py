@@ -29,6 +29,7 @@ from .ask import Asker
 from .drivers import claude
 from .model import CLOSED_CATEGORIES
 from .pending import Pending, TooMany
+from .proposals import ProposalError
 from .runner import Runner
 from .store import Store
 
@@ -125,10 +126,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.clear_credential(parts[0])
             return self.send_error(404)
         if (path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] in ("approve", "withdraw")) or \
-                (path.startswith("/api/runs/") and len(parts) == 2 and parts[1] == "reviewed"):
+                (path.startswith("/api/runs/") and len(parts) == 2 and parts[1] == "reviewed") or \
+                (path.startswith("/api/proposals/") and len(parts) == 2 and parts[1] in ("approve", "dismiss")):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "approving and reviewing are for the page only"})
-            return self.owner_gate(parts)
+            return self.owner_gate(path, parts)
         if path == "/api/ask":
             if not self.origin_ok():
                 return self.send_json(403, {"error": "Origin not allowed"})
@@ -194,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None, (400, "body is not JSON")
 
-    def owner_gate(self, parts):
+    def owner_gate(self, path, parts):
         """POST /api/tasks/<project>/<ref>/approve {run?}, /withdraw and POST /api/runs/<id>/reviewed: the owner's own
         decisions (workflow.md 5F.1). Page only: no MCP tool maps to them, and a model never gets to approve work."""
         runner = self.server.runner
@@ -207,6 +209,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(problem[0], {"error": problem[1]})
         if not isinstance(body, dict):
             return self.send_json(400, {"error": "body must be a JSON object"})
+        if path.startswith("/api/proposals/"):
+            return self.proposal_action(parts[0], parts[1], body)
         if parts[-1] == "reviewed":
             out = runner.mark_reviewed(parts[0])
             return self.send_json(out.pop("code", 200), out)
@@ -223,6 +227,22 @@ class Handler(BaseHTTPRequestHandler):
         self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else f"not yet mirrored: {out['mirror_error']}")
         if run and what == "approve":
             out["run"] = runner.dispatch(project, ref)      # every gate is checked, as for a Run click; the approval stands either way
+        return self.send_json(200, out)
+
+    def proposal_action(self, proposal_id, what, body):
+        """POST /api/proposals/<id>/approve {run?, edits?} and /dismiss (workflow.md 5F.2): the owner's decision on a run's proposal."""
+        runner = self.server.runner
+        try:
+            if what == "dismiss":
+                out = runner.proposals.dismiss(proposal_id)
+            else:
+                run = body.get("run", False)
+                if not isinstance(run, bool):
+                    return self.send_json(400, {"error": "run must be true or false"})
+                out = runner.proposals.approve(proposal_id, body.get("edits"), run)
+        except ProposalError as err:
+            return self.send_json(err.status, {"error": str(err)})
+        self.log_message("proposal %s %s", proposal_id, what)
         return self.send_json(200, out)
 
     def usage_refusal(self):
@@ -769,6 +789,8 @@ class Server(ThreadingHTTPServer):
         if runner is not None:
             collector.approvals = runner.approvals.rows
             collector.after_tasks = runner.approvals.retry_async
+        collector.extras["proposals"] = runner.proposals.listing if runner is not None else (lambda: [])
+        collector.extras["kinds"] = (lambda: sorted(runner.config.pipelines)) if runner is not None else (lambda: [])
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons

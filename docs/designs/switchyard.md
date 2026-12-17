@@ -382,7 +382,7 @@ Agent flags (role `write` / `read`):
 
 ### 7.3 Prompts
 
-Templates in the project or this repo, with placeholders `{task.key}`, `{task.title}`, `{task.brief}`, `{task.criteria}`, `{worktree}`, `{branch}`, `{default_branch}`, `{diff}` (review stages only; the diff text inline, cut off at a configured size, larger diffs fail the stage), `{findings}` (fix stage). Templates of stages with `asks = true` end with the questions rule: "If you cannot proceed without information, stop and write your questions under the heading `## Questions for the owner`." Templates of read stages require the verdict format of section 6.5 instead. The author template tells the agent to commit its work on the current branch and not to push.
+Templates in the project or this repo, with placeholders `{task.key}`, `{task.title}`, `{task.brief}`, `{task.criteria}`, `{worktree}`, `{branch}`, `{default_branch}`, `{kinds}` (the configured pipeline names, comma-separated: the kinds a Follow-ups proposal may name, workflow.md 5F.2), `{diff}` (review stages only; the diff text inline, cut off at a configured size, larger diffs fail the stage), `{findings}` (fix stage). Templates of stages with `asks = true` end with the questions rule: "If you cannot proceed without information, stop and write your questions under the heading `## Questions for the owner`." Templates of read stages require the verdict format of section 6.5 instead. The author template tells the agent to commit its work on the current branch and not to push.
 
 ### 7.4 End of a run
 

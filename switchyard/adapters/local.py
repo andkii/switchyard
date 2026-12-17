@@ -14,6 +14,7 @@ A task needs `ref`, `key`, `title` and `state`; `url`, `kind`, `brief`, `criteri
 import fcntl
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -57,7 +58,7 @@ def to_task(t, data):
         raise Refused(f"task {t.get('key')!r} is in state {t['state']!r}, which the file does not list")
     return {"ref": t["ref"], "key": t["key"], "title": t["title"], "url": t.get("url", ""), "state": t["state"],
             "category": category, "kind": t.get("kind"), "brief": t.get("brief", ""), "criteria": t.get("criteria", []),
-            "plan_approved": bool(t.get("plan_approved", False)), "parent_ref": t.get("parent_ref")}
+            "plan_approved": bool(t.get("plan_approved", False)), "parent_ref": t.get("parent_ref"), "marker": t.get("marker")}
 
 
 def find(data, ref):
@@ -65,6 +66,37 @@ def find(data, ref):
         if t["ref"] == ref:
             return t
     raise Refused(f"no task {ref!r}")
+
+
+MARKER = re.compile(r"switchyard-[a-z]+ [A-Za-z0-9/_-]+")
+
+
+def create_child(req, data, path):
+    """A task under `parent_ref` in the project's first backlog or unstarted state, not marked ready (workflow.md 5F.2)."""
+    find(data, req.get("parent_ref"))
+    title, brief, criteria, kind, marker = (req.get(k) for k in ("title", "brief", "criteria", "kind", "marker"))
+    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
+        raise Refused("create_child: title and brief must be strings, and the title not empty")
+    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
+        raise Refused("create_child: criteria must be a list of strings")
+    if kind is not None and not isinstance(kind, str):
+        raise Refused("create_child: kind must be a string or null")
+    if not isinstance(marker, str) or not MARKER.fullmatch(marker):
+        raise Refused("create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`")
+    start = next((s["name"] for s in data["states"] if s["category"] in ("backlog", "unstarted")), None)
+    if start is None:
+        raise Refused("create_child: the project has no backlog or unstarted state")
+    refs = {t["ref"] for t in data["tasks"]}
+    n = len(refs) + 1
+    while f"c{n}" in refs:
+        n += 1
+    scrub = lambda text: "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))     # noqa: E731
+    task = {"ref": f"c{n}", "key": f"L-c{n}", "title": " ".join(title.split()), "state": start, "plan_approved": False,
+            "brief": scrub(brief), "criteria": [scrub(c).strip() for c in criteria if scrub(c).strip()], "parent_ref": req["parent_ref"],
+            "kind": kind, "marker": marker}
+    data["tasks"].append(task)
+    save(path, data)
+    return {"ref": task["ref"], "key": task["key"], "url": ""}
 
 
 def handle(req, path):
@@ -97,6 +129,8 @@ def handle(req, path):
         data["comments"].setdefault(req["ref"], []).append(req["body"])
         save(path, data)
         return {}
+    if op == "create_child":
+        return create_child(req, data, path)
     if op == "mark_ready":
         task = find(data, req.get("ref"))
         if not isinstance(req.get("ready"), bool):

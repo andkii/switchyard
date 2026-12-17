@@ -247,6 +247,9 @@ body.dragging iframe { pointer-events: none; }
 .notice { margin: .3rem 0; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 3px; background: var(--panel); }
 .notice.bad { color: var(--red); border-color: var(--red); }
 .pending { border: 1px solid var(--amber); border-radius: 3px; padding: .4rem .5rem; margin: .3rem 0; background: var(--panel); }
+.proposal { margin: .4rem 0; padding-top: .3rem; border-top: 1px solid var(--line); }
+.proposal label.block { display: block; margin-top: .3rem; }
+.proposal textarea, .proposal input.wide { width: 100%; box-sizing: border-box; font: inherit; }
 .pending-act { display: flex; gap: .5rem; align-items: center; margin-top: .3rem; flex-wrap: wrap; }
 .pending-act button, .row .side button, .answer button { cursor: pointer; }
 .answer { margin: .2rem 0 .6rem 1.4rem; }

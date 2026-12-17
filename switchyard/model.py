@@ -77,6 +77,7 @@ class Pipeline:                    # one per task kind, from [pipelines.<kind>]
     output: Literal["pr", "report"]    # pr: at least one write stage; report: read stages only
     run_caps: Caps
     stages: tuple[StageSpec, ...]
+    proposals_from: str | None = None  # the stage whose output may end with `## Follow-ups` (workflow.md 5F.2); None: the first stage
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,7 @@ class Task:                        # from the tracker command, section 6.3
     plan_approved: bool
     category: StateCategory                  # of `state` (section 5B.1); every tracker answer carries it
     parent_ref: str | None = None            # the ref of the parent task, when it has one
+    marker: str | None = None                # the idempotence marker Switchyard wrote when it created the task (workflow.md 5F.2)
 
 
 @dataclass(frozen=True)

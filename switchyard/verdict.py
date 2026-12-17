@@ -1,4 +1,5 @@
 """Reading what a stage wrote: verdict lines, findings, questions for the owner (design S§6.5, S§7.3). Pure functions."""
+import json
 import re
 from dataclasses import dataclass
 
@@ -59,3 +60,84 @@ def asks_questions(text):
 
 def questions(text):
     return "\n".join(section(text, QUESTIONS_HEADING))
+
+
+FOLLOWUPS_HEADING = re.compile(r"^#{1,6}[ \t]*follow-?ups[ \t]*:?[ \t]*$", re.I)
+FENCE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})[ \t]*([^\s`]*)[^`]*$")      # an info string may be long (CommonMark); a backtick fence's has no backtick
+MAX_PROPOSALS, MAX_TITLE, MAX_BRIEF, MAX_CRITERIA, MAX_CRITERION = 10, 200, 8000, 10, 500
+
+
+def closes(line, fence):
+    """A line that closes the code fence `fence` (Markdown: the same character, at least as long, nothing else on the line)."""
+    stripped = line.strip()
+    return len(stripped) >= len(fence) and set(stripped) == {fence[0]}
+
+
+def check_proposal(entry, kinds):
+    """(proposal, None) or (None, why not) for one entry of a Follow-ups list. A title's line breaks become spaces."""
+    if not isinstance(entry, dict) or set(entry) != {"title", "kind", "brief", "criteria"}:
+        return None, "an entry needs exactly title, kind, brief and criteria"
+    title, kind, brief, criteria = entry["title"], entry["kind"], entry["brief"], entry["criteria"]
+    if not all(isinstance(v, str) for v in (title, kind, brief)) or not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
+        return None, "title, kind and brief are strings and criteria a list of strings"
+    title = " ".join(title.split())
+    if not title or len(title) > MAX_TITLE:
+        return None, f"the title is 1 to {MAX_TITLE} characters"
+    if kind not in kinds:
+        return None, f"the kind {kind!r} is not a pipeline"
+    if not brief.strip() or len(brief) > MAX_BRIEF:
+        return None, f"the brief is 1 to {MAX_BRIEF} characters"
+    criteria = [c.strip() for c in criteria]
+    if len(criteria) > MAX_CRITERIA or any(not c or len(c) > MAX_CRITERION for c in criteria):
+        return None, f"at most {MAX_CRITERIA} criteria of 1 to {MAX_CRITERION} characters"
+    return {"title": title, "kind": kind, "brief": brief.strip(), "criteria": criteria}, None
+
+
+def parse_followups(text, kinds):
+    """Proposals from a stage's final text (workflow.md 5F.2): ([proposal, ...], [problem, ...]). The json block under the last
+    `## Follow-ups` heading that is outside code fences; a heading inside a fence (a quoted file) never counts. Never raises:
+    what cannot be read is a problem, and the text is the report either way."""
+    lines, fence, heading = text.splitlines(), None, None
+    for i, line in enumerate(lines):                         # the last heading outside fences
+        if fence is not None:
+            if closes(line, fence):
+                fence = None
+        elif FENCE.match(line):
+            fence = FENCE.match(line).group(1)
+        elif FOLLOWUPS_HEADING.match(line.strip()):
+            heading = i
+    if heading is None:
+        return [], []
+    block, fence, lang, done = [], None, None, False
+    for line in lines[heading + 1:]:                         # the first fenced json block before the next heading
+        m = FENCE.match(line)
+        if fence is None:
+            if m:
+                fence, lang, block = m.group(1), m.group(2).lower(), []
+            elif HEADING.match(line):
+                break
+        elif closes(line, fence):
+            if lang == "json":
+                done = True
+                break
+            fence = None
+        else:
+            block.append(line)
+    if not done:
+        return [], ["no json block under the Follow-ups heading"]
+    try:
+        entries = json.loads("\n".join(block))
+    except (ValueError, RecursionError) as err:
+        return [], [f"the block is not JSON: {err}"]
+    if not isinstance(entries, list):
+        return [], ["the block is not a list"]
+    good, problems = [], []
+    for n, entry in enumerate(entries, 1):
+        proposal, why = check_proposal(entry, kinds)
+        if proposal is None:
+            problems.append(f"entry {n}: {why}")
+        elif len(good) >= MAX_PROPOSALS:
+            problems.append(f"entry {n}: more than {MAX_PROPOSALS} proposals")
+        else:
+            good.append(proposal)
+    return good, problems

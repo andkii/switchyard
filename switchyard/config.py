@@ -37,7 +37,7 @@ ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Co
 ROLES = ("write", "read")
 WHEN = ("always", "on_findings", "after_fix")
 STAGE_KEYS = {"name", "role", "agent", "prompt", "caps", "when", "asks", "model", "effort"}
-PIPELINE_KEYS = {"output", "run_caps", "stages"}
+PIPELINE_KEYS = {"output", "run_caps", "stages", "proposals_from"}
 PIPELINE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 BRANCH_FIELDS = {"key", "run8"}
 
@@ -282,7 +282,11 @@ def parse_pipelines(raw, agents):
             raise ConfigError(f"{where}: a report pipeline has read stages only")
         if output == "pr" and not writes:
             raise ConfigError(f"{where}: a pr pipeline needs a write stage")
-        pipelines[kind] = Pipeline(output=output, run_caps=parse_caps(f"{where}.run_caps", table.get("run_caps")), stages=specs)
+        source = table.get("proposals_from")
+        if source is not None and (not isinstance(source, str) or source not in {s.name for s in specs}):
+            raise ConfigError(f"{where}.proposals_from must name one of the pipeline's stages")
+        pipelines[kind] = Pipeline(output=output, run_caps=parse_caps(f"{where}.run_caps", table.get("run_caps")), stages=specs,
+                                   proposals_from=source)
     return pipelines
 
 

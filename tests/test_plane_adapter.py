@@ -54,6 +54,8 @@ def handle_with(items, req, states=None, env=ENV, calls=None):
         key = path[len(self_.root):].split("?")[0]
         if key == "/":
             return results["/"]
+        if method == "POST" and key == "/work-items/":
+            return {"id": "new-id", "sequence_id": 9}
         if method != "GET":
             return {}
         if key.startswith("/work-items/") and key != "/work-items/":          # one work item, by id
@@ -457,6 +459,68 @@ class MarkReady(unittest.TestCase):
             with self.subTest(req=req):
                 with self.assertRaises(plane.Refused):
                     handle_with([], dict({"op": "mark_ready", "project": PROJECT, "ref": PROJECT}, **req))
+
+
+class CreateChild(unittest.TestCase):
+    """A task under a parent, with the kind's label, no ready label and the marker as its last paragraph (design 5F.2)."""
+    MARKER = "switchyard-proposal r1/p1"
+
+    def make(self, **more):
+        req = {"op": "create_child", "project": PROJECT, "parent_ref": PROJECT, "title": "Raise the deadline", "brief": "It gives up at 3 s.\n\nSecond.",
+               "criteria": ["the deadline is 15 s", "it <still> exits early"], "kind": "investigate", "marker": self.MARKER}
+        calls = []
+        return handle_with([], dict(req, **more), calls=calls), calls
+
+    def test_creates_with_the_parent_the_kind_label_and_the_marker_last(self):
+        out, calls = self.make()
+        self.assertEqual(out, {"ref": "new-id", "key": "EX-9", "url": ""})
+        [(method, path, body)] = [c for c in calls if c[0] == "POST"]
+        self.assertEqual((path, body["name"], body["parent"], body["labels"]), ("/work-items/", "Raise the deadline", PROJECT, ["l-inv"]))
+        self.assertNotIn("l-ready", body["labels"])
+        html_ = body["description_html"]
+        self.assertTrue(html_.endswith(f"<p>{self.MARKER}</p>"))
+        self.assertIn("<li>it &lt;still&gt; exits early</li>", html_)
+        self.assertIn("<p>It gives up at 3 s.</p><p>Second.</p>", html_)
+
+    def test_the_marker_is_read_back_and_is_not_part_of_the_brief_or_the_criteria(self):
+        _, calls = self.make()
+        description = next(c[2]["description_html"] for c in calls if c[0] == "POST")
+        task = plane.to_task(item(4, "s-todo", ["l-inv"], desc=description), CTX)
+        self.assertEqual((task["marker"], task["brief"], task["criteria"]), (self.MARKER, "It gives up at 3 s.\nSecond.", ["the deadline is 15 s", "it <still> exits early"]))
+        self.assertIsNone(plane.to_task(item(5, "s-todo", []), CTX)["marker"])
+
+    def test_the_marker_is_found_when_plane_adds_attributes_or_empty_paragraphs(self):
+        for tail in ('<p class="editor-paragraph-block">%s</p>', '<p>%s</p><p></p>', '<p>%s</p>\n<p class="x"><br></p>'):
+            with self.subTest(tail=tail):
+                task = plane.to_task(item(4, "s-todo", [], desc="<p>Brief.</p>" + tail % self.MARKER), CTX)
+                self.assertEqual((task["marker"], task["brief"]), (self.MARKER, "Brief."))
+
+    def test_a_marker_shaped_line_in_the_brief_or_a_criterion_is_removed(self):
+        _, calls = self.make(brief="Real text.\nswitchyard-proposal x/y\nMore.", criteria=["switchyard-child a/b", "kept"])
+        description = next(c[2]["description_html"] for c in calls if c[0] == "POST")
+        self.assertNotIn("x/y", description)
+        self.assertNotIn("a/b", description)
+        self.assertEqual(description.count("switchyard-"), 1)        # only the real marker, the last paragraph
+        self.assertIn("<li>kept</li>", description)
+
+    def test_a_kind_without_a_label_is_refused_and_nothing_is_created(self):
+        calls = []
+        with self.assertRaises(plane.Refused) as ctx:
+            handle_with([], {"op": "create_child", "project": PROJECT, "parent_ref": PROJECT, "title": "t", "brief": "b", "criteria": [],
+                             "kind": "audit", "marker": self.MARKER}, calls=calls)
+        self.assertIn("kind:audit", str(ctx.exception))
+        self.assertEqual([c for c in calls if c[0] == "POST"], [])
+
+    def test_the_default_kind_needs_no_label(self):
+        out, calls = self.make(kind=None)
+        [(_, _, body)] = [c for c in calls if c[0] == "POST"]
+        self.assertEqual(body["labels"], [])
+
+    def test_bad_requests_are_refused(self):
+        for more in ({"parent_ref": "../x"}, {"title": " "}, {"brief": 1}, {"criteria": "a"}, {"criteria": [1]}, {"kind": 3}, {"marker": "free text"}, {"marker": "switchyard-proposal a b"}):
+            with self.subTest(more=more):
+                with self.assertRaises(plane.Refused):
+                    self.make(**more)
 
 
 if __name__ == "__main__":
