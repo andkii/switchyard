@@ -365,6 +365,7 @@ def stage_argv(command, spec, allow, deny, settings_path, session_id, resume=Fal
 class StageRead:
     session_id: str | None = None
     cli_version: str | None = None
+    model: str | None = None             # the `model` field of the init line: what the CLI chose
     plugins: frozenset = frozenset()     # `source` ids (name@marketplace) from the init line
     saw_init: bool = False
     saw_result: bool = False
@@ -416,6 +417,7 @@ def read_stage(lines, observed_at=None):
             read.saw_init = True
             read.session_id = message.get("session_id") if isinstance(message.get("session_id"), str) else read.session_id
             read.cli_version = message.get("claude_code_version") if isinstance(message.get("claude_code_version"), str) else None
+            read.model = message.get("model") if isinstance(message.get("model"), str) and message.get("model") else None
             read.plugins = frozenset(p.get("source") for p in plugins if isinstance(p, dict)) if isinstance(plugins, list) else frozenset()
         elif kind == "rate_limit_event":
             readings = usage_readings(message, now)

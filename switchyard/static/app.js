@@ -371,13 +371,21 @@ function answerForm(run) {
             }}, "Send answer"));
 }
 
+// What a stage ran on (workflow.md 5E.1): what Switchyard passed, what the CLI says it used, and why `auto` chose.
+function stageModelNote(s) {
+  const passed = [s.model ? `model ${s.model}` : null, s.effort ? `effort ${s.effort}` : null].filter(Boolean).join(", ");
+  const parts = [passed ? `passed: ${passed}` : "passed: nothing (the CLI's own default)", s.model_seen ? `ran on: ${s.model_seen}` : null,
+                 s.model_reason ? `choice: ${s.model_reason}` : null].filter(Boolean);
+  return el("div", {class: "muted"}, parts.join(" · "));
+}
+
 function runDetailNodes(d) {
   const meta = [d.project, d.key, d.branch, d.status === "ended" ? (OUTCOME_LABEL[d.outcome] || d.outcome) : d.status];
   const caps = d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`;
   const stage = s => fold("stage:" + d.id + ":" + s.seq,
     [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
        (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))],
-    s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)"));
+    el("div", null, stageModelNote(s), s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)")));
   const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
                     d.status === "running" || d.status === "waiting"
@@ -860,12 +868,13 @@ function checkButton(tracker) {
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
 // guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart.
 
-const FREE_TOP = ["usage", "limits", "ask", "term"];
+const WORK_KINDS = ["design", "investigate", "implement", "fix", "review", "check"];
+const FREE_TOP = ["usage", "limits", "ask", "term", "work"];
 const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
 const keyOfList = path => path.length === 1 && path[0] === "projects" ? "id"
                         : path.length === 3 && path[0] === "pipelines" && path[2] === "stages" ? "name" : null;
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const isGuarded = path => !(FREE_TOP.includes(path[0]) || (path[0] === "projects" && path.length >= 3 && FREE_PROJECT.includes(path[2])));
+const isGuarded = path => (path[0] === "work" && (path[1] === "review" || path[1] === "check")) || !(FREE_TOP.includes(path[0]) || (path[0] === "projects" && path.length >= 3 && FREE_PROJECT.includes(path[2])));
 
 // Every value of the config as [path, value]: tables go down, the keyed lists go down by their key.
 function leaves(value, path = [], out = []) {
@@ -965,6 +974,8 @@ function configNodes(data) {
   };
 
   const all = leaves(data.merged).filter(([path]) => path[0] !== "server");
+  for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
+    if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
   const sections = [...new Set(all.map(([path]) => path[0]))];
   const parts = sections.map(name => fold("config:" + name, name,
     all.filter(([path]) => path[0] === name).map(row)));

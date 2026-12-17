@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS stages (
   exit_code   INTEGER,
   output      TEXT,
   cli_version TEXT,
+  model        TEXT,
+  effort       TEXT,
+  model_seen   TEXT,
+  model_reason TEXT,
   PRIMARY KEY (run_id, seq)
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -84,6 +88,7 @@ EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended"
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
                "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
                "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed")
+STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 
 
@@ -138,6 +143,10 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA busy_timeout = 10000")
         self.db.executescript(SCHEMA)
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(stages)")}
+        for column in STAGE_COLUMNS_ADDED:               # a store made before these columns existed gains them (workflow.md 5E.1)
+            if column not in have:
+                self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} TEXT")
 
     @contextlib.contextmanager
     def transaction(self):
@@ -212,15 +221,15 @@ class Store:
     def recent_ended(self, limit):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id LIMIT ?", (int(limit),))]
 
-    def add_stage(self, run_id, seq, name, agent, status="queued", session_id=None):
+    def add_stage(self, run_id, seq, name, agent, status="queued", session_id=None, model=None, effort=None, model_reason=None):
         if status not in STATUSES:
             raise StoreError(f"status must be one of {STATUSES}, not {status!r}")
-        self.db.execute("INSERT INTO stages (run_id, seq, name, agent, session_id, status) VALUES (?, ?, ?, ?, ?, ?)",
-                        (run_id, seq, name, agent, session_id, status))
+        self.db.execute("INSERT INTO stages (run_id, seq, name, agent, session_id, status, model, effort, model_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (run_id, seq, name, agent, session_id, status, model, effort, model_reason))
         self.changed()
 
     def update_stage(self, run_id, seq, **fields):
-        allowed = {"status", "session_id", "started_at", "ended_at", "turns", "exit_code", "output", "cli_version"}
+        allowed = {"status", "session_id", "started_at", "ended_at", "turns", "exit_code", "output", "cli_version", "model_seen"}
         if not fields or set(fields) - allowed:
             raise StoreError(f"a stage update sets some of {sorted(allowed)}")
         if "status" in fields and fields["status"] not in STATUSES:

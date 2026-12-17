@@ -47,8 +47,8 @@ b = {**beh.get("default", {}), **beh.get(kind, {})}
 session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1]
 plugins = [] if b.get("no_guard") else [{"name": "eng-laws", "source": "eng-laws@eng-laws", "version": "0.1.3"}]
 print(json.dumps({"type": "system", "subtype": "hook_started", "session_id": session}), flush=True)
-print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "2.1.999", "plugins": plugins,
-                  "tools": ["Bash", "Read"]}), flush=True)
+print(json.dumps(dict({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "2.1.999", "plugins": plugins,
+                      "tools": ["Bash", "Read"]}, **({"model": b["model_seen"]} if b.get("model_seen") else {}))), flush=True)
 if b.get("sleep"):
     time.sleep(b["sleep"])
 if b.get("bg_child"):

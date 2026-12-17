@@ -1,0 +1,262 @@
+"""Tests for model and effort per kind of work (P2g, docs/designs/workflow.md 5E): the [work.<kind>] table, precedence, `auto`,
+what is recorded, the store migration and the settings guard. The runner and the fake `claude` are those of test_switchyard_runner."""
+import copy
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import config, settings, store  # noqa: E402
+from test_switchyard_runner import Base, PASS  # noqa: E402
+from test_switchyard_runs import raw_config  # noqa: E402
+
+AUTO = {"low": {"model": "haiku", "effort": "low"}, "high": {"model": "opus", "effort": "max"}, "low_at_pct": 50, "high_at_criteria": 2}
+
+
+def argv_of(record):
+    a = record["argv"]
+    return {flag: a[a.index(flag) + 1] for flag in ("--model", "--effort") if flag in a}
+
+
+class Parse(unittest.TestCase):
+    """AC1."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raw = raw_config(self.tmp.name)
+        config.parse(copy.deepcopy(self.raw))                  # the base is valid, so a refusal below is the edit's
+
+    def parsed(self, edit):
+        raw = copy.deepcopy(self.raw)
+        edit(raw)
+        return config.parse(raw)
+
+    def rejected(self, edit):
+        with self.assertRaises(config.ConfigError):
+            self.parsed(edit)
+
+    def test_the_six_kinds_with_model_effort_and_auto(self):
+        cfg = self.parsed(lambda r: r.update(work={k: {"model": "sonnet", "effort": "high", "auto": AUTO} for k in config.WORK_KINDS}))
+        self.assertEqual(sorted(cfg.work), sorted(config.WORK_KINDS))
+        row = cfg.work["review"]
+        self.assertEqual((row.model, row.effort, row.auto.low, row.auto.high, row.auto.low_at_pct, row.auto.high_at_criteria),
+                         ("sonnet", "high", AUTO["low"], AUTO["high"], 50.0, 2))
+        self.assertEqual(self.parsed(lambda r: r.update(work={"fix": {"auto": {}}})).work["fix"].auto.low_at_pct, None)
+        self.assertEqual(self.parsed(lambda r: None).work, {})
+
+    def test_a_stage_takes_a_kind_of_work(self):
+        cfg = self.parsed(lambda r: r["pipelines"]["deliver"]["stages"][0].update(work="implement"))
+        self.assertEqual(cfg.pipelines["deliver"].stages[0].work, "implement")
+        self.rejected(lambda r: r["pipelines"]["deliver"]["stages"][0].update(work="coding"))
+        self.rejected(lambda r: r["pipelines"]["deliver"]["stages"][0].update(work=3))
+
+    def test_each_bad_value_is_refused(self):
+        bad = [
+            {"nope": {"model": "x"}}, {"fix": {"colour": "x"}}, {"fix": {"auto": {"colour": 1}}}, {"fix": {"auto": {"low": {"colour": "x"}}}},
+            {"fix": {"auto": {"high": {"speed": "x"}}}}, {"fix": {"model": ""}}, {"fix": {"effort": ""}}, {"fix": {"model": 3}}, {"fix": "x"}, {"fix": {"auto": 3}},
+            {"fix": {"model": "-x"}}, {"fix": {"model": "a b"}}, {"fix": {"model": "--model"}}, {"fix": {"model": "a\nb"}},
+            {"fix": {"effort": "extreme"}}, {"fix": {"effort": "HIGH"}},
+            {"fix": {"auto": {"low": {"model": "-x"}}}}, {"fix": {"auto": {"high": {"effort": "x"}}}}, {"fix": {"auto": {"low": "x"}}},
+            {"fix": {"auto": {"low_at_pct": 0}}}, {"fix": {"auto": {"low_at_pct": 101}}}, {"fix": {"auto": {"low_at_pct": True}}},
+            {"fix": {"auto": {"low_at_pct": "60"}}}, {"fix": {"auto": {"high_at_criteria": 0}}}, {"fix": {"auto": {"high_at_criteria": 2.5}}},
+            {"fix": {"auto": {"high_at_criteria": True}}}, {"fix": {"auto": {"high_at_criteria": "3"}}},
+        ]
+        for work in bad:
+            with self.subTest(work=work):
+                self.rejected(lambda r: r.update(work=work))
+        self.rejected(lambda r: r.update(work=[]))
+
+    def test_a_stages_own_model_and_effort_are_checked_too(self):
+        for key, value in (("model", "-x"), ("model", "a b"), ("model", ""), ("effort", "extreme"), ("effort", "")):
+            with self.subTest(key=key, value=value):
+                self.rejected(lambda r: r["pipelines"]["deliver"]["stages"][0].update({key: value}))
+        for value in ("sonnet", "claude-sonnet-5-5", "opus[1m]", "a.b:c_d"):
+            self.parsed(lambda r: r["pipelines"]["deliver"]["stages"][0].update(model=value))
+
+
+class Choose(Base):
+    """AC2 and AC3: the argv a fake `claude` records, and the stage row."""
+
+    def make_work(self, work, stage_edit=None):
+        def edit(raw):
+            raw["work"] = work
+            for st in raw["pipelines"]["deliver"]["stages"]:
+                st["work"] = {"author": "implement", "review": "review", "fix": "fix", "final_check": "check"}[st["name"]]
+            for st in raw["pipelines"]["investigate"]["stages"]:
+                st["work"] = {"investigate": "investigate", "criteria_check": "check"}[st["name"]]
+            if stage_edit:
+                stage_edit(raw)
+        return self.make(edit)
+
+    def usage(self, r, pct, window="five_hour", observed_at=None, resets_at=None):
+        now = r.clock()
+        r.store.event("usage", {"agent": "claude", "window": window, "used_pct": pct, "resets_at": resets_at or int(now) + 3600,
+                                "source": "claude_rate_limit_event", "observed_at": observed_at or int(now)})
+
+    def rows(self, r, run_id):
+        return {s["name"]: s for s in r.store.stages(run_id)}
+
+    def test_the_row_gives_model_and_effort_and_a_stage_wins_per_value(self):
+        r = self.make_work({"implement": {"model": "sonnet", "effort": "high"}, "review": {"model": "opus"}},
+                           lambda raw: raw["pipelines"]["deliver"]["stages"][1].update(effort="low"))
+        self.behavior({"review": {"text": PASS}, "author": {}})
+        run, run_id = self.run_to_end(r, "1")
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "sonnet", "--effort": "high"})
+        self.assertEqual(argv_of(self.records("review")[0]), {"--model": "opus", "--effort": "low"})       # model from the row, effort from the stage
+        rows = self.rows(r, run_id)
+        self.assertEqual((rows["author"]["model"], rows["author"]["effort"], rows["author"]["model_reason"]), ("sonnet", "high", None))
+
+    def test_a_stages_own_value_beats_the_row_and_no_value_anywhere_passes_nothing(self):
+        r = self.make_work({"implement": {"model": "sonnet", "effort": "high"}},
+                           lambda raw: raw["pipelines"]["deliver"]["stages"][0].update(model="haiku"))
+        self.behavior({"review": {"text": PASS}})
+        self.run_to_end(r, "1")
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "haiku", "--effort": "high"})
+        self.assertEqual(argv_of(self.records("review")[0]), {})                              # no row for review: the CLI's default applies
+        self.assertEqual(self.records("review")[0]["argv"].count("--model"), 0)
+
+    def test_a_stage_without_work_takes_nothing_from_the_table(self):
+        r = self.make_work({"implement": {"model": "sonnet"}}, lambda raw: raw["pipelines"]["deliver"]["stages"][0].pop("work"))
+        self.behavior({"review": {"text": PASS}})
+        self.run_to_end(r, "1")
+        self.assertEqual(argv_of(self.records("author")[0]), {})
+
+    def test_usage_at_or_over_the_threshold_takes_low_and_wins_over_size(self):
+        r = self.make_work({"implement": {"model": "sonnet", "effort": "high", "auto": AUTO}})
+        self.usage(r, 50)
+        self.usage(r, 5, "seven_day")
+        self.behavior({"review": {"text": PASS}})
+        run, run_id = self.run_to_end(r, "1")                    # task 1 has two criteria: size would say high
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "haiku", "--effort": "low"})
+        reason = self.rows(r, run_id)["author"]["model_reason"]
+        self.assertTrue(reason.startswith("usage: five_hour 50%"), reason)
+
+    def test_below_the_threshold_size_takes_high_and_else_the_base(self):
+        r = self.make_work({"implement": {"model": "sonnet", "effort": "high", "auto": AUTO}})
+        self.usage(r, 49.9)
+        self.behavior({"review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")                      # two criteria: at least high_at_criteria
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "opus", "--effort": "max"})
+        self.assertTrue(self.rows(r, run_id)["author"]["model_reason"].startswith("size: 2 criteria"))
+        self.run_to_end(r, "2")                                  # one criterion: the base
+        self.assertEqual(argv_of(self.records("author")[1]), {"--model": "sonnet", "--effort": "high"})
+
+    def test_a_stale_or_reset_reading_does_not_trigger_low(self):
+        r = self.make_work({"implement": {"model": "sonnet", "auto": dict(AUTO, high_at_criteria=9)}})
+        self.usage(r, 70, observed_at=int(r.clock()) - r.config.usage.max_age_s - 5)
+        self.usage(r, 70, "seven_day", resets_at=int(r.clock()) - 5)
+        self.behavior({"review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "sonnet"})
+        self.assertEqual(self.rows(r, run_id)["author"]["model_reason"], "base")
+
+    def test_a_stages_own_values_are_never_changed_by_auto(self):
+        r = self.make_work({"implement": {"auto": AUTO}}, lambda raw: raw["pipelines"]["deliver"]["stages"][0].update(model="haiku", effort="medium"))
+        self.usage(r, 70)
+        self.behavior({"review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "haiku", "--effort": "medium"})
+        self.assertEqual(self.rows(r, run_id)["author"]["model_reason"], "base")           # auto changed nothing
+
+    def test_a_value_auto_does_not_name_keeps_the_base(self):
+        r = self.make_work({"implement": {"model": "sonnet", "effort": "high", "auto": {"low": {"model": "haiku"}, "low_at_pct": 50}}})
+        self.usage(r, 70)
+        self.behavior({"review": {"text": PASS}})
+        self.run_to_end(r, "1")
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "haiku", "--effort": "high"})
+
+    def test_an_empty_auto_never_changes_the_base_and_a_row_without_auto_has_no_reason(self):
+        r = self.make_work({"implement": {"model": "sonnet", "auto": {}}, "review": {"model": "opus"}})
+        self.usage(r, 70)
+        self.behavior({"review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")
+        rows = self.rows(r, run_id)
+        self.assertEqual((rows["author"]["model"], rows["author"]["model_reason"]), ("sonnet", "base"))
+        self.assertEqual((rows["review"]["model"], rows["review"]["model_reason"]), ("opus", None))
+
+    def test_an_answer_stage_reuses_the_resumed_stages_values_and_does_not_ask_auto_again(self):
+        r = self.make_work({"investigate": {"model": "sonnet", "effort": "high", "auto": AUTO}})
+        self.behavior({"investigate": {"texts": ["## Questions for the owner\nwhich file?", "found it"]},
+                       "answers": {"text": "Q1: PASS cited\nQ2: PASS cited\n## Findings\n"}})
+        out = r.dispatch("ex", "3", wait=True)
+        run_id = out["run_id"]
+        self.assertEqual(r.store.run(run_id)["outcome"], None)
+        first = self.rows(r, run_id)["investigate"]
+        self.assertTrue(first["model_reason"].startswith("size"))                           # two criteria
+        self.usage(r, 70)                                                                    # now usage says low: not asked again
+        self.assertNotIn("error", r.answer(run_id, "the first one"))
+        r.join(run_id, 60)
+        resumed = self.rows(r, run_id)["answer:investigate"]
+        self.assertEqual((resumed["model"], resumed["effort"], resumed["model_reason"]), (first["model"], first["effort"], first["model_reason"]))
+        resumes = [x for x in self.records() if "--resume" in x["argv"]]
+        self.assertEqual(argv_of(resumes[0]), {"--model": "opus", "--effort": "max"})
+
+    def test_model_seen_is_stored_from_the_init_line_and_null_without_it(self):
+        r = self.make_work({})
+        self.behavior({"author": {"model_seen": "claude-sonnet-5-5"}, "review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")
+        rows = self.rows(r, run_id)
+        self.assertEqual((rows["author"]["model_seen"], rows["review"]["model_seen"]), ("claude-sonnet-5-5", None))
+        self.assertEqual((rows["author"]["model"], rows["author"]["effort"], rows["author"]["model_reason"]), (None, None, None))
+
+    def test_the_run_detail_carries_the_four_columns(self):
+        r = self.make_work({"implement": {"model": "sonnet"}})
+        self.behavior({"author": {"model_seen": "m-1"}, "review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")
+        stage = r.run_detail(run_id)["stages"][0]
+        self.assertEqual((stage["model"], stage["model_seen"], stage["effort"], stage["model_reason"]), ("sonnet", "m-1", None, None))
+
+
+class Migration(unittest.TestCase):
+    """AC4: a store made before the columns existed gains them without losing a row."""
+
+    def test_an_old_stages_table_is_extended_at_open_and_keeps_its_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.db")
+            db = sqlite3.connect(path)
+            db.executescript(store.SCHEMA.replace("  model        TEXT,\n  effort       TEXT,\n  model_seen   TEXT,\n  model_reason TEXT,\n", ""))
+            db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at) "
+                       "VALUES ('r1', 'p', 't', '{}', 'claude', 'w', 'b', 'c', 1)")
+            db.execute("INSERT INTO stages (run_id, seq, name, agent, status, output) VALUES ('r1', 1, 'author', 'claude', 'succeeded', 'kept')")
+            db.commit()
+            self.assertNotIn("model_seen", [r[1] for r in db.execute("PRAGMA table_info(stages)")])
+            db.close()
+            for _ in range(2):                               # a second open changes nothing
+                opened = store.Store(path)
+                try:
+                    have = [r["name"] for r in opened.db.execute("PRAGMA table_info(stages)")]
+                    for column in ("model", "effort", "model_seen", "model_reason"):
+                        self.assertEqual(have.count(column), 1)
+                    [row] = opened.stages("r1")
+                    self.assertEqual((row["output"], row["model"], row["model_seen"]), ("kept", None, None))
+                finally:
+                    opened.close()
+
+
+class Guard(unittest.TestCase):
+    """AC5."""
+
+    def test_work_is_free_except_review_and_check(self):
+        for kind in ("design", "investigate", "implement", "fix"):
+            for key in ("model", "effort"):
+                self.assertFalse(settings.is_guarded(("work", kind, key)))
+            self.assertFalse(settings.is_guarded(("work", kind, "auto", "low", "model")))
+        for kind in ("review", "check"):
+            self.assertTrue(settings.is_guarded(("work", kind, "model")))
+            self.assertTrue(settings.is_guarded(("work", kind, "auto", "low_at_pct")))
+        self.assertTrue(settings.is_guarded(("pipelines", "deliver", "stages", "author", "work")))
+        self.assertTrue(settings.is_guarded(("pipelines", "deliver", "stages", "author", "model")))
+
+    def test_a_save_changing_work_review_names_it_as_guarded(self):
+        old, new = {"work": {"fix": {"model": "a"}, "review": {"model": "b"}}}, {"work": {"fix": {"model": "c"}, "review": {"model": "d"}}}
+        flags = {tuple(c["path"]): c["guarded"] for c in settings.changes(old, new)}
+        self.assertEqual(flags, {("work", "fix", "model"): False, ("work", "review", "model"): True})
+
+
+if __name__ == "__main__":
+    unittest.main()

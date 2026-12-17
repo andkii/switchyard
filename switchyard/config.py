@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass, field
 
 from . import credentials, enforce
-from .model import AGENT_NAMES, AgentConfig, Caps, Limits, Pipeline, Project, RoleTools, StageSpec
+from .model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Limits, Pipeline, Project, RoleTools, StageSpec, WorkRow
 
 SECTIONS = {
     "server": {"port", "state_dir"},
@@ -20,6 +20,7 @@ SECTIONS = {
     "trackers": None,        # one table per tracker, TRACKER_KEYS
     "projects": None,        # array of tables, PROJECT_KEYS
     "pipelines": None,       # P2
+    "work": None,            # one table per kind of work, WORK_KINDS (workflow.md 5E)
     "laws": {"repo", "file"},                                                            # P4
     "ask": {"model", "max_turns", "seconds"},
     "term": {"max_open"},
@@ -36,7 +37,12 @@ WINDOWS = ("five_hour", "seven_day")
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
 ROLES = ("write", "read")
 WHEN = ("always", "on_findings", "after_fix")
-STAGE_KEYS = {"name", "role", "agent", "prompt", "caps", "when", "asks", "model", "effort"}
+STAGE_KEYS = {"name", "role", "agent", "prompt", "caps", "when", "asks", "model", "effort", "work"}
+WORK_KINDS = ("design", "investigate", "implement", "fix", "review", "check")
+WORK_KEYS = {"model", "effort", "auto"}
+AUTO_KEYS = {"low", "high", "low_at_pct", "high_at_criteria"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]*")      # no leading `-` and no space: a value is never read as another option
 PIPELINE_KEYS = {"output", "run_caps", "stages", "proposals_from"}
 PIPELINE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 BRANCH_FIELDS = {"key", "run8"}
@@ -77,6 +83,7 @@ class Config:
     term_max_open: int             # [term].max_open
     limits: Limits = Limits()
     pipelines: dict = field(default_factory=dict)     # {kind: Pipeline}
+    work: dict = field(default_factory=dict)          # {kind of work: WorkRow}
 
 
 def check_keys(where, table, allowed):
@@ -222,6 +229,60 @@ def parse_limits(raw):
     return Limits(max_parallel_per_agent=dict(per_agent), **values)
 
 
+def check_value(where, key, value):
+    """A model or an effort that will reach the CLI's argv (workflow.md 5E.1)."""
+    if key == "model" and not MODEL_NAME.fullmatch(value):
+        raise ConfigError(f"{where}.model must start with a letter or digit and hold only letters, digits and . _ : [ ] - (it is passed to the CLI)")
+    if key == "effort" and value not in EFFORTS:
+        raise ConfigError(f"{where}.effort must be one of {EFFORTS}")
+    return value
+
+
+def parse_choice(where, table):
+    """{model?, effort?} of an auto.low or auto.high table."""
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where} must be a table")
+    check_keys(where, table, {"model", "effort"})
+    return {k: check_value(where, k, need(where, table, k, str)) for k in ("model", "effort") if k in table}
+
+
+def parse_work(raw):
+    if not isinstance(raw, dict):
+        raise ConfigError("[work] must be a table")
+    out = {}
+    for name, table in raw.items():
+        where = f"[work.{name}]"
+        if name not in WORK_KINDS:
+            raise ConfigError(f"{where}: the kinds of work are {WORK_KINDS}")
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table")
+        check_keys(where, table, WORK_KEYS)
+        values = {k: check_value(where, k, need(where, table, k, str)) for k in ("model", "effort") if k in table}
+        auto = None
+        if "auto" in table:
+            a = table["auto"]
+            if not isinstance(a, dict):
+                raise ConfigError(f"{where}.auto must be a table")
+            check_keys(f"{where}.auto", a, AUTO_KEYS)
+            parts = {}
+            for side in ("low", "high"):
+                if side in a:
+                    parts[side] = parse_choice(f"{where}.auto.{side}", a[side])
+            if "low_at_pct" in a:
+                v = a["low_at_pct"]
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not 1 <= v <= 100:
+                    raise ConfigError(f"{where}.auto.low_at_pct must be a number from 1 to 100")
+                parts["low_at_pct"] = float(v)
+            if "high_at_criteria" in a:
+                v = a["high_at_criteria"]
+                if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+                    raise ConfigError(f"{where}.auto.high_at_criteria must be an integer of 1 or more")
+                parts["high_at_criteria"] = v
+            auto = AutoRule(**parts)
+        out[name] = WorkRow(auto=auto, **values)
+    return out
+
+
 def parse_stage(where, table, agents):
     if not isinstance(table, dict):
         raise ConfigError(f"{where} must be a table")
@@ -247,9 +308,11 @@ def parse_stage(where, table, agents):
     optional = {}
     for key in ("model", "effort"):
         if key in table:
-            optional[key] = need(where, table, key, str)
-            if not optional[key]:
-                raise ConfigError(f"{where}.{key} must not be empty")
+            optional[key] = check_value(where, key, need(where, table, key, str))
+    if "work" in table:
+        optional["work"] = need(where, table, "work", str)
+        if optional["work"] not in WORK_KINDS:
+            raise ConfigError(f"{where}.work must be one of {WORK_KINDS}")
     return StageSpec(name=name, role=role, agent=agent, prompt=need(where, table, "prompt", str),
                      caps=parse_caps(f"{where}.caps", table.get("caps")), when=when, asks=asks, **optional)
 
@@ -432,7 +495,7 @@ def parse(raw):
     return Config(server=server, usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=projects,
                   ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
-                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines)
+                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})))
 
 
 def load_layers(path):
