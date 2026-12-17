@@ -78,6 +78,10 @@ class Web(unittest.TestCase):
         self.assertEqual(res.getheader("Content-Security-Policy"), "default-src 'self'")
         self.assertTrue(self.request("/app.js")[0].getheader("Content-Type").startswith("text/javascript"))
         self.assertTrue(self.request("/app.css")[0].getheader("Content-Type").startswith("text/css"))
+        res, body = self.request("/logo.png")
+        self.assertEqual((res.status, res.getheader("Content-Type")), (200, "image/png"))
+        self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(b'rel="icon"', self.request("/")[1])
         for path in ("/index.html", "/../web.py", "/static/app.js", "/api/nothing"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path, token=TOKEN)[0].status, 404)

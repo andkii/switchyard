@@ -153,7 +153,8 @@ branch = "agent/{key}-{run8}"      # placeholders {key}, {run8}; must contain {r
 extra_allow = { write = [], read = [] }   # project tools added to the agent's role lists, e.g. ["Bash(npm test)"]; see section 10
 
 # One pipeline per task kind; the kind names are the owner's. A missing or zero cap anywhere is rejected at start.
-# Any stage may also set model = "<name>" and effort = "<level>"; unset means the CLI's default.
+# Any stage may also set model = "<name>" and effort = "<level>", and work = "<kind>" (design, investigate, implement, fix, review or check),
+# which takes model and effort from [work.<kind>]; unset means the CLI's default (workflow.md section 5E).
 [pipelines.deliver]
 output = "pr"                     # must contain a write stage; Switchyard pushes and opens the PR
 run_caps = { turns = 215, seconds = 9900 }
@@ -301,7 +302,7 @@ One executable per tracker. It reads one JSON object on stdin and writes one JSO
 | `comment` | `project`, `ref`, `body` (plain text; an adapter may render it) | `{}` |
 | `set_state` | `project`, `ref`, `state` (`in_progress` \| `in_review`) | `{}` |
 
-There is no `set_state` value for Done or closed, so Switchyard cannot send one. The Plane adapter reads its token, base URL and workspace from its environment; Switchyard fills that environment from the credentials of the tracker's table (workflow.md 5C.1) and never puts them in `switchyard.toml`. Readiness is one label, `agent-ready` (owner decision): the owner adds it when the acceptance criteria are final, so it also means plan approval. One `list` call answers every requested state, so an adapter reads a project once per refresh: the Plane adapter spends 3 requests (project, states, labels) plus one per 100 work items, against Plane's default of 60 requests a minute per API key (`API_KEY_RATE_LIMIT`, self-hosting docs), shared with the owner's other tools; two Switchyard instances doing one `list` per state hit it (HTTP 429, 2026-12-14). `ready` returns tasks that carry the label and whose state is in Plane's `backlog` or `unstarted` group; `plan_approved` is true exactly when the label is present. `kind` is the name after a `kind:` label (for example `kind:investigate`), or null; with two or more such labels it is their names joined by `,`, which no pipeline name can match (pipeline names are `[A-Za-z0-9_-]+`, checked at start), so dispatch refuses the task. The adapter refuses a `project` or `ref` that is not a Plane id. Its own settings (label name, kind prefix, state names, task URL template) are environment variables listed in its header. Criteria come from the description: every block after a heading that starts with "Acceptance criteria". A `local` tracker (a JSON file) ships for tests.
+There is no `set_state` value for Done or closed, so Switchyard cannot send one. The Plane adapter reads its token, base URL and workspace from its environment; Switchyard fills that environment from the credentials of the tracker's table (workflow.md 5C.1) and never puts them in `switchyard.toml`. Readiness is one label, `agent-ready` (owner decision): the owner adds it when the acceptance criteria are final, so it also means plan approval. From P2h the owner may approve on the page instead: Switchyard keeps the approval and mirrors it to the label (workflow.md 5F.1), and a label set by hand still counts. One `list` call answers every requested state, so an adapter reads a project once per refresh: the Plane adapter spends 3 requests (project, states, labels) plus one per 100 work items, against Plane's default of 60 requests a minute per API key (`API_KEY_RATE_LIMIT`, self-hosting docs), shared with the owner's other tools; two Switchyard instances doing one `list` per state hit it (HTTP 429, 2026-12-14). `ready` returns tasks that carry the label and whose state is in Plane's `backlog` or `unstarted` group; `plan_approved` is true exactly when the label is present. `kind` is the name after a `kind:` label (for example `kind:investigate`), or null; with two or more such labels it is their names joined by `,`, which no pipeline name can match (pipeline names are `[A-Za-z0-9_-]+`, checked at start), so dispatch refuses the task. The adapter refuses a `project` or `ref` that is not a Plane id. Its own settings (label name, kind prefix, state names, task URL template) are environment variables listed in its header. Criteria come from the description: every block after a heading that starts with "Acceptance criteria". A `local` tracker (a JSON file) ships for tests.
 
 ### 6.4 Store (`state_dir/switchyard.sqlite3`)
 
@@ -335,6 +336,10 @@ CREATE TABLE stages (
   exit_code   INTEGER,
   output      TEXT,                        -- final message; full stream in state_dir/logs/<run>/<seq>.jsonl
   cli_version TEXT,                        -- from the init line, for the regression corpus
+  model       TEXT,                        -- --model as passed (stage or work table value), null when not passed
+  effort      TEXT,                        -- --effort as passed, null when not passed
+  model_seen  TEXT,                        -- the model field of the init line, null when absent (workflow.md 5E.1)
+  model_reason TEXT,                       -- base, usage or size, from the work table's auto rule
   PRIMARY KEY (run_id, seq)
 );
 
@@ -347,7 +352,7 @@ CREATE TABLE events (                      -- append-only; the "logs what it did
 );
 ```
 
-Event kinds: `dispatch_refused` (with the gate that refused), `run_started` (with `trigger`: `owner` or `auto`), `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch, pause and resume of auto-dispatch), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `settings_changed` (a credential or setting changed: the name only, never a value; from P2m), `pr_closed` (the observer saw the run's PR merged or closed, P3), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`. The current usage per agent and window is the newest `usage` event; nothing else stores it.
+Event kinds: `dispatch_refused` (with the gate that refused), `run_started` (with `trigger`: `owner` or `auto`), `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch, pause and resume of auto-dispatch, and from P2h approve, withdraw and reviewed), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `settings_changed` (a credential or setting changed: the name only, never a value; from P2m), `pr_closed` (the observer saw the run's PR merged or closed, P3), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`, and from P2i `proposals_created`, `proposals_invalid`, `proposal_approved` and `proposal_dismissed` (workflow.md 5F.2); the store also gains the tables `approvals` and `proposals` (5F.1, 5F.2). The current usage per agent and window is the newest `usage` event; nothing else stores it.
 
 ### 6.5 State machines
 
@@ -362,7 +367,7 @@ A run whose last stage is `needs_input` is waiting: it has no outcome, keeps its
 ### 7.1 Dispatch
 
 1. Candidates: the owner clicks "Run" on a task in the page, or, for projects with `auto_dispatch = true`, the scheduler lists `ready` tasks every 60 seconds.
-2. Gates, in order; the first that fails writes `dispatch_refused` and the task waits: `plan_approved`; selftest marker current (section 10); the task's kind (or the project's `default_kind`) names a pipeline; the task has at least one criterion; `git fetch origin` succeeds; usage under ceiling and fresh for the author agent (D11); concurrency limits; claim insert succeeds.
+2. Gates, in order; the first that fails writes `dispatch_refused` and the task waits: the task is ready (`plan_approved` in the tracker, or an approval made on the page from P2h); selftest marker current (section 10); the task's kind (or the project's `default_kind`) names a pipeline; the task has at least one criterion; `git fetch origin` succeeds; usage under ceiling and fresh for the author agent (D11); concurrency limits; claim insert succeeds.
 3. `set_state in_progress`, comment "run started" with the run id.
 4. Create the worktree: `git worktree add <repo>/<worktree_dir>/run-<key>-<run8> -b <branch> origin/<default_branch>`, where `<branch>` is the project's `branch` template filled in and `<run8>` is the first 8 characters of the run id, so every run, re-runs included, gets a new branch and worktree; record `base_commit`; run `worktree_setup`. A failure here ends the run `failed`.
 
@@ -622,7 +627,7 @@ Changed: the law text (now "Autonomy ends at the PR", owner's wording); three tr
 | # | Question | Decision |
 |---|---|---|
 | O1 | Name | Codename "Switchyard". The repository rename is separate and later. |
-| O2 | How a task is marked ready | The `agent-ready` label, which also marks plan approval (section 6.3). |
+| O2 | How a task is marked ready | The `agent-ready` label, which also marks plan approval (section 6.3); from P2h also an approval made on the page and mirrored to the label (workflow.md 5F.1). |
 | O3 | Default author and reviewer | Claude for both. Codex later (P4). |
 | O4 | Tracking | Plane project `SWYD` (states Backlog, Todo, In Progress, Blocked/In Review, Done, Cancelled; label `agent-ready`). |
 | O5 | Customization | Everything a user would choose is config: author per project, agent, model and effort per stage, pipelines and user-named task kinds, prompts, caps and limits, tool lists per agent and role (above a fixed forbidden set), worktree and branch naming, tracker adapter, laws checkout. Agent drivers and the git host stay code, one module each; making them pluggable is a P4 option. |

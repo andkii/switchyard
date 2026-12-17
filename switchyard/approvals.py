@@ -1,0 +1,120 @@
+"""Approval of a task from the page (design workflow.md 5F.1): Switchyard's own record, copied to the tracker as its ready mark.
+
+The store row is the source of truth. The tracker's copy is made right after, and a copy that fails is retried by the collector
+(`retry`), at most a few rows a pass and no row more than once a minute, backing off to ten minutes, so Plane's request limit
+is not spent on retries (S§6.3).
+"""
+import threading
+import time
+
+from . import tracker
+from .model import OPEN_CATEGORIES
+
+RETRY_ROWS = 3            # rows tried in one pass
+MAX_TRIES = 8             # then the copy is given up on; Approve or Withdraw again is the owner's retry
+BACKOFF_FIRST_S = 60      # after a first failure; it doubles per failure
+BACKOFF_MAX_S = 600
+
+
+class ApprovalError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Approvals:
+    def __init__(self, config, store, clock=time.time, log=None):
+        self.config, self.store, self.clock = config, store, clock
+        self.projects = {p.id: p for p in config.projects}
+        self.log = log or (lambda message: None)
+        self.lock = threading.RLock()       # a change and its tracker copy, or a retry, one at a time: copies cannot land out of order
+        self.retrying = threading.Lock()
+
+    def rows(self, project_id):
+        """{task_ref: row} for the page's state and the runner's gate."""
+        return self.store.approvals(project_id)
+
+    def row(self, project_id, task_ref):
+        return self.store.approval(project_id, task_ref)
+
+    def project(self, project_id):
+        project = self.projects.get(project_id)
+        if project is None:
+            raise ApprovalError(404, f"unknown project {project_id!r}")
+        return project
+
+    def command(self, project):
+        return self.config.trackers[project.tracker]
+
+    def open_task(self, project, task_ref):
+        try:
+            task = tracker.fetch_task(self.command(project), project.tracker_project, task_ref)
+        except (tracker.TrackerError, ValueError) as err:
+            raise ApprovalError(502, f"the task could not be read from the tracker: {err}") from None
+        if task.category not in OPEN_CATEGORIES:
+            raise ApprovalError(409, f"{task.key} is in a {task.category} state: only an open task can be approved or withdrawn")
+        return task
+
+    def approve(self, project_id, task_ref, by="owner", run_id=None, rule=None):
+        """Approve a task: the record first, then the tracker's copy. {key, mirrored, mirror_error?}."""
+        project = self.project(project_id)
+        task = self.open_task(project, task_ref)
+        return self.change(project, task, "approved", by, run_id, rule)
+
+    def withdraw(self, project_id, task_ref):
+        project = self.project(project_id)
+        task = self.open_task(project, task_ref)
+        return self.change(project, task, "withdrawn", "owner", None, None)
+
+    def change(self, project, task, state, by, run_id, rule):
+        with self.lock:
+            row = self.store.approval(project.id, task.ref)
+            if row and row["state"] == state and row["by"] == by:      # a second click: no new version, no new event, no reset backoff
+                error = None if row["mirror"] == "ok" else self.copy(project, task.ref)      # a pending copy is tried again at once
+            else:
+                self.store.put_approval(project.id, task.ref, state, by, run_id, rule)
+                self.store.event("owner_action", {"action": "approve" if state == "approved" else "withdraw", "project": project.id,
+                                                  "task_ref": task.ref, "key": task.key, "by": by}, None)
+                error = self.copy(project, task.ref)
+        return {"key": task.key, "state": state, "mirrored": error is None, **({"mirror_error": error} if error else {})}
+
+    def copy(self, project, task_ref):
+        """Make the tracker's mark match the row as it is now; None when it does, else the error (the row stays pending, to be
+        retried). The row is read inside the lock, so a copy always writes the newest state."""
+        with self.lock:
+            row = self.store.approval(project.id, task_ref)
+            if row is None:
+                return None
+            try:
+                tracker.mark_ready(self.command(project), project.tracker_project, task_ref, row["state"] == "approved")
+            except Exception as err:            # any failure leaves the row pending: it must not become a 500 or end the retry pass
+                delay = min(BACKOFF_FIRST_S * 2 ** row["tries"], BACKOFF_MAX_S)
+                self.store.mirror_failed(project.id, task_ref, row["version"], int(self.clock()) + delay)
+                self.store.event("tracker_error", {"what": "mark_ready", "project": project.id, "task_ref": task_ref, "error": str(err)})
+                return str(err)
+            self.store.mirror_ok(project.id, task_ref, row["version"])
+            return None
+
+    def retry(self):
+        """Copy the rows whose tracker call failed, a few at a time, giving up on a row after MAX_TRIES failures (an error that
+        does not pass, a label that does not exist, a task deleted)."""
+        done = 0
+        for row in self.store.pending_mirrors(int(self.clock()), RETRY_ROWS, MAX_TRIES):
+            project = self.projects.get(row["project"])
+            if project is not None and self.copy(project, row["task_ref"]) is None:
+                done += 1
+        return done
+
+    def retry_async(self):
+        """`retry` on its own thread, so slow tracker calls never hold up the collector's refresh; one pass at a time."""
+        if not self.retrying.acquire(blocking=False):
+            return
+
+        def run():
+            try:
+                self.retry()
+            except Exception as err:
+                self.log(f"approvals: retry: {type(err).__name__}: {err}")
+            finally:
+                self.retrying.release()
+        threading.Thread(target=run, name="approvals-retry", daemon=True).start()

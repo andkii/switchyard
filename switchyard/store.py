@@ -47,8 +47,24 @@ CREATE TABLE IF NOT EXISTS events (
   kind   TEXT NOT NULL,
   data   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS approvals (
+  project  TEXT NOT NULL,
+  task_ref TEXT NOT NULL,
+  state    TEXT NOT NULL,
+  by       TEXT NOT NULL,
+  at       INTEGER NOT NULL,
+  run_id   TEXT,
+  rule     TEXT,
+  mirror   TEXT NOT NULL,
+  version  INTEGER NOT NULL,
+  tries    INTEGER NOT NULL DEFAULT 0,
+  next_try INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project, task_ref)
+);
 """
 OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped")
+APPROVAL_STATES = ("approved", "withdrawn")
+APPROVAL_BY = ("owner", "policy")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
@@ -210,6 +226,51 @@ class Store:
                         (self.now(), run_id, kind, json.dumps(data, sort_keys=True)))
         if kind != "usage":                 # a usage reading changes nothing the run views show
             self.changed()
+
+    # --- approvals (design workflow.md 5F.1) ---------------------------------------------------------------------
+
+    def approval(self, project, task_ref):
+        row = self.db.execute("SELECT * FROM approvals WHERE project = ? AND task_ref = ?", (project, task_ref)).rows
+        return dict(row[0]) if row else None
+
+    def approvals(self, project):
+        """{task_ref: row} of one project."""
+        return {r["task_ref"]: dict(r) for r in self.db.execute("SELECT * FROM approvals WHERE project = ?", (project,)).rows}
+
+    def put_approval(self, project, task_ref, state, by="owner", run_id=None, rule=None):
+        """Approve or withdraw (`state`): one row per task, changed in place. The tracker's copy is not yet known to match
+        (`mirror` pending); a later change bumps `version`, so a mirror that finishes late cannot mark a newer state mirrored."""
+        if state not in APPROVAL_STATES or by not in APPROVAL_BY:
+            raise StoreError(f"an approval is {APPROVAL_STATES} by {APPROVAL_BY}, not {state!r} by {by!r}")
+        with self.lock:                     # read the version and write the next one as a single step
+            old = self.approval(project, task_ref)
+            version = (old["version"] if old else 0) + 1
+            self.db.execute("INSERT OR REPLACE INTO approvals (project, task_ref, state, by, at, run_id, rule, mirror, version, tries, next_try) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, 0)",
+                            (project, task_ref, state, by, self.now(), run_id, rule, version))
+        self.changed()
+        return version
+
+    def mirror_ok(self, project, task_ref, version):
+        cur = self.db.execute("UPDATE approvals SET mirror = 'ok', tries = 0, next_try = 0 WHERE project = ? AND task_ref = ? AND version = ?",
+                              (project, task_ref, version))
+        if cur.rowcount:
+            self.changed()
+        return bool(cur.rowcount)
+
+    def mirror_failed(self, project, task_ref, version, next_try):
+        self.db.execute("UPDATE approvals SET tries = tries + 1, next_try = ? WHERE project = ? AND task_ref = ? AND version = ?",
+                        (next_try, project, task_ref, version))
+        self.changed()
+
+    def pending_mirrors(self, now, limit, max_tries):
+        return [dict(r) for r in self.db.execute("SELECT * FROM approvals WHERE mirror = 'pending' AND next_try <= ? AND tries < ? "
+                                                 "ORDER BY at LIMIT ?", (now, int(max_tries), int(limit))).rows]
+
+    def reviewed_runs(self):
+        """The ids of the runs the owner marked reviewed (an `owner_action` with the action `reviewed`)."""
+        rows = self.db.execute("SELECT run_id, data FROM events WHERE kind = 'owner_action' AND run_id IS NOT NULL").rows    # stop, answer, reviewed: per run
+        return {r["run_id"] for r in rows if json.loads(r["data"]).get("action") == "reviewed"}
 
     def events(self, run_id=None, kind=None, limit=None):
         """Events in order; with `limit`, the newest `limit` of them (still in order)."""

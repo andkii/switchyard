@@ -289,7 +289,7 @@ def handle(req):
         if os.environ.get(name):
             raise RuntimeError(f"{name} is no longer read: set {key} on the project in switchyard.toml and unset it")
     op = req.get("op")
-    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children"):
+    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready"):
         raise Refused(f"unknown op {op!r}")
     if op == "list":
         categories, limit = req.get("categories"), req.get("limit")
@@ -304,7 +304,11 @@ def handle(req):
         require_uuid(req, "ref")
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
+    if op == "mark_ready" and not isinstance(req.get("ready"), bool):
+        raise Refused("mark_ready: ready must be true or false")
     plane = Plane(req["project"])
+    if op == "mark_ready":
+        return mark_ready(plane, req["ref"], req["ready"])
     if op == "comment":
         plane.call("POST", f"{plane.root}/work-items/{req['ref']}/comments/", {"comment_html": text_to_html(req["body"])})
         return {}
@@ -326,6 +330,22 @@ def handle(req):
     if ctx["states"][ids[0]]["group"] in CLOSED:
         raise Refused(f"set_state: {req['state']!r} is a {ctx['states'][ids[0]]['group']} state; Switchyard never closes a task")
     plane.call("PATCH", f"{plane.root}/work-items/{req['ref']}/", {"state": ids[0]})
+    return {}
+
+
+def mark_ready(plane, ref, ready):
+    """Add or remove the ready label on one work item (workflow.md 5F.1). The label list is read and written whole, right
+    after each other: an edit the owner makes to the item's labels in between is lost [U: that an update accepts `labels`]."""
+    name = setting("SWYD_PLANE_READY_LABEL", "agent-ready")
+    ctx, item = plane.together(plane.context, lambda: plane.call("GET", f"{plane.root}/work-items/{ref}/"))
+    ids = [label_id for label_id, label in ctx["labels"].items() if label == name]
+    if len(ids) != 1:
+        raise Refused(f"mark_ready: expected one label named {name!r} in this project, found {len(ids)}")
+    current = [label if isinstance(label, str) else label.get("id") for label in item.get("labels") or []
+               if isinstance(label, str) or isinstance(label, dict)]      # ids, as the list answers; an object with an id is read as its id
+    wanted = current if (ids[0] in current) == ready else ([*current, ids[0]] if ready else [i for i in current if i != ids[0]])
+    if wanted != current:
+        plane.call("PATCH", f"{plane.root}/work-items/{ref}/", {"labels": wanted})
     return {}
 
 
