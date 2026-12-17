@@ -376,7 +376,12 @@ class Selftest(Base):
     def test_the_command_is_wired(self):
         path = os.path.join(self.dir, "switchyard.toml")
         proc = subprocess.run([sys.executable, "-m", "switchyard", "selftest", "--config", path], cwd=ROOT, capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 2)                              # no such config: the usual refusal, not a crash
+        self.assertEqual(proc.returncode, 1)                              # no such config: an empty one, so not set up (workflow.md 5C.3)
+        self.assertIn("not set up yet", proc.stderr)
+        with open(path, "w") as f:
+            f.write("[servr]\n")
+        proc = subprocess.run([sys.executable, "-m", "switchyard", "selftest", "--config", path], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)                              # a file that does not parse: the usual refusal, not a crash
         self.assertIn("invalid config", proc.stderr)
         help_text = subprocess.run([sys.executable, "-m", "switchyard", "--help"], cwd=ROOT, capture_output=True, text=True).stdout
         self.assertIn("selftest", help_text)

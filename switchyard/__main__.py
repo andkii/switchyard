@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from . import config as config_module
-from . import doctor, endpoint, init, mcp, selftest, service
+from . import doctor, endpoint, init, mcp, selftest, service, settings, setup
 from .collector import Collector
 from .web import serve
 
@@ -34,9 +34,21 @@ def main(argv=None):
         return doctor.run(args.config)
     if args.command == "service":
         return service.install(args.config)
+    setup_mode = False
     try:
         merged = config_module.load_layers(args.config)[2]
-        config = config_module.parse(merged)
+        try:
+            config = config_module.parse(merged)
+        except config_module.Incomplete:           # nothing is wrong, something is not set yet: the page sets it up (5C.3)
+            if args.command == "serve":
+                state_dir = config_module.parse_server(merged.get("server", {})).state_dir
+                config = config_module.parse_partial(settings.merge(merged, setup.read_draft(state_dir)))
+                setup_mode = True
+            elif args.command == "url":
+                config = config_module.parse_partial(merged)
+            else:
+                print(f"switchyard {args.command}: not set up yet: run `switchyard serve` and open the page", file=sys.stderr)
+                return 1
     except config_module.ConfigError as err:
         print(f"switchyard: invalid config: {err}", file=sys.stderr)
         return 2
@@ -51,7 +63,7 @@ def main(argv=None):
         print(f"{kept['url']}/#{kept['token']}")
         return 0
     try:
-        serve(config, Collector(config), args.config, merged)
+        serve(config, Collector(config), args.config, merged, setup=setup_mode)
     except OSError as err:
         print(f"switchyard: {err}", file=sys.stderr)
         return 1

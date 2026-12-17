@@ -582,6 +582,7 @@ function render() {
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
   renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  if (st.setup && !setupShown) { setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
   if (runDetail && !document.getElementById("drawer").hidden) {
     const sig = JSON.stringify((st.runs || []).find(r => r.id === runDetail.id) || null);
     if (sig !== runDetail.sig) { runDetail.sig = sig; refreshRunDetail(); }       // only when this run changed, not on every tick of the state
@@ -1057,6 +1058,65 @@ function openSettings() {
             data.error ? el("div", {class: "bad"}, data.error + " Saving or clearing a value replaces the file.") : null,
             ...data.credentials.map(c => { const r = credentialRow(c, refresh); rows.set(c.name, r); return r; }),
             ...trackers.map(checkButton), ...configPart];
+  });
+}
+
+// --- setup from the page (design workflow.md 5C.3) ---------------------------------------------------------------
+// Only while the server has no complete config: the owner picks a tracker, enters its credentials and sees its projects. Each
+// step is kept in a draft on the server (state_dir/setup.json); nothing is typed into a file.
+
+let setupShown = false;
+
+function adapterForm(s, reload) {
+  const pick = el("select", {"aria-label": "Tracker"}, ...s.adapters.map(a => el("option", {value: a.name}, a.name)));
+  const args = el("span");
+  const note = el("span", {class: "note"});
+  const inputs = new Map();
+  const draw = () => {
+    inputs.clear();
+    const adapter = s.adapters.find(a => a.name === pick.value);
+    args.replaceChildren(...adapter.arguments.map(a => {
+      const input = el("input", {type: "text", spellcheck: "false", placeholder: a.label, "aria-label": a.label, size: "40"});
+      inputs.set(a.name, input);
+      return input;
+    }));
+  };
+  pick.addEventListener("change", draw);
+  draw();
+  const add = el("button", {type: "button", onclick: async () => {
+    try {
+      await api("/api/setup/tracker", "POST", {adapter: pick.value, arguments: Object.fromEntries([...inputs].map(([k, v]) => [k, v.value]))});
+      await reload();
+    } catch (err) { note.textContent = err.message; note.className = "note bad"; }
+  }}, "Add tracker");
+  return el("div", {class: "cred-check"}, pick, args, add, note);
+}
+
+function projectsButton(tracker) {
+  const out = el("div", {class: "note"});
+  const btn = el("button", {type: "button", onclick: async () => {
+    out.textContent = "Checking.";
+    try {
+      const r = await api("/api/setup/projects", "POST", {tracker});
+      out.className = "note " + (r.ok ? "good" : "bad");
+      out.textContent = r.ok ? (r.projects.length ? "Connected. Projects: " + r.projects.map(p => `${p.name} (${p.id})`).join(", ") : "Connected, and no project is visible to these credentials.")
+                             : "Failed: " + r.error;
+    } catch (err) { out.textContent = err.message; out.className = "note bad"; }
+  }}, "Check connection and list projects");
+  return el("div", {class: "cred-check"}, btn, out);
+}
+
+function openSetup() {
+  openDrawer("Set up Switchyard", async () => {
+    const s = await api("/api/setup");
+    if (!s.setup) return [empty("Switchyard is set up. Change its settings under Settings.")];
+    const creds = (await api("/api/credentials")).credentials;
+    const refresh = async () => reloadDrawer();
+    return [el("div", {class: "muted"}, `Not set yet: ${s.missing.join(", ")}. Each step is saved as you go; nothing here edits a file.`),
+            el("h3", null, "1. Tracker"),
+            ...s.trackers.map(t => el("div", null, el("div", {class: "cred-name"}, t, el("span", {class: "src stored"}, "added")),
+                ...creds.filter(c => c.trackers.includes(t)).map(c => credentialRow(c, refresh)), projectsButton(t))),
+            adapterForm(s, refresh)];
   });
 }
 

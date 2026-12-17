@@ -127,6 +127,12 @@ class McpLocate(Temp):
         with self.assertRaisesRegex(mcp.ApiError, "no endpoint file at .*: start switchyard serve"):
             self.locate({})
         with mock.patch.object(mcp, "config_path", os.path.join(self.dir, "missing.toml")):
+            with self.assertRaisesRegex(mcp.ApiError, "not set up yet"):          # no file is an empty config (workflow.md 5C.3)
+                self.locate({})
+        broken = os.path.join(self.dir, "broken.toml")
+        with open(broken, "w") as f:
+            f.write("[servr\n")
+        with mock.patch.object(mcp, "config_path", broken):
             with self.assertRaisesRegex(mcp.ApiError, "invalid config"):
                 self.locate({})
 

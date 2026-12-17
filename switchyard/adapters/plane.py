@@ -5,7 +5,7 @@ docs/designs/workflow.md section 5B.
 Reads one JSON request on stdin, writes one JSON response on stdout. Exit 1 on failure, 2 on a
 refused request; the reason goes to stderr. Never prints the API key.
 
-Ops: `states`, `list` (by state category), `fetch`, `list_children`, `comment`, `set_state`.
+Ops: `states`, `list` (by state category), `fetch`, `list_children`, `comment`, `set_state`, `projects`.
 
 Environment (required): PLANE_API_KEY, PLANE_BASE_URL, PLANE_WORKSPACE_SLUG.
 Environment (optional, defaults in brackets): SWYD_PLANE_READY_LABEL [agent-ready],
@@ -35,6 +35,7 @@ import urllib.parse
 import uuid
 from html.parser import HTMLParser
 
+DESCRIPTION = {"name": "plane", "env": ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"], "secrets": ["PLANE_API_KEY"]}   # for the setup page
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")   # Plane's state groups
 CLOSED = ("completed", "cancelled")          # Switchyard sets no state in these (design workflow.md section 5B.3)
 REMOVED_ENV = {"SWYD_PLANE_STATE_IN_PROGRESS": "state_in_progress", "SWYD_PLANE_STATE_IN_REVIEW": "state_in_review"}
@@ -304,8 +305,14 @@ def handle(req):
         if os.environ.get(name):
             raise RuntimeError(f"{name} is no longer read: set {key} on the project in switchyard.toml and unset it")
     op = req.get("op")
-    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready", "create_child"):
+    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready", "create_child", "projects"):
         raise Refused(f"unknown op {op!r}")
+    if op == "projects":        # the workspace's projects, for the setup page; [U: that the v1 list answers `results` like the others]
+        plane = Plane(None)
+        found = plane.pages(f"/api/v1/workspaces/{plane.workspace}/projects/")
+        if not all(isinstance(p, dict) and isinstance(p.get("id"), str) and isinstance(p.get("name"), str) for p in found):
+            raise RuntimeError("projects: an entry has no id and name")
+        return {"projects": [{"id": p["id"], "name": p["name"]} for p in found]}
     if op == "list":
         categories, limit = req.get("categories"), req.get("limit")
         if not isinstance(categories, list) or not categories or any(c not in CATEGORIES for c in categories):

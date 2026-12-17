@@ -163,6 +163,9 @@ def run_command(argv):
 def run(path, out=sys.stdout):
     try:
         config, config_error = config_module.load(path), None
+    except config_module.Incomplete:
+        out.write("FAIL  config: not set up yet: run `switchyard serve` and open the page\n")
+        return 1
     except config_module.ConfigError as err:
         config, config_error = None, str(err)
     failed = 0

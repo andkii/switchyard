@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config as config_module
 from . import credentials, endpoint, selftest, settings, taskview, term, tracker
+from . import setup as setup_module
 from .approvals import ApprovalError
 from .ask import Asker
 from .drivers import claude
@@ -115,6 +116,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
             return self.save_settings() if path == "/api/settings" else self.restart()
+        if path.startswith("/api/setup/"):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "setup is for the page only"})
+            return self.setup_post(path)
         if path.startswith("/api/credentials"):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
@@ -337,6 +342,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
             return self.show_settings()
+        if path == "/api/setup":
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "setup is for the page only"})
+            return self.show_setup()
         if path == "/api/state":
             _, state = self.server.collector.state()
             return self.send_json(200, state)
@@ -492,6 +501,57 @@ class Handler(BaseHTTPRequestHandler):
             if project is None or kind not in saved.pipelines:
                 return f"run {run['id'][:8]} waits for an answer, but its project or pipeline is not in the saved config: answer or stop it first"
         return None
+
+    def show_setup(self):
+        """GET /api/setup: the shipped tracker adapters, what the server lacks and the draft (workflow.md 5C.3)."""
+        server = self.server
+        config = server.collector.config
+        draft = {}
+        if server.setup:
+            try:
+                draft = setup_module.read_draft(config.server.state_dir)
+            except config_module.ConfigError as err:
+                return self.send_json(500, {"error": str(err)})
+        return self.send_json(200, {"setup": server.setup, "missing": setup_module.missing(config), "adapters": setup_module.shipped(),
+                                    "trackers": sorted(config.trackers), "draft": draft})
+
+    def setup_post(self, path):
+        """POST /api/setup/tracker {adapter, arguments?}, /projects {tracker}, /states {tracker, project}. Only in setup mode."""
+        server = self.server
+        if not server.setup:
+            return self.send_json(409, {"error": "the server is set up: change settings under Settings"})
+        what = path.rsplit("/", 1)[1]
+        if what not in ("tracker", "projects", "states"):
+            return self.send_error(404)
+        body, error = self.read_json_body()
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        if not isinstance(body, dict):
+            return self.send_json(400, {"error": "body must be an object"})
+        if what == "tracker":
+            if not isinstance(body.get("adapter"), str):
+                return self.send_json(400, {"error": "body must be {adapter, arguments?}"})
+            with server.settings_lock:
+                try:
+                    setup_module.add_tracker(server.collector.config.server.state_dir, body["adapter"], body.get("arguments"))
+                    server.refresh_setup()
+                except config_module.ConfigError as err:
+                    return self.send_json(400, {"error": str(err)})
+                except (credentials.CredentialsError, OSError) as err:
+                    return self.send_json(500, {"error": str(err)})
+            self.log_message("setup: tracker %s", body["adapter"])
+            return self.send_json(200, {"tracker": body["adapter"], "declared": credentials.listing(server.collector.config)["credentials"]})
+        command = server.collector.config.trackers.get(body.get("tracker"))
+        if command is None:
+            return self.send_json(404, {"error": f"unknown tracker {body.get('tracker')!r}: add it first"})
+        try:
+            if what == "projects":
+                return self.send_json(200, {"ok": True, "projects": setup_module.projects_of(command)})
+            if not isinstance(body.get("project"), str) or not body["project"]:
+                return self.send_json(400, {"error": "body must be {tracker, project}"})
+            return self.send_json(200, {"ok": True, "states": [asdict(s) for s in tracker.list_states(command, body["project"])]})
+        except (tracker.TrackerError, OSError) as err:
+            return self.send_json(200, {"ok": False, "error": str(err)})
 
     def set_credential(self):
         """POST /api/credentials {name, value}: store one declared value. The body is never logged."""
@@ -775,8 +835,15 @@ class Server(ThreadingHTTPServer):
         sys.stderr.flush()
         self.execv(sys.executable, sys.orig_argv)
 
-    def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv):
+    def refresh_setup(self):
+        """Setup mode: the running config is what the file and overlay hold with the draft over it (workflow.md 5C.3), so the
+        credential routes know a tracker the moment it is in the draft. A ConfigError leaves the config as it was."""
+        draft = setup_module.read_draft(self.collector.config.server.state_dir)
+        self.collector.config = config_module.parse_partial(settings.merge(self.running or {}, draft))
+
+    def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False):
         super().__init__(("127.0.0.1", port), Handler)
+        self.setup = setup
         self.collector = collector
         self.runner = runner
         self.config_path, self.running, self.execv = config_path, running, execv      # `running`: the merged raw config the server started with
@@ -795,6 +862,7 @@ class Server(ThreadingHTTPServer):
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons
         collector.extras["started"] = lambda: self.started
+        collector.extras["setup"] = lambda: self.setup
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
         self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None)
@@ -816,10 +884,10 @@ def make_runner(config, collector):
     return runner
 
 
-def serve(config, collector, config_path=None, running=None, execv=os.execv):
+def serve(config, collector, config_path=None, running=None, execv=os.execv, setup=False):
     kept = endpoint.read(config.server.state_dir)
     server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32),
-                    runner=make_runner(config, collector), config_path=config_path, running=running, execv=execv)
+                    runner=make_runner(config, collector), config_path=config_path, running=running, execv=execv, setup=setup)
     port = server.server_address[1]
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
