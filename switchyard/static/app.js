@@ -373,7 +373,8 @@ function answerForm(run) {
 
 // What a stage ran on (workflow.md 5E.1): what Switchyard passed, what the CLI says it used, and why `auto` chose.
 function stageModelNote(s) {
-  const plugins = s.plugins ? Object.entries(JSON.parse(s.plugins)).map(([id, on]) => `${id} ${on ? "on" : "off"}`) : [];
+  let plugins = [];
+  try { plugins = s.plugins ? Object.entries(JSON.parse(s.plugins)).map(([id, on]) => `${id} ${on ? "on" : "off"}`) : []; } catch { /* a value that is not JSON shows nothing */ }
   const passed = [s.model ? `model ${s.model}` : null, s.effort ? `effort ${s.effort}` : null].filter(Boolean).join(", ");
   const parts = [passed ? `passed: ${passed}` : "passed: nothing (the CLI's own default)", s.model_seen ? `ran on: ${s.model_seen}` : null,
                  s.model_reason ? `choice: ${s.model_reason}` : null, plugins.length ? `plugins set: ${plugins.join(", ")}` : null].filter(Boolean);

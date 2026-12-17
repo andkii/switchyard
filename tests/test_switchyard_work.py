@@ -329,12 +329,33 @@ class Plugins(Base):
         self.assertEqual(claude.stage_settings(guard, claude.resolved_plugins({"a": True, "b": False}, {"b": True})),
                          {"enabledPlugins": {"a": True, "b": True, guard: True}})
 
+    def test_a_resumed_stage_keeps_the_plugins_it_started_with(self):
+        def edit(raw):
+            raw["work"] = {"investigate": {"plugins": {"x@m": True}}}
+            for st in raw["pipelines"]["investigate"]["stages"]:
+                st["work"] = {"investigate": "investigate", "criteria_check": "check"}[st["name"]]
+        r = self.make(edit)
+        self.behavior({"investigate": {"texts": ["## Questions for the owner\nwhich?", "found"]}, "answers": {"text": "Q1: PASS cited\nQ2: PASS cited\n## Findings\n"}})
+        run_id = r.dispatch("ex", "3", wait=True)["run_id"]
+        r.config.work["investigate"] = dataclasses.replace(r.config.work["investigate"], plugins={"y@m": True})      # edited while it waits
+        self.assertNotIn("error", r.answer(run_id, "this one"))
+        r.join(run_id, 60)
+        resumes = [x for x in self.records() if "--resume" in x["argv"]]
+        self.assertTrue(resumes[0]["settings"]["enabledPlugins"]["x@m"])
+        self.assertNotIn("y@m", resumes[0]["settings"]["enabledPlugins"])
+        rows = {s["name"]: s for s in r.store.stages(run_id)}
+        self.assertEqual(json.loads(rows["answer:investigate"]["plugins"]), json.loads(rows["investigate"]["plugins"]))
+        self.assertTrue(json.loads(rows["investigate"]["plugins"])["x@m"])
+
     def test_the_marker_key_includes_a_kinds_map_and_the_selftest_runs_under_each(self):
         base = self.make_plugins({})
         cfg = base.config
         plain = selftest.marker_key(cfg, "1", "1")
+        self.assertNotIn("kind_plugins", selftest.marker_material(cfg))             # a config without kind plugins hashes as it did before P2j
+        self.assertEqual(sorted(selftest.marker_material(cfg)), ["attempts", "caps", "deny", "guard", "lists", "plugins"])
         self.assertEqual(selftest.plugin_maps(cfg), [cfg.agents["claude"].plugins])
         with_kind = self.make_plugins({"implement": {"plugins": {"x@m": True}}}).config
+        self.assertIn("kind_plugins", selftest.marker_material(with_kind))
         self.assertEqual(len(selftest.plugin_maps(with_kind)), 2)
         self.assertNotEqual(selftest.marker_key(with_kind, "1", "1")["hash"], plain["hash"])
         other = self.make_plugins({"implement": {"plugins": {"x@m": False}}}).config

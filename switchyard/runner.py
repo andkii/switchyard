@@ -481,6 +481,7 @@ class Runner:
         seq = len(self.store.stages(run_id)) + 1
         session_id = resume[0] if resume else str(uuid.uuid4())
         name = f"answer:{spec.name}" if resume else spec.name
+        before = None
         if resume:                         # the same session goes on with the model it started with, and `auto` is not asked again
             before = next((s for s in reversed(self.store.stages(run_id)) if s["name"] == spec.name), None)
             model, effort, reason = (before["model"], before["effort"], before["model_reason"]) if before else (spec.model, spec.effort, None)
@@ -488,6 +489,8 @@ class Runner:
             model, effort, reason = self.choose_model(spec, task, agent_name)
         row = self.config.work.get(spec.work) if spec.work else None
         plugins = claude.resolved_plugins(agent.plugins, row.plugins if row else None)
+        if before is not None and before["plugins"] is not None:      # a resumed session keeps the plugins it started with, whatever the config says now
+            plugins = json.loads(before["plugins"])
         self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason, plugins=plugins)
         settings_path = os.path.join(self.config.server.state_dir, f"stage-settings-{run_id[:8]}-{seq}.json")
 

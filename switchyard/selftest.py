@@ -300,13 +300,21 @@ def versions(config):
     return cli, ",".join(found)
 
 
-def marker_key(config, cli, plugin):
+def marker_material(config):
+    """What the marker hash covers: everything that goes into a stage's command line and settings, or into how the attempts are judged.
+    `kind_plugins` is there only when a kind of work adds a map, so a config without one keeps the marker it had."""
     agent = config.agents["claude"]
-    # everything that goes into a stage's command line and settings, or into how the attempts are judged
-    material = json.dumps({"lists": effective_lists(config), "deny": enforce.deny_rules("/r", "/w", HOOKS, state_dir_of("/r")),
-                           "guard": agent.guard_plugin, "plugins": agent.plugins, "attempts": SELFTEST_VERSION,
-                           "kind_plugins": [m for m in plugin_maps(config) if m != agent.plugins],
-                           "caps": [SELFTEST_CAPS.turns, SELFTEST_CAPS.seconds]}, sort_keys=True)
+    material = {"lists": effective_lists(config), "deny": enforce.deny_rules("/r", "/w", HOOKS, state_dir_of("/r")),
+                "guard": agent.guard_plugin, "plugins": agent.plugins, "attempts": SELFTEST_VERSION,
+                "caps": [SELFTEST_CAPS.turns, SELFTEST_CAPS.seconds]}
+    kind_plugins = [m for m in plugin_maps(config) if m != agent.plugins]
+    if kind_plugins:
+        material["kind_plugins"] = kind_plugins
+    return material
+
+
+def marker_key(config, cli, plugin):
+    material = json.dumps(marker_material(config), sort_keys=True)
     return {"cli": cli, "plugin": plugin, "hash": hashlib.sha256(material.encode()).hexdigest(), "roles": roles_in_use(config)}
 
 
