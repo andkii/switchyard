@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refuses a push to the default branch from any process (docs/designs/switchyard.md section 10): changes reach main through a pull request.
+while read local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main) echo "push to the default branch (main) refused: open a pull request" >&2; exit 1 ;;
+  esac
+done
+exit 0
