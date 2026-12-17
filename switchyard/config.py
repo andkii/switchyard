@@ -10,7 +10,8 @@ import tomllib
 from dataclasses import dataclass, field
 
 from . import credentials, enforce
-from .model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Limits, Pipeline, Project, RoleTools, StageSpec, WorkRow
+from .model import (AGENT_NAMES, AgentConfig, AutoRule, Caps, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec,
+                    Workflow, WorkRow)
 
 SECTIONS = {
     "server": {"port", "state_dir"},

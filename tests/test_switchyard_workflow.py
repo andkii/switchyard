@@ -1,0 +1,218 @@
+"""P2d-1 (docs/designs/workflow.md 6.2, 6.4, 6.6): the plan block, scores, rubrics and workflows in the config, the store tables.
+Run: python3 -m unittest discover -s tests -p "test_switchyard_workflow.py"
+"""
+import copy
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import config, plan, store, verdict  # noqa: E402
+from test_switchyard_runs import raw_config  # noqa: E402
+
+
+def block(entries):
+    return "# Design\n\ntext\n\n```switchyard-plan\n" + json.dumps(entries) + "\n```\n"
+
+
+ENTRY = {"id": "S1", "title": "First", "brief": "Do it.", "criteria": ["a file exists"]}
+
+
+class Plan(unittest.TestCase):
+    def test_a_good_plan_parses_with_dependencies(self):
+        entries = plan.parse(block([ENTRY, dict(ENTRY, id="S2", title="Second", depends_on=["S1"])]))
+        self.assertEqual([(e.id, e.depends_on) for e in entries], [("S1", ()), ("S2", ("S1",))])
+        self.assertEqual(entries[0].criteria, ("a file exists",))
+
+    def test_what_is_refused(self):
+        bad = {
+            "no block": "# Design\n",
+            "two blocks": block([ENTRY]) + block([ENTRY]),
+            "not json": "```switchyard-plan\n[{\n```\n",
+            "empty": block([]),
+            "not a list": "```switchyard-plan\n{}\n```\n",
+            "unknown key": block([dict(ENTRY, size=3)]),
+            "no title": block([dict(ENTRY, title=" ")]),
+            "no criteria": block([dict(ENTRY, criteria=[])]),
+            "blank criterion": block([dict(ENTRY, criteria=["  "])]),
+            "bad id": block([dict(ENTRY, id="../x")]),
+            "duplicate id": block([ENTRY, ENTRY]),
+            "unknown dependency": block([dict(ENTRY, depends_on=["S9"])]),
+            "self dependency": block([dict(ENTRY, depends_on=["S1"])]),
+            "repeated dependency": block([ENTRY, dict(ENTRY, id="S2", depends_on=["S1", "S1"])]),
+            "cycle": block([dict(ENTRY, depends_on=["S2"]), dict(ENTRY, id="S2", depends_on=["S1"])]),
+            "too many": block([dict(ENTRY, id=f"S{i}") for i in range(plan.MAX_ENTRIES + 1)]),
+        }
+        for name, text in bad.items():
+            with self.subTest(name), self.assertRaises(plan.PlanError):
+                plan.parse(text)
+
+    def test_the_cycle_message_names_the_path(self):
+        with self.assertRaisesRegex(plan.PlanError, "S1 -> S2 -> S1"):
+            plan.parse(block([dict(ENTRY, depends_on=["S2"]), dict(ENTRY, id="S2", depends_on=["S1"])]))
+
+    def test_the_hash_changes_with_what_the_tracker_shows_and_with_nothing_else(self):
+        a = plan.parse(block([ENTRY]))[0]
+        b = plan.parse(block([dict(ENTRY, depends_on=[])]))[0]
+        c = plan.parse(block([dict(ENTRY, brief="Other.")]))[0]
+        self.assertEqual(plan.entry_hash(a), plan.entry_hash(b))
+        self.assertNotEqual(plan.entry_hash(a), plan.entry_hash(c))
+
+
+class Scores(unittest.TestCase):
+    DIMS = ["fit", "scope"]
+
+    def test_scores_parse_in_the_rubrics_order_with_emphasis_and_a_scale(self):
+        text = "PASS\n\n## Scores\n- **scope**: 7/10 - a bit wide\nfit: 9 maps to the brief\n"
+        self.assertEqual(verdict.scores(text, self.DIMS), [("fit", 9, "maps to the brief"), ("scope", 7, "a bit wide")])
+
+    def test_a_missing_or_unreadable_section_or_line_fails(self):
+        bad = ["no section", "## Scores\nfit: 9 ok\n", "## Scores\nfit: 9 ok\nscope: 11 ok\n", "## Scores\nfit: 0 ok\nscope: 5 ok\n",
+               "## Scores\nfit: 9 ok\nscope: 5 ok\nfit: 5 again\n", "## Scores\nfit: 9 ok\nscope: 5 ok\nextra: 5 no\n",
+               "## Scores\nfit: 9\nscope: 5 ok\n", "## Scores\nfit nine\nscope: 5 ok\n"]
+        for text in bad:
+            with self.subTest(text=text), self.assertRaises(verdict.ScoreError):
+                verdict.scores(text, self.DIMS)
+
+
+def pipelines(raw):
+    stage = {"name": "write", "role": "write", "agent": "author", "prompt": "Do {task}", "caps": {"turns": 10, "seconds": 100}}
+    review = {"name": "review", "role": "read", "agent": "claude", "prompt": "Review", "caps": {"turns": 10, "seconds": 100}}
+    raw["pipelines"]["design"] = {"output": "design", "run_caps": {"turns": 30, "seconds": 300}, "stages": [stage, review]}
+    raw["rubrics"] = {"design": {"dimensions": [{"id": "fit", "question": "Fits?", "high_means": "every part maps"}]}}
+    raw["workflows"] = {"design": {"phases": [{"name": "design", "pipeline": "design", "rubric": "design"},
+                                              {"name": "implement", "pipeline": "deliver"}]}}
+    return raw
+
+
+class Parsing(unittest.TestCase):
+    def raw(self):
+        return pipelines(copy.deepcopy(raw_config("/tmp")))
+
+    def test_rubrics_and_workflows_parse(self):
+        cfg = config.parse(self.raw())
+        self.assertEqual(cfg.rubrics["design"].dimensions[0].id, "fit")
+        wf = cfg.workflows["design"]
+        self.assertEqual((wf.phases[0].name, wf.phases[0].rubric, wf.phases[1].pipeline, wf.design_dir, wf.max_revisions),
+                         ("design", "design", "deliver", "docs/designs", 3))
+        self.assertEqual(cfg.pipelines["design"].output, "design")
+
+    def test_what_is_refused(self):
+        def change(fn):
+            raw = self.raw()
+            fn(raw)
+            return raw
+        cases = {
+            "unknown pipeline": lambda r: r["workflows"]["design"]["phases"][1].update(pipeline="nope"),
+            "unknown rubric": lambda r: r["workflows"]["design"]["phases"][0].update(rubric="nope"),
+            "design phase on a pr pipeline": lambda r: r["workflows"]["design"]["phases"][0].update(pipeline="deliver"),
+            "implement phase on a design pipeline": lambda r: r["workflows"]["design"]["phases"][1].update(pipeline="design"),
+            "implement first": lambda r: r["workflows"]["design"]["phases"].reverse(),
+            "no phases": lambda r: r["workflows"]["design"].update(phases=[]),
+            "bad phase name": lambda r: r["workflows"]["design"]["phases"][1].update(name="build"),
+            "design_dir absolute": lambda r: r["workflows"]["design"].update(design_dir="/etc"),
+            "design_dir up": lambda r: r["workflows"]["design"].update(design_dir="docs/../.."),
+            "design_dir hidden": lambda r: r["workflows"]["design"].update(design_dir=".github/x"),
+            "max_revisions zero": lambda r: r["workflows"]["design"].update(max_revisions=0),
+            "empty rubric": lambda r: r["rubrics"]["design"].update(dimensions=[]),
+            "duplicate dimension": lambda r: r["rubrics"]["design"]["dimensions"].append(r["rubrics"]["design"]["dimensions"][0]),
+            "bad dimension id": lambda r: r["rubrics"]["design"]["dimensions"][0].update(id="Fit"),
+            "blank question": lambda r: r["rubrics"]["design"]["dimensions"][0].update(question=" "),
+            "unknown key": lambda r: r["rubrics"]["design"].update(scale=5),
+            "design pipeline without a write stage": lambda r: r["pipelines"]["design"]["stages"].pop(0),
+        }
+        for name, fn in cases.items():
+            with self.subTest(name), self.assertRaises(config.ConfigError):
+                config.parse(change(fn))
+
+    def test_a_config_without_them_has_none(self):
+        cfg = config.parse(raw_config("/tmp"))
+        self.assertEqual((cfg.rubrics, cfg.workflows), ({}, {}))
+
+
+class Tables(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = [1000]
+        self.st = store.Store(os.path.join(self.tmp.name, "s.db"), clock=lambda: self.t[0])
+
+    def tearDown(self):
+        self.st.close()
+        self.tmp.cleanup()
+
+    def test_one_active_workflow_per_task_and_its_transitions(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        with self.assertRaises(store.ActiveRun):
+            self.st.start_workflow("w2", "ex", "1", "design")
+        self.st.start_workflow("w3", "ex", "2", "design")                              # another task is free
+        self.st.transition("w1", "awaiting_owner", "switchyard", "review_ready", expect=("designing", "revising"), design_pr=7)
+        w = self.st.workflow("w1")
+        self.assertEqual((w["state"], w["design_pr"], w["ended_at"]), ("awaiting_owner", 7, None))
+        self.assertEqual([(r["from_state"], r["to_state"], r["actor"]) for r in self.st.transitions_of("w1")],
+                         [(None, "designing", "owner"), ("designing", "awaiting_owner", "switchyard")])
+
+    def test_ending_frees_the_claim_and_retry_takes_it_back_unless_another_is_active(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        self.st.transition("w1", "failed", "switchyard", "failed")
+        self.assertIsNotNone(self.st.workflow("w1")["ended_at"])
+        self.st.start_workflow("w2", "ex", "1", "design")                              # a new one while the first has ended
+        with self.assertRaisesRegex(store.StoreError, "already has an active workflow"):
+            self.st.transition("w1", "designing", "owner", "retry", expect="failed")
+        self.assertEqual(self.st.workflow("w1")["state"], "failed")                    # nothing changed
+        self.st.transition("w2", "stopped", "owner", "stop")
+        self.st.transition("w1", "designing", "owner", "retry", expect="failed")
+        self.assertIsNone(self.st.workflow("w1")["ended_at"])
+
+    def test_expect_refuses_a_state_that_has_moved(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        with self.assertRaisesRegex(store.StoreError, "not awaiting_owner"):
+            self.st.transition("w1", "approved", "owner", "x", expect="awaiting_owner")
+        self.assertEqual(len(self.st.transitions_of("w1")), 1)
+
+    def test_bad_actor_and_bad_fields_are_refused(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        with self.assertRaises(store.StoreError):
+            self.st.transition("w1", "approved", "model", "x")
+        with self.assertRaises(store.StoreError):
+            self.st.transition("w1", "approved", "owner", "x", state="ready")
+
+    def test_children_scores_and_the_run_columns(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        self.st.add_child("w1", "S1", [], "h1")
+        self.st.add_child("w1", "S2", ["S1"], "h2")
+        self.st.set_child("w1", "S1", task_ref="9", task_key="L-9")
+        children = self.st.children_of("w1")
+        self.assertEqual([(c["plan_id"], c["task_ref"], c["depends_on"]) for c in children], [("S1", "9", []), ("S2", None, ["S1"])])
+        with self.assertRaises(store.StoreError):
+            self.st.set_child("w1", "S1", plan_id="x")
+        self.st.start_run("r1", "ex", "1", {}, "claude", "/w", "b", "base", workflow_id="w1", plan_id="S1")
+        self.assertEqual((self.st.run("r1")["workflow_id"], self.st.run("r1")["plan_id"]), ("w1", "S1"))
+        self.st.add_stage("r1", 1, "review", "claude")
+        self.st.add_scores("r1", 1, "design", [("fit", 9, "ok"), ("scope", 7, "wide")])
+        self.assertEqual([(s["dimension"], s["value"]) for s in self.st.scores_of("r1")], [("fit", 9), ("scope", 7)])
+        with self.assertRaises(Exception):
+            self.st.add_scores("r1", 1, "design", [("fit", 11, "too high")])
+        self.assertEqual(len(self.st.scores_of("r1")), 2)
+
+    def test_an_older_store_gains_the_run_columns(self):
+        path = os.path.join(self.tmp.name, "old.db")
+        import sqlite3
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE runs (id TEXT PRIMARY KEY, project TEXT NOT NULL, task_ref TEXT NOT NULL, task_snapshot TEXT NOT NULL,"
+                         " author TEXT NOT NULL, worktree TEXT NOT NULL, branch TEXT NOT NULL, base_commit TEXT NOT NULL,"
+                         " started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT);")
+        db.commit()
+        db.close()
+        st = store.Store(path)
+        st.start_run("r1", "ex", "1", {}, "claude", "/w", "b", "base", workflow_id=None)
+        self.assertIn("workflow_id", st.run("r1"))
+        st.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
