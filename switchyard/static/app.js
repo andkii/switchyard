@@ -263,7 +263,7 @@ function answerForm(run) {
   const text = el("textarea", {rows: "3", maxlength: "4000", "aria-label": "Your answer", placeholder: "Your answer", "data-run": run.id});
   return el("div", {class: "answer"},
             el("div", {class: "muted"}, "The agent asked:"),
-            el("pre", {class: "log"}, run.questions || "(no questions found in its output)"),
+            run.questions ? el("div", {class: "md"}, ...markdown(run.questions)) : el("pre", {class: "log"}, "(no questions found in its output)"),
             text, el("button", {type: "button", onclick: async () => {
               const v = text.value.trim();
               if (!v) return;
@@ -277,7 +277,7 @@ function runDetailNodes(d) {
   const stage = s => fold("stage:" + d.id + ":" + s.seq,
     [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
        (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))],
-    el("pre", {class: "log"}, s.output || "(no output)"));
+    s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)"));
   const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
                     d.status === "running" || d.status === "waiting"
@@ -285,7 +285,7 @@ function runDetailNodes(d) {
   if (d.status === "waiting") nodes.push(answerForm(d));
   nodes.push(el("h3", null, "Stages", el("span", null, d.stages.length)),
              ...(d.stages.length ? d.stages.map(stage) : [empty("No stage has started.")]));
-  nodes.push(el("h3", null, "Summary"), d.summary ? el("pre", {class: "log"}, d.summary) : empty(d.status === "ended" ? "No summary was written." : "Written when the run ends."));
+  nodes.push(el("h3", null, "Summary"), d.summary ? el("div", {class: "md"}, ...markdown(d.summary)) : empty(d.status === "ended" ? "No summary was written." : "Written when the run ends."));
   nodes.push(fold("events:" + d.id, d.events.length + " events", d.events.map(e =>
     el("div", {class: "event"}, el("span", {class: "muted"}, new Date(e.at * 1000).toLocaleTimeString() + " "), e.kind + " ", el("span", {class: "muted"}, JSON.stringify(e.data).slice(0, 300))))));
   return nodes;
