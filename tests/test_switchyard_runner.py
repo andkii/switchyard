@@ -106,6 +106,7 @@ def pipelines():
 def unset_states(raw):
     for key in ("state_in_progress", "state_in_review"):
         raw["projects"][0].pop(key, None)
+    raw["projects"][0]["auto_dispatch"] = False             # auto_dispatch needs both names (workflow.md 5D.1): these tests are about an owner's run
 
 
 class Base(unittest.TestCase):

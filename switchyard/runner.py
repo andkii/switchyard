@@ -189,21 +189,27 @@ class Runner:
 
     # --- dispatch -----------------------------------------------------------------------------------------------
 
-    def refuse(self, project_id, task_ref, gate, message):
-        self.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message})
+    def refuse(self, project_id, task_ref, gate, message, quiet=False):
+        if not quiet:             # the scheduler decides itself which refusals are recorded (workflow.md 5D.2)
+            self.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message})
         return {"refused": gate, "message": message}
 
-    def dispatch(self, project_id, task_ref, wait=False):
+    def slots_used(self):
+        """Runs that hold a slot: the ones `gate_start` counts (a run waiting for an answer holds none)."""
+        with self.lock:
+            return len([r for r in self.store.runs(active_only=True) if r["id"] in self.active])
+
+    def dispatch(self, project_id, task_ref, wait=False, trigger="owner", quiet=False):
         """Gates in order (workflow.md P2c adjustments), then a run in its own thread. {"run_id"} or {"refused", "message"}."""
         project = self.projects.get(project_id)
         if project is None:
-            return self.refuse(project_id, task_ref, "project", f"{project_id!r} is not a project of the config")
+            return self.refuse(project_id, task_ref, "project", f"{project_id!r} is not a project of the config", quiet)
         try:
             task = self.gate_task(project, task_ref)
             pipeline = self.gate_pipeline(project, task)
-            run = self.gate_start(project, task, pipeline)
+            run = self.gate_start(project, task, pipeline, trigger)
         except Refused as r:
-            return self.refuse(project_id, task_ref, r.gate, r.message)
+            return self.refuse(project_id, task_ref, r.gate, r.message, quiet)
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), name=f"run-{run['id'][:8]}", daemon=True)
         with self.lock:
             self.threads[run["id"]] = thread
@@ -246,7 +252,7 @@ class Runner:
             raise Refused("criteria", f"{task.key} has no acceptance criteria: nothing to check the work against")
         return pipeline
 
-    def gate_start(self, project, task, pipeline):
+    def gate_start(self, project, task, pipeline, trigger="owner"):
         try:
             githost.fetch_origin(project.repo)
         except githost.GitHostError as err:
@@ -272,7 +278,7 @@ class Runner:
             except githost.GitHostError as err:
                 raise Refused("fetch", f"origin/{project.default_branch} cannot be resolved: {err}") from None
             try:
-                self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base)
+                self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base, trigger)
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author)
@@ -687,11 +693,17 @@ class Runner:
         self.tracker_step(project, run["id"], "comment questions", tracker.comment, task.ref,
                           f"Switchyard: run {run['id'][:8]} is waiting for your answer.\n\n{summary.get('questions', '')}")
 
+    def trigger_of(self, run_id):
+        """`owner` or `auto`: how the run was started, from its `run_started` event (runs before P3 have none: the owner's)."""
+        started = self.store.events(run_id, "run_started")
+        return (started[0]["data"].get("trigger") if started else None) or "owner"
+
     def pr_body(self, run, project, task, pipeline, stages, outcome):
         agents = sorted({s["agent"] for s in stages})
         last = self.last_verdict(pipeline, stages)
         lines = [f"Delegation record for {task.key}: {task.title}", "",
-                 f"- Delegated: the task's acceptance criteria, to {', '.join(agents)} in a worktree on `{run['branch']}` (run {run['id'][:8]}).",
+                 f"- Delegated: the task's acceptance criteria, to {', '.join(agents)} in a worktree on `{run['branch']}` (run {run['id'][:8]})"
+                 + (", started by the scheduler." if self.trigger_of(run["id"]) == "auto" else "."),
                  "- Stages: " + "; ".join(f"{s['name']} ({s['status']}, {s['turns'] or 0} turns)" for s in stages),
                  f"- Review outcome: {outcome}"]
         if last:

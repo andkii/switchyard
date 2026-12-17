@@ -34,6 +34,7 @@ from .model import CLOSED_CATEGORIES
 from .pending import Pending, TooMany
 from .proposals import ProposalError
 from .runner import Runner
+from .scheduler import Scheduler
 from .store import Store
 
 CLOSED_LIMIT = 50                  # workflow.md 5B.4
@@ -122,6 +123,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "setup is for the page only"})
             return self.setup_post(path)
+        if path == "/api/scheduler":
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "pausing and resuming unattended runs is for the page only"})
+            return self.scheduler_post()
         if path.startswith("/api/credentials"):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
@@ -518,6 +523,22 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(200, {"setup": server.setup, "missing": setup_module.missing(config), "adapters": setup_module.shipped(),
                                     "trackers": sorted(config.trackers), "draft": draft,
                                     "agents": setup_module.found_agents() if server.setup else [], "draft_error": server.draft_error})
+
+    def scheduler_post(self):
+        """POST /api/scheduler {paused}: Pause or Resume (workflow.md 5D.3). The page's only: no MCP tool maps to it."""
+        server = self.server
+        if server.scheduler is None:
+            return self.send_json(404, {"error": "no scheduler: runs are not configured"})
+        body, error = self.read_json_body()
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        if not isinstance(body, dict) or not isinstance(body.get("paused"), bool):
+            return self.send_json(400, {"error": "body must be {paused: true or false}"})
+        if server.restarting:
+            return self.send_json(409, {"error": "the server is restarting"})
+        server.scheduler.set_paused(body["paused"], "paused by you" if body["paused"] else "")
+        self.log_message("scheduler %s", "paused" if body["paused"] else "resumed")
+        return self.send_json(200, server.scheduler.view())
 
     def show_checks(self):
         """GET /api/setup/checks: the checks of `doctor` (one function, doctor.results), what each action would run, and the plugins
@@ -923,11 +944,14 @@ class Server(ThreadingHTTPServer):
         if self.restarting:
             return "already restarting"
         if self.runner is not None and self.runner.active:
-            return "a run is active or being set up: wait for it or stop it"
+            enabled = self.scheduler is not None and self.scheduler.enabled
+            return "a run is active or being set up: wait for it or stop it" + (" (pause auto-dispatch first, or it starts more)" if enabled else "")
         return None
 
     def exec_self(self):
         """The end of a restart: every stage is killed (none is running), terminals closed, then the same program again, in this process."""
+        if self.scheduler is not None:
+            self.scheduler.stop()
         if self.runner is not None:
             self.runner.shutdown()
         if self.terminals is not None:
@@ -946,6 +970,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.selftest_job = preflight.SelftestJob()
+        self.scheduler = None
         self.setup, self.draft_error = setup, draft_error        # draft_error: the draft was not usable at start, and is ignored until discarded
         self.collector = collector
         self.runner = runner
@@ -987,12 +1012,23 @@ def make_runner(config, collector):
     return runner
 
 
+def make_scheduler(config, runner, collector, server):
+    """The scheduler, when runs are configured (workflow.md 5D.2); it observes always and dispatches only for `auto_dispatch` projects."""
+    if runner is None:
+        return None
+    scheduler = Scheduler(config, runner, collector, gh=runner.gh, is_restarting=lambda: server.restarting)
+    server.scheduler = scheduler
+    collector.extras["scheduler"] = scheduler.view
+    return scheduler
+
+
 def serve(config, collector, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
     kept = endpoint.read(config.server.state_dir)
     server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32),
                     runner=None if setup else make_runner(config, collector), config_path=config_path, running=running, execv=execv,
                     setup=setup, draft_error=draft_error)
     port = server.server_address[1]
+    scheduler = make_scheduler(config, server.runner, collector, server)
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
     # The token is stable, so it is printed only when new: the output of a service goes to the journal.
@@ -1003,6 +1039,8 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
               flush=True)
     print(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above", flush=True)
     collector.start()
+    if scheduler is not None:
+        scheduler.start()
     try:
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))   # systemd stops a service with SIGTERM
     except ValueError:
@@ -1019,6 +1057,8 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
                 except ValueError:
                     pass
             server.exec_self()
+        if scheduler is not None:
+            scheduler.stop()
         if server.runner:
             server.runner.shutdown()
         server.server_close()
