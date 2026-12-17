@@ -485,9 +485,16 @@ async function loadClosed(projectId) {
 const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
   el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
   [t.kind ? el("span", {class: "tag"}, t.kind) : null,
+   waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
    t.ready && last && last.runner ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
    approvable(t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
    markable(projectId, t) ? el("button", {type: "button", title: "The pull request is merged: move the task to " + doneState(projectId), onclick: () => markDone(projectId, t)}, "Mark done") : null]);
+
+// Why the scheduler is not starting a ready task (workflow.md 5D.3).
+const waitingReason = (projectId, t) => {
+  const w = last && last.scheduler && last.scheduler.waiting && last.scheduler.waiting[`${projectId}/${t.ref}`];
+  return w && t.ready ? w.message : null;
+};
 
 // Mark done (workflow.md 5D.7): the owner's click, shown when the observer saw a merge and the project names its done state.
 const doneState = projectId => ((last && last.projects.find(p => p.id === projectId)) || {}).state_done;
