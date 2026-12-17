@@ -291,6 +291,41 @@ Owner decision 2026-12-16: everything is configurable from the page, secrets inc
 - **Applying.** A saved overlay applies on restart; between save and restart the server runs the old config, and its marker stays current for it. `POST /api/restart` (page only) is refused with port 0 (the new process would get another port) and while any run is active or setting up (`worktree_setup` runs inside an active run). It sets a `restarting` flag that makes `dispatch`, `answer`, Ask and terminal opens refuse, re-checks for active runs under the runner's start lock, finishes the HTTP response, calls `Runner.shutdown()` and closes terminals, flushes stdout and stderr, then the main thread runs `os.execv(sys.executable, sys.orig_argv)`: the same interpreter, flags and arguments, the same pid and environment. Python's descriptors are non-inheritable (PEP 446), so the listening socket, event streams and SQLite handle close; stage process groups are not in play because none is active. A run waiting for an answer holds no process and is left alone by `Runner.recover()` in the new process. The page's event stream retries and finds the server. The endpoint file's temporary names are random (5C.1), so a stale one cannot stop the start.
 - **Page.** A Settings section per config table, a field per value with its type and source, Save, and Save and restart.
 
+## 5E. Model and effort per kind of work
+
+Owner request 2026-12-16: models and effort should be set per kind of work (design, investigation, implementation, review and so on) from the settings, and Switchyard should be able to pick them itself. Today a stage may carry `model` and `effort` (S§6.1), passed as `--model` and `--effort` (S§7.2); a pipeline is already per task kind, but the values are set stage by stage in the file and nothing records which model a stage actually ran on.
+
+### 5E.1 Kinds of work and the table
+
+- A stage gains an optional key `work`, one of a fixed list: `design`, `investigate`, `implement`, `fix`, `review`, `check`. `work` is added to `STAGE_KEYS` and `parse_stage` rejects any other value. A stage without `work` takes nothing from the table. The shipped sample sets: stage `author` to `implement`, stage `fix` to `fix`, stage `investigate` to `investigate`, stage `defect_review` to `review`, stages `criteria_check` and `final_check` to `check`; P2d's design stages will use `design`.
+- A new top-level table `[work.<name>]` for those names holds `model`, `effort` and optionally `auto` (5E.2). `work` is added to `config.SECTIONS`, and `check_keys` runs on each row and on the tables inside `auto`; an unknown name or key, at any depth, is a `ConfigError`.
+- **Values reach argv, so they are checked** (stage values too, which the same builder takes): `model` must match `[A-Za-z0-9][A-Za-z0-9._:\[\]-]*` (no leading `-`, no whitespace, so a value can never be read as another option), and `effort` must be one of `low`, `medium`, `high`, `xhigh`, `max` (the list `claude --help` documents; Codex stages are P4). I did not verify how the CLI parses an option-like value after `--model`; the check makes that moot. A typo that passes the check, such as an unknown alias, still fails inside the CLI and the stage reports it.
+- **Precedence**, per value: the stage's own `model` or `effort`; else the table row of the stage's `work`; else nothing, so the CLI's own default applies (the owner's `~/.claude/settings.json`). `model` and `effort` resolve independently. This is a change to the Claude stage argv builder's input only: `--model` and `--effort` still appear only when a value resolves.
+- **Model names are the CLI's.** Switchyard keeps no list of them: `claude --help` documents `--model` as an alias (`sonnet`, `opus`, ...) or a full name.
+- **What ran is recorded.** The stage row gains `model` and `effort` (what was passed, null when not), `model_seen` (the `model` field of the `init` line; the research doc says the line carries it, and the init parser, which reads only `session_id`, `claude_code_version` and `plugins` today, gains it, null when absent) and `model_reason` (`base`, `usage` or `size`, with the reading or the count that decided, null with no `auto`). S§5's stages table lists the four columns. `Store.add_stage` takes `model`, `effort` and `model_reason`, and `update_stage` accepts `model_seen`. An existing store gains the columns at open: `PRAGMA table_info(stages)`, then `ALTER TABLE stages ADD COLUMN` for each one missing (the schema script only creates missing tables today, so this is new). The run detail shows them, so an owner who set nothing sees which model the CLI chose. There is no new event kind: the stage row holds what a `stage_model` event would.
+
+### 5E.2 Automatic choice
+
+`[work.<name>] auto = { low = {model, effort}, high = {model, effort}, low_at_pct = 60, high_at_criteria = 8 }`, every key optional (an empty `auto = {}` means "never change the base"). `low` and `high` hold the same checked `model` and `effort`; `low_at_pct` is a number from 1 to 100 and `high_at_criteria` an integer of 1 or more (booleans and strings are errors). A pure function of three inputs, with no model call:
+
+1. The usage of the stage's agent: for each window with a fresh reading (the runner's `usage_readings` and the freshness test of `usage_gate`, S§12 D11, moved into one helper `fresh_readings(agent)` so the gate and `auto` cannot differ), compare that window's `used_pct` with `low_at_pct`; if any fresh window is at or over it, the stage takes `low`. A stale or missing window counts for nothing.
+2. Otherwise, if the task has at least `high_at_criteria` acceptance criteria (`task.criteria`, which every run has, since dispatch refuses a task without), the stage takes `high`.
+3. Otherwise the base (stage, then row), and `model_reason` is `base`.
+
+Usage wins over size, because the usage gate is the thing that keeps the plan from running out. `low` or `high` replaces only the values that came from the row: a stage's own `model` or `effort` is never changed, and when `auto` changes nothing for that reason `model_reason` is `base`. A value `low` or `high` does not name keeps the base. It is evaluated once per stage, when the argv is built, and not again after a wait at the usage gate (S§7.2's refused stage waits without using the caps). An `answer:` stage, which resumes the same session, reuses the model and effort of the stage it resumes and does not evaluate `auto`: a model change in the middle of a session is not wanted. `auto` is not a gate: it never refuses or delays a stage; the usage gate (S§7.1) does that.
+
+Why rules and not a model that chooses: a model call per stage spends the plan it is meant to save, gives a different answer on the same input, and cannot be tested. The rules are free, fixed and covered by unit tests. A future signal (diff size after `author`, the findings count before `fix`) is a new key, added with its own test.
+
+### 5E.3 Settings and the page
+
+- `work` is a config table; the overlay (5C.2) merges it key by key at every depth, so the page, which sends a whole copy, can change `low.model` and keep the file's `low.effort`, and `null` removes a key. It is **free**, except the rows `review` and `check`, which are guarded: a row only picks a model for a stage that already runs inside the guard (roles, tool lists and caps are unchanged, and the selftest marker, which hashes those, does not cover it), but a cheaper model on the cold reviews and the criteria check weakens the quality gates the laws require, and that should take a confirmation. The code change: `work` joins `settings.FREE_TOP`, and `is_guarded` returns true for a path under `work.review` or `work.check` (today every top key outside `FREE_TOP` is guarded, so without the change `work` would be guarded entirely). A stage's own `work`, `model` and `effort` stay guarded as part of `pipelines`.
+- The Configuration part of the Settings drawer shows a "Work" section, one row per kind with model, effort and the `auto` keys, with the source of each value.
+- The run detail shows, per stage, the model and effort passed, `model_seen` and `model_reason`.
+
+### 5E.4 Not in this slice
+
+Per-project tables, per-task overrides, a token or cost estimate, and any signal that needs a model call.
+
 ## 6. Task workflow
 
 ### 6.1 Shape
@@ -635,6 +670,14 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC5 Settings and restart routes answer 401 without the token, 403 for a wrong Host, a cross Origin or `X-Switchyard-Origin: mcp`; no MCP tool exists for them (tests).
 - AC6 `doctor`, `selftest` and `mcp --config` read the same merged config as `serve` (tests).
 - AC7 Manual: edit a usage ceiling on the page, Save and restart, and the header shows the new ceiling. UNVERIFIABLE in CI.
+
+**P2g, model and effort per kind of work** (section 5E), after P2m-2 and before the P3 build. One PR.
+- AC1 `config.parse` accepts `[work.<name>]` for the six names with `model`, `effort` and `auto`, and rejects (one test each): another name, an unknown key in a row, in `auto`, in `auto.low` or in `auto.high`, an empty value, a `model` (in a row or on a stage) starting with `-` or holding a space, an `effort` outside the five, a stage `work` outside the list, `low_at_pct` outside 1 to 100 or not a number (a bool, a string), `high_at_criteria` below 1 or not an integer.
+- AC2 Precedence, per value, in the argv a fake `claude` records: a stage's own `model` beats the row; the row beats nothing; no value anywhere gives no `--model` and no `--effort`; `model` from the stage and `effort` from the row combine.
+- AC3 `auto`: any fresh window at or over `low_at_pct` gives `low` (another window stale, or missing, does not matter); below it, with at least `high_at_criteria` criteria, gives `high`; usage wins when both hold; a stale or missing reading alone does not trigger `low`; a stage's own `model` or `effort` is never changed and gives `model_reason` `base` when that was all `auto` would have changed; an `answer:` stage reuses the resumed stage's values; each case stores `model_reason`.
+- AC4 The stage row stores `model`, `effort`, `model_seen` (from a fake `init` line carrying `model`) and `model_reason`; an `init` line without `model` stores null. A store created before this slice gains the columns at open without losing rows (test: create the old schema with a row, open it).
+- AC5 The overlay sets a `work` value of another kind without a confirmation (free), a `work.review` or `work.check` value and a stage's `work` need one (guarded), and none changes selftest currency (tests on `settings.is_guarded` and the marker).
+- AC6 Manual, UNVERIFIABLE in CI: edit a row on the page, restart, and a run's detail shows the model that ran.
 
 **P2d, design phase and owner review** (sections 6.2 to 6.4 and 6.7, design review view).
 - AC1 With the `local` tracker, a fake `gh` and a bare remote: Start on a `design` kind task leads to a pushed design branch, a draft PR (fake `gh` recorded), review comments with scores, and the state `awaiting_owner`.
