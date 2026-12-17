@@ -3,6 +3,7 @@
 The runner, the local tracker and the fake `claude` are those of test_switchyard_runner, behind a real `web.Server`."""
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -135,6 +136,91 @@ class Approving(Fixture):
         self.assertEqual(self.approve("nothing")[0], 502)
         self.assertEqual(self.approve("1", body={"run": "yes"})[0], 400)
         self.assertEqual(self.call("POST", "/api/tasks/ex/1/approve", [1])[0], 400)
+
+    def test_copies_cannot_land_out_of_order(self):
+        """An approve whose tracker call is slow, then a withdraw: the tracker ends where the record does."""
+        self.unapproved()
+        self.serve()
+        calls, release = [], threading.Event()
+
+        def slow(command, project, ref, ready):
+            calls.append(ready)
+            if len(calls) == 1:
+                release.wait(10)
+
+        with mock.patch.object(tracker, "mark_ready", slow):
+            first = threading.Thread(target=lambda: self.approve())
+            first.start()
+            self.wait_for(lambda: calls, "the first copy to start")
+            second = threading.Thread(target=lambda: self.approve(what="withdraw"))
+            second.start()
+            threading.Event().wait(0.3)
+            self.assertEqual(calls, [True])                                   # the withdraw waits for the first copy
+            release.set()
+            first.join(10)
+            second.join(10)
+        self.assertEqual(calls, [True, False])
+        row = self.runner.store.approval("ex", "1")
+        self.assertEqual((row["state"], row["mirror"]), ("withdrawn", "ok"))
+
+    def test_the_version_is_taken_and_written_as_one_step(self):
+        self.unapproved()
+        store = self.serve().store
+        versions = []
+        threads = [threading.Thread(target=lambda: versions.append(store.put_approval("ex", "1", "approved"))) for _ in range(40)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(sorted(versions), list(range(1, 41)))
+
+    def test_a_second_click_changes_nothing_and_a_pending_copy_is_tried_again_at_once(self):
+        self.unapproved()
+        self.serve()
+        calls = []
+        with mock.patch.object(tracker, "mark_ready", lambda *a: calls.append(a[-1])):
+            self.approve()
+            version = self.runner.store.approval("ex", "1")["version"]
+            self.assertEqual(self.approve()[1]["mirrored"], True)
+        self.assertEqual((calls, self.runner.store.approval("ex", "1")["version"]), ([True], version))
+        self.assertEqual(len(self.runner.store.events(kind="owner_action")), 1)
+        with mock.patch.object(tracker, "mark_ready", side_effect=tracker.TrackerError("down")):
+            self.approve(what="withdraw")
+        self.runner.store.mirror_failed("ex", "1", 2, 10 ** 12)
+        with mock.patch.object(tracker, "mark_ready", lambda *a: calls.append(a[-1])):
+            self.assertTrue(self.approve(what="withdraw")[1]["mirrored"])    # the owner's click does not wait for the backoff
+        self.assertEqual(self.runner.store.approval("ex", "1")["mirror"], "ok")
+
+    def test_any_failure_of_the_copy_leaves_the_row_pending_and_a_hopeless_one_is_given_up_on(self):
+        self.unapproved()
+        self.serve()
+        now = [1000.0]
+        self.runner.approvals.clock = lambda: now[0]
+        with mock.patch.object(tracker, "mark_ready", side_effect=OSError("adapter vanished")):
+            status, out = self.approve()
+            self.assertEqual((status, out["mirrored"]), (200, False))
+            for _ in range(20):
+                now[0] += 700
+                self.runner.approvals.retry()
+        row = self.runner.store.approval("ex", "1")
+        self.assertEqual((row["mirror"], row["tries"]), ("pending", 8))                # tried 8 times in all, then left
+        self.assertEqual(len(self.runner.store.events(kind="tracker_error")), 8)
+        self.assertTrue(self.tasks()["1"]["ready"])
+        self.assertEqual(self.tasks()["1"]["approval"]["tries"], 8)
+
+    def test_without_a_runner_the_drawer_still_says_whether_a_task_is_ready(self):
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["a"], brief="b", updated_at="2026-01-01")])
+        r = self.make()
+        from switchyard import collector, web
+        c = collector.Collector(r.config, sources={"tasks": None})
+        c.sources["tasks"] = c.read_tasks
+        c.run_source("tasks")
+        server = web.Server(0, c, token="test-token-0123456789")
+        self.port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        status, got = self.call("GET", "/api/tasks/ex/1")
+        self.assertEqual((status, got["ready"], got["approval"]), (200, True, None))
 
     def test_the_task_drawer_reads_the_approval_now(self):
         self.unapproved()

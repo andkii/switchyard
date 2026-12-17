@@ -214,8 +214,9 @@ const withdrawTask = (project, task) => act(taskPath(project, task, "withdraw"),
 
 function approvalText(t) {
   const a = t.approval;
-  if (a && a.state === "approved") return a.mirror === "pending" ? "approved here, not yet marked in the tracker" : a.by === "policy" ? "approved by policy" : "approved";
-  if (a && a.state === "withdrawn") return a.mirror === "pending" ? "withdrawn here, not yet removed in the tracker" : "not approved (withdrawn)";
+  const gaveUp = a && a.mirror === "pending" && a.tries >= 8 ? " (gave up copying it; click again to retry)" : "";
+  if (a && a.state === "approved") return a.mirror === "pending" ? "approved here, not yet marked in the tracker" + gaveUp : a.by === "policy" ? "approved by policy" : "approved";
+  if (a && a.state === "withdrawn") return a.mirror === "pending" ? "withdrawn here, not yet removed in the tracker" + gaveUp : "not approved (withdrawn)";
   return t.plan_approved ? "approved in the tracker" : "not approved";
 }
 

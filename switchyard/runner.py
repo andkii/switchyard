@@ -816,9 +816,9 @@ class Runner:
         """The owner has read a finished run (the page's Reviewed button): its card leaves Needs you (workflow.md 5F.1)."""
         run = self.store.run(run_id)
         if run is None:
-            return {"error": "no run with that id"}
+            return {"error": "no run with that id", "code": 404}
         if not run["ended_at"]:
-            return {"error": "that run has not ended"}
+            return {"error": "that run has not ended", "code": 409}
         if run_id not in self.store.reviewed_runs():
             self.event("owner_action", {"action": "reviewed"}, run_id)
         return {"reviewed": run_id}

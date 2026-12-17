@@ -209,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "body must be a JSON object"})
         if parts[-1] == "reviewed":
             out = runner.mark_reviewed(parts[0])
-            return self.send_json(200 if "error" not in out else 404 if out["error"].startswith("no run") else 409, out)
+            return self.send_json(out.pop("code", 200), out)
         project, ref, what = parts
         if len(ref) > self.MAX_FIELD or not ref.isprintable():
             return self.send_json(400, {"error": "task_ref is a short printable string"})
@@ -220,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             out = runner.approvals.approve(project, ref) if what == "approve" else runner.approvals.withdraw(project, ref)
         except ApprovalError as err:
             return self.send_json(err.status, {"error": str(err)})
-        self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else "not yet mirrored")
+        self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else f"not yet mirrored: {out['mirror_error']}")
         if run and what == "approve":
             out["run"] = runner.dispatch(project, ref)      # every gate is checked, as for a Run click; the approval stands either way
         return self.send_json(200, out)
@@ -654,10 +654,10 @@ class Handler(BaseHTTPRequestHandler):
             self.log_message("task %s/%s: %s", project_id, ref, err)
             return self.send_json(502, {"error": str(err)})
         runner = self.server.runner
-        if runner is not None and isinstance(task, dict):     # the approval is Switchyard's, so it is read now, not from the 30 s cache
-            row = runner.approvals.row(project_id, ref)
+        if isinstance(task, dict):     # the approval is Switchyard's, so it is read now, not from the 30 s cache
+            row = runner.approvals.row(project_id, ref) if runner is not None else None
             task = dict(task, ready=tracker.ready(task.get("plan_approved"), task.get("category"), row),
-                        approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule")} if row else None)
+                        approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule", "tries")} if row else None)
         return self.send_json(200, task)
 
     def closed_tasks(self, project_id):
@@ -768,7 +768,7 @@ class Server(ThreadingHTTPServer):
             runner.store.on_change = collector.poke        # a run, a stage or an event is a change of the page's state
         if runner is not None:
             collector.approvals = runner.approvals.rows
-            collector.after_tasks = runner.approvals.retry
+            collector.after_tasks = runner.approvals.retry_async
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons

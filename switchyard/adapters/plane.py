@@ -341,7 +341,8 @@ def mark_ready(plane, ref, ready):
     ids = [label_id for label_id, label in ctx["labels"].items() if label == name]
     if len(ids) != 1:
         raise Refused(f"mark_ready: expected one label named {name!r} in this project, found {len(ids)}")
-    current = list(item.get("labels") or [])
+    current = [label if isinstance(label, str) else label.get("id") for label in item.get("labels") or []
+               if isinstance(label, str) or isinstance(label, dict)]      # ids, as the list answers; an object with an id is read as its id
     wanted = current if (ids[0] in current) == ready else ([*current, ids[0]] if ready else [i for i in current if i != ids[0]])
     if wanted != current:
         plane.call("PATCH", f"{plane.root}/work-items/{ref}/", {"labels": wanted})

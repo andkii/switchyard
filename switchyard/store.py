@@ -242,11 +242,12 @@ class Store:
         (`mirror` pending); a later change bumps `version`, so a mirror that finishes late cannot mark a newer state mirrored."""
         if state not in APPROVAL_STATES or by not in APPROVAL_BY:
             raise StoreError(f"an approval is {APPROVAL_STATES} by {APPROVAL_BY}, not {state!r} by {by!r}")
-        old = self.approval(project, task_ref)
-        version = (old["version"] if old else 0) + 1
-        self.db.execute("INSERT OR REPLACE INTO approvals (project, task_ref, state, by, at, run_id, rule, mirror, version, tries, next_try) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, 0)",
-                        (project, task_ref, state, by, self.now(), run_id, rule, version))
+        with self.lock:                     # read the version and write the next one as a single step
+            old = self.approval(project, task_ref)
+            version = (old["version"] if old else 0) + 1
+            self.db.execute("INSERT OR REPLACE INTO approvals (project, task_ref, state, by, at, run_id, rule, mirror, version, tries, next_try) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, 0)",
+                            (project, task_ref, state, by, self.now(), run_id, rule, version))
         self.changed()
         return version
 
@@ -262,13 +263,14 @@ class Store:
                         (next_try, project, task_ref, version))
         self.changed()
 
-    def pending_mirrors(self, now, limit):
-        return [dict(r) for r in self.db.execute("SELECT * FROM approvals WHERE mirror = 'pending' AND next_try <= ? ORDER BY at LIMIT ?",
-                                                 (now, int(limit))).rows]
+    def pending_mirrors(self, now, limit, max_tries):
+        return [dict(r) for r in self.db.execute("SELECT * FROM approvals WHERE mirror = 'pending' AND next_try <= ? AND tries < ? "
+                                                 "ORDER BY at LIMIT ?", (now, int(max_tries), int(limit))).rows]
 
     def reviewed_runs(self):
         """The ids of the runs the owner marked reviewed (an `owner_action` with the action `reviewed`)."""
-        return {e["run_id"] for e in self.events(kind="owner_action") if e["run_id"] and e["data"].get("action") == "reviewed"}
+        rows = self.db.execute("SELECT run_id, data FROM events WHERE kind = 'owner_action' AND run_id IS NOT NULL").rows    # stop, answer, reviewed: per run
+        return {r["run_id"] for r in rows if json.loads(r["data"]).get("action") == "reviewed"}
 
     def events(self, run_id=None, kind=None, limit=None):
         """Events in order; with `limit`, the newest `limit` of them (still in order)."""

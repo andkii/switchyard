@@ -172,7 +172,7 @@ class Collector:
         for t in tasks:
             row = rows.get(t.get("ref"))
             out.append(dict(t, ready=tracker.ready(t.get("plan_approved"), t.get("category"), row),
-                            approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule")} if row else None))
+                            approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule", "tries")} if row else None))
         return out
 
     def wait(self, version, timeout):
