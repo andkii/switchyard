@@ -582,7 +582,7 @@ function render() {
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
   renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
-  document.getElementById("setup-open").hidden = !st.setup;                  // the way back into the setup after the drawer is closed
+  document.getElementById("setup-open").textContent = st.setup ? "Set up" : "Checks";   // the way back into the setup, and later the checks
   if (st.setup && !setupShown) { setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
   if (runDetail && !document.getElementById("drawer").hidden) {
     const sig = JSON.stringify((st.runs || []).find(r => r.id === runDetail.id) || null);
@@ -1188,10 +1188,61 @@ function finishBlock(refresh) {
   return el("div", null, el("button", {type: "button", onclick: () => finish()}, "Finish"), out);
 }
 
+// "Ready to run": the checks of `doctor` (one function on the server) with the action each failing one has. Every action shows the
+// exact command first and runs only on the click that confirms it; the plugin is shown to copy, never installed from here.
+function readyBlock() {
+  const out = el("div"), job = el("div", {class: "muted"});
+  let timer = null;
+  const pollSelftest = async () => {
+    const j = await api("/api/setup/selftest");
+    job.replaceChildren(...j.lines.map(l => el("div", null, l)), j.running ? el("div", {class: "note"}, "Running.") : j.code === null ? "" : el("div", {class: "note " + (j.code === 0 ? "good" : "bad")}, j.code === 0 ? "Passed." : "Failed."));
+    if (j.running) timer = setTimeout(pollSelftest, 1500); else timer = null;
+  };
+  const hooksAction = plan => {
+    const note = el("span", {class: "note"});
+    if (plan.refused) return el("div", {class: "muted"}, `${plan.project}: ${plan.refused}`);
+    const box = el("div", {class: "muted"}, `${plan.project}: `);
+    const show = el("button", {type: "button", onclick: async () => {
+      try {
+        const r = await api("/api/setup/hooks", "POST", {project: plan.project});
+        box.replaceChildren(`${plan.project}: this runs `, el("code", null, r.plan.command.join(" ")), " and writes the two hooks into ", el("code", null, r.plan.directory), ". ",
+          el("button", {type: "button", onclick: async () => {
+            try { await api("/api/setup/hooks", "POST", {project: plan.project, confirm: r.plan.directory}); box.replaceChildren(`${plan.project}: hooks set.`); }
+            catch (err) { box.replaceChildren(err.message); }
+          }}, "Confirm"));
+      } catch (err) { note.textContent = err.message; note.className = "note bad"; }
+    }}, "Set the hooks");
+    box.append(show, note);
+    return box;
+  };
+  const run = el("button", {type: "button", onclick: async () => {
+    out.replaceChildren(empty("Running the checks."));
+    try {
+      const r = await api("/api/setup/checks");
+      const rows = r.checks.map(c => el("div", {class: "cred-check"}, el("span", {class: "src " + (c.status === "ok" ? "stored" : "unset")}, c.status),
+        el("span", null, c.name), c.problem ? el("span", {class: "muted"}, c.problem + (c.status === "fail" || c.status === "warn" ? ` (fix: ${c.fix})` : "")) : null));
+      const extra = [];
+      if (r.checks.some(c => c.name === "git hooks" && c.status !== "ok")) extra.push(...r.hooks.map(hooksAction));
+      if (r.guard_plugin) {
+        const installed = r.plugins.includes(r.guard_plugin);
+        extra.push(el("div", {class: "muted"}, installed ? `The guard plugin ${r.guard_plugin} is installed.` : "The guard plugin is not installed. Switchyard installs no plugin: run this yourself, then run the checks again: ",
+          installed ? null : el("code", null, r.guard_install), installed ? null : el("button", {type: "button", onclick: () => navigator.clipboard.writeText(r.guard_install)}, "Copy")),
+          el("div", {class: "muted"}, "Plugins you can use in settings (installed): " + (r.plugins.join(", ") || "none")));
+      }
+      const selftest = el("button", {type: "button", onclick: async () => {
+        if (!confirm("The selftest starts real agent sessions and uses a few turns of your plan. Run it?")) return;
+        try { await api("/api/setup/selftest", "POST", {}); if (!timer) pollSelftest(); } catch (err) { notice(err.message, true); }
+      }}, "Run the selftest");
+      out.replaceChildren(...rows, ...extra, selftest, job);
+    } catch (err) { out.replaceChildren(el("div", {class: "bad"}, err.message)); }
+  }}, "Run the checks");
+  return el("div", null, run, out);
+}
+
 function openSetup() {
   openDrawer("Set up Switchyard", async () => {
     const s = await api("/api/setup");
-    if (!s.setup) return [empty("Switchyard is set up. Change its settings under Settings.")];
+    if (!s.setup) return [el("div", {class: "muted"}, "Switchyard is set up. Change its settings under Settings."), el("h3", null, "Ready to run"), readyBlock()];
     const creds = (await api("/api/credentials")).credentials;
     const refresh = async () => reloadDrawer();
     const broken = s.draft_error ? el("div", {class: "bad"}, "The saved steps cannot be used and are ignored: " + s.draft_error + " ",
@@ -1209,7 +1260,8 @@ function openSetup() {
             el("h3", null, "3. Project"), ...(s.trackers.length ? projectForm(s, refresh) : [empty("Add a tracker first.")]),
             el("h3", null, "4. Standard pipelines"),
             el("div", {class: "muted"}, "The deliver and investigate pipelines and the tool lists of the agent's roles. Needs the Claude agent."), defaults,
-            el("h3", null, "5. Finish"), finishBlock(refresh)];
+            el("h3", null, "5. Finish"), finishBlock(refresh),
+            el("h3", null, "6. Ready to run (after Finish and the restart)"), readyBlock()];
   });
 }
 
