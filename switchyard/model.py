@@ -92,7 +92,7 @@ class WorkRow:                     # one [work.<kind>] table
 
 @dataclass(frozen=True)
 class Pipeline:                    # one per task kind, from [pipelines.<kind>]
-    output: Literal["pr", "report"]    # pr: at least one write stage; report: read stages only
+    output: Literal["pr", "report", "design"]    # pr: at least one write stage; report: read stages only; design: a pr whose one file is a design (6.2)
     run_caps: Caps
     stages: tuple[StageSpec, ...]
     proposals_from: str | None = None  # the stage whose output may end with `## Follow-ups` (workflow.md 5F.2); None: the first stage
@@ -163,3 +163,53 @@ class PullRequest:                 # one entry of `gh pr list`
     review: str                    # gh reviewDecision, "" when none
     checks: Checks
     updated_at: str
+
+
+# --- the task workflow (docs/designs/workflow.md section 6.2) -----------------------------------------------------------
+
+WORKFLOW_STATES = ("designing", "awaiting_owner", "revising", "approved", "implementing", "rework", "ready", "stopped", "failed")
+ACTORS = ("owner", "switchyard")
+
+
+@dataclass(frozen=True)
+class Dimension:
+    id: str                  # e.g. "scope"
+    question: str            # shown to the reviewer and the owner
+    high_means: str          # what 10 means
+
+
+@dataclass(frozen=True)
+class Rubric:                # from [rubrics.<name>]; the scale is always 1..10
+    name: str
+    dimensions: tuple[Dimension, ...]
+
+
+@dataclass(frozen=True)
+class Phase:
+    name: Literal["design", "implement"]
+    pipeline: str            # a [pipelines.<name>] entry
+    rubric: str | None = None    # the rubric its review stages score against
+
+
+@dataclass(frozen=True)
+class Workflow:              # from [workflows.<kind>]; a kind with no workflow runs one pipeline
+    kind: str
+    phases: tuple[Phase, ...]
+    design_dir: str = "docs/designs"
+    max_revisions: int = 3
+
+
+@dataclass(frozen=True)
+class PlanEntry:             # one item of the switchyard-plan block of a design
+    id: str
+    title: str
+    brief: str
+    criteria: tuple[str, ...]
+    depends_on: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Score:
+    dimension: str
+    value: int               # 1..10
+    reason: str

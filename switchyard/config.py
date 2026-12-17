@@ -21,6 +21,8 @@ SECTIONS = {
     "projects": None,        # array of tables, PROJECT_KEYS
     "pipelines": None,       # P2
     "work": None,            # one table per kind of work, WORK_KINDS (workflow.md 5E)
+    "rubrics": None,         # one table per rubric (workflow.md 6.4)
+    "workflows": None,       # one table per kind (workflow.md 6.2)
     "laws": {"repo", "file"},                                                            # P4
     "ask": {"model", "max_turns", "seconds"},
     "term": {"max_open"},
@@ -88,6 +90,8 @@ class Config:
     limits: Limits = Limits()
     pipelines: dict = field(default_factory=dict)     # {kind: Pipeline}
     work: dict = field(default_factory=dict)          # {kind of work: WorkRow}
+    rubrics: dict = field(default_factory=dict)       # {name: Rubric}
+    workflows: dict = field(default_factory=dict)     # {kind: Workflow}
 
 
 def check_keys(where, table, allowed):
@@ -351,8 +355,8 @@ def parse_pipelines(raw, agents):
             raise ConfigError(f"{where} must be a table")
         check_keys(where, table, PIPELINE_KEYS)
         output = need(where, table, "output", str)
-        if output not in ("pr", "report"):
-            raise ConfigError(f"{where}.output must be \"pr\" or \"report\"")
+        if output not in ("pr", "report", "design"):
+            raise ConfigError(f"{where}.output must be \"pr\", \"report\" or \"design\"")
         stages = need(where, table, "stages", list)
         if not stages:
             raise ConfigError(f"{where}.stages must not be empty")
@@ -365,8 +369,8 @@ def parse_pipelines(raw, agents):
         writes = any(s.role == "write" for s in specs)
         if output == "report" and writes:
             raise ConfigError(f"{where}: a report pipeline has read stages only")
-        if output == "pr" and not writes:
-            raise ConfigError(f"{where}: a pr pipeline needs a write stage")
+        if output in ("pr", "design") and not writes:
+            raise ConfigError(f"{where}: a {output} pipeline needs a write stage")
         source = table.get("proposals_from")
         if source is not None and (not isinstance(source, str) or source not in {s.name for s in specs}):
             raise ConfigError(f"{where}.proposals_from must name one of the pipeline's stages")
@@ -522,13 +526,86 @@ def parse(raw):
     check_pipelines_against_projects(projects, pipelines, agents)
     work = parse_work(raw.get("work", {}))
     check_guard_stays_on(agents, work)
-    return Config(server=server, usage=parse_usage(raw.get("usage", {})),
+    rubrics = parse_rubrics(raw.get("rubrics", {}))
+    workflows = parse_workflows(raw.get("workflows", {}), pipelines, rubrics)
+    return Config(rubrics=rubrics, workflows=workflows, server=server, usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=projects,
                   ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=work)
 
 
 USAGE_DEFAULTS = {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900}      # S§14.2, as `init` writes them
+
+
+RUBRIC_KEYS, DIMENSION_KEYS, WORKFLOW_KEYS, PHASE_KEYS = {"dimensions"}, {"id", "question", "high_means"}, {"phases", "design_dir", "max_revisions"}, {"name", "pipeline", "rubric"}
+DIMENSION_ID = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def parse_rubrics(raw):
+    """[rubrics.<name>] (workflow.md 6.4): dimensions, each with an id, the question and what a 10 means."""
+    if not isinstance(raw, dict):
+        raise ConfigError("[rubrics] must be a table")
+    out = {}
+    for name, table in raw.items():
+        where = f"[rubrics.{name}]"
+        if not PIPELINE_NAME.fullmatch(name):
+            raise ConfigError(f"{where}: a rubric name may use only letters, digits, _ and -")
+        check_keys(where, table, RUBRIC_KEYS)
+        listed = need(where, table, "dimensions", list)
+        if not listed:
+            raise ConfigError(f"{where}.dimensions must not be empty")
+        dims = []
+        for entry in listed:
+            check_keys(f"{where}.dimensions", entry, DIMENSION_KEYS)
+            dim = Dimension(id=need(f"{where}.dimensions", entry, "id", str), question=need(f"{where}.dimensions", entry, "question", str),
+                            high_means=need(f"{where}.dimensions", entry, "high_means", str))
+            if not DIMENSION_ID.fullmatch(dim.id):
+                raise ConfigError(f"{where}.dimensions: id {dim.id!r} may use only lower-case letters, digits and _")
+            if not dim.question.strip() or not dim.high_means.strip():
+                raise ConfigError(f"{where}.dimensions {dim.id!r}: question and high_means must not be empty")
+            dims.append(dim)
+        if len({d.id for d in dims}) != len(dims):
+            raise ConfigError(f"{where}.dimensions: duplicate id")
+        out[name] = Rubric(name=name, dimensions=tuple(dims))
+    return out
+
+
+def parse_workflows(raw, pipelines, rubrics):
+    """[workflows.<kind>] (workflow.md 6.2): a design phase first when present, then the implement phase run once per child."""
+    if not isinstance(raw, dict):
+        raise ConfigError("[workflows] must be a table")
+    out = {}
+    for kind, table in raw.items():
+        where = f"[workflows.{kind}]"
+        if not PIPELINE_NAME.fullmatch(kind):
+            raise ConfigError(f"{where}: a kind may use only letters, digits, _ and -")
+        check_keys(where, table, WORKFLOW_KEYS)
+        listed = need(where, table, "phases", list)
+        phases = []
+        for entry in listed:
+            check_keys(f"{where}.phases", entry, PHASE_KEYS)
+            phase = Phase(name=need(f"{where}.phases", entry, "name", str), pipeline=need(f"{where}.phases", entry, "pipeline", str),
+                          rubric=need(f"{where}.phases", entry, "rubric", str) if "rubric" in entry else None)
+            if phase.name not in ("design", "implement"):
+                raise ConfigError(f"{where}.phases: name must be \"design\" or \"implement\"")
+            if phase.pipeline not in pipelines:
+                raise ConfigError(f"{where}.phases {phase.name!r}: {phase.pipeline!r} is not a pipeline in [pipelines]")
+            if phase.rubric is not None and phase.rubric not in rubrics:
+                raise ConfigError(f"{where}.phases {phase.name!r}: {phase.rubric!r} is not a rubric in [rubrics]")
+            if phase.name == "design" and pipelines[phase.pipeline].output != "design":
+                raise ConfigError(f"{where}.phases \"design\": [pipelines.{phase.pipeline}].output must be \"design\"")
+            if phase.name == "implement" and pipelines[phase.pipeline].output != "pr":
+                raise ConfigError(f"{where}.phases \"implement\": [pipelines.{phase.pipeline}].output must be \"pr\"")
+            phases.append(phase)
+        names = [p.name for p in phases]
+        if not phases or len(set(names)) != len(names) or ("design" in names and names[0] != "design"):
+            raise ConfigError(f"{where}.phases must list each of design and implement at most once, design first")
+        design_dir = need(where, table, "design_dir", str) if "design_dir" in table else "docs/designs"
+        if not design_dir or os.path.isabs(design_dir) or ".." in design_dir.split("/") or design_dir.startswith("."):
+            raise ConfigError(f"{where}.design_dir must be a relative path inside the repository, not starting with a dot")
+        revisions = positive(where, table, "max_revisions") if "max_revisions" in table else 3
+        out[kind] = Workflow(kind=kind, phases=tuple(phases), design_dir=design_dir, max_revisions=revisions)
+    return out
 
 
 def parse_partial(raw):
