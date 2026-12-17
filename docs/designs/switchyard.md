@@ -601,7 +601,7 @@ Each phase starts only when the owner accepts the previous one.
 - AC4 A stage over its wall-clock cap is killed and the run ends `capped`.
 - AC5 The P2 action tools of section 9.5 exist; each one called through the MCP server creates a pending action and changes nothing until the owner confirms it on the page; an unconfirmed one expires after 10 minutes (tests).
 
-**P3, parallel and unattended.** `auto_dispatch`, concurrency limits, usage gate on every stage. Designed in `workflow.md` section 5D, where its criteria are refined; AC1 to AC2b below exist since P2c-4, AC3 is 5D.3.
+**P3, parallel and unattended.** `auto_dispatch`, concurrency limits, usage gate on every stage. Designed in `workflow.md` section 5D, where its criteria are refined; AC1 to AC2b below exist since P2c-3, AC3 is 5D.3.
 - AC1 With fake agents, no more than `max_parallel` stages run at once (test).
 - AC2 With a usage reading at the ceiling, no stage starts and a `dispatch_refused` event names the usage gate (test).
 - AC2b With no reading, or only a stale one, for an agent, at most one stage of that agent runs until a fresh reading arrives (test).
