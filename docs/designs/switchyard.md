@@ -336,6 +336,10 @@ CREATE TABLE stages (
   exit_code   INTEGER,
   output      TEXT,                        -- final message; full stream in state_dir/logs/<run>/<seq>.jsonl
   cli_version TEXT,                        -- from the init line, for the regression corpus
+  model       TEXT,                        -- --model as passed (stage or work table value), null when not passed
+  effort      TEXT,                        -- --effort as passed, null when not passed
+  model_seen  TEXT,                        -- the model field of the init line, null when absent (workflow.md 5E.1)
+  model_reason TEXT,                       -- base, usage or size, from the work table's auto rule
   PRIMARY KEY (run_id, seq)
 );
 
