@@ -397,6 +397,21 @@ class DoctorChecks(Base):
         self.init_repo(None)
         self.assertEqual(doctor.git_hooks_path(self.config()), "core.hooksPath is unset in ex")
         self.init_repo(".githooks")
+        self.assertIn("does not exist", doctor.git_hooks_path(self.config()))          # set, but nothing there to refuse anything
+        hooks = os.path.join(self.repo, ".githooks")
+        os.makedirs(hooks)
+        for name in ("pre-commit", "pre-push"):
+            with open(os.path.join(hooks, name), "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(hooks, name), 0o755)
+        self.assertIn("do not refuse a commit on main", doctor.git_hooks_path(self.config()))     # set, but they refuse nothing
+        from switchyard import preflight
+        project = self.config().projects[0]
+        for name in preflight.HOOK_NAMES:
+            with open(os.path.join(preflight.TEMPLATES, name)) as f:
+                text = f.read().replace(preflight.PLACEHOLDER, project.default_branch)
+            with open(os.path.join(hooks, name), "w") as f:
+                f.write(text)
         self.assertIsNone(doctor.git_hooks_path(self.config()))
 
     def test_git_that_cannot_run_is_a_message_not_a_crash(self):

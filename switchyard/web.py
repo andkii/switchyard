@@ -13,6 +13,7 @@ import secrets
 import select
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -23,7 +24,8 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config as config_module
-from . import credentials, endpoint, selftest, settings, taskview, term, tracker
+from . import credentials, doctor, endpoint, selftest, settings, taskview, term, tracker
+from . import preflight
 from . import setup as setup_module
 from .approvals import ApprovalError
 from .ask import Asker
@@ -342,10 +344,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
             return self.show_settings()
-        if path == "/api/setup":
+        if path in ("/api/setup", "/api/setup/checks", "/api/setup/selftest"):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "setup is for the page only"})
-            return self.show_setup()
+            return {"/api/setup": self.show_setup, "/api/setup/checks": self.show_checks,
+                    "/api/setup/selftest": lambda: self.send_json(200, self.server.selftest_job.status())}[path]()
         if path == "/api/state":
             _, state = self.server.collector.state()
             return self.send_json(200, state)
@@ -516,13 +519,62 @@ class Handler(BaseHTTPRequestHandler):
                                     "trackers": sorted(config.trackers), "draft": draft,
                                     "agents": setup_module.found_agents() if server.setup else [], "draft_error": server.draft_error})
 
+    def show_checks(self):
+        """GET /api/setup/checks: the checks of `doctor` (one function, doctor.results), what each action would run, and the plugins
+        that are installed. Runs the tools' own status commands, so it can take a while."""
+        server = self.server
+        config = server.collector.config
+        error = "not set up yet: finish the setup and restart" if server.setup else None
+        rows = list(doctor.results(config, error))
+        plans = []
+        for project in config.projects:
+            try:
+                plans.append(preflight.plan(config, project.id))
+            except config_module.ConfigError as err:
+                plans.append({"project": project.id, "refused": str(err)})
+        guard = config.agents["claude"].guard_plugin if "claude" in config.agents else None
+        return self.send_json(200, {"checks": rows, "hooks": plans, "plugins": preflight.installed_plugins(config), "guard_plugin": guard,
+                                    "guard_install": f"{config.agents['claude'].command} plugin install {guard}" if guard else None})
+
+    def preflight_post(self, what, body):
+        """POST /api/setup/hooks {project, confirm?} and /selftest: the actions of the checks. Each is the owner's click."""
+        server = self.server
+        config = server.collector.config
+        if what == "hooks":
+            if not isinstance(body.get("project"), str):
+                return self.send_json(400, {"error": "body must be {project, confirm?}"})
+            try:
+                what_it_does = preflight.plan(config, body["project"])
+                if body.get("confirm") != what_it_does["directory"]:          # the first answer is what would run; the second confirms it
+                    return self.send_json(200, {"plan": what_it_does, "confirmed": False})
+                done = preflight.apply(config, body["project"])
+            except config_module.ConfigError as err:
+                return self.send_json(409 if "already set" in str(err) else 400, {"error": str(err)})
+            except (OSError, subprocess.SubprocessError) as err:
+                return self.send_json(500, {"error": str(err)})
+            self.log_message("hooks set for %s", body["project"])
+            return self.send_json(200, {"plan": done, "confirmed": True})
+        if server.setup:
+            return self.send_json(409, {"error": "finish the setup and restart first: the selftest needs the agent's roles and the pipelines"})
+        if server.runner is not None and server.runner.active:
+            return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
+        if not server.selftest_job.start(config):
+            return self.send_json(409, {"error": "a selftest is already running"})
+        self.log_message("selftest started from the page")
+        return self.send_json(202, server.selftest_job.status())
+
     def setup_post(self, path):
         """POST /api/setup/<step>: tracker {adapter, arguments?}, projects {tracker}, states {tracker, project}, agent {name},
         project {id, repo, tracker, tracker_project, ...}, defaults, finish {confirm?}. Only in setup mode (workflow.md 5C.3)."""
         server = self.server
+        what = path.rsplit("/", 1)[1]
+        if what in ("hooks", "selftest"):            # the checks' actions work in both modes
+            body, error = self.read_json_body() if self.headers.get("Content-Length") else ({}, None)
+            if error:
+                return self.send_json(error[0], {"error": error[1]})
+            return self.preflight_post(what, body) if isinstance(body, dict) else self.send_json(400, {"error": "body must be an object"})
         if not server.setup:
             return self.send_json(409, {"error": "the server is set up: change settings under Settings"})
-        what = path.rsplit("/", 1)[1]
         if what not in ("tracker", "projects", "states", "agent", "project", "defaults", "finish", "discard"):
             return self.send_error(404)
         if what == "discard":            # the draft cannot be used: delete it and start the steps again
@@ -890,6 +942,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
         super().__init__(("127.0.0.1", port), Handler)
+        self.selftest_job = preflight.SelftestJob()
         self.setup, self.draft_error = setup, draft_error        # draft_error: the draft was not usable at start, and is ignored until discarded
         self.collector = collector
         self.runner = runner
