@@ -86,6 +86,7 @@ class WorkRow:                     # one [work.<kind>] table
     model: str | None = None
     effort: str | None = None
     auto: AutoRule | None = None
+    plugins: dict | None = None        # plugin id -> on or off, merged over the agent's map (workflow.md 5F.3)
 
 
 @dataclass(frozen=True)

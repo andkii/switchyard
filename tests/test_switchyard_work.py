@@ -2,6 +2,7 @@
 what is recorded, the store migration and the settings guard. The runner and the fake `claude` are those of test_switchyard_runner."""
 import copy
 import dataclasses
+import json
 import os
 import sqlite3
 import sys
@@ -11,7 +12,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import config, settings, store  # noqa: E402
+from switchyard import config, selftest, settings, store  # noqa: E402
+from switchyard.drivers import claude  # noqa: E402
 from switchyard.model import AutoRule as AutoRuleOf  # noqa: E402
 from test_switchyard_runner import Base, PASS  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
@@ -274,6 +276,78 @@ class Overlay(unittest.TestCase):
     def test_a_null_in_the_overlay_removes_a_work_value_the_file_set(self):
         merged = settings.merge({"work": {"fix": {"model": "sonnet", "effort": "high"}}}, {"work": {"fix": {"model": None}}})
         self.assertEqual(merged["work"]["fix"], {"effort": "high"})
+
+
+class Plugins(Base):
+    """P2j AC2 and AC3 (docs/designs/workflow.md 5F.3)."""
+
+    def make_plugins(self, work, agent_plugins=None):
+        def edit(raw):
+            raw["work"] = work
+            if agent_plugins is not None:
+                raw["agents"]["claude"]["plugins"] = agent_plugins
+            for st in raw["pipelines"]["deliver"]["stages"]:
+                st["work"] = {"author": "implement", "review": "review", "fix": "fix", "final_check": "check"}[st["name"]]
+        return self.make(edit)
+
+    def test_a_row_parses_its_plugins_with_the_agents_checks(self):
+        raw = copy.deepcopy(self.raw)
+        raw["work"] = {"implement": {"plugins": {"a@m": True, "b@m": False}}}
+        self.assertEqual(config.parse(raw).work["implement"].plugins, {"a@m": True, "b@m": False})
+        for bad in ({"a@m": "yes"}, {"": True}, ["a@m"], {"a@m": 1}):
+            raw["work"] = {"implement": {"plugins": bad}}
+            with self.subTest(bad=bad):
+                with self.assertRaises(config.ConfigError):
+                    config.parse(raw)
+
+    def test_the_guard_plugin_cannot_be_switched_off_by_an_agent_or_a_kind(self):
+        raw = copy.deepcopy(self.raw)
+        guard = raw["agents"]["claude"]["guard_plugin"]
+        raw["work"] = {"fix": {"plugins": {guard: False}}}
+        with self.assertRaises(config.ConfigError):
+            config.parse(raw)
+        raw["work"] = {"fix": {"plugins": {guard: True}}}
+        config.parse(raw)
+        raw["work"] = {}
+        raw["agents"]["claude"]["plugins"] = {guard: False}
+        with self.assertRaises(config.ConfigError):
+            config.parse(raw)
+
+    def test_a_stages_settings_file_holds_the_resolved_map_guard_last(self):
+        guard = self.raw["agents"]["claude"]["guard_plugin"]
+        r = self.make_plugins({"implement": {"plugins": {"x@m": False, "y@m": True}}, "review": {"plugins": {"other@x": True}}},
+                              agent_plugins={"other@x": False, "z@m": True})
+        self.behavior({"review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")
+        rows = {s["name"]: s for s in r.store.stages(run_id)}
+        self.assertEqual(json.loads(rows["author"]["plugins"]), {"other@x": False, "z@m": True, "x@m": False, "y@m": True})
+        self.assertEqual(json.loads(rows["review"]["plugins"]), {"other@x": True, "z@m": True})       # the row wins over the agent
+        self.assertEqual(self.records("author")[0]["settings"]["enabledPlugins"],
+                         {"other@x": False, "z@m": True, "x@m": False, "y@m": True, guard: True})        # what the CLI was given
+        self.assertEqual(self.records("review")[0]["settings"]["enabledPlugins"], {"other@x": True, "z@m": True, guard: True})
+        self.assertEqual(claude.stage_settings(guard, {"x": False}), {"enabledPlugins": {"x": False, guard: True}})
+        self.assertEqual(claude.stage_settings(guard, claude.resolved_plugins({"a": True, "b": False}, {"b": True})),
+                         {"enabledPlugins": {"a": True, "b": True, guard: True}})
+
+    def test_the_marker_key_includes_a_kinds_map_and_the_selftest_runs_under_each(self):
+        base = self.make_plugins({})
+        cfg = base.config
+        plain = selftest.marker_key(cfg, "1", "1")
+        self.assertEqual(selftest.plugin_maps(cfg), [cfg.agents["claude"].plugins])
+        with_kind = self.make_plugins({"implement": {"plugins": {"x@m": True}}}).config
+        self.assertEqual(len(selftest.plugin_maps(with_kind)), 2)
+        self.assertNotEqual(selftest.marker_key(with_kind, "1", "1")["hash"], plain["hash"])
+        other = self.make_plugins({"implement": {"plugins": {"x@m": False}}}).config
+        self.assertNotEqual(selftest.marker_key(with_kind, "1", "1")["hash"], selftest.marker_key(other, "1", "1")["hash"])
+        same = self.make_plugins({"implement": {"plugins": {}}}).config                  # an empty map adds no distinct map
+        self.assertEqual(selftest.marker_key(same, "1", "1")["hash"], plain["hash"])
+
+    def test_a_plugin_map_change_is_guarded(self):
+        self.assertTrue(settings.is_guarded(("work", "fix", "plugins", "x@m")))
+        self.assertTrue(settings.is_guarded(("work", "implement", "plugins")))
+        self.assertFalse(settings.is_guarded(("work", "fix", "model")))
+        old, new = {"work": {"fix": {"plugins": {"x@m": True}}}}, {"work": {"fix": {"plugins": {"x@m": False}}}}
+        self.assertEqual([c["guarded"] for c in settings.changes(old, new)], [True])
 
 
 class Guard(unittest.TestCase):

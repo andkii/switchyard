@@ -122,7 +122,7 @@ def flatten(raw, where=()):
 
 
 def is_guarded(where):
-    if where[:2] in GUARDED_UNDER_FREE:
+    if where[:2] in GUARDED_UNDER_FREE or (where[0] == "work" and len(where) >= 3 and where[2] == "plugins"):    # a plugin map changes what a session loads
         return True
     if where[0] in FREE_TOP:
         return False

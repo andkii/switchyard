@@ -289,7 +289,7 @@ class SettingsRoutes(Fixture):
         self.serve()
         for overlay in ({"usage": {"claude_snapshot": "/tmp/somewhere"}}, {"agents": {"claude": {"command": "x"}}},
                         {"agents": {"claude": {"roles": {"write": {"allow": ["Read", "Bash(rm:*)"]}}}}},
-                        {"agents": {"claude": {"guard_plugin": "other@x"}}},
+                        {"agents": {"claude": {"guard_plugin": "third@x"}}},
                         {"agents": {"claude": {"plugins": {"p@x": True}}}},
                         {"trackers": {"t": {"command": ["false"]}}},
                         {"trackers": {"t": {"command": ["true"], "env": ["T_URL"]}}},

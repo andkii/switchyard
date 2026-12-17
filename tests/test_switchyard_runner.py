@@ -41,7 +41,8 @@ records = os.path.join(here, "record.jsonl")
 prior = [json.loads(l) for l in open(records)] if os.path.exists(records) else []
 count = sum(1 for r in prior if r["kind"] == kind)
 with open(records, "a") as f:
-    f.write(json.dumps({"kind": kind, "argv": args, "cwd": os.getcwd(), "env": sorted(os.environ), "prompt": prompt}) + "\n")
+    f.write(json.dumps({"kind": kind, "argv": args, "cwd": os.getcwd(), "env": sorted(os.environ), "prompt": prompt,
+                        "settings": json.load(open(args[args.index("--settings") + 1])) if "--settings" in args else None}) + "\n")
 beh = json.load(open(os.path.join(here, "behavior.json"))) if os.path.exists(os.path.join(here, "behavior.json")) else {}
 b = {**beh.get("default", {}), **beh.get(kind, {})}
 session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1]
