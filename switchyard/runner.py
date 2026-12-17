@@ -89,6 +89,7 @@ class Runner:
         self.lock = threading.RLock()
         self.laws = None
         self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
+        self.restarting = False               # set once the server is about to re-exec itself: no run may start
         self.runs_cache = None                # (store.changes, time, views) of runs_state
 
     # --- small helpers ----------------------------------------------------------------------------------------
@@ -218,6 +219,8 @@ class Runner:
         if reason:
             raise Refused("usage", reason)
         with self.lock:
+            if self.restarting:
+                raise Refused("restarting", "the server is restarting to apply settings")
             active = [r for r in self.store.runs(active_only=True) if r["id"] in self.active]
             if len(active) >= self.config.limits.max_parallel:
                 raise Refused("concurrency", f"{len(active)} runs are active (max_parallel {self.config.limits.max_parallel})")
@@ -833,6 +836,8 @@ class Runner:
         if not isinstance(text, str) or not text.strip():
             return {"error": "an answer needs text"}
         with self.lock:
+            if self.restarting:
+                return {"error": "the server is restarting to apply settings"}
             run = self.waiting_run(run_id)
             if run is None:
                 return {"error": "that run is not waiting for an answer"}
@@ -885,6 +890,15 @@ class Runner:
                 self.event("run_error", {"error": f"recover: {type(err).__name__}: {err}"}, run["id"])
                 if not self.store.run(run["id"])["ended_at"]:
                     self.store.end_run(run["id"], "failed")
+
+    def begin_restart(self):
+        """True and no run may start from now on, when no run is active or setting up; else False and nothing changes.
+        A run waiting for an answer holds no thread and does not count."""
+        with self.lock:
+            if self.active:
+                return False
+            self.restarting = True
+            return True
 
     def shutdown(self):
         """At server stop: kill every stage process group, so no agent goes on spending plan usage with nobody to record it."""

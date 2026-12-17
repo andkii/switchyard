@@ -431,10 +431,31 @@ def parse(raw):
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines)
 
 
-def load(path):
+def load_layers(path):
+    """(the file's raw config, the settings overlay, the two merged). The overlay is found in the state_dir the file names."""
+    from . import settings
     try:
         with open(path, "rb") as f:
-            raw = tomllib.load(f)
+            file_raw = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as err:
         raise ConfigError(f"{path}: {err}") from None
-    return parse(raw)
+    overlay = settings.read(parse_server(file_raw.get("server", {})).state_dir)
+    return file_raw, overlay, settings.merge(file_raw, overlay)
+
+
+def load(path):
+    file_raw, overlay, merged = load_layers(path)
+    try:
+        return parse(merged)
+    except ConfigError as err:
+        if overlay:                    # say where the cause may be, and that the file alone is checked separately
+            from . import settings
+            try:
+                parse(file_raw)
+                alone = f"{path} alone is valid"
+            except ConfigError:
+                alone = f"{path} is not valid either"
+            where = settings.path(parse_server(file_raw.get("server", {})).state_dir)
+            raise ConfigError(f"{err} (the settings overlay {where} is merged over {path}; {alone}. "
+                              f"Fix or delete the overlay to start again)") from None
+        raise

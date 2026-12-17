@@ -22,7 +22,8 @@ import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import credentials, endpoint, taskview, term, tracker
+from . import config as config_module
+from . import credentials, endpoint, selftest, settings, taskview, term, tracker
 from .ask import Asker
 from .drivers import claude
 from .model import CLOSED_CATEGORIES
@@ -107,6 +108,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(401, "Missing or wrong token")
         path = self.path.split("?", 1)[0]
         parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
+        if path in ("/api/settings", "/api/restart"):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "settings are for the page only"})
+            return self.save_settings() if path == "/api/settings" else self.restart()
         if path.startswith("/api/credentials"):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
@@ -197,6 +202,8 @@ class Handler(BaseHTTPRequestHandler):
         asker = self.server.asker
         if asker is None:
             return self.send_json(404, {"error": "no claude agent in the config"})
+        if self.server.restarting:
+            return self.send_json(409, {"error": "the server is restarting to apply settings"})
         body, problem = self.read_json_body()
         if problem:
             return self.send_json(problem[0], {"error": problem[1]})
@@ -268,6 +275,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
             return self.send_json(200, credentials.listing(self.server.collector.config))
+        if path == "/api/settings":
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "settings are for the page only"})
+            return self.show_settings()
         if path == "/api/state":
             _, state = self.server.collector.state()
             return self.send_json(200, state)
@@ -318,6 +329,8 @@ class Handler(BaseHTTPRequestHandler):
         (workflow.md section 4.2). Every refusal is an HTTP status, before any upgrade."""
         if not self.origin_ok():
             return self.send_json(403, {"error": "Origin not allowed"})
+        if self.server.restarting:
+            return self.send_json(409, {"error": "the server is restarting to apply settings"})
         key = self.headers.get("Sec-WebSocket-Key", "")
         if (self.headers.get("Upgrade", "").lower() != "websocket"
                 or "upgrade" not in self.headers.get("Connection", "").lower().replace(" ", "").split(",")
@@ -342,6 +355,85 @@ class Handler(BaseHTTPRequestHandler):
         runner = self.server.runner
         if runner is not None:
             runner.store.event("settings_changed", {"what": "credential", "action": action, "name": name})
+
+    def show_settings(self):
+        """GET /api/settings: the file's values, the overlay and the merge, and whether the running config differs from the merge."""
+        server = self.server
+        if server.config_path is None:
+            return self.send_json(404, {"error": "the server was not started from a config file"})
+        try:
+            file_raw, overlay, merged = config_module.load_layers(server.config_path)
+        except config_module.ConfigError as err:
+            return self.send_json(500, {"error": str(err)})
+        return self.send_json(200, {"file": file_raw, "overlay": overlay, "merged": merged, "from_overlay": settings.sources(overlay),
+                                    "restart_pending": merged != server.running, "restart_possible": server.restart_blocker() is None,
+                                    "restart_blocker": server.restart_blocker(), "restarting": server.restarting})
+
+    def save_settings(self):
+        """POST /api/settings {overlay, confirm?}: validate the merge; a guarded change needs the digest of what it shows."""
+        server = self.server
+        if server.config_path is None:
+            return self.send_json(404, {"error": "the server was not started from a config file"})
+        body, error = self.read_json_body()
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        if not isinstance(body, dict) or not isinstance(body.get("overlay"), dict):
+            return self.send_json(400, {"error": "body must be {overlay, confirm?}"})
+        with server.settings_lock:                   # the plan, its confirmation and the write are one step
+            if server.restarting:
+                return self.send_json(409, {"error": "the server is restarting: save again after it is back"})
+            try:
+                plan = settings.plan(server.config_path, body["overlay"])
+            except config_module.ConfigError as err:
+                return self.send_json(400, {"error": str(err)})
+            if plan["state_dir"] != server.collector.config.server.state_dir:
+                return self.send_json(409, {"error": "[server].state_dir in the file differs from the running server's: restart the server first"})
+            if plan["guarded"] and body.get("confirm") != plan["digest"]:
+                return self.send_json(409, {"error": "this changes guarded settings: check them and send the save again with the digest",
+                                            "guarded": plan["guarded"], "digest": plan["digest"]})
+            try:
+                settings.write(plan["state_dir"], body["overlay"])
+            except (credentials.CredentialsError, OSError) as err:
+                return self.send_json(500, {"error": str(err)})
+        paths = [".".join(c["path"]) for c in plan["changes"]]
+        self.log_message("settings saved: %s", ", ".join(paths) or "no change")
+        if server.runner is not None:
+            server.runner.store.event("settings_changed", {"what": "settings", "paths": paths})
+        return self.send_json(200, {"saved": True, "changed": paths, "restart_pending": plan["new_merged"] != server.running,
+                                    "selftest_needed": not selftest.marker_current(plan["config"])})
+
+    def restart(self):
+        """POST /api/restart: re-exec the server with the saved overlay, when nothing is running (workflow.md 5C.2)."""
+        server = self.server
+        why = server.restart_blocker()
+        if why:
+            return self.send_json(409, {"error": why})
+        if server.runner is not None and not server.runner.begin_restart():
+            return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
+        with server.settings_lock:
+            if server.runner is not None:
+                orphan = self.orphaned_runs()
+                if orphan:
+                    server.runner.restarting = False
+                    return self.send_json(409, {"error": orphan})
+            server.restarting = True
+        server.restart_requested = True
+        self.send_json(200, {"restarting": True, "started": server.started})
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    def orphaned_runs(self):
+        """Why a restart would strand a waiting run: its project or pipeline is gone from the saved config. None when all are there."""
+        try:
+            saved = config_module.load(self.server.config_path)
+        except config_module.ConfigError as err:
+            return f"the saved config is not valid: {err}"
+        projects = {p.id: p for p in saved.projects}
+        for run in self.server.runner.store.runs(active_only=True):
+            project = projects.get(run["project"])
+            kind = (json.loads(run["task_snapshot"]).get("kind") or project.default_kind) if project else None
+            if project is None or kind not in saved.pipelines:
+                return f"run {run['id'][:8]} waits for an answer, but its project or pipeline is not in the saved config: answer or stop it first"
+        return None
 
     def set_credential(self):
         """POST /api/credentials {name, value}: store one declared value. The body is never logged."""
@@ -597,16 +689,44 @@ class Server(ThreadingHTTPServer):
         print(time.strftime("%H:%M:%S"), f"request error: {kind.__name__}" + (f" at {os.path.basename(where.filename)}:{where.lineno}" if where else ""),
               file=sys.stderr, flush=True)
 
-    def __init__(self, port, collector, token=None, runner=None):
+    def restart_blocker(self):
+        """Why the server cannot restart itself now, or None."""
+        if self.config_path is None:
+            return "the server was not started from a config file"
+        if self.collector.config.server.port == 0:
+            return "the port is 0 (any free port): a new process would get another one"
+        if self.restarting:
+            return "already restarting"
+        if self.runner is not None and self.runner.active:
+            return "a run is active or being set up: wait for it or stop it"
+        return None
+
+    def exec_self(self):
+        """The end of a restart: every stage is killed (none is running), terminals closed, then the same program again, in this process."""
+        if self.runner is not None:
+            self.runner.shutdown()
+        if self.terminals is not None:
+            self.terminals.close_all(term.CLOSE_GOING_AWAY, "the server restarts")
+        self.server_close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self.execv(sys.executable, sys.orig_argv)
+
+    def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv):
         super().__init__(("127.0.0.1", port), Handler)
         self.collector = collector
         self.runner = runner
+        self.config_path, self.running, self.execv = config_path, running, execv      # `running`: the merged raw config the server started with
+        self.restarting = self.restart_requested = False
+        self.settings_lock = threading.Lock()
+        self.started = secrets.token_hex(8)                          # told to the page, which waits for another after a restart
         self.pending = Pending(record=self.record, on_change=collector.poke)
         if runner is not None:
             runner.store.on_change = collector.poke        # a run, a stage or an event is a change of the page's state
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons
+        collector.extras["started"] = lambda: self.started
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
         self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None)
@@ -628,10 +748,10 @@ def make_runner(config, collector):
     return runner
 
 
-def serve(config, collector):
+def serve(config, collector, config_path=None, running=None, execv=os.execv):
     kept = endpoint.read(config.server.state_dir)
     server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32),
-                    runner=make_runner(config, collector))
+                    runner=make_runner(config, collector), config_path=config_path, running=running, execv=execv)
     port = server.server_address[1]
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
@@ -652,6 +772,13 @@ def serve(config, collector):
     except KeyboardInterrupt:
         print(time.strftime("%H:%M:%S"), "stopped", flush=True)
     finally:
+        if server.restart_requested:
+            for sig in (signal.SIGTERM, signal.SIGINT):        # a stop now ends the process, not a half-made restart
+                try:
+                    signal.signal(sig, signal.SIG_DFL)
+                except ValueError:
+                    pass
+            server.exec_self()
         if server.runner:
             server.runner.shutdown()
         server.server_close()

@@ -1,0 +1,573 @@
+"""Tests for the settings overlay and the restart (docs/designs/workflow.md section 5C.2, P2m-2 AC1 to AC6)."""
+import copy
+import http.client
+import io
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import __main__ as cli  # noqa: E402
+from switchyard import collector, config, doctor, mcp, runner, selftest, settings, store, web  # noqa: E402
+from test_switchyard_runner import Base  # noqa: E402
+
+TOKEN = "test-token-0123456789"
+
+
+def scalar(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(scalar(x) for x in v) + "]"
+    return json.dumps(v)
+
+
+def toml(raw):
+    """A TOML document for a raw config of tables, arrays of tables and scalars (the standard library only reads TOML)."""
+    out = []
+
+    def is_array_of_tables(v):
+        return isinstance(v, list) and v and all(isinstance(e, dict) for e in v)
+
+    def body(prefix, table):
+        for k, v in table.items():
+            if not isinstance(v, dict) and not is_array_of_tables(v):
+                out.append(f"{json.dumps(k)} = {scalar(v)}")
+        for k, v in table.items():
+            name = f"{prefix}.{json.dumps(k)}" if prefix else json.dumps(k)
+            if isinstance(v, dict):
+                out.append(f"\n[{name}]")
+                body(name, v)
+            elif is_array_of_tables(v):
+                for element in v:
+                    out.append(f"\n[[{name}]]")
+                    body(name, element)
+
+    body("", raw)
+    return "\n".join(out) + "\n"
+
+
+class Merge(unittest.TestCase):
+    FILE = {"usage": {"ceiling_pct": {"five_hour": 80}, "max_age_s": 900},
+            "agents": {"claude": {"command": "claude", "roles": {"read": {"allow": ["Read"]}}}},
+            "projects": [{"id": "a", "repo": "/a", "tracker_project": "X", "worktree_setup": [["npm", "ci"]]}, {"id": "b", "repo": "/b"}],
+            "pipelines": {"deliver": {"output": "pr", "stages": [{"name": "author", "role": "write", "caps": {"turns": 5}},
+                                                                 {"name": "review", "role": "read"}]}}}
+
+    def merged(self, overlay):
+        before = copy.deepcopy(self.FILE)
+        out = settings.merge(self.FILE, overlay)
+        self.assertEqual(self.FILE, before)                                    # neither argument is changed
+        return out
+
+    def test_tables_merge_key_by_key_and_other_values_lists_included_are_replaced(self):
+        out = self.merged({"usage": {"ceiling_pct": {"seven_day": 90}},
+                           "agents": {"claude": {"roles": {"read": {"allow": ["Grep", "Glob"]}}}}})
+        self.assertEqual(out["usage"], {"ceiling_pct": {"five_hour": 80, "seven_day": 90}, "max_age_s": 900})
+        self.assertEqual(out["agents"]["claude"]["roles"]["read"]["allow"], ["Grep", "Glob"])        # a list is replaced, not merged
+        self.assertEqual(out["agents"]["claude"]["command"], "claude")
+
+    def test_projects_merge_by_id_and_stages_by_name_new_ones_are_appended(self):
+        out = self.merged({"projects": [{"id": "b", "tracker_project": "Y"}, {"id": "c", "repo": "/c"}],
+                           "pipelines": {"deliver": {"stages": [{"name": "review", "role": "write"}, {"name": "fix", "role": "write"}]}}})
+        self.assertEqual([p["id"] for p in out["projects"]], ["a", "b", "c"])
+        self.assertEqual(out["projects"][1], {"id": "b", "repo": "/b", "tracker_project": "Y"})
+        self.assertEqual([(s["name"], s["role"]) for s in out["pipelines"]["deliver"]["stages"]],
+                         [("author", "write"), ("review", "write"), ("fix", "write")])
+        self.assertEqual(out["pipelines"]["deliver"]["stages"][0]["caps"], {"turns": 5})            # untouched
+
+    def test_remove_marker_removes_an_element_and_a_new_element_does_not_keep_it(self):
+        out = self.merged({"projects": [{"id": "a", "_remove": True}, {"id": "n", "repo": "/n", "_remove": False}],
+                           "pipelines": {"deliver": {"stages": [{"name": "author", "_remove": True}]}}})
+        self.assertEqual([p["id"] for p in out["projects"]], ["b", "n"])
+        self.assertNotIn("_remove", out["projects"][1])
+        self.assertEqual([s["name"] for s in out["pipelines"]["deliver"]["stages"]], ["review"])
+
+    def test_an_element_without_its_key_or_with_a_repeated_one_is_a_config_error(self):
+        for overlay in ({"projects": [{"repo": "/x"}]}, {"projects": [{"id": ""}]}, {"projects": ["a"]},
+                        {"projects": [{"id": "a"}, {"id": "a"}]},
+                        {"pipelines": {"deliver": {"stages": [{"role": "read"}]}}},
+                        {"pipelines": {"deliver": {"stages": [{"name": "x"}, {"name": "x"}]}}}):
+            with self.subTest(overlay=overlay), self.assertRaises(config.ConfigError):
+                settings.merge(self.FILE, overlay)
+
+    def test_server_is_file_only_and_the_overlay_must_be_an_object(self):
+        for overlay in ({"server": {"port": 1}}, {"server": {}}, [], "x"):
+            with self.subTest(overlay=overlay), self.assertRaises(config.ConfigError):
+                settings.merge(self.FILE, overlay)
+
+    def test_null_removes_a_key_and_a_null_in_a_new_table_is_absent(self):
+        out = self.merged({"usage": {"max_age_s": None}, "agents": {"codex": {"command": "codex", "roles": None}}})
+        self.assertNotIn("max_age_s", out["usage"])
+        self.assertEqual(out["agents"]["codex"], {"command": "codex"})
+
+    def test_changes_are_by_path_and_free_ones_are_the_listed_ones_only(self):
+        new = self.merged({"usage": {"max_age_s": 60}, "projects": [{"id": "a", "tracker_project": "Z", "repo": "/other", "default_kind": "deliver"}],
+                           "agents": {"claude": {"command": "other"}}, "ask": {"seconds": 5}, "laws": {"repo": "x"}})
+        found = {".".join(c["path"]): c["guarded"] for c in settings.changes(self.FILE, new)}
+        self.assertEqual(found, {"usage.max_age_s": False, "projects.a.tracker_project": False, "projects.a.default_kind": False,
+                                 "projects.a.repo": True, "agents.claude.command": True, "ask.seconds": False, "laws.repo": True})
+
+    def test_removing_a_project_or_a_stage_is_guarded_and_the_digest_follows_the_values(self):
+        new = self.merged({"projects": [{"id": "b", "_remove": True}], "pipelines": {"deliver": {"stages": [{"name": "review", "_remove": True}]}}})
+        guarded = [c for c in settings.changes(self.FILE, new) if c["guarded"]]
+        self.assertEqual({".".join(c["path"]) for c in guarded},
+                         {"projects.b.id", "projects.b.repo", "pipelines.deliver.stages.review.name", "pipelines.deliver.stages.review.role"})
+        first = settings.digest(guarded)
+        self.assertEqual(first, settings.digest(copy.deepcopy(guarded)))
+        guarded[0]["new"] = "something else"
+        self.assertNotEqual(first, settings.digest(guarded))
+
+    def test_the_digest_covers_the_path_not_only_the_values(self):
+        a = [{"path": ["projects", "a", "repo"], "old": "x", "new": "y"}]
+        b = [{"path": ["projects", "b", "repo"], "old": "x", "new": "y"}]
+        self.assertNotEqual(settings.digest(a), settings.digest(b))
+
+    def test_a_path_the_server_reads_is_guarded_even_under_a_free_section(self):
+        self.assertTrue(settings.is_guarded(("usage", "claude_snapshot")))
+        self.assertFalse(settings.is_guarded(("usage", "max_age_s")))
+
+    def test_a_bad_overlay_file_is_a_config_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(settings.read(d), {})
+            for text in ("not json", "[]", '{"server": {}}'):
+                with open(settings.path(d), "w") as f:
+                    f.write(text)
+                with self.subTest(text=text), self.assertRaises(config.ConfigError):
+                    settings.read(d)
+
+
+class Fixture(Base):
+    """The runner tests' scratch repo, with its config written as a TOML file, behind a real server."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = os.path.join(self.dir, "switchyard.toml")
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.state_dir = self.raw["server"]["state_dir"]
+        os.makedirs(self.state_dir, exist_ok=True)
+
+    def file_bytes(self):
+        with open(self.path, "rb") as f:
+            return f.read()
+
+    def overlay_on_disk(self):
+        return settings.read(self.state_dir)
+
+    def serve(self, port0=False, marker=True):
+        if port0:
+            self.raw["server"]["port"] = 0
+            with open(self.path, "w") as f:
+                f.write(toml(self.raw))
+        file_raw, overlay, merged = config.load_layers(self.path)
+        cfg = config.parse(merged)
+        db = store.Store(os.path.join(self.dir, "serve.db"))
+        self.runner = runner.Runner(cfg, db, gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02)
+        self.runners.append(self.runner)
+        self.collector = collector.Collector(cfg, sources={"hand_sessions": lambda: []})
+        self.exec_calls = []
+        self.server = web.Server(0, self.collector, token=TOKEN, runner=self.runner, config_path=self.path, running=merged,
+                                 execv=lambda *a: self.exec_calls.append(a))
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close()))
+        self.port = self.server.server_address[1]
+
+    def call(self, method, path, body=None, token=TOKEN, host=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        h = {"Host": host or f"127.0.0.1:{self.port}", **(headers or {})}
+        if token:
+            h[web.TOKEN_HEADER] = token
+        data = json.dumps(body).encode() if body is not None else None
+        if data is not None:
+            h["Content-Type"] = "application/json"
+        conn.request(method, path, body=data, headers=h)
+        res = conn.getresponse()
+        raw = res.read()
+        conn.close()
+        try:
+            return res.status, json.loads(raw)
+        except ValueError:
+            return res.status, raw
+
+    def save(self, overlay, confirm=None):
+        body = {"overlay": overlay}
+        if confirm:
+            body["confirm"] = confirm
+        return self.call("POST", "/api/settings", body)
+
+
+class SettingsRoutes(Fixture):
+    def test_get_shows_the_file_the_overlay_the_merge_and_where_each_value_comes_from(self):
+        self.serve()
+        self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 200)
+        status, out = self.call("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertEqual(out["file"]["usage"]["max_age_s"], 900)
+        self.assertEqual(out["overlay"], {"usage": {"max_age_s": 60}})
+        self.assertEqual(out["merged"]["usage"]["max_age_s"], 60)
+        self.assertEqual(out["from_overlay"], [["usage", "max_age_s"]])
+        self.assertTrue(out["restart_pending"])                             # the running config still has 900
+        self.assertTrue(out["restart_possible"])
+
+    def test_a_free_change_is_saved_without_confirmation_and_the_owners_file_is_byte_identical(self):
+        self.serve()
+        before = self.file_bytes()
+        status, out = self.save({"usage": {"ceiling_pct": {"five_hour": 70, "seven_day": 75}}})
+        self.assertEqual((status, out["saved"], out["changed"]), (200, True, ["usage.ceiling_pct.five_hour", "usage.ceiling_pct.seven_day"]))
+        self.assertEqual(self.file_bytes(), before)
+        self.assertEqual(self.overlay_on_disk(), {"usage": {"ceiling_pct": {"five_hour": 70, "seven_day": 75}}})
+        self.assertEqual(os.stat(settings.path(self.state_dir)).st_mode & 0o777, 0o600)
+        self.assertEqual(config.load(self.path).usage.ceiling_pct["five_hour"], 70)
+        self.assertIn("settings_changed", self.kinds(self.runner))
+        status, back = self.save({})                                         # back to the file's values
+        self.assertEqual((status, back["restart_pending"]), (200, False))
+        self.assertEqual(config.load(self.path).usage.ceiling_pct["five_hour"], 80)
+
+    def test_a_save_that_fails_the_parser_writes_nothing_and_says_why(self):
+        self.serve()
+        for overlay, words in (({"usage": {"ceiling_pct": "high"}}, "ceiling_pct"), ({"projects": [{"id": "ex", "repo": None}]}, "repo"),
+                               ({"nope": 1}, "nope"), ({"server": {"port": 1}}, "server"), ({"projects": [{"repo": "/x"}]}, "id")):
+            with self.subTest(overlay=overlay):
+                status, out = self.save(overlay)
+                self.assertEqual(status, 400, out)
+                self.assertIn(words, out["error"])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        for body in ({}, {"overlay": []}, {"overlay": "x"}):
+            self.assertEqual(self.call("POST", "/api/settings", body)[0], 400)
+
+    def test_null_restores_a_default_and_a_required_key_refuses(self):
+        self.serve()
+        self.assertEqual(self.save({"ask": {"seconds": 5}})[0], 200)
+        self.assertEqual(config.load(self.path).ask.seconds, 5)
+        self.assertEqual(self.save({"ask": {"seconds": None}})[0], 200)
+        self.assertEqual(config.load(self.path).ask.seconds, config.ASK_DEFAULTS["seconds"])         # the default applies again
+        for overlay in ({"usage": {"max_age_s": None}}, {"projects": [{"id": "ex", "tracker": None}]}):
+            status, out = self.save(overlay)
+            self.assertEqual(status, 400, out)                                                      # required: the parser refuses
+        self.assertEqual(self.overlay_on_disk(), {"ask": {"seconds": None}})
+
+    def test_a_guarded_change_answers_409_with_the_paths_values_and_a_digest_and_needs_it_back(self):
+        self.serve()
+        overlay = {"projects": [{"id": "ex", "worktree_setup": [["make", "setup"]]}]}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        self.assertEqual([(c["path"], c["old"], c["new"]) for c in out["guarded"]],
+                         [(["projects", "ex", "worktree_setup"], [], [["make", "setup"]])])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        for confirm in (None, "", "true", True, "0" * 64):
+            body = {"overlay": overlay} if confirm is None else {"overlay": overlay, "confirm": confirm}
+            self.assertEqual(self.call("POST", "/api/settings", body)[0], 409, confirm)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        status, saved = self.save(overlay, out["digest"])
+        self.assertEqual((status, saved["changed"]), (200, ["projects.ex.worktree_setup"]))
+        self.assertEqual(self.overlay_on_disk(), overlay)
+
+    def test_the_digest_belongs_to_the_change_it_was_shown_for(self):
+        self.serve()
+        shown = self.save({"projects": [{"id": "ex", "worktree_setup": [["make"]]}]})[1]["digest"]
+        status, out = self.save({"projects": [{"id": "ex", "worktree_setup": [["rm", "-rf", "x"]]}]}, shown)
+        self.assertEqual(status, 409)
+        self.assertNotEqual(out["digest"], shown)
+
+    def test_mixed_free_and_guarded_changes_ask_only_about_the_guarded_ones(self):
+        self.serve()
+        status, out = self.save({"usage": {"max_age_s": 5}, "agents": {"claude": {"command": "other"}}})
+        self.assertEqual((status, [c["path"] for c in out["guarded"]]), (409, [["agents", "claude", "command"]]))
+
+    def test_guarded_includes_commands_roles_plugins_pipelines_credentials_and_removals(self):
+        self.serve()
+        for overlay in ({"usage": {"claude_snapshot": "/tmp/somewhere"}}, {"agents": {"claude": {"command": "x"}}},
+                        {"agents": {"claude": {"roles": {"write": {"allow": ["Read", "Bash(rm:*)"]}}}}},
+                        {"agents": {"claude": {"guard_plugin": "other@x"}}},
+                        {"agents": {"claude": {"plugins": {"p@x": True}}}},
+                        {"trackers": {"t": {"command": ["false"]}}},
+                        {"trackers": {"t": {"command": ["true"], "env": ["T_URL"]}}},
+                        {"projects": [{"id": "ex", "repo": self.dir}]},
+                        {"projects": [{"id": "ex", "auto_dispatch": False}]},
+                        {"projects": [{"id": "ex", "branch": "x/{key}-{run8}"}]},
+                        {"pipelines": {"deliver": {"stages": [{"name": "review", "prompt": "prompts/other.md"}]}}},
+                        {"pipelines": {"deliver": {"stages": [{"name": "fix", "_remove": True}]}}},
+                        {"laws": {"repo": "x"}}):
+            with self.subTest(overlay=overlay):
+                self.assertEqual(self.save(overlay)[0], 409)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+    def test_what_the_marker_covers_a_role_list_change_makes_dispatch_refuse_and_a_worktree_setup_change_does_not(self):
+        with mock.patch.object(selftest, "versions", return_value=("1.0", "plugin")):
+            self.serve()
+            before = config.load(self.path)
+            with open(selftest.marker_path(before), "w") as f:
+                json.dump({"key": selftest.marker_key(before, "1.0", "plugin")}, f)
+            self.assertTrue(selftest.marker_current(before))
+            # a usage ceiling: no confirmation, marker current
+            self.assertEqual(self.save({"usage": {"max_age_s": 10}})[0], 200)
+            self.assertTrue(selftest.marker_current(config.load(self.path)))
+            # worktree_setup: needs the digest, the marker stays current
+            overlay = {"projects": [{"id": "ex", "worktree_setup": [["make"]]}]}
+            digest = self.save(overlay)[1]["digest"]
+            status, out = self.save(overlay, digest)
+            self.assertEqual((status, out["selftest_needed"]), (200, False))
+            self.assertTrue(selftest.marker_current(config.load(self.path)))
+            # a role list: needs the digest and the merged config's marker is no longer current
+            overlay = {"agents": {"claude": {"roles": {"write": {"allow": ["Read", "Edit", "Glob"]}}}}}
+            digest = self.save(overlay)[1]["digest"]
+            status, out = self.save(overlay, digest)
+            self.assertEqual((status, out["selftest_needed"]), (200, True))
+            merged = config.load(self.path)
+            self.assertFalse(selftest.marker_current(merged))
+            fresh = runner.Runner(merged, store.Store(os.path.join(self.dir, "after.db")), gh=os.path.join(self.bin, "gh"),
+                                  usage_wait_s=0.05, poll_s=0.02)
+            self.runners.append(fresh)
+            out = fresh.dispatch("ex", "1", wait=True)
+            self.assertEqual(out["refused"], "selftest", out)
+
+
+class Startup(Fixture):
+    def test_an_overlay_that_stops_the_config_parsing_is_named_with_the_way_out(self):
+        with open(settings.path(self.state_dir), "w") as f:
+            json.dump({"projects": [{"id": "gone", "tracker_project": "X"}]}, f)             # a partial project: no repo
+        with self.assertRaises(config.ConfigError) as raised:
+            config.load(self.path)
+        message = str(raised.exception)
+        self.assertIn(settings.path(self.state_dir), message)
+        self.assertIn("alone is valid", message)
+        self.assertIn("delete the overlay", message)
+
+    def test_serve_gets_the_config_path_and_the_merged_config_from_main(self):
+        with mock.patch.object(cli, "serve") as served:
+            self.assertEqual(cli.main(["serve", "--config", self.path]), 0)
+        args = served.call_args.args
+        self.assertEqual(args[2], self.path)
+        self.assertEqual(args[3], config.load_layers(self.path)[2])
+
+    def test_serve_ends_in_the_exec_after_the_runner_is_shut_down_and_the_socket_is_closed(self):
+        import socket
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.raw["server"]["port"] = port
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        cfg = config.load(self.path)
+        merged = config.load_layers(self.path)[2]
+        order = []
+        built = []
+        real_make = web.make_runner
+
+        def make(c, col):
+            r = real_make(c, col)
+            self.runners.append(r)
+            built.append(r)
+            real_shutdown = r.shutdown
+            r.shutdown = lambda: (order.append("runner.shutdown"), real_shutdown())[1]
+            return r
+
+        def execv(*args):
+            order.append(("execv", args))
+            raise SystemExit                                       # stands in for the process being replaced
+
+        done = threading.Thread(target=lambda: web.serve(cfg, collector.Collector(cfg, sources={}), self.path, merged, execv=execv), daemon=True)
+        with mock.patch.object(web, "make_runner", make):
+            done.start()
+            kept = None
+            deadline = time.time() + 20
+            while time.time() < deadline and not kept:
+                from switchyard import endpoint
+                kept = endpoint.read(self.state_dir)
+                time.sleep(0.05)
+            self.assertTrue(kept)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            conn.request("POST", "/api/restart", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: kept["token"]})
+            res = conn.getresponse()
+            body = json.loads(res.read())
+            conn.close()
+            self.assertEqual((res.status, body["restarting"]), (200, True))
+            done.join(20)
+        self.assertFalse(done.is_alive())
+        self.assertEqual(order, ["runner.shutdown", ("execv", (sys.executable, sys.orig_argv))])
+        with socket.socket() as again:                              # the listening socket is closed before the exec
+            again.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            again.bind(("127.0.0.1", port))
+
+
+class Restart(Fixture):
+    def test_a_restart_with_nothing_running_refuses_new_work_shuts_the_runner_down_and_execs_the_same_command(self):
+        self.serve()
+        with mock.patch.object(self.runner, "shutdown", wraps=self.runner.shutdown) as shutdown:
+            status, out = self.call("POST", "/api/restart")
+            self.assertEqual((status, out), (200, {"restarting": True, "started": self.server.started}))
+            self.thread.join(10)
+            self.assertFalse(self.thread.is_alive())                         # serve_forever ended
+            self.assertTrue(self.server.restart_requested)
+            self.assertEqual(self.runner.dispatch("ex", "1")["refused"], "restarting")
+            self.assertIn("restarting", self.runner.answer("nope", "x")["error"])
+            viewer = mock.Mock()
+            self.server.terminals.open["s1"] = viewer
+            self.server.exec_self()
+            shutdown.assert_called_once()
+            viewer.close.assert_called_once_with(1001, "the server restarts")
+        self.assertEqual(self.exec_calls, [(sys.executable, sys.orig_argv)])
+
+    def test_a_waiting_run_whose_project_is_gone_from_the_saved_config_blocks_the_restart(self):
+        self.behavior({"author": {"texts": ["## Questions for the owner\nWhich?\n"]}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(self.runner.store.run(run_id)["outcome"], None)
+        other = copy.deepcopy(self.raw)
+        other["projects"][0]["id"] = "renamed"
+        with open(self.path, "w") as f:
+            f.write(toml(other))
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 409, out)
+        self.assertIn(run_id[:8], out["error"])
+        self.assertFalse(self.runner.restarting)
+        self.assertFalse(self.server.restarting)
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+
+    def test_a_save_is_refused_during_a_restart_and_when_the_state_dir_moved_in_the_file(self):
+        self.serve()
+        moved = copy.deepcopy(self.raw)
+        moved["server"]["state_dir"] = os.path.join(self.dir, "elsewhere")
+        with open(self.path, "w") as f:
+            f.write(toml(moved))
+        status, out = self.save({"usage": {"max_age_s": 5}})
+        self.assertEqual(status, 409, out)
+        self.assertIn("state_dir", out["error"])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        self.assertFalse(os.path.exists(settings.path(os.path.join(self.dir, "elsewhere"))))
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.assertTrue(self.runner.begin_restart())
+        self.server.restarting = True
+        self.assertEqual(self.save({"usage": {"max_age_s": 5}})[0], 409)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+    def test_the_state_carries_a_start_id_the_page_waits_to_change(self):
+        self.serve()
+        started = self.call("GET", "/api/state")[1]["started"]
+        self.assertEqual(self.call("POST", "/api/restart")[1]["started"], started)
+        self.assertTrue(started)
+
+    def test_ask_and_terminals_are_refused_once_a_restart_is_under_way(self):
+        self.serve()
+        self.server.restarting = True
+        self.assertEqual(self.server.restart_blocker(), "already restarting")
+        self.assertEqual(self.call("POST", "/api/ask", {"text": "hi"})[0], 409)
+        self.assertEqual(self.call("GET", "/api/sessions/x/term")[0], 409)
+
+    def test_a_second_restart_is_refused(self):
+        self.serve()
+        self.assertTrue(self.runner.begin_restart())
+        self.server.restarting = True
+        self.assertEqual(self.call("POST", "/api/restart")[0], 409)
+
+    def test_a_restart_is_refused_while_a_run_is_active_or_setting_up(self):
+        self.behavior({"author": {"sleep": 60}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1")["run_id"]
+        deadline = time.time() + 20
+        while time.time() < deadline and not self.runner.store.stages(run_id):
+            time.sleep(0.05)
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 409, out)
+        self.assertIn("run is active", out["error"])
+        self.assertFalse(self.server.restarting)
+        self.assertFalse(self.runner.restarting)
+        self.assertTrue(self.thread.is_alive())
+        self.runner.stop(run_id)
+        self.runner.join(run_id, 15)
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+
+    def test_a_run_that_claims_just_before_the_check_blocks_the_restart_and_one_just_after_is_refused(self):
+        self.serve()
+        self.runner.active["claimed"] = object()                             # a claim made under the lock, its thread not yet started
+        self.assertFalse(self.runner.begin_restart())
+        self.assertFalse(self.runner.restarting)
+        del self.runner.active["claimed"]
+        self.assertTrue(self.runner.begin_restart())
+        self.assertEqual(self.runner.dispatch("ex", "1")["refused"], "restarting")
+
+    def test_a_waiting_run_does_not_block_a_restart(self):
+        self.behavior({"author": {"texts": ["## Questions for the owner\nWhich?\n"]}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertIsNone(self.runner.store.run(run_id)["outcome"])
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+
+    def test_port_zero_refuses(self):
+        self.serve(port0=True)
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 409, out)
+        self.assertIn("port", out["error"])
+        self.assertFalse(self.runner.restarting)
+
+    def test_without_a_config_file_there_is_nothing_to_restart_or_save(self):
+        self.serve()
+        self.server.config_path = None
+        for method, path, body in (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None)):
+            self.assertIn(self.call(method, path, body)[0], (404, 409))
+
+
+class Guards(Fixture):
+    ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None))
+
+    def test_settings_and_restart_check_token_host_origin_and_the_mcp_header(self):
+        self.serve()
+        for method, path, body in self.ROUTES:
+            with self.subTest(route=f"{method} {path}"):
+                self.assertEqual(self.call(method, path, body, token=None)[0], 401)
+                self.assertEqual(self.call(method, path, body, token="wrong")[0], 401)
+                self.assertEqual(self.call(method, path, body, host="evil.example")[0], 403)
+                self.assertEqual(self.call(method, path, body, headers={"Origin": "http://evil.example"})[0], 403)
+                self.assertEqual(self.call(method, path, body, headers={"X-Switchyard-Origin": "mcp"})[0], 403)
+        self.assertFalse(self.server.restarting)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+    def test_no_mcp_tool_reaches_them(self):
+        for tool in mcp.TOOLS:
+            self.assertNotIn("settings", tool.path)
+            self.assertNotIn("restart", tool.path)
+            self.assertNotIn("settings", tool.name)
+            self.assertNotIn("restart", tool.name)
+
+
+class OneConfig(Fixture):
+    """doctor, selftest, url and the MCP server read the merged config, as `serve` does (AC6)."""
+
+    def bad_overlay(self):
+        with open(settings.path(self.state_dir), "w") as f:
+            json.dump({"usage": {"ceiling_pct": "high"}}, f)
+
+    def test_each_command_sees_the_overlay(self):
+        out = io.StringIO()
+        doctor.run(self.path, out)
+        self.assertNotIn("ceiling_pct", out.getvalue())
+        self.bad_overlay()
+        out = io.StringIO()
+        doctor.run(self.path, out)
+        self.assertIn("ceiling_pct", out.getvalue())
+        for command in ("selftest", "url", "serve"):
+            with self.subTest(command=command), mock.patch("sys.stderr", new=io.StringIO()) as err:
+                self.assertEqual(cli.main([command, "--config", self.path]), 2)
+                self.assertIn("ceiling_pct", err.getvalue())
+        with mock.patch.dict(os.environ, {"SWITCHYARD_URL": "", "SWITCHYARD_TOKEN": ""}), \
+                mock.patch.object(mcp, "config_path", self.path), self.assertRaises(mcp.ApiError) as raised:
+            mcp.locate()
+        self.assertIn("ceiling_pct", str(raised.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

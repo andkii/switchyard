@@ -81,7 +81,12 @@ async function api(path, method, payload) {
                                  body: payload === undefined ? undefined : JSON.stringify(payload)});
   const body = await res.json().catch(() => ({}));
   if (res.status === 401) forgetToken();
-  if (!res.ok) throw new Error(body.error || (body.refused ? `refused at the ${body.refused} gate: ${body.message}` : "HTTP " + res.status));
+  if (!res.ok) {
+    const err = new Error(body.error || (body.refused ? `refused at the ${body.refused} gate: ${body.message}` : "HTTP " + res.status));
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
   return body;
 }
 
@@ -746,10 +751,179 @@ function checkButton(tracker) {
   return el("div", {class: "cred-check"}, el("span", {class: "muted"}, tracker), btn, out);
 }
 
+// --- settings: the config (design workflow.md 5C.2) ---------------------------------------------------------------
+// The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
+// guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart.
+
+const FREE_TOP = ["usage", "limits", "ask", "term"];
+const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
+const keyOfList = path => path.length === 1 && path[0] === "projects" ? "id"
+                        : path.length === 3 && path[0] === "pipelines" && path[2] === "stages" ? "name" : null;
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isGuarded = path => !(FREE_TOP.includes(path[0]) || (path[0] === "projects" && path.length >= 3 && FREE_PROJECT.includes(path[2])));
+
+// Every value of the config as [path, value]: tables go down, the keyed lists go down by their key.
+function leaves(value, path = [], out = []) {
+  const key = Array.isArray(value) ? keyOfList(path) : null;
+  if (key && value.every(e => e && typeof e === "object")) for (const e of value) leaves(e, [...path, String(e[key])], out);
+  else if (value && typeof value === "object" && !Array.isArray(value)) { for (const [k, v] of Object.entries(value)) leaves(v, [...path, k], out); }
+  else out.push([path, value]);
+  return out;
+}
+
+function setIn(root, path, value) {
+  let node = root;
+  for (let i = 0; i < path.length - 1; i++) {
+    const key = keyOfList(path.slice(0, i + 1));
+    if (key) {
+      if (!Array.isArray(node[path[i]])) node[path[i]] = [];
+      let element = node[path[i]].find(e => e[key] === path[i + 1]);
+      if (!element) { element = {[key]: path[i + 1]}; node[path[i]].push(element); }
+      node = element;
+      i++;
+    } else {
+      if (!node[path[i]] || typeof node[path[i]] !== "object" || Array.isArray(node[path[i]])) node[path[i]] = {};
+      node = node[path[i]];
+    }
+  }
+  node[path[path.length - 1]] = value;
+}
+
+// Back to the file's value: the overlay no longer says anything about this path (an element left with only its key goes too).
+function deleteIn(root, path) {
+  const trail = [];
+  let node = root;
+  for (let i = 0; i < path.length - 1; i++) {
+    const key = keyOfList(path.slice(0, i + 1));
+    if (key) {
+      const list = node[path[i]];
+      const element = Array.isArray(list) && list.find(e => e[key] === path[i + 1]);
+      if (!element) return;
+      trail.push([node, path[i], list, element, key]);
+      node = element;
+      i++;
+    } else {
+      if (!node[path[i]] || typeof node[path[i]] !== "object") return;
+      trail.push([node, path[i], null, node[path[i]], null]);
+      node = node[path[i]];
+    }
+  }
+  delete node[path[path.length - 1]];
+  for (const [parent, name, list, child, key] of trail.reverse()) {                      // drop what is left empty
+    const empty = key ? Object.keys(child).every(k => k === key) : Object.keys(child).length === 0;
+    if (!empty) break;
+    if (list) { list.splice(list.indexOf(child), 1); if (list.length) break; }
+    delete parent[name];
+  }
+}
+
+function valueInput(path, original, current, onChange) {
+  const label = path.join(".");
+  if (typeof original === "boolean")
+    return el("input", {type: "checkbox", "aria-label": label, checked: current, onchange: e => onChange(e.target.checked)});
+  if (typeof original === "number")
+    return el("input", {type: "number", step: "any", "aria-label": label, value: current, onchange: e => { if (e.target.value !== "" && Number.isFinite(Number(e.target.value))) onChange(Number(e.target.value)); }});
+  if (typeof original === "string")
+    return el("input", {type: "text", spellcheck: "false", "aria-label": label, value: current, onchange: e => onChange(e.target.value)});
+  const box = el("input", {type: "text", spellcheck: "false", "aria-label": label + " (JSON)", value: JSON.stringify(current),
+                           onchange: e => { try { onChange(JSON.parse(e.target.value)); e.target.classList.remove("bad"); } catch { e.target.classList.add("bad"); } }});
+  return box;
+}
+
+let settingsNote = "";             // what the last save said, shown again when the drawer reloads
+let restarting = false;
+
+function configNodes(data) {
+  const draft = JSON.parse(JSON.stringify(data.overlay));
+  const status = el("div", {class: "note", role: "status"}, settingsNote);
+  settingsNote = "";
+  const review = el("div", {class: "guarded", hidden: true});
+  const actions = el("div", {class: "cred-edit"});
+  let restartBtn = null;
+  const say = (text, bad) => { status.textContent = text; status.className = "note " + (bad ? "bad" : "good"); };
+
+  const row = ([path, original]) => {
+    const fromOverlay = data.from_overlay.some(p => sameJson(p, path));
+    let current = original;
+    const note = el("span", {class: "src " + (fromOverlay ? "stored" : "unset")}, fromOverlay ? "overlay" : "file");
+    const guard = isGuarded(path) ? el("span", {class: "muted", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
+    const back = el("button", {type: "button", hidden: !fromOverlay, onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; }}, "Back to the file's value");
+    const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
+    const setValue = value => {
+      current = value;
+      if (sameJson(value, fileValue)) deleteIn(draft, path); else setIn(draft, path, value);
+      say("Not saved yet.");
+      back.hidden = false;
+    };
+    let input = valueInput(path, original, current, setValue);
+    return el("div", {class: "cred"}, el("div", {class: "cred-name"}, path.slice(-1)[0], note, guard), el("div", {class: "cred-edit"}, input, back));
+  };
+
+  const all = leaves(data.merged).filter(([path]) => path[0] !== "server");
+  const sections = [...new Set(all.map(([path]) => path[0]))];
+  const parts = sections.map(name => fold("config:" + name, name,
+    all.filter(([path]) => path[0] === name).map(row)));
+  const server = leaves(data.merged).filter(([path]) => path[0] === "server");
+
+  async function save(confirm) {
+    review.hidden = true;
+    try {
+      const r = await api("/api/settings", "POST", confirm ? {overlay: draft, confirm} : {overlay: draft});
+      settingsNote = r.changed.length ? `Saved ${r.changed.length} change(s).` + (r.restart_pending ? " Restart to apply." : "") +
+          (r.selftest_needed ? " The selftest marker is not current for these settings: run `switchyard selftest` before the next run." : "") : "Nothing changed.";
+      if (!restarting) await reloadDrawer();             // sources, banner and inputs as saved
+      return r;
+    } catch (err) {
+      if (err.status === 409 && err.body && err.body.guarded) { showReview(err.body); return null; }
+      say(err.message, true);
+      return null;
+    }
+  }
+
+  function showReview(body) {
+    review.replaceChildren(el("div", null, "These settings are guarded. Check them, then confirm:"),
+      ...body.guarded.map(c => el("div", {class: "event"}, c.path.join("."), ": ", JSON.stringify(c.old), " → ", JSON.stringify(c.new))),
+      el("button", {type: "button", onclick: () => save(body.digest)}, "Confirm and save"),
+      el("button", {type: "button", onclick: () => { review.hidden = true; say("Not saved."); }}, "Cancel"));
+    review.hidden = false;
+  }
+
+  async function restart() {
+    if (!confirm("Restart the server now? Pending confirmations, an Ask in progress and open terminals are dropped. The page reconnects by itself.")) return;
+    try {
+      const {started} = await api("/api/restart", "POST");
+      restarting = true;
+      say("Restarting. This page reconnects when the server is back.");
+      for (let i = 0; i < 60; i++) {
+        await new Promise(r => setTimeout(r, 1000));
+        try { if ((await api("/api/state")).started !== started) { location.reload(); return; } } catch { /* not back yet */ }
+      }
+      say("The server did not come back within a minute: check its log.", true);
+    } catch (err) { say(err.message, true); }
+  }
+
+  restartBtn = el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: restart}, "Restart now");
+  actions.append(el("button", {type: "button", onclick: () => save()}, "Save"),
+                 el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: async () => {
+                   let r = await save(); if (r) await restart();
+                 }}, "Save and restart"), restartBtn);
+  return [el("h3", null, "Configuration"),
+          el("div", {class: "muted"}, "Values come from your switchyard.toml unless marked overlay. Edits are saved to an overlay beside the state; your file is never changed. " +
+                                     "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Adding or removing projects, stages or agents is done in the file."),
+          data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
+          data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
+          ...parts,
+          el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", ")),
+          review, actions, status];
+}
+
 function openSettings() {
   openDrawer("Settings", async () => {
-    const data = await api("/api/credentials");
-    if (!data.credentials.length) return [el("h3", null, "Credentials"), empty("No tracker declares credentials. Add env and secrets to a [trackers.<id>] table.")];
+    const [creds, config] = await Promise.all([api("/api/credentials"), api("/api/settings").catch(err => ({unavailable: err.message}))]);
+    if (config.merged) config.file_leaves = new Map(leaves(config.file).map(([p, v]) => [p.join("\u0000"), v]));
+    const configPart = config.unavailable ? [el("h3", null, "Configuration"), empty(config.unavailable)] : configNodes(config);
+    const data = creds;
+    if (!data.credentials.length) return [el("h3", null, "Credentials"), empty("No tracker declares credentials. Add env and secrets to a [trackers.<id>] table."), ...configPart];
     const trackers = [...new Set(data.credentials.flatMap(c => c.trackers))];
     const rows = new Map();
     // Only the row that changed is replaced: what is typed in the others and a Check result stay.
@@ -762,7 +936,7 @@ function openSettings() {
             el("div", {class: "muted"}, "A secret is never shown again. Other values are shown here and are not hidden in error messages: put a token in a secret, not in a URL."),
             data.error ? el("div", {class: "bad"}, data.error + " Saving or clearing a value replaces the file.") : null,
             ...data.credentials.map(c => { const r = credentialRow(c, refresh); rows.set(c.name, r); return r; }),
-            ...trackers.map(checkButton)];
+            ...trackers.map(checkButton), ...configPart];
   });
 }
 

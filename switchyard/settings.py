@@ -1,0 +1,166 @@
+"""The settings overlay (docs/designs/workflow.md section 5C.2).
+
+The owner's `switchyard.toml` is never written. The page writes `state_dir/settings.json`, a JSON document in the shape of the
+config, which is merged over the file before `config.parse`. `merge` is the one place that defines how.
+"""
+import copy
+import hashlib
+import json
+import os
+
+from . import credentials
+from .config import ConfigError
+
+FILE = "settings.json"
+KEYED = {("projects",): "id", ("pipelines", "*", "stages"): "name"}        # lists merged by a key, as their path says
+FREE_TOP = {"usage", "limits", "ask", "term"}                                  # free to change without confirmation
+GUARDED_UNDER_FREE = {("usage", "claude_snapshot")}                            # a file the server reads: a path, so guarded
+FREE_PROJECT = {"tracker_project", "state_in_progress", "state_in_review", "default_kind"}
+
+
+def path(state_dir):
+    return os.path.join(state_dir, FILE)
+
+
+def read(state_dir):
+    """The overlay on disk: {} when there is none; a ConfigError when it cannot be used."""
+    try:
+        with open(path(state_dir)) as f:
+            overlay = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as err:
+        raise ConfigError(f"{path(state_dir)}: {err}") from None
+    check(overlay)
+    return overlay
+
+
+def write(state_dir, overlay):
+    credentials.write_private(state_dir, FILE, overlay)
+
+
+def check(overlay):
+    if not isinstance(overlay, dict):
+        raise ConfigError("the settings overlay must be a JSON object")
+    if "server" in overlay:
+        raise ConfigError("`server` is set in the config file only: it holds the state_dir where the overlay is found")
+
+
+def key_of(where):
+    for pattern, key in KEYED.items():
+        if len(pattern) == len(where) and all(p == "*" or p == w for p, w in zip(pattern, where)):
+            return key
+    return None
+
+
+def drop_nulls(value):
+    """An overlay value as it is added: a null inside a new table is just absent."""
+    if isinstance(value, dict):
+        return {k: drop_nulls(v) for k, v in value.items() if v is not None}
+    return copy.deepcopy(value)
+
+
+def merge_value(base, over, where):
+    key = key_of(where)
+    if key is not None and isinstance(over, list):
+        return merge_keyed(base if isinstance(base, list) else [], over, key, where)
+    if isinstance(base, dict) and isinstance(over, dict):
+        out = dict(base)
+        for k, v in over.items():
+            if v is None:
+                out.pop(k, None)                    # the default applies again; for a required key `parse` fails
+            elif k in out:
+                out[k] = merge_value(out[k], v, where + (k,))
+            else:
+                out[k] = drop_nulls(v)
+        return out
+    return drop_nulls(over)
+
+
+def merge_keyed(base, over, key, where):
+    out = [copy.deepcopy(e) for e in base]
+    seen = set()
+    for element in over:
+        if not isinstance(element, dict) or not isinstance(element.get(key), str) or not element[key]:
+            raise ConfigError(f"{'.'.join(where)}: every element needs a `{key}`")
+        if element[key] in seen:
+            raise ConfigError(f"{'.'.join(where)}: two elements have the {key} {element[key]!r}")
+        seen.add(element[key])
+        at = next((i for i, e in enumerate(out) if isinstance(e, dict) and e.get(key) == element[key]), None)
+        if element.get("_remove") is True:
+            if at is not None:
+                del out[at]
+            continue
+        element = {k: v for k, v in element.items() if k != "_remove"}
+        if at is None:
+            out.append(drop_nulls(element))
+        else:
+            out[at] = merge_value(out[at], element, where + (element[key],))
+    return out
+
+
+def merge(file_raw, overlay):
+    """The config the server runs: the file with the overlay over it. Neither argument is changed."""
+    check(overlay)
+    return merge_value(copy.deepcopy(file_raw), overlay, ())
+
+
+def flatten(raw, where=()):
+    """Every value of a config as {path: value}: tables go down, keyed lists go down by their key, other lists are one value."""
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            out.update(flatten(v, where + (k,)))
+        if not raw and where:
+            out[where] = {}
+    elif isinstance(raw, list) and key_of(where) and all(isinstance(e, dict) for e in raw):
+        for e in raw:
+            out.update(flatten(e, where + (str(e.get(key_of(where))),)))
+    else:
+        out[where] = raw
+    return out
+
+
+def is_guarded(where):
+    if where[:2] in GUARDED_UNDER_FREE:
+        return True
+    if where[0] in FREE_TOP:
+        return False
+    return not (where[0] == "projects" and len(where) >= 3 and where[2] in FREE_PROJECT)
+
+
+def changes(old_raw, new_raw):
+    """What a save changes: [{path, old, new, guarded}], by path. A value that is not there is None (a config value never is)."""
+    old, new = flatten(old_raw), flatten(new_raw)
+    out = []
+    for where in sorted(set(old) | set(new), key=lambda w: [str(p) for p in w]):
+        if old.get(where) != new.get(where):
+            out.append({"path": list(where), "old": old.get(where), "new": new.get(where), "guarded": is_guarded(where)})
+    return out
+
+
+def digest(guarded):
+    """SHA-256 of the canonical list of guarded changes: what the page shows is what it confirms."""
+    material = json.dumps([[c["path"], c["old"], c["new"]] for c in guarded], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def sources(overlay):
+    """The paths the overlay sets: those values come from it, the rest from the file."""
+    return sorted(list(w) for w in flatten(overlay))
+
+
+def plan(config_path, new_overlay):
+    """What saving `new_overlay` would do, from the file and overlay as they are on disk now. Raises ConfigError with the
+    parser's own message when the merged result is not a valid config; nothing is written here.
+    Returns {file, overlay, merged, new_merged, config, changes, guarded, digest}."""
+    from . import config as config_module
+    file_raw, overlay, merged = config_module.load_layers(config_path)
+    check(new_overlay)
+    new_merged = merge(file_raw, new_overlay)
+    new_config = config_module.parse(new_merged)
+    found = changes(merged, new_merged)
+    guarded = [c for c in found if c["guarded"]]
+    return {"file": file_raw, "overlay": overlay, "merged": merged, "new_merged": new_merged, "config": new_config,
+            "state_dir": config_module.parse_server(file_raw.get("server", {})).state_dir,
+            "changes": found, "guarded": guarded, "digest": digest(guarded)}
