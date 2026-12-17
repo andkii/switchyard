@@ -344,6 +344,24 @@ class Runs(Base):
         # the checker read the investigation, not a diff
         self.assertIn("Q1: PASS found in a.py", self.records("answers")[0]["prompt"])
 
+    def test_the_laws_text_comes_from_the_newest_install_of_the_plugin_whatever_the_list_order(self):
+        paths = {}
+        for version in ("0.1.3", "0.1.10", "0.1.5"):
+            directory = os.path.join(self.dir, "plugin-" + version)
+            os.makedirs(directory)
+            with open(os.path.join(directory, "ENGINEERING_LAWS.md"), "w") as f:
+                f.write(f"LAWS {version}\n")
+            paths[version] = directory
+        listing = [{"id": "g@g", "version": v, "installPath": paths[v], "scope": "local"} for v in ("0.1.3", "0.1.10", "0.1.5")]
+        listing.append({"id": "other@x", "version": "9.9.9", "installPath": paths["0.1.3"]})
+        gone = {"id": "g@g", "version": "0.2.0", "installPath": os.path.join(self.dir, "gone")}       # newest, but its file is not there
+        script = os.path.join(self.bin, "claude-list")
+        for entries, expected in ((listing, "LAWS 0.1.10\n"), (listing + [gone], "LAWS 0.1.10\n"), (list(reversed(listing)), "LAWS 0.1.10\n")):
+            with open(script, "w") as f:
+                f.write(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps({entries!r}))\n")
+            os.chmod(script, 0o755)
+            self.assertEqual(claude.laws_text(script, "g@g"), expected)
+
     def test_every_stage_prompt_carries_the_laws_text_and_no_credential_reaches_a_stage(self):
         self.behavior({"review": {"text": FAIL}, "final_check": {}})
         r = self.make()
