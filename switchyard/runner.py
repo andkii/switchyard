@@ -950,9 +950,7 @@ class Runner:
             tracker.set_state(self.tracker_command(project), project.tracker_project, task_ref, project.state_done, allow_closed=True)
         except tracker.TrackerError as err:
             return {"error": f"the state could not be set: {err}", "code": 502}
-        self.tracker_step(project, run["id"], "comment",
-                          lambda: tracker.comment(self.tracker_command(project), project.tracker_project, task_ref,
-                                                  f"Marked done by the owner: PR #{merged.get('number')} merged."))
+        self.tracker_step(project, run["id"], "comment", tracker.comment, task_ref, f"Marked done by the owner: PR #{merged.get('number')} merged.")
         self.event("owner_action", {"action": "mark done", "ref": task_ref}, run["id"])
         return {"done": task_ref, "pr": merged.get("number")}
 

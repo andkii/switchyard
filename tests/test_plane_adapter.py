@@ -225,6 +225,18 @@ class SetState(unittest.TestCase):
                 handle_with([], {"op": "set_state", "project": PROJECT, "ref": PROJECT, "state": name}, states=states, calls=calls)
             self.assertEqual([c for c in calls if c[0] == "PATCH"], [], name)
 
+    def test_a_closed_state_is_sent_only_with_allow_closed_true(self):
+        for flag, sent in ((True, True), ("yes", False), (1, False), (None, False)):
+            calls = []
+            request = {"op": "set_state", "project": PROJECT, "ref": PROJECT, "state": "Done"}
+            if flag is not None:
+                request["allow_closed"] = flag
+            try:
+                handle_with([], request, calls=calls)
+            except plane.Refused:
+                pass
+            self.assertEqual(bool([c for c in calls if c[0] == "PATCH"]), sent, flag)
+
     def test_the_old_state_environment_variables_are_not_ignored(self):
         for name, key in (("SWYD_PLANE_STATE_IN_PROGRESS", "state_in_progress"), ("SWYD_PLANE_STATE_IN_REVIEW", "state_in_review")):
             with self.assertRaisesRegex(RuntimeError, key):

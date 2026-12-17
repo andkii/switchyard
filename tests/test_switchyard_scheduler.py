@@ -421,6 +421,18 @@ class Wiring(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.parse(bad)
 
+    def test_state_done_parses_and_differs_from_the_other_two(self):
+        raw = raw_config("/tmp")
+        raw["projects"][0]["state_done"] = "Shipped"
+        self.assertEqual(config.parse(raw).projects[0].state_done, "Shipped")
+        for clash in ("Doing", "In review"):
+            raw["projects"][0]["state_done"] = clash
+            with self.subTest(clash=clash), self.assertRaisesRegex(config.ConfigError, "state_done must differ"):
+                config.parse(raw)
+        raw["projects"][0]["state_done"] = " "
+        with self.assertRaises(config.ConfigError):
+            config.parse(raw)
+
     def test_prs_of_branch_asks_for_the_close_time(self):
         with mock.patch.object(githost.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="[]", stderr="")
