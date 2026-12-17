@@ -9,12 +9,14 @@ import importlib.util
 import json
 import os
 import pkgutil
+import shutil
+import subprocess
 import sys
 import threading
 
 from . import adapters as adapters_package
 from . import config as config_module
-from . import credentials, settings, tracker
+from . import credentials, defaults, init, settings, tracker
 from .config import ConfigError
 
 FILE = "setup.json"
@@ -100,15 +102,114 @@ def tracker_table(adapter, values):
     return table
 
 
-def add_tracker(state_dir, adapter, values):
+def stage(state_dir, running, change):
+    """Apply `change(draft)` to the draft, check what the file, the overlay and the draft make together as a partial config (a
+    ConfigError names what is wrong and leaves the draft as it was), then write it. Returns that partial Config."""
+    with LOCK:
+        draft = read_draft(state_dir)
+        change(draft)
+        config = config_module.parse_partial(settings.merge(running or {}, draft))
+        write_draft(state_dir, draft)
+    return config
+
+
+def add_tracker(state_dir, running, adapter, values):
     """Put the tracker in the draft, after the config's own checks of the table. Returns the table."""
     table = tracker_table(adapter, values)
     config_module.parse_trackers({adapter: table}, state_dir)
-    with LOCK:
-        draft = read_draft(state_dir)
-        draft.setdefault("trackers", {})[adapter] = table
-        write_draft(state_dir, draft)
+    stage(state_dir, running, lambda draft: draft.setdefault("trackers", {}).__setitem__(adapter, table))
     return table
+
+
+def tool_version(command):
+    """The first line of `<command> --version`, or None."""
+    try:
+        proc = subprocess.run([command, "--version"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip().splitlines()[0] if proc.returncode == 0 and proc.stdout.strip() else None
+
+
+def found_agents(which=shutil.which, version=tool_version):
+    """The agents (config.AGENT_NAMES) looked for on PATH: [{name, command, version}], command None when not found."""
+    out = []
+    for name in config_module.AGENT_NAMES:
+        command = which(name)
+        out.append({"name": name, "command": command, "version": version(command) if command else None})
+    return out
+
+
+def add_agent(state_dir, running, name, which=shutil.which):
+    """The agent's command, as found on PATH, into the draft. Returns the command. Roles and the guard come with the standard pipelines."""
+    if name not in config_module.AGENT_NAMES:
+        raise ConfigError(f"unknown agent {name!r}: {', '.join(config_module.AGENT_NAMES)}")
+    command = which(name)
+    if not command:
+        raise ConfigError(f"{name} is not on PATH: install it and open this page again")
+    stage(state_dir, running, lambda draft: draft.setdefault("agents", {}).setdefault(name, {}).__setitem__("command", command))
+    return command
+
+
+def add_project(state_dir, running, body):
+    """A project into the draft: its id, the repository (a git checkout), the tracker and its project, and the two states. The
+    default branch is read from `origin/HEAD` as `init` does; when the repository has none, the body must give it."""
+    if not isinstance(body, dict):
+        raise ConfigError("body must be an object")
+    repo = body.get("repo")
+    if not isinstance(repo, str) or not os.path.isabs(repo) or not os.path.isdir(repo):
+        raise ConfigError("repo must be an absolute path to an existing directory")
+    repo = os.path.realpath(repo)
+    if init.git(repo, "rev-parse", "--git-dir") is None:
+        raise ConfigError(f"{repo} is not a git repository")
+    branch = body.get("default_branch") or init.detected_branch(repo)
+    if not branch:
+        raise ConfigError("this repository has no origin/HEAD, so its default branch cannot be read: give default_branch")
+    table = {"id": body.get("id"), "repo": repo, "default_branch": branch, "tracker": body.get("tracker"),
+             "tracker_project": body.get("tracker_project")}
+    for key in ("state_in_progress", "state_in_review"):
+        if body.get(key):
+            table[key] = body[key]
+    if not isinstance(table["id"], str) or not table["id"]:
+        raise ConfigError("id must be a non-empty string")
+
+    def change(draft):
+        projects = [p for p in draft.get("projects", []) if p.get("id") != table["id"]]
+        draft["projects"] = [*projects, table]
+    stage(state_dir, running, change)
+    return table
+
+
+def add_defaults(state_dir, running):
+    """The standard roles, guard plugin and pipelines into the draft (switchyard/defaults.py)."""
+    standard = defaults.standard()
+
+    def change(draft):
+        merged = settings.merge(draft, standard)
+        draft.clear()
+        draft.update(merged)
+    stage(state_dir, running, change)
+    return standard
+
+
+def finish_plan(config_path, state_dir):
+    """What Finish would save: the settings plan (5C.2) for the overlay with the draft over it and `[usage]` when nothing sets one.
+    Raises ConfigError with the parser's message when the result is not a complete config."""
+    draft = read_draft(state_dir)
+    overlay = settings.read(state_dir)
+    new_overlay = settings.merge(overlay, draft)
+    file_raw = config_module.load_layers(config_path)[0]
+    if "usage" not in settings.merge(file_raw, new_overlay):
+        new_overlay["usage"] = config_module.USAGE_DEFAULTS
+    return new_overlay, settings.plan(config_path, new_overlay)
+
+
+def finish(state_dir, new_overlay):
+    """Write the overlay and delete the draft."""
+    settings.write(state_dir, new_overlay)
+    try:
+        os.unlink(path(state_dir))
+    except FileNotFoundError:
+        pass
 
 
 def projects_of(command):
@@ -125,4 +226,6 @@ def missing(config):
         out.append("the Claude agent")
     if not config.projects:
         out.append("a project")
+    if not config.pipelines:
+        out.append("the standard pipelines")
     return out
