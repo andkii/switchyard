@@ -367,7 +367,16 @@ The total line reads "N runs, M review_ready, crossings: K", K in the failure co
 
 The one human decision before an unattended run is the mark that makes a task `ready` (`plan_approved`, the Plane label `agent-ready`). Anyone or anything that can set it (Plane write access, a model with a Plane tool) starts an agent run within a minute while the scheduler is running. What stands between that and harm: `auto_dispatch` is off by default and guarded, the scheduler starts paused, the selftest marker and the guard apply to every run, usage ceilings, `max_parallel`, the backlog gate and the daily cap bound the volume, and a gate crossing pauses it.
 
-### 5D.7 Not in P3
+### 5D.7 Mark done (the owner's click)
+
+Agents and Switchyard's runs never set a closed state (the law "no Done by agents", 5B.3); after a merge the owner moves the ticket by hand. P3 gives the page a button for it, so that the click is the owner's and nothing else is needed:
+
+- A task whose latest run has a `pr_created` event shows **Mark done** when the observer has written `pr_closed` with `state: MERGED` for that run and the task is not already in a `completed` or `cancelled` category.
+- `POST /api/tasks/<project>/<ref>/done` is the page's only (403 for the MCP header or a cross Origin, 401 and 403 as every POST, 409 while restarting); no MCP tool maps to it and it has no pending-action form, so a model cannot reach it. It checks the merge again with `gh pr list --head <branch> --state all` at click time (the stored event can be old) and answers 409 when no PR of the branch is merged.
+- The project names the state in `state_done` (a guarded setting, like `state_in_review`); without it the button is absent. `tracker.set_state` and the adapters keep refusing closed states, except for a request that carries `allow_closed: true`, which only this route sends; an adapter refuses a closed name without it as before.
+- The route comments on the ticket ("Marked done by the owner: PR #n merged"), writes `owner_action {action: "mark done"}` and leaves the run as it was. It is not a gate crossing: the audit looks at runs, and the owner made the move.
+
+### 5D.8 Not in P3
 
 Quiet hours; priorities (the tracker's order is not read); an automatic retry of a run that failed (S§7.4: the owner moves the task back); raising `max_parallel` (needs the pilot data); following a reopened PR.
 
@@ -728,6 +737,7 @@ Each slice is one PR with its own review. P3 is section 5D (its criteria are bel
 - AC9 A gate crossing (a `run_audit` with `crossing: true`) pauses the scheduler with a reason, once; Resume starts it again and the same crossing does not pause it again.
 - AC10 The Pilot block of the run detail shows outcome, trigger, per-stage turns and seconds, interventions and the owner review time; the total line counts crossings (a test makes one and sees K = 1).
 - AC11 A tick that raises (a `dispatch` that raises, a tracker that fails) is logged, shown as `last_error` and the next tick runs. The thread starts with `serve()` and is stopped before `Runner.shutdown()` on a normal stop and on the restart path (injected `execv`); a tick in flight at `begin_restart` starts no run. A tick racing an owner's click on the same task starts one run (the claim). A project with `auto_dispatch = true` and no `state_in_progress` or `state_in_review` is a config error.
+- AC13 Mark done: the button appears only for a task with a merged PR observed (`pr_closed MERGED`) and a configured `state_done`; the route sets the state with `allow_closed`, comments, writes the `owner_action`, answers 409 when the PR is not merged at click time, when the state is already closed or `state_done` is unset; 401 without the token, 403 for a wrong Host, a cross Origin or the MCP header; no MCP tool maps to it; the adapters refuse a closed state without `allow_closed` (tests with the `local` tracker and a fake `gh`).
 - AC12 Manual, UNVERIFIABLE in CI: with `auto_dispatch` on and the scheduler resumed, a ready task in the real tracker is picked within a minute, its run ends in a PR, and the task is not picked again while it stays in review.
 
 **P2d, design phase and owner review** (sections 6.2 to 6.4 and 6.7, design review view).
