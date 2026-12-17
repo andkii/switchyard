@@ -159,8 +159,10 @@ def parse_usage(raw):
 
 
 def parse_agents(raw):
-    if not isinstance(raw, dict) or not raw:
+    if raw is None or raw == {}:
         raise Incomplete("[agents] must define at least one agent")
+    if not isinstance(raw, dict):
+        raise ConfigError("[agents] must be a table of agents")
     agents = {}
     for name, table in raw.items():
         if name not in AGENT_NAMES:
@@ -450,8 +452,10 @@ def parse_trackers(raw, state_dir=None):
 
 
 def parse_projects(raw, agents, trackers):
-    if not isinstance(raw, list) or not raw:
+    if raw is None or raw == []:
         raise Incomplete("[[projects]] must list at least one project")
+    if not isinstance(raw, list):
+        raise ConfigError("[[projects]] must be a list of tables")
     projects, seen = [], set()
     for i, table in enumerate(raw):
         where = f"[[projects]] #{i + 1}"
@@ -527,9 +531,9 @@ def parse_partial(raw):
     """The config of what is set so far, for setup mode (workflow.md 5C.3): agents, trackers and projects are parsed when
     present and empty when not, `[usage]` takes the S§14.2 values when absent. A wrong value is still a ConfigError."""
     server = parse_server(raw.get("server", {}))
-    agents = parse_agents(raw["agents"]) if raw.get("agents") else {}
+    agents = parse_agents(raw["agents"]) if raw.get("agents") not in (None, {}) else {}
     trackers = parse_trackers(raw.get("trackers", {}), server.state_dir)
-    projects = parse_projects(raw["projects"], agents, trackers) if raw.get("projects") else ()
+    projects = parse_projects(raw["projects"], agents, trackers) if raw.get("projects") not in (None, []) else ()
     pipelines = parse_pipelines(raw.get("pipelines", {}), agents)
     return Config(server=server, usage=parse_usage(raw.get("usage", USAGE_DEFAULTS)), agents=agents, trackers=trackers,
                   projects=projects, ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
@@ -555,6 +559,8 @@ def load(path):
     file_raw, overlay, merged = load_layers(path)
     try:
         return parse(merged)
+    except Incomplete:
+        raise
     except ConfigError as err:
         if overlay:                    # say where the cause may be, and that the file alone is checked separately
             from . import settings

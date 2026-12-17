@@ -582,6 +582,7 @@ function render() {
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
   renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  document.getElementById("setup-open").hidden = !st.setup;                  // the way back into the setup after the drawer is closed
   if (st.setup && !setupShown) { setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
   if (runDetail && !document.getElementById("drawer").hidden) {
     const sig = JSON.stringify((st.runs || []).find(r => r.id === runDetail.id) || null);
@@ -1112,7 +1113,10 @@ function openSetup() {
     if (!s.setup) return [empty("Switchyard is set up. Change its settings under Settings.")];
     const creds = (await api("/api/credentials")).credentials;
     const refresh = async () => reloadDrawer();
-    return [el("div", {class: "muted"}, `Not set yet: ${s.missing.join(", ")}. Each step is saved as you go; nothing here edits a file.`),
+    const broken = s.draft_error ? el("div", {class: "bad"}, "The saved steps cannot be used and are ignored: " + s.draft_error + " ",
+      el("button", {type: "button", onclick: async () => { await api("/api/setup/discard", "POST", {}); await refresh(); }}, "Discard them and start again")) : null;
+    return [broken,
+            el("div", {class: "muted"}, `Not set yet: ${s.missing.join(", ")}. Each step is saved as you go; nothing here edits a file.`),
             el("h3", null, "1. Tracker"),
             ...s.trackers.map(t => el("div", null, el("div", {class: "cred-name"}, t, el("span", {class: "src stored"}, "added")),
                 ...creds.filter(c => c.trackers.includes(t)).map(c => credentialRow(c, refresh)), projectsButton(t))),
@@ -1457,6 +1461,7 @@ function start() {
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", () => reloadDrawer(true));   // Reload skips caches
   document.getElementById("settings-open").addEventListener("click", openSettings);
+  document.getElementById("setup-open").addEventListener("click", openSetup);
   setInterval(tick, 1000);
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();

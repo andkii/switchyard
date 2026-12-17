@@ -34,7 +34,7 @@ def main(argv=None):
         return doctor.run(args.config)
     if args.command == "service":
         return service.install(args.config)
-    setup_mode = False
+    setup_mode, draft_error = False, None
     try:
         merged = config_module.load_layers(args.config)[2]
         try:
@@ -42,7 +42,11 @@ def main(argv=None):
         except config_module.Incomplete:           # nothing is wrong, something is not set yet: the page sets it up (5C.3)
             if args.command == "serve":
                 state_dir = config_module.parse_server(merged.get("server", {})).state_dir
-                config = config_module.parse_partial(settings.merge(merged, setup.read_draft(state_dir)))
+                try:
+                    config = config_module.parse_partial(settings.merge(merged, setup.read_draft(state_dir)))
+                except config_module.ConfigError as err:      # the page is the only place to fix setup: it opens and says so
+                    draft_error = str(err)
+                    config = config_module.parse_partial(merged)
                 setup_mode = True
             elif args.command == "url":
                 config = config_module.parse_partial(merged)
@@ -63,7 +67,7 @@ def main(argv=None):
         print(f"{kept['url']}/#{kept['token']}")
         return 0
     try:
-        serve(config, Collector(config), args.config, merged, setup=setup_mode)
+        serve(config, Collector(config), args.config, merged, setup=setup_mode, draft_error=draft_error)
     except OSError as err:
         print(f"switchyard: {err}", file=sys.stderr)
         return 1

@@ -48,12 +48,25 @@ def description_of(name):
     spec = importlib.util.find_spec(f"{adapters_package.__name__}.{name}")
     if spec is None or not spec.origin or not spec.origin.endswith(".py"):
         return None
-    with open(spec.origin, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "DESCRIPTION" for t in node.targets):
-            return ast.literal_eval(node.value)
+    try:
+        with open(spec.origin, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "DESCRIPTION" for t in node.targets):
+                description = ast.literal_eval(node.value)
+                return description if well_formed(description, name) else None
+    except (OSError, SyntaxError, ValueError):       # one adapter that cannot be read must not hide the others
+        return None
     return None
+
+
+def well_formed(description, module):
+    """A description whose name is the adapter's module name (the command is built from it) and whose lists are lists of strings."""
+    names = lambda v: isinstance(v, list) and all(isinstance(n, str) for n in v)       # noqa: E731
+    arguments = description.get("arguments", []) if isinstance(description, dict) else None
+    return (isinstance(description, dict) and description.get("name") == module and names(description.get("env"))
+            and names(description.get("secrets")) and isinstance(arguments, list)
+            and all(isinstance(a, dict) and isinstance(a.get("name"), str) for a in arguments))
 
 
 def shipped():
@@ -100,15 +113,34 @@ def tracker_table(adapter, values):
     return table
 
 
-def add_tracker(state_dir, adapter, values):
-    """Put the tracker in the draft, after the config's own checks of the table. Returns the table."""
-    table = tracker_table(adapter, values)
-    config_module.parse_trackers({adapter: table}, state_dir)
+def stage(state_dir, running, change):
+    """Apply `change(draft)` to the draft, check what the file, the overlay and the draft make together as a partial config (a
+    ConfigError names what is wrong and leaves the draft as it was), then write it. Returns that partial Config."""
     with LOCK:
         draft = read_draft(state_dir)
-        draft.setdefault("trackers", {})[adapter] = table
+        change(draft)
+        config = config_module.parse_partial(settings.merge(running or {}, draft))
         write_draft(state_dir, draft)
+    return config
+
+
+def add_tracker(state_dir, running, adapter, values):
+    """Put the tracker in the draft, after the config's own checks of the table. Returns the table."""
+    if adapter in (running or {}).get("trackers", {}):
+        raise ConfigError(f"[trackers.{adapter}] is already in the config: change it under Settings")
+    table = tracker_table(adapter, values)
+    config_module.parse_trackers({adapter: table}, state_dir)
+    stage(state_dir, running, lambda draft: draft.setdefault("trackers", {}).__setitem__(adapter, table))
     return table
+
+
+def discard_draft(state_dir):
+    """Delete the draft: the way back when it cannot be used."""
+    with LOCK:
+        try:
+            os.unlink(path(state_dir))
+        except FileNotFoundError:
+            pass
 
 
 def projects_of(command):

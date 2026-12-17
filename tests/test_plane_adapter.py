@@ -523,10 +523,6 @@ class CreateChild(unittest.TestCase):
                     self.make(**more)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Projects(unittest.TestCase):
     """The `projects` op of the setup page (workflow.md 5C.3): the workspace's projects as {id, name}. The v1 list answering
     `results`, like the other lists, is [U] until the owner's first Check connection."""
@@ -556,3 +552,8 @@ class Projects(unittest.TestCase):
     def test_an_entry_without_an_id_and_name_fails_and_is_not_guessed(self):
         with self.assertRaises(RuntimeError):
             self.ask([{"id": PROJECT}])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
