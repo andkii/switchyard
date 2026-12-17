@@ -291,6 +291,46 @@ Owner decision 2026-12-16: everything is configurable from the page, secrets inc
 - **Applying.** A saved overlay applies on restart; between save and restart the server runs the old config, and its marker stays current for it. `POST /api/restart` (page only) is refused with port 0 (the new process would get another port) and while any run is active or setting up (`worktree_setup` runs inside an active run). It sets a `restarting` flag that makes `dispatch`, `answer`, Ask and terminal opens refuse, re-checks for active runs under the runner's start lock, finishes the HTTP response, calls `Runner.shutdown()` and closes terminals, flushes stdout and stderr, then the main thread runs `os.execv(sys.executable, sys.orig_argv)`: the same interpreter, flags and arguments, the same pid and environment. Python's descriptors are non-inheritable (PEP 446), so the listening socket, event streams and SQLite handle close; stage process groups are not in play because none is active. A run waiting for an answer holds no process and is left alone by `Runner.recover()` in the new process. The page's event stream retries and finds the server. The endpoint file's temporary names are random (5C.1), so a stale one cannot stop the start.
 - **Page.** A Settings section per config table, a field per value with its type and source, Save, and Save and restart.
 
+## 5F. The lifecycle from the page
+
+Owner requests 2026-12-17, after the first real run (an `investigate` run on SWYD-27): everything is doable from the Switchyard page, with user input only to add missing context, answer questions and approve; approval is Switchyard's own and is mirrored to the tracker; an investigation is not a plain report but may propose follow-up work; plugins are configurable; and a whole chain may later run without intermediate approvals (planned here, built later). What the first run showed: a finished run sat in a collapsed fold, its recommended fix went nowhere, and `agent-ready` had to be added in the tracker.
+
+### 5F.1 Approval (P2h)
+
+- **Approval is Switchyard's record.** A new table `approvals` (`project`, `task_ref`, `by`: `owner` or `policy`, `at`, `source`: `page`, `tracker` or `policy`; one row per task, the newest wins; removed by "Withdraw"). `tracker.is_ready` becomes: the task is in a backlog or unstarted state, and either an `approvals` row exists or the tracker reports `plan_approved` (a label set by hand in the tracker still counts, as before; the page shows which one). Everything that reads `plan_approved` today (the runner's `is_ready` gate, `/api/state`'s `ready`) goes through this one function.
+- **Mirror.** A new tracker op `mark_ready` (`project`, `ref`, `ready`: true or false) sets or removes the tracker's ready mark: the Plane adapter adds or removes the `agent-ready` label (the label named by its settings), the `local` tracker sets `plan_approved`. Approving writes the store row first, then calls the op; a failure is shown on the task ("approved here, not yet marked in the tracker") and retried on the next collector read, and never undoes the approval. The store is the source of truth; the tracker is a copy.
+- **The page.** A task that is not ready shows **Approve** and **Approve and run** (the second approves, then dispatches as a Run click would, with every gate checked); a ready task shows **Withdraw**. The routes `POST /api/tasks/<project>/<ref>/approve {run?: bool}` and `/withdraw` are the page's only: 403 for the MCP header or a cross Origin, no MCP tool maps to them and they have no pending-action form, so no model can approve (the law holds: an agent never marks work ready). Both write `owner_action {action: "approve" | "withdraw", ...}`; an approval is refused for a task that is not open.
+- **Finished runs are seen.** A run that ended `review_ready` shows in Needs you as a card "SWYD-27 finished: ready for your review" with the report (Markdown), the PR link when there is one and **Reviewed**, which writes `owner_action {action: "reviewed", run_id}` and removes the card. At most the 10 newest unreviewed runs show; older ones stay in the recent-runs fold. A PR run's card also goes when the observer of P3 (5D.4) records the PR closed.
+
+### 5F.2 Outcomes and proposals (P2i)
+
+- **A pipeline ends with a report and, optionally, proposals.** The run's output is as today (`pr` or `report`); in addition, a stage that is asked to may end with the heading `## Follow-ups` and one fenced `json` block holding a list of objects `{"title", "kind", "brief", "criteria": [...]}`. `kind` must name a configured pipeline. The `investigate`, `design` and `deliver` prompts say when to propose: only when the finding names concrete work.
+- **Parsing is strict and never fatal.** `verdict.py` gains `parse_followups(text)`: the last fenced `json` block under the last `## Follow-ups` heading; a block that is not a list, an entry missing a key or of the wrong type, an unknown `kind`, a title over 200 or a brief over 8000 characters or more than 10 criteria is dropped with the reason in a `proposals_invalid` event, and the report is kept whole. At most 10 proposals per run.
+- **Store.** A table `proposals` (`id`, `run_id`, `seq`, `title`, `kind`, `brief`, `criteria` as JSON, `status`: `proposed`, `approved`, `dismissed`, `task_ref` null until created, `created_at`). Rows are written when the run ends, in the same transaction as `run_ended`'s predecessor events. Event kinds: `proposals_created` (count), `proposals_invalid`, `proposal_approved`, `proposal_dismissed`.
+- **The page.** The finished-run card (5F.1) and the run detail list the proposals, each editable (title, kind, brief, criteria) and with **Approve**, **Approve and run** and **Dismiss**. All model text is shown as Markdown through the existing renderer (DOM nodes only). Approving a proposal creates the child task in the tracker with `create_child` (below) as a child of the run's task, then approves it as in 5F.1 in one step, the click being the plan approval; a failure after the task exists leaves it created and not approved, and a retry finds it by its marker. The routes are `POST /api/proposals/<id>/approve {run?, edits?}` and `/dismiss`, page-only as above.
+- **`create_child` is built here.** Section 6.5 schedules it with P2e; it moves to this slice for the `local` and the Plane tracker, with the same request and the idempotence marker (`switchyard-proposal <run id>/<proposal id>`). The Plane parent field is still [U]; the adapter test is against a recorded response, and the first real use is manual. P2e keeps `update_child`, plan entries and the flow view.
+- **Kinds.** An audit or a research spike is an `investigate` task whose brief and questions say so: the pipeline is the same read-only one, so they are not new kinds. A kind is added only when its pipeline differs (stages, role, output). A spike that needs web access is a question about what the `read` role allows, not a kind: [U] what the role lists permit today; settle it before a spike is relied on. An epic is a `design` task whose approval creates children (6.1); no new task type.
+
+### 5F.3 Plugins per kind of work (P2j, after P2g)
+
+- Today an agent has one `plugins` map (`{ "id" = true|false }`) written into every stage's settings file, and the first real run loaded sixteen of the owner's plugins (the init line lists them) although `plugins = {}`: the map only adds. The guard plugin is always on and cannot be switched off.
+- `[agents.<name>] plugins` stays the default for all stages. A `[work.<name>]` row (5E) gains `plugins` with the same shape, merged over the agent's map, so a kind can add a plugin it needs. A stage's resolved map is: the agent's map, then the row's, then the guard plugin set true. Values are checked as today (ids to booleans); the page shows the resolved map per stage.
+- **Disabling.** [U] whether `enabledPlugins` in `--settings` with `false` switches off a plugin the owner enabled in their own settings, and whether the CLI offers another way (`claude plugin --help`, the settings docs). The first step of P2j is a spike with a fake plugin and a recorded init line; if it cannot be disabled, the design says so on the page ("these plugins are loaded regardless") and offers add only. The selftest marker already hashes `plugins`.
+- A change to a plugin map is guarded (it changes what runs in a session) and makes the marker stale, as in 5C.2.
+
+### 5F.4 Chains without intermediate approvals (planned, not built)
+
+A chain is a task, the work it proposed, the work those proposed, and so on. Owner decision: a chain may later run end to end without the owner's approval at each link, which is a different setting of the same gate, not a different mechanism:
+
+- A project, and optionally a kind, may set `approval = "auto"` (default `"owner"`). Under it Switchyard records the approval itself: an `approvals` row with `by = "policy"` and the rule that applied, a `proposal_approved` event naming the policy, and the tracker mirror, exactly as a click would.
+- Limits that must exist before `auto` can be switched on, all checked at each approval: `max_chain_depth` (generations from the root task), `max_chain_runs` (runs for the chain) and a daily usage ceiling that is P3's (5D); a chain that reaches one stops and the next proposal waits for the owner. A chain is identified by its root task: children carry it through `parent_ref`.
+- The pause switch of P3 stops auto approval too. Switchyard never merges, never marks a task done and never closes a tracker item, in a chain or outside one: the autonomy law ends at the PR, so a chain ends with PRs and reports for the owner. P3's loop guard and backlog gate apply to every link.
+- Not built or specified further here: the limits' defaults, the page's chain view, and whether `auto` may approve a kind that writes code. They are decided with P3, which supplies the scheduler this needs.
+
+### 5F.5 Not in this section
+
+A chain view, per-task approval policy, approving by MCP (never), and any change to the `agent-ready` label's meaning in the tracker.
+
 ## 6. Task workflow
 
 ### 6.1 Shape
@@ -429,7 +469,7 @@ dimensions = [
 | `update_child` | `project`, `ref`, `title`, `brief`, `criteria` | `{}` |
 | `list_children` | `project`, `ref` | `{"tasks":[Task, ...]}` |
 
-`list_children` is added earlier, by the task view slice (5A.3); P2e adds the `marker` below to its entries.
+`list_children` is added earlier, by the task view slice (5A.3); `create_child` is built earlier too, by P2i (5F.2), with the marker below; P2e adds the marker to plan entries.
 
 - **Plane.** The work item's `parent` field sets the parent [U: through the REST API the adapter uses]. Created items get no `agent-ready` label (6.3, Children).
 - **Idempotence.**
@@ -636,6 +676,26 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC6 `doctor`, `selftest` and `mcp --config` read the same merged config as `serve` (tests).
 - AC7 Manual: edit a usage ceiling on the page, Save and restart, and the header shows the new ceiling. UNVERIFIABLE in CI.
 
+**P2h, approval and finished runs from the page** (section 5F.1), after P2g and before the P3 build. One PR.
+- AC1 `tracker.is_ready` is true for a backlog or unstarted task with an `approvals` row or `plan_approved`, false with neither, and false in a started or closed state; the runner's gate and `/api/state`'s `ready` use it (tests with the `local` tracker).
+- AC2 `POST /api/tasks/<project>/<ref>/approve` writes the row and calls `mark_ready` true; `withdraw` removes the row and calls it false; a `mark_ready` failure leaves the row, shows the task as not mirrored and is retried on the next read; both routes answer 401 without the token and 403 for a wrong Host, a cross Origin or the MCP header, have no MCP tool and no pending-action form, and refuse a task that is not open (409). `approve` with `run` dispatches with every gate checked.
+- AC3 The Plane adapter's `mark_ready` adds and removes the ready label, against a recorded response (an existing label is kept once; a missing label name is an error naming it); the `local` tracker sets `plan_approved`.
+- AC4 A run that ended `review_ready` is in `/api/state`'s needs-you data until `reviewed` is posted for it or its PR is recorded closed; at most 10; `reviewed` writes `owner_action`; the run detail and the card render the report as Markdown (the page's own check: `node --check`).
+- AC5 Manual, UNVERIFIABLE in CI: a task approved on the page shows the `agent-ready` label in the tracker, and Approve and run starts a run.
+
+**P2i, proposals** (section 5F.2), after P2h. One PR.
+- AC1 `parse_followups` returns the entries of the last `## Follow-ups` json block, and drops with a `proposals_invalid` reason: a non-list, a missing or mistyped key, an unknown kind, an over-long title or brief, more than 10 criteria; a report without the heading gives none; the report text is never changed.
+- AC2 A run that ends with valid proposals writes `proposals` rows and `proposals_created`; a run whose block is invalid writes the event and no rows; a cap of 10 holds.
+- AC3 Approving a proposal creates one child through `create_child` with the proposal's (edited) fields and the marker, sets it approved and writes `proposal_approved`; a failure after the child exists, then a retry, creates no second child (marker found by `list_children`); dismiss writes the event and creates nothing; both routes are page-only as in P2h.
+- AC4 `create_child` works against the `local` tracker and, against a recorded response, the Plane adapter (the parent set; no ready label); the Plane parent field is still [U] and the first real use is manual.
+- AC5 The `investigate` prompt asks for `## Follow-ups` only for concrete work; the prompt tests check the heading and the json shape are described.
+- AC6 Manual, UNVERIFIABLE in CI: an investigation that names a fix shows it as a proposal; Approve and run creates the child in the tracker and starts its run.
+
+**P2j, plugins per kind of work** (section 5F.3), after P2g and P2i.
+- AC1 A spike with a fake plugin and a recorded init line states whether `enabledPlugins` false switches off a plugin the owner enabled; the design is updated to what was found.
+- AC2 `[work.<name>] plugins` is parsed with the checks of an agent's map; a stage's resolved map is agent, then row, then the guard plugin true; the guard plugin cannot be set false in either; the stage settings file holds the resolved map (tests on the builder).
+- AC3 A plugin-map change is guarded and makes the selftest marker stale (tests on `settings.is_guarded` and the marker).
+
 **P2d, design phase and owner review** (sections 6.2 to 6.4 and 6.7, design review view).
 - AC1 With the `local` tracker, a fake `gh` and a bare remote: Start on a `design` kind task leads to a pushed design branch, a draft PR (fake `gh` recorded), review comments with scores, and the state `awaiting_owner`.
 - AC2 Request changes without a comment is refused. With one, it starts a revision on the same branch whose prompt contains the comment, and `revisions` increments. After `max_revisions` it is refused.
@@ -658,7 +718,7 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 
 ## 8. Tests
 
-As in S§11: unit tests with the standard library, fake `claude`, `gh` and tracker executables, and the `local` tracker (built in P2c-1 with every op but `create_child`, which P2e adds). For the WebSocket, a test client written against RFC 6455 in the test file. No new runtime dependency: xterm.js is a static file the browser loads.
+As in S§11: unit tests with the standard library, fake `claude`, `gh` and tracker executables, and the `local` tracker (built in P2c-1 with every op but `create_child`, which P2i adds). For the WebSocket, a test client written against RFC 6455 in the test file. No new runtime dependency: xterm.js is a static file the browser loads.
 
 ## 9. Not verified
 
