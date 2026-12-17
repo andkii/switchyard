@@ -50,7 +50,7 @@ class Hooks(unittest.TestCase):
                 for name in preflight.HOOK_NAMES:
                     self.assertEqual(oct(os.stat(os.path.join(target, name)).st_mode & 0o777), "0o755")
                 self.assertIsNone(preflight.hooks_refuse(target, branch))
-                self.assertIn("do not refuse", preflight.hooks_refuse(target, "other") or "do not refuse")   # hooks for one branch protect not another
+                self.assertIn("do not refuse a commit on other", preflight.hooks_refuse(target, "other"))      # hooks for one branch protect not another
 
     def test_the_shipped_main_only_hooks_do_not_protect_a_master_project(self):
         repo = make_repo(self.dir, "master")
@@ -85,6 +85,34 @@ class Hooks(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             preflight.plan(cfg, "nope")
 
+    def test_other_branches_are_not_judged_and_a_global_git_environment_does_not_matter(self):
+        repo = make_repo(self.dir)
+        cfg = make_config(self.dir, repo)
+        target = preflight.write_hooks(cfg.server.state_dir, cfg.projects[0])
+        with open(os.path.join(target, "pre-commit"), "a") as f:           # a project rule of its own: no commit message "x" anywhere
+            f.write('\n[ "$(git symbolic-ref --short HEAD)" = switchyard-scratch ] && exit 1\n')
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(self.dir, "nowhere")}):
+            self.assertIsNone(preflight.hooks_refuse(target, "main"))
+
+    def test_an_id_of_only_dots_and_a_state_dir_inside_the_repository_are_refused(self):
+        repo = make_repo(self.dir)
+        cfg = make_config(self.dir, repo)
+        import dataclasses
+        for bad in ("..", "."):
+            with self.subTest(id=bad), self.assertRaises(config.ConfigError):
+                preflight.write_hooks(cfg.server.state_dir, dataclasses.replace(cfg.projects[0], id=bad))
+        inside = dataclasses.replace(cfg, server=dataclasses.replace(cfg.server, state_dir=os.path.join(repo, "state")))
+        with self.assertRaisesRegex(config.ConfigError, "inside the repository"):
+            preflight.write_hooks(inside.server.state_dir, inside.projects[0])
+        self.assertFalse(os.path.exists(os.path.join(repo, "state")))
+
+    def test_a_tilde_in_core_hooks_path_is_expanded_by_git_for_the_comparison(self):
+        repo = make_repo(self.dir)
+        cfg = make_config(self.dir, repo)
+        with mock.patch.dict(os.environ, {"HOME": self.dir}):
+            subprocess.run(["git", "-C", repo, "config", "core.hooksPath", "~/hooks"], check=True, env={**os.environ})
+            self.assertEqual(preflight.current_value(repo), os.path.join(self.dir, "hooks"))
+
     def test_doctor_reports_hooks_that_do_not_protect_the_default_branch(self):
         repo = make_repo(self.dir)
         cfg = make_config(self.dir, repo)
@@ -96,6 +124,14 @@ class Hooks(unittest.TestCase):
 
 
 class Job(unittest.TestCase):
+    def test_a_partial_line_waits_for_its_rest_and_no_verdict_is_a_failure(self):
+        job = preflight.SelftestJob()
+        job.start(None, lambda cfg, out: (out.write("FAIL  x: "), out.write("the message\nnext"), None)[2])
+        deadline = time.time() + 5
+        while time.time() < deadline and job.status()["running"]:
+            time.sleep(0.01)
+        self.assertEqual((job.status()["lines"], job.status()["code"]), (["FAIL  x: the message", "next"], 1))
+
     def test_one_at_a_time_lines_streamed_and_a_crash_is_reported_not_lost(self):
         release = threading.Event()
 
@@ -167,6 +203,16 @@ class Api(unittest.TestCase):
         status, body = self.call("POST", "/api/setup/hooks", {"project": "ex", "confirm": directory})
         self.assertEqual(status, 409)
         self.assertEqual(self.call("POST", "/api/setup/hooks", {"project": "nope"})[0], 400)
+
+    def test_the_hooks_run_in_a_scratch_repository_only_when_asked_and_a_selftest_blocks_a_dispatch(self):
+        subprocess.run(["git", "-C", self.repo, "config", "core.hooksPath", os.path.join(self.dir, "empty")], check=True)
+        os.makedirs(os.path.join(self.dir, "empty"))
+        with mock.patch.object(web.preflight, "installed_plugins", lambda c: []):
+            quiet = next(r for r in self.call("GET", "/api/setup/checks")[1]["checks"] if r["name"] == "git hooks")
+            asked = next(r for r in self.call("GET", "/api/setup/checks?hooks=1")[1]["checks"] if r["name"] == "git hooks")
+        self.assertEqual(quiet["status"], "ok")                                   # set, and nothing was run
+        self.assertEqual(asked["status"], "fail")
+        self.assertIn("do not refuse a commit on main", asked["problem"])
 
     def test_checks_come_from_the_doctor_function_and_list_what_each_action_would_run(self):
         with mock.patch.object(web.preflight, "installed_plugins", lambda c: ["eng-laws@eng-laws"]):

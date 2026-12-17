@@ -546,7 +546,8 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server
         config = server.collector.config
         error = "not set up yet: finish the setup and restart" if server.setup else None
-        rows = list(doctor.results(config, error))
+        scratch = "hooks=1" in (self.path.partition("?")[2].split("&"))          # the hooks run in a scratch repository only when asked
+        rows = list(doctor.results(config, error, scratch_hooks=scratch))
         plans = []
         for project in config.projects:
             try:
@@ -971,6 +972,8 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.selftest_job = preflight.SelftestJob()
         self.scheduler = None
+        if runner is not None:
+            runner.hold = lambda: "a selftest is running from the page: it replaces the marker" if self.selftest_job.running else None
         self.setup, self.draft_error = setup, draft_error        # draft_error: the draft was not usable at start, and is ignored until discarded
         self.collector = collector
         self.runner = runner
