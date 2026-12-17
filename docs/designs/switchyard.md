@@ -352,7 +352,7 @@ CREATE TABLE events (                      -- append-only; the "logs what it did
 );
 ```
 
-Event kinds: `dispatch_refused` (with the gate that refused), `run_started`, `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch, and from P2h approve, withdraw and reviewed), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `settings_changed` (a credential or setting changed: the name only, never a value; from P2m), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`, and from P2i `proposals_created`, `proposals_invalid`, `proposal_approved` and `proposal_dismissed` (workflow.md 5F.2); the store also gains the tables `approvals` and `proposals` (5F.1, 5F.2). The current usage per agent and window is the newest `usage` event; nothing else stores it.
+Event kinds: `dispatch_refused` (with the gate that refused), `run_started` (with `trigger`: `owner` or `auto`), `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch, pause and resume of auto-dispatch, and from P2h approve, withdraw and reviewed), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `settings_changed` (a credential or setting changed: the name only, never a value; from P2m), `pr_closed` (the observer saw the run's PR merged or closed, P3), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`, and from P2i `proposals_created`, `proposals_invalid`, `proposal_approved` and `proposal_dismissed` (workflow.md 5F.2); the store also gains the tables `approvals` and `proposals` (5F.1, 5F.2). The current usage per agent and window is the newest `usage` event; nothing else stores it.
 
 ### 6.5 State machines
 
@@ -566,7 +566,7 @@ The tool lists are config (section 6.1), but a fixed forbidden set lives in code
 
 ## 12. Phases
 
-Each phase starts only when the owner accepts the previous one.
+Each phase starts only when the owner accepts the previous one (P3 was moved ahead of P2d and P2e by the owner on 2026-12-17: `workflow.md` section 5D).
 
 **P0, spikes** (answers the Claude and Plane [U] items, no product code): `--max-turns`, `--permission-prompts none`, `--allowedTools`/`--disallowedTools` patterns and the guard under `claude -p` on the current Claude Code; whether `rate_limit_event` appears on every `-p` run and what a run that hits the plan limit prints and exits with; whether background sessions refresh `rate_limits`; the shape of a `max_turns` stop in the `result` line; `-p` with `--session-id` and with `--resume` (does a resumed `-p` run continue the session or fork it); `--strict-mcp-config` with no `--mcp-config`; whether `claude -p` works with the stage environment allow-list (section 7.2); the permission rule syntax for absolute paths in deny rules; `--model` and `--effort` under `-p`; the Plane adapter's four ops against the real API, including the `agent-ready` label filter. Output: a findings section appended to the research doc.
 - AC1 Each item above has a recorded result (observed output or a documented source) in the research doc, or is marked still [U] with the reason.
@@ -606,7 +606,7 @@ Each phase starts only when the owner accepts the previous one.
 - AC4 A stage over its wall-clock cap is killed and the run ends `capped`.
 - AC5 The P2 action tools of section 9.5 exist; each one called through the MCP server creates a pending action and changes nothing until the owner confirms it on the page; an unconfirmed one expires after 10 minutes (tests).
 
-**P3, parallel and unattended.** `auto_dispatch`, concurrency limits, usage gate on every stage.
+**P3, parallel and unattended.** `auto_dispatch`, concurrency limits, usage gate on every stage. Designed in `workflow.md` section 5D, where its criteria are refined; AC1 to AC2b below exist since P2c-3, AC3 is 5D.3.
 - AC1 With fake agents, no more than `max_parallel` stages run at once (test).
 - AC2 With a usage reading at the ceiling, no stage starts and a `dispatch_refused` event names the usage gate (test).
 - AC2b With no reading, or only a stale one, for an agent, at most one stage of that agent runs until a fresh reading arrives (test).
@@ -647,6 +647,8 @@ These are initial values, not measurements. The pilot measures of P3 (turns and 
 | `max_parallel` | 2 (Claude 2) | one owner reviews the PRs; human review of agent code got slower (+3.5x latency) with fewer inline comments (-22%) as workload grew (Yu et al., arXiv:2606.22721, abstract). Raise only with P3 review-time data |
 | usage ceilings | 5-hour 80 %, 7-day 85 % | keeps headroom for the owner's own interactive sessions on the same plan |
 | usage max age | 15 min | readings older than one typical stage count as unknown |
+| `max_unreviewed` | 3 | one full parallel batch (`max_parallel`) and one more run awaiting the owner; the scheduler stops there so unreviewed work does not pile up (the review-latency finding under `max_parallel`) |
+| `max_auto_runs_per_day` | 6 | the author's estimate of what one owner can review in a day; bounds what a wrongly marked ready task can cost |
 
 ## 15. Not verified
 
