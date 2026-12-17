@@ -34,10 +34,11 @@ jobs:
       - name: Unit tests (with timing and coverage in the job summary)
         if: matrix.python-version == '3.x'
         env:
-          COVERAGE_CORE: sysmon     # low-overhead tracing; measured at under 1% of the suite's time on Python 3.14
+          COVERAGE_CORE: sysmon     # low-overhead tracing; measured at under 1% of a serial run's time on Python 3.14
         run: |
           python -m pip install --quiet coverage
-          coverage run --source=switchyard tests/timing_run.py
-          { echo '### Coverage (code run in the test process; adapters and fake CLIs run as subprocesses are not counted)'; echo; echo '```'; coverage report --skip-empty; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          TEST_COVERAGE=1 python tests/timing_run.py
+          coverage combine --quiet
+          { echo '### Coverage (code run in the test processes; adapters and fake CLIs run as subprocesses of a test are not counted)'; echo; echo '```'; coverage report --skip-empty; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Page script parses
         run: node --check switchyard/static/app.js

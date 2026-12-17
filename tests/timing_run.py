@@ -2,8 +2,12 @@
 per test file, printed and, in CI, written to the job summary ($GITHUB_STEP_SUMMARY). Standard library only. Not collected as a
 test (its name does not start with `test`)."""
 import collections
+import concurrent.futures
+import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -35,20 +39,62 @@ def report(times, wall):
     return "\n".join(lines) + "\n"
 
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, here)
-    suite = unittest.defaultTestLoader.discover(here)
-    started = time.monotonic()
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def run_one(name, times_file):
+    """One test file in this process; its per-test times go to `times_file` as JSON."""
+    sys.path.insert(0, HERE)
+    suite = unittest.defaultTestLoader.discover(HERE, pattern=name + ".py")
     result = unittest.TextTestRunner(verbosity=2, resultclass=Timed).run(suite)
-    text = report(Timed.times, time.monotonic() - started)
+    with open(times_file, "w", encoding="utf-8") as f:
+        json.dump(Timed.times, f)
+    return 0 if result.wasSuccessful() else 1
+
+
+def workers():
+    """TEST_WORKERS, else one per CPU up to 4. The test files share nothing: each makes its own temporary directories and binds
+    its servers to free ports."""
+    try:
+        return max(1, int(os.environ["TEST_WORKERS"]))
+    except (KeyError, ValueError):
+        return max(1, min(4, os.cpu_count() or 1))
+
+
+def names():
+    """Test files, largest first so the long ones start early."""
+    found = [f[:-3] for f in os.listdir(HERE) if f.startswith("test_") and f.endswith(".py")]
+    return sorted(found, key=lambda n: -os.path.getsize(os.path.join(HERE, n + ".py")))
+
+
+def main():
+    started = time.monotonic()
+    ok, times, output = True, {}, []
+    with tempfile.TemporaryDirectory() as tmp:
+        def one(name):
+            times_file = os.path.join(tmp, name + ".json")
+            prefix = [sys.executable, "-m", "coverage", "run"] if os.environ.get("TEST_COVERAGE") else [sys.executable]
+            proc = subprocess.run(prefix + [os.path.abspath(__file__), "--only", name, times_file], capture_output=True, text=True)
+            return name, proc.returncode, proc.stdout + proc.stderr, times_file
+        with concurrent.futures.ThreadPoolExecutor(workers()) as pool:
+            for name, code, text, times_file in pool.map(one, names()):
+                output.append(f"===== {name} {'ok' if code == 0 else 'FAILED'}\n{text}")
+                ok = ok and code == 0
+                try:
+                    with open(times_file, encoding="utf-8") as f:
+                        times.update(json.load(f))
+                except (OSError, ValueError):
+                    ok = False
+    for chunk in output:                               # a file's lines stay together: only failures need reading in full
+        print(chunk)
+    text = report(times, time.monotonic() - started)
     print("\n" + text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write(text)
-    return 0 if result.wasSuccessful() else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_one(sys.argv[2], sys.argv[3]) if sys.argv[1:2] == ["--only"] else main())
