@@ -141,10 +141,11 @@ function renderNeeds(st) {
   const stale = sessions.filter(notRunning);
   const pending = (st.pending || []).filter(p => p.expires_at > now());
   const runs = (st.runs || []).filter(r => show(r.project) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome))));
-  const total = pending.length + runs.length + needs.length;
+  const finished = (st.runs || []).filter(isFinished).filter(r => show(r.project));
+  const total = pending.length + runs.length + finished.length + needs.length;
   document.getElementById("n-needs").textContent = total;
   const box = document.getElementById("needs");
-  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, needs, stale.map(s => s.id)]);
+  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, finished.map(r => [r.id, r.pr_url]), needs, stale.map(s => s.id)]);
   if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
   box.dataset.sig = sig;
   const typed = new Map([...box.querySelectorAll(".answer textarea")].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
@@ -152,6 +153,7 @@ function renderNeeds(st) {
   box.replaceChildren(
     ...pending.map(pendingCard),
     ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r), answerForm(r)) : runRow(r)),
+    ...finished.map(finishedRow),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
     ...(stale.length ? [fold("not-running", stale.length + " not running", stale.map(sessionRow))] : []));
   for (const t of box.querySelectorAll(".answer textarea")) {
@@ -195,6 +197,28 @@ function startRun(project, task) {
   act("/api/runs", {project, task_ref: task.ref}, `Run started on ${task.key}.`);
 }
 
+// Approval is Switchyard's own record, copied to the tracker (workflow.md 5F.1). Only the page can make or undo it.
+const taskPath = (project, task, what) => `/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(task.ref)}/${what}`;
+const approvable = t => t && !t.ready && ["backlog", "unstarted"].includes(t.category);
+
+async function approveTask(project, task, run) {
+  if (run && !confirm(`Approve ${task.key} (${task.title}) and start an agent run?\nIt uses your Claude plan and ends in a pull request for you to review.`)) return null;
+  const out = await act(taskPath(project, task, "approve"), {run}, `Approved ${task.key}.`);
+  if (out && !out.mirrored) notice(`${task.key} is approved here, not yet marked in the tracker (${out.mirror_error}). It will be retried.`, true);
+  if (out && out.run && out.run.refused) notice(`Approved, but the run was refused at ${out.run.refused}: ${out.run.message}`, true);
+  else if (out && out.run) notice(`Approved ${task.key} and started a run.`);
+  return out;
+}
+
+const withdrawTask = (project, task) => act(taskPath(project, task, "withdraw"), {}, `Withdrew the approval of ${task.key}.`);
+
+function approvalText(t) {
+  const a = t.approval;
+  if (a && a.state === "approved") return a.mirror === "pending" ? "approved here, not yet marked in the tracker" : a.by === "policy" ? "approved by policy" : "approved";
+  if (a && a.state === "withdrawn") return a.mirror === "pending" ? "withdrawn here, not yet removed in the tracker" : "not approved (withdrawn)";
+  return t.plan_approved ? "approved in the tracker" : "not approved";
+}
+
 const runLabel = r => el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openRun(r.id); }}, [r.key, " ", r.title].join(""));
 const mmss = s => { s = Math.max(0, Math.round(s)); return s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`; };
 
@@ -204,6 +228,17 @@ function capsText(r) {
   const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
   const c = st.caps;
   return [st.name, `${mmss(sec)}${c ? "/" + mmss(c.seconds) : ""}`, `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`].join(" ");
+}
+
+// A run that ended `review_ready` waits for the owner to read it until Reviewed (workflow.md 5F.1).
+const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed;
+
+function finishedRow(r) {
+  return row(lamp("green", "finished"), [r.project + " ", runLabel(r)],
+             ["finished, ready for your review", r.pr_url ? link(r.pr_url, "pull request") : null,
+              el("button", {type: "button", title: "Open the run's report", onclick: () => openRun(r.id)}, "Open"),
+              el("button", {type: "button", title: "Done reading it: take this off the list",
+                            onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/reviewed`, {}, "Marked as reviewed.")}, "Reviewed")]);
 }
 
 function runRow(r) {
@@ -219,9 +254,9 @@ function runRow(r) {
 function renderRuns(st) {
   const runs = (st.runs || []).filter(r => show(r.project));
   const active = runs.filter(r => r.status === "running" || r.status === "lost");
-  const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome));
+  const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome) && !isFinished(r));
   document.getElementById("n-runs").textContent = active.length;
-  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url]));
+  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(
@@ -365,7 +400,8 @@ async function loadClosed(projectId) {
 const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
   el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
   [t.kind ? el("span", {class: "tag"}, t.kind) : null,
-   t.ready && last && last.runner ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null]);
+   t.ready && last && last.runner ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
+   approvable(t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null]);
 
 function closedFold(projectId) {
   const got = closedTasks[projectId];
@@ -603,9 +639,13 @@ function openTask(projectId, t) {
     const task = await api(`/api/tasks/${encodeURIComponent(projectId)}/${encodeURIComponent(t.ref)}` + (fresh ? "?fresh=1" : ""));
     return [
       el("div", {class: "meta"}, link(task.url, task.key, "key"), task.state, task.kind && "kind " + task.kind,
-         el("span", null, lamp(task.plan_approved ? "green" : "", ""), task.plan_approved ? " plan approved" : " not approved")),
+         el("span", null, lamp(task.ready ? "green" : "", ""), " " + approvalText(task))),
       el("p", null, el("button", {type: "button", onclick: () => openTaskView(projectId, task.ref)}, "Task view"), " ",
-         last && last.runner ? el("button", {type: "button", onclick: () => startRun(projectId, task)}, "Run") : null),
+         last && last.runner && task.ready ? el("button", {type: "button", onclick: () => startRun(projectId, task)}, "Run") : null, " ",
+         last && last.runner && approvable(task) ? [el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, false)) openTask(projectId, t); }}, "Approve"), " ",
+                                                    el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, true)) openTask(projectId, t); }}, "Approve and run")] : null,
+         last && last.runner && task.ready && ["backlog", "unstarted"].includes(task.category)
+           ? el("button", {type: "button", onclick: async () => { if (await withdrawTask(projectId, task)) openTask(projectId, t); }}, "Withdraw") : null),
       el("h3", null, "Brief"), el("p", {class: "brief"}, task.brief || "No brief."),
       el("h3", null, "Acceptance criteria"),
       task.criteria.length ? el("ol", null, task.criteria.map(c => el("li", null, c))) : empty("No criteria."),

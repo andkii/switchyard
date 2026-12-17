@@ -15,6 +15,7 @@ import uuid
 from dataclasses import asdict
 
 from . import enforce, githost, selftest, tracker, verdict
+from .approvals import Approvals
 from .drivers import claude
 from .model import Task
 from .store import ActiveRun, Store
@@ -91,6 +92,7 @@ class Runner:
         self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
         self.restarting = False               # set once the server is about to re-exec itself: no run may start
         self.runs_cache = None                # (store.changes, time, views) of runs_state
+        self.approvals = Approvals(config, store, clock)
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
@@ -187,8 +189,9 @@ class Runner:
             task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
         except tracker.TrackerError as err:
             raise Refused("is_ready", f"the task could not be read from the tracker: {err}") from None
-        if not tracker.is_ready(task):
-            why = "is not marked plan_approved" if not task.plan_approved else f"is in state {task.state!r} (category {task.category})"
+        if not tracker.is_ready(task, self.approvals.row(project.id, task.ref)):
+            why = (f"is in state {task.state!r} (category {task.category})" if task.category not in ("backlog", "unstarted")
+                   else "is not approved (approve it on the page, or mark it ready in the tracker)")
             raise Refused("is_ready", f"{task.key} {why}: only an approved task in a backlog or unstarted state can run")
         if not self.marker_current():
             raise Refused("selftest", "no current selftest marker: run `switchyard selftest` (a CLI, plugin or tool-list change needs a new one)")
@@ -752,7 +755,7 @@ class Runner:
             return "waiting"
         return "running" if self.clock() - run["started_at"] < 5 else "lost"      # a claim just made has no thread for a moment
 
-    def run_view(self, run):
+    def run_view(self, run, reviewed=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
         snap = json.loads(run["task_snapshot"])
@@ -764,6 +767,7 @@ class Runner:
             base = current["name"].removeprefix("answer:")
             spec = next((sp for sp in pipeline.stages if sp.name == base), None)
         status = self.run_status(run)
+        reviewed = reviewed if reviewed is not None else self.store.reviewed_runs()
         pr = next((e["data"]["url"] for e in reversed(self.store.events(run_id, "pr_created"))), None)
         questions = verdict.questions(stages[-1]["output"] or "") if status == "waiting" and stages else None
         return {"id": run_id, "project": run["project"], "task_ref": run["task_ref"], "key": snap.get("key"), "title": snap.get("title"),
@@ -775,7 +779,7 @@ class Runner:
                 "turns": sum(s["turns"] or 0 for s in stages),
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
-                "pr_url": pr, "questions": questions}
+                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed}
 
     def runs_state(self, ended=10):
         """For `/api/state`: every active run and the newest `ended` that ended. Kept until the store changes again, since every
@@ -786,13 +790,15 @@ class Runner:
             return kept[2]
         changes = self.store.changes
         rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
-        views = [self.run_view(r) for r in rows]
+        reviewed = self.store.reviewed_runs()
+        views = [self.run_view(r, reviewed) for r in rows]
         with self.lock:
             self.runs_cache = (changes, self.clock(), views)
         return views
 
     def runs_of_task(self, project_id, task_ref):
-        return [self.run_view(r) for r in self.store.runs_of(project_id, task_ref)]
+        reviewed = self.store.reviewed_runs()
+        return [self.run_view(r, reviewed) for r in self.store.runs_of(project_id, task_ref)]
 
     def run_detail(self, run_id):
         """For `GET /api/runs/<id>`: the view, every stage with its output, the end-of-run summary and the events (usage left out)."""
@@ -805,6 +811,17 @@ class Runner:
                     stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output")}
                             for s in self.store.stages(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]])
+
+    def mark_reviewed(self, run_id):
+        """The owner has read a finished run (the page's Reviewed button): its card leaves Needs you (workflow.md 5F.1)."""
+        run = self.store.run(run_id)
+        if run is None:
+            return {"error": "no run with that id"}
+        if not run["ended_at"]:
+            return {"error": "that run has not ended"}
+        if run_id not in self.store.reviewed_runs():
+            self.event("owner_action", {"action": "reviewed"}, run_id)
+        return {"reviewed": run_id}
 
     def stop(self, run_id):
         with self.lock:

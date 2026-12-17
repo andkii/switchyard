@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config as config_module
 from . import credentials, endpoint, selftest, settings, taskview, term, tracker
+from .approvals import ApprovalError
 from .ask import Asker
 from .drivers import claude
 from .model import CLOSED_CATEGORIES
@@ -123,6 +124,11 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 2 and parts[1] == "clear":
                 return self.clear_credential(parts[0])
             return self.send_error(404)
+        if (path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] in ("approve", "withdraw")) or \
+                (path.startswith("/api/runs/") and len(parts) == 2 and parts[1] == "reviewed"):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "approving and reviewing are for the page only"})
+            return self.owner_gate(parts)
         if path == "/api/ask":
             if not self.origin_ok():
                 return self.send_json(403, {"error": "Origin not allowed"})
@@ -187,6 +193,37 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(self.rfile.read(length)), None
         except ValueError:
             return None, (400, "body is not JSON")
+
+    def owner_gate(self, parts):
+        """POST /api/tasks/<project>/<ref>/approve {run?}, /withdraw and POST /api/runs/<id>/reviewed: the owner's own
+        decisions (workflow.md 5F.1). Page only: no MCP tool maps to them, and a model never gets to approve work."""
+        runner = self.server.runner
+        if runner is None:
+            return self.send_json(*self.no_runner())
+        if self.server.restarting:
+            return self.send_json(409, {"error": "the server is restarting to apply settings"})
+        body, problem = self.read_json_body()
+        if problem:
+            return self.send_json(problem[0], {"error": problem[1]})
+        if not isinstance(body, dict):
+            return self.send_json(400, {"error": "body must be a JSON object"})
+        if parts[-1] == "reviewed":
+            out = runner.mark_reviewed(parts[0])
+            return self.send_json(200 if "error" not in out else 404 if out["error"].startswith("no run") else 409, out)
+        project, ref, what = parts
+        if len(ref) > self.MAX_FIELD or not ref.isprintable():
+            return self.send_json(400, {"error": "task_ref is a short printable string"})
+        run = body.get("run", False)
+        if not isinstance(run, bool):
+            return self.send_json(400, {"error": "run must be true or false"})
+        try:
+            out = runner.approvals.approve(project, ref) if what == "approve" else runner.approvals.withdraw(project, ref)
+        except ApprovalError as err:
+            return self.send_json(err.status, {"error": str(err)})
+        self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else "not yet mirrored")
+        if run and what == "approve":
+            out["run"] = runner.dispatch(project, ref)      # every gate is checked, as for a Run click; the approval stands either way
+        return self.send_json(200, out)
 
     def usage_refusal(self):
         """Why the usage gate refuses a Claude session now, or None. Readings older than max_age_s count as unknown (D11)."""
@@ -616,6 +653,11 @@ class Handler(BaseHTTPRequestHandler):
         except tracker.TrackerError as err:
             self.log_message("task %s/%s: %s", project_id, ref, err)
             return self.send_json(502, {"error": str(err)})
+        runner = self.server.runner
+        if runner is not None and isinstance(task, dict):     # the approval is Switchyard's, so it is read now, not from the 30 s cache
+            row = runner.approvals.row(project_id, ref)
+            task = dict(task, ready=tracker.ready(task.get("plan_approved"), task.get("category"), row),
+                        approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule")} if row else None)
         return self.send_json(200, task)
 
     def closed_tasks(self, project_id):
@@ -724,6 +766,9 @@ class Server(ThreadingHTTPServer):
         self.pending = Pending(record=self.record, on_change=collector.poke)
         if runner is not None:
             runner.store.on_change = collector.poke        # a run, a stage or an event is a change of the page's state
+        if runner is not None:
+            collector.approvals = runner.approvals.rows
+            collector.after_tasks = runner.approvals.retry
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons
