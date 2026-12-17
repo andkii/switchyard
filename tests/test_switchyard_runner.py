@@ -867,6 +867,120 @@ class Api(Base):
         self.assertIsNone(web.make_runner(cfg, None))
 
 
+class MarkDone(Base):
+    """Workflow.md 5D.7 and 5D.5: the owner's Mark done after a merge, and the pilot measures of a run."""
+    TOKEN, serve, post = Api.TOKEN, Api.serve, Api.post
+    PR = [{"number": 7, "state": "MERGED", "mergedAt": "2026-01-02T00:00:00Z", "closedAt": "2026-01-02T00:00:00Z", "baseRefName": "main"}]
+
+    def setup_run(self, with_pr=True, done="Shipped", prs=None, trigger="owner"):
+        r = self.make(lambda raw: raw["projects"][0].update(state_done=done) if done else None)
+        r.store.start_run("r1", "ex", "1", asdict_task(), "claude", "/w", "agent/L-1", "base", trigger)
+        if with_pr:
+            r.store.event("pr_created", {"url": "https://github.com/example/repo/pull/7"}, "r1")
+        r.store.end_run("r1", "review_ready")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump(self.PR if prs is None else prs, f)
+        return r
+
+    def test_it_sets_the_done_state_comments_and_records_the_owners_action(self):
+        r = self.setup_run()
+        out = r.mark_done("ex", "1")
+        self.assertEqual(out, {"done": "1", "pr": 7})
+        self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Shipped")
+        self.assertIn("Marked done by the owner: PR #7 merged.", self.comments("1"))
+        self.assertEqual([e["data"]["action"] for e in r.store.events("r1", "owner_action")], ["mark done"])
+        self.assertEqual(r.store.run("r1")["outcome"], "review_ready")             # the run is left as it was
+
+    def test_it_refuses_without_a_state_done_a_pr_a_merge_or_when_closed_already(self):
+        cases = [("no state_done", dict(done=None), "no state_done"), ("no PR run", dict(with_pr=False), "ended with a pull request"),
+                 ("not merged", dict(prs=[{"number": 7, "state": "OPEN", "mergedAt": None, "closedAt": None}]), "is merged")]
+        for name, kw, text in cases:
+            with self.subTest(name):
+                r = self.setup_run(**kw)
+                out = r.mark_done("ex", "1")
+                self.assertEqual(out["code"], 409)
+                self.assertIn(text, out["error"])
+                self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
+        data = self.tracker_data()
+        data["tasks"][0]["state"] = "Shipped"
+        with open(self.tracker_file, "w") as f:
+            json.dump(data, f)
+        self.assertIn("already closed", self.setup_run().mark_done("ex", "1")["error"])
+
+    def test_a_pr_merged_into_another_branch_is_not_a_merge(self):
+        r = self.setup_run(prs=[dict(self.PR[0], baseRefName="elsewhere")])
+        self.assertIn("merged into main", r.mark_done("ex", "1")["error"])
+        self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
+
+    def test_the_review_time_is_the_prs_own_time_when_written(self):
+        r = self.setup_run()
+        run = r.store.run("r1")
+        merged_at = run["ended_at"] + 90
+        iso = __import__("datetime").datetime.fromtimestamp(merged_at, __import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        r.store.event("pr_closed", {"state": "MERGED", "at": iso}, "r1")
+        self.assertEqual(r.run_detail("r1")["pilot"]["review_seconds"], 90)
+
+    def test_a_task_already_in_the_done_state_is_refused_so_a_double_click_writes_once(self):
+        r = self.setup_run(done="Backlog")          # a non-closed state: the closed check cannot save a second click
+        self.assertEqual(r.mark_done("ex", "1")["done"], "1")
+        self.assertIn("already closed", r.mark_done("ex", "1")["error"])
+        self.assertEqual(self.comments("1").count("Marked done by the owner: PR #7 merged."), 1)
+
+    def test_only_this_route_may_send_a_closed_state(self):
+        r = self.setup_run()
+        with self.assertRaisesRegex(tracker.TrackerError, "never closes"):
+            tracker.set_state(r.config.trackers["t"], "P", "1", "Shipped")
+        proc = subprocess.run([sys.executable, "-m", "switchyard.adapters.local", self.tracker_file], input=json.dumps(
+            {"op": "set_state", "project": "P", "ref": "1", "state": "Shipped", "allow_closed": "yes"}), capture_output=True, text=True, cwd=ROOT)
+        self.assertNotEqual(proc.returncode, 0)                                  # only the boolean true counts
+
+    def test_the_route_is_the_pages_and_checks_everything_the_other_owner_routes_do(self):
+        r = self.setup_run()
+        port = self.serve(r)
+        path = "/api/tasks/ex/1/done"
+        self.assertEqual(self.post(port, path, token="")[0], 401)
+        self.assertEqual(self.post(port, path, host="evil.example")[0], 403)
+        self.assertEqual(self.post(port, path, origin="http://evil.example")[0], 403)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", path, body="{}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN, "X-Switchyard-Origin": "mcp"})
+        self.assertEqual(conn.getresponse().status, 403)
+        conn.close()
+        self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
+        self.assertEqual(self.post(port, path)[0], 200)
+        self.assertFalse(any("done" in t.path for t in __import__("switchyard.mcp", fromlist=["TOOLS"]).TOOLS))
+
+    def test_the_page_state_lists_merged_tasks_and_the_pilot_totals(self):
+        r = self.setup_run()
+        self.assertEqual(r.merged_tasks(), {})
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x"}, "r1")
+        self.assertEqual(r.merged_tasks(), {"ex/1": True})
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", "agent/L-1b", "base")    # a newer run is working on the task
+        self.assertEqual(r.merged_tasks(), {})
+        self.assertIn("has not ended with a pull request", r.mark_done("ex", "1")["error"])           # and the click is refused too
+        self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
+        r.store.event("pr_created", {"url": "u"}, "r2")
+        r.store.end_run("r2", "review_ready")
+        self.assertEqual(r.merged_tasks(), {})                                               # its PR is not closed yet
+        r.store.event("run_audit", {"crossing": True, "reasons": ["x"]}, "r1")
+        self.assertEqual(r.pilot_totals(), {"runs": 2, "review_ready": 2, "crossings": 1})
+        r.store.event("run_audit", {"crossing": False, "reasons": []}, "r1")                 # the run's last audit decides, as in its Pilot block
+        self.assertEqual(r.pilot_totals()["crossings"], 0)
+
+    def test_the_pilot_block_of_the_run_detail(self):
+        r = self.setup_run(trigger="auto")
+        r.store.event("owner_action", {"action": "answer"}, "r1")
+        r.store.event("owner_action", {"action": "reviewed"}, "r1")                  # not an intervention
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x"}, "r1")
+        pilot = r.run_detail("r1")["pilot"]
+        self.assertEqual((pilot["trigger"], pilot["interventions"], pilot["pr"], pilot["outcome"], pilot["crossing"]),
+                         ("auto", 1, "MERGED", "review_ready", False))
+        self.assertIsInstance(pilot["review_seconds"], int)
+
+
+def asdict_task():
+    return {"ref": "1", "key": "L-1", "title": "Task 1", "state": "Todo", "kind": "deliver"}
+
+
 class Units(unittest.TestCase):
     def test_render_fills_placeholders_once_and_leaves_task_text_alone(self):
         out = runner.render("{task.title} / {diff} / {nope} / {", {"task.title": "has {diff} in it", "diff": "D"})

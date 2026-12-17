@@ -321,6 +321,9 @@ function renderRuns(st) {
   const active = runs.filter(r => r.status === "running" || r.status === "lost");
   const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome) && !isFinished(r));
   document.getElementById("n-runs").textContent = active.length;
+  const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
+  document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs, ${total.review_ready} review_ready, crossings: `,
+    el("span", {class: total.crossings ? "bad" : ""}, total.crossings)] : []));
   const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
@@ -393,6 +396,13 @@ function runDetailNodes(d) {
                     d.status === "running" || d.status === "waiting"
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
   if (d.status === "waiting") nodes.push(answerForm(d));
+  if (d.pilot) {
+    const pilot = d.pilot;
+    nodes.push(el("h3", null, "Pilot"), el("div", {class: "meta"}, ...[`started by ${pilot.trigger === "auto" ? "the scheduler" : "you"}`,
+      `${pilot.interventions} intervention${pilot.interventions === 1 ? "" : "s"}`,
+      pilot.review_seconds != null ? `review ${mmss(pilot.review_seconds)} after the run ended (pull request ${String(pilot.pr).toLowerCase()})` : "no review time seen yet",
+      pilot.crossing ? "GATE CROSSING" : null].filter(Boolean).map(m => el("span", {class: m === "GATE CROSSING" ? "bad" : ""}, m))));
+  }
   nodes.push(el("h3", null, "Stages", el("span", null, d.stages.length)),
              ...(d.stages.length ? d.stages.map(stage) : [empty("No stage has started.")]));
   nodes.push(el("h3", null, "Summary"), d.summary ? el("div", {class: "md"}, ...markdown(d.summary)) : empty(d.status === "ended" ? "No summary was written." : "Written when the run ends."));
@@ -475,8 +485,24 @@ async function loadClosed(projectId) {
 const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
   el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
   [t.kind ? el("span", {class: "tag"}, t.kind) : null,
+   waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
    t.ready && last && last.runner ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
-   approvable(t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null]);
+   approvable(t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
+   markable(projectId, t) ? el("button", {type: "button", title: "The pull request is merged: move the task to " + doneState(projectId), onclick: () => markDone(projectId, t)}, "Mark done") : null]);
+
+// Why the scheduler is not starting a ready task (workflow.md 5D.3).
+const waitingReason = (projectId, t) => {
+  const w = last && last.scheduler && last.scheduler.waiting && last.scheduler.waiting[`${projectId}/${t.ref}`];
+  return w && t.ready ? w.message : null;
+};
+
+// Mark done (workflow.md 5D.7): the owner's click, shown when the observer saw a merge and the project names its done state.
+const doneState = projectId => ((last && last.projects.find(p => p.id === projectId)) || {}).state_done;
+const markable = (projectId, t) => last && last.merged && last.merged[`${projectId}/${t.ref}`] && doneState(projectId) && !["completed", "cancelled"].includes(t.category);
+function markDone(projectId, t) {
+  if (!confirm(`Move ${t.key} (${t.title}) to ${doneState(projectId)}?\nThe pull request is merged. This is your decision; Switchyard never closes a task by itself.`)) return;
+  act(taskPath(projectId, t, "done"), {}, `${t.key} marked done.`);
+}
 
 function closedFold(projectId) {
   const got = closedTasks[projectId];

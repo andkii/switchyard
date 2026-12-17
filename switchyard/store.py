@@ -217,7 +217,7 @@ class Store:
         return [dict(r) for r in self.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at, id")]
 
     def runs_of(self, project, task_ref):
-        return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? ORDER BY started_at DESC, id", (project, task_ref))]
+        return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? ORDER BY started_at DESC, id DESC", (project, task_ref))]
 
     def recent_ended(self, limit):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id LIMIT ?", (int(limit),))]
