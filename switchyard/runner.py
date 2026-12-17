@@ -4,6 +4,7 @@ One `Runner` per server. `dispatch` checks the gates in order and, if all pass, 
 task's kind; every step is written to the store (runs, stages, events). Agents never talk to the tracker or the git remote:
 this module does, after the agents have finished (S§7.4).
 """
+import dataclasses
 import json
 import os
 import signal
@@ -137,12 +138,43 @@ class Runner:
                     newest[r["window"]] = r
         return newest
 
+    def fresh_readings(self, agent):
+        """The newest reading of each window that is recent enough to count and has not reset (the usage gate and `auto` share it)."""
+        usage, now = self.config.usage, self.clock()
+        return {w: r for w, r in self.usage_readings(agent).items() if now - r["observed_at"] <= usage.max_age_s and r["resets_at"] >= now}
+
+    def choose_model(self, spec, task, agent_name):
+        """(model, effort, reason) for a stage (workflow.md 5E): the stage's own value, else its kind of work's row, else None (the CLI's
+        default); then `auto` may swap in the row's low or high values, usage before size. The reason is null without `auto`."""
+        row = self.config.work.get(spec.work) if spec.work else None
+        if row is None:
+            return spec.model, spec.effort, None
+        model, effort = spec.model or row.model, spec.effort or row.effort
+        auto = row.auto
+        if auto is None:
+            return model, effort, None
+        pick, reason = None, "base"
+        if auto.low and auto.low_at_pct is not None:
+            over = sorted((w, r["used_pct"]) for w, r in self.fresh_readings(agent_name).items() if r["used_pct"] >= auto.low_at_pct)
+            if over:
+                pick, reason = auto.low, f"usage: {over[0][0]} {over[0][1]:g}% is at or over {auto.low_at_pct:g}%"
+        if pick is None and auto.high and auto.high_at_criteria is not None and len(task.criteria) >= auto.high_at_criteria:
+            pick, reason = auto.high, f"size: {len(task.criteria)} criteria, at least {auto.high_at_criteria}"
+        if pick:
+            changed = False
+            if not spec.model and pick.get("model"):
+                model, changed = pick["model"], True
+            if not spec.effort and pick.get("effort"):
+                effort, changed = pick["effort"], True
+            if not changed:
+                reason = "base"
+        return model, effort, reason
+
     def usage_gate(self, agent):
         """None when a stage of `agent` may start; else the reason. D11: at or over the ceiling refuses; with no reading, or only
         old ones, at most one stage of the agent runs at a time (that stage's own rate_limit_event is the next reading)."""
-        usage, now = self.config.usage, self.clock()
-        readings = self.usage_readings(agent)
-        fresh = {w: r for w, r in readings.items() if now - r["observed_at"] <= usage.max_age_s and r["resets_at"] >= now}
+        usage = self.config.usage
+        fresh = self.fresh_readings(agent)
         for window, r in fresh.items():
             ceiling = usage.ceiling_pct.get(window)
             if ceiling is not None and r["used_pct"] >= ceiling:
@@ -449,7 +481,15 @@ class Runner:
         seq = len(self.store.stages(run_id)) + 1
         session_id = resume[0] if resume else str(uuid.uuid4())
         name = f"answer:{spec.name}" if resume else spec.name
-        self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id)
+        if resume:                         # the same session goes on with the model it started with, and `auto` is not asked again
+            before = next((s for s in reversed(self.store.stages(run_id)) if s["name"] == spec.name), None)
+            model, effort, reason = (before["model"], before["effort"], before["model_reason"]) if before else (spec.model, spec.effort, None)
+        else:
+            try:
+                model, effort, reason = self.choose_model(spec, task, agent_name)
+            except Exception:              # a reading that cannot be used must not stop the stage: the base values apply
+                model, effort, reason = spec.model, spec.effort, None
+        self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason)
         settings_path = os.path.join(self.config.server.state_dir, f"stage-settings-{run_id[:8]}-{seq}.json")
 
         def fail(message):
@@ -462,7 +502,8 @@ class Runner:
             os.makedirs(self.config.server.state_dir, exist_ok=True)
             with open(settings_path, "w") as f:                    # one file per stage: stages of other runs read theirs meanwhile
                 json.dump(claude.stage_settings(agent.guard_plugin, agent.plugins), f)
-            argv = claude.stage_argv(agent.command, spec, allow, deny, settings_path, session_id, resume=bool(resume))
+            argv = claude.stage_argv(agent.command, dataclasses.replace(spec, model=model, effort=effort), allow, deny, settings_path, session_id,
+                                     resume=bool(resume))
         except Exception as err:
             return fail(f"stage not started: {err}")
         log_dir = os.path.join(self.config.server.state_dir, "logs", run_id)
@@ -502,7 +543,8 @@ class Runner:
                 self.event("usage", r, run_id)
             status, output = self.stage_status(spec, read, code, active)
             self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=code, output=output,
-                                    cli_version=read.cli_version, **({"session_id": read.session_id} if read.session_id else {}))
+                                    cli_version=read.cli_version, model_seen=read.model,
+                                    **({"session_id": read.session_id} if read.session_id else {}))
             self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": code}, run_id)
             return {"status": status, "output": output}
         except Exception as err:                                   # never leave the stage row `running`
@@ -816,7 +858,8 @@ class Runner:
         events = [e for e in self.store.events(run_id) if e["kind"] != "usage"]
         summary = next((e["data"]["body"] for e in reversed(events) if e["kind"] == "run_summary"), None)
         return dict(self.run_view(run), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
-                    stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output")}
+                    stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output",
+                                                  "model", "effort", "model_seen", "model_reason")}
                             for s in self.store.stages(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
                     proposals=self.store.proposals_of(run_id))

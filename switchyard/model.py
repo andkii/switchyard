@@ -70,6 +70,22 @@ class StageSpec:
     asks: bool = False             # may stop with questions for the owner; only such stages are resumed by an answer
     model: str | None = None
     effort: str | None = None
+    work: str | None = None        # the kind of work, one of config.WORK_KINDS: takes model and effort from [work.<kind>] (workflow.md 5E)
+
+
+@dataclass(frozen=True)
+class AutoRule:                    # [work.<kind>].auto (workflow.md 5E.2); a missing part never applies
+    low: dict | None = None            # {model?, effort?} taken when a fresh usage window is at or over low_at_pct
+    high: dict | None = None           # {model?, effort?} taken when the task has at least high_at_criteria criteria
+    low_at_pct: float | None = None
+    high_at_criteria: int | None = None
+
+
+@dataclass(frozen=True)
+class WorkRow:                     # one [work.<kind>] table
+    model: str | None = None
+    effort: str | None = None
+    auto: AutoRule | None = None
 
 
 @dataclass(frozen=True)
