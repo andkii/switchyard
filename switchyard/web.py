@@ -513,50 +513,95 @@ class Handler(BaseHTTPRequestHandler):
             except config_module.ConfigError as err:        # shown, and the page offers to discard it
                 server.draft_error = str(err)
         return self.send_json(200, {"setup": server.setup, "missing": setup_module.missing(config), "adapters": setup_module.shipped(),
-                                    "trackers": sorted(config.trackers), "draft": draft, "draft_error": server.draft_error})
+                                    "trackers": sorted(config.trackers), "draft": draft,
+                                    "agents": setup_module.found_agents() if server.setup else [], "draft_error": server.draft_error})
 
     def setup_post(self, path):
-        """POST /api/setup/tracker {adapter, arguments?}, /projects {tracker}, /states {tracker, project}. Only in setup mode."""
+        """POST /api/setup/<step>: tracker {adapter, arguments?}, projects {tracker}, states {tracker, project}, agent {name},
+        project {id, repo, tracker, tracker_project, ...}, defaults, finish {confirm?}. Only in setup mode (workflow.md 5C.3)."""
         server = self.server
         if not server.setup:
             return self.send_json(409, {"error": "the server is set up: change settings under Settings"})
         what = path.rsplit("/", 1)[1]
-        if what not in ("tracker", "projects", "states", "discard"):
+        if what not in ("tracker", "projects", "states", "agent", "project", "defaults", "finish", "discard"):
             return self.send_error(404)
         if what == "discard":            # the draft cannot be used: delete it and start the steps again
-            setup_module.discard_draft(server.collector.config.server.state_dir)
-            server.draft_error = None
-            server.refresh_setup()
+            with server.settings_lock:
+                setup_module.discard_draft(server.collector.config.server.state_dir)
+                server.draft_error = None
+                server.refresh_setup()
             return self.send_json(200, {"discarded": True})
-        body, error = self.read_json_body()
+        body, error = self.read_json_body() if what not in ("defaults", "finish") or self.headers.get("Content-Length") else ({}, None)
         if error:
             return self.send_json(error[0], {"error": error[1]})
         if not isinstance(body, dict):
             return self.send_json(400, {"error": "body must be an object"})
-        if what == "tracker":
-            if not isinstance(body.get("adapter"), str):
-                return self.send_json(400, {"error": "body must be {adapter, arguments?}"})
-            with server.settings_lock:
-                try:
-                    setup_module.add_tracker(server.collector.config.server.state_dir, server.running, body["adapter"], body.get("arguments"))
-                    server.refresh_setup()
-                except config_module.ConfigError as err:
-                    return self.send_json(400, {"error": str(err)})
-                except (credentials.CredentialsError, OSError) as err:
-                    return self.send_json(500, {"error": str(err)})
-            self.log_message("setup: tracker %s", body["adapter"])
-            return self.send_json(200, {"tracker": body["adapter"], "declared": credentials.listing(server.collector.config)["credentials"]})
-        command = server.collector.config.trackers.get(body.get("tracker")) if isinstance(body.get("tracker"), str) else None
-        if command is None:
-            return self.send_json(404, {"error": f"unknown tracker {body.get('tracker')!r}: add it first"})
-        try:
-            if what == "projects":
-                return self.send_json(200, {"ok": True, "projects": setup_module.projects_of(command)})
-            if not isinstance(body.get("project"), str) or not body["project"]:
-                return self.send_json(400, {"error": "body must be {tracker, project}"})
-            return self.send_json(200, {"ok": True, "states": [asdict(s) for s in tracker.list_states(command, body["project"])]})
-        except (tracker.TrackerError, OSError) as err:
-            return self.send_json(200, {"ok": False, "error": str(err)})
+        config = server.collector.config
+        if what in ("projects", "states"):
+            command = config.trackers.get(body.get("tracker")) if isinstance(body.get("tracker"), str) else None
+            if command is None:
+                return self.send_json(404, {"error": f"unknown tracker {body.get('tracker')!r}: add it first"})
+            try:
+                if what == "projects":
+                    return self.send_json(200, {"ok": True, "projects": setup_module.projects_of(command)})
+                if not isinstance(body.get("project"), str) or not body["project"]:
+                    return self.send_json(400, {"error": "body must be {tracker, project}"})
+                return self.send_json(200, {"ok": True, "states": [asdict(s) for s in tracker.list_states(command, body["project"])]})
+            except (tracker.TrackerError, OSError) as err:
+                return self.send_json(200, {"ok": False, "error": str(err)})
+        state_dir = config.server.state_dir
+        if what == "finish":
+            return self.setup_finish(body)
+        with server.settings_lock:
+            try:
+                if what == "tracker":
+                    if not isinstance(body.get("adapter"), str):
+                        return self.send_json(400, {"error": "body must be {adapter, arguments?}"})
+                    setup_module.add_tracker(state_dir, server.running, body["adapter"], body.get("arguments"))
+                elif what == "agent":
+                    if not isinstance(body.get("name"), str):
+                        return self.send_json(400, {"error": "body must be {name}"})
+                    setup_module.add_agent(state_dir, server.running, body["name"])
+                elif what == "project":
+                    setup_module.add_project(state_dir, server.running, body)
+                else:
+                    setup_module.add_defaults(state_dir, server.running)
+                server.refresh_setup()
+            except config_module.ConfigError as err:
+                return self.send_json(400, {"error": str(err)})
+            except (credentials.CredentialsError, OSError) as err:
+                return self.send_json(500, {"error": str(err)})
+        self.log_message("setup: %s", what)
+        config = server.collector.config
+        return self.send_json(200, {"step": what, "missing": setup_module.missing(config),
+                                    "declared": credentials.listing(config)["credentials"]})
+
+    def setup_finish(self, body):
+        """POST /api/setup/finish {confirm?}: the draft becomes the settings overlay through the 5C.2 plan. The standard pipelines and
+        every command and path are guarded values, so the first answer is a 409 listing them with a digest to send back."""
+        server = self.server
+        state_dir = server.collector.config.server.state_dir
+        if server.config_path is None:
+            return self.send_json(409, {"error": "the server was not started from a config file"})
+        with server.settings_lock:
+            if server.restarting:
+                return self.send_json(409, {"error": "the server is restarting"})
+            try:
+                new_overlay, plan = setup_module.finish_plan(server.config_path, state_dir)
+            except config_module.ConfigError as err:
+                return self.send_json(400, {"error": str(err), "missing": setup_module.missing(server.collector.config)})
+            if plan["state_dir"] != state_dir:
+                return self.send_json(409, {"error": "[server].state_dir in the file differs from the running server's: restart the server first"})
+            if plan["guarded"] and body.get("confirm") != plan["digest"]:
+                return self.send_json(409, {"error": "this sets guarded settings: check them and send Finish again with the digest",
+                                            "guarded": plan["guarded"], "digest": plan["digest"]})
+            try:
+                setup_module.finish(state_dir, new_overlay)
+            except (credentials.CredentialsError, OSError) as err:
+                return self.send_json(500, {"error": str(err)})
+        self.log_message("setup: finished, %d settings", len(plan["changes"]))
+        return self.send_json(200, {"saved": True, "restart_possible": server.restart_blocker() is None,
+                                    "selftest_needed": not selftest.marker_current(plan["config"])})
 
     def set_credential(self):
         """POST /api/credentials {name, value}: store one declared value. The body is never logged."""
