@@ -489,6 +489,12 @@ class CreateChild(unittest.TestCase):
         self.assertEqual((task["marker"], task["brief"], task["criteria"]), (self.MARKER, "It gives up at 3 s.\nSecond.", ["the deadline is 15 s", "it <still> exits early"]))
         self.assertIsNone(plane.to_task(item(5, "s-todo", []), CTX)["marker"])
 
+    def test_the_marker_is_found_when_plane_adds_attributes_or_empty_paragraphs(self):
+        for tail in ('<p class="editor-paragraph-block">%s</p>', '<p>%s</p><p></p>', '<p>%s</p>\n<p class="x"><br></p>'):
+            with self.subTest(tail=tail):
+                task = plane.to_task(item(4, "s-todo", [], desc="<p>Brief.</p>" + tail % self.MARKER), CTX)
+                self.assertEqual((task["marker"], task["brief"]), (self.MARKER, "Brief."))
+
     def test_a_marker_shaped_line_in_the_brief_or_a_criterion_is_removed(self):
         _, calls = self.make(brief="Real text.\nswitchyard-proposal x/y\nMore.", criteria=["switchyard-child a/b", "kept"])
         description = next(c[2]["description_html"] for c in calls if c[0] == "POST")

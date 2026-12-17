@@ -151,6 +151,8 @@ function renderNeeds(st) {
   box.dataset.sig = sig;
   const typed = new Map([...box.querySelectorAll(".answer textarea")].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
                                                                                                from: t.selectionStart, to: t.selectionEnd}]));
+  const edited = new Map([...box.querySelectorAll(".proposal [data-field]")].map(f => [f.dataset.field, {v: f.value, focus: document.activeElement === f,
+                                                                                                         from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
     ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r), answerForm(r)) : runRow(r)),
@@ -163,6 +165,12 @@ function renderNeeds(st) {
     if (!k) continue;
     t.value = k.v;
     if (k.focus) { t.focus(); t.setSelectionRange(k.from, k.to); }
+  }
+  for (const f of box.querySelectorAll(".proposal [data-field]")) {         // half-edited proposals survive a redraw
+    const k = edited.get(f.dataset.field);
+    if (!k || f.disabled) continue;
+    f.value = k.v;
+    if (k.focus) { f.focus(); if (f.setSelectionRange && k.from != null) f.setSelectionRange(k.from, k.to); }
   }
 }
 
@@ -255,10 +263,13 @@ function proposalForm(p) {
   const title = el("input", {type: "text", value: p.title, maxlength: "200", "aria-label": "Title", class: "wide"});
   const kinds = (last && last.kinds && last.kinds.length) ? last.kinds : [p.kind];
   const kind = el("select", {"aria-label": "Kind"}, ...kinds.map(k => el("option", {value: k, selected: k === p.kind}, k)));
+  for (const [name, f] of [["title", title], ["kind", kind]]) f.dataset.field = `${p.id}:${name}`;
   const brief = el("textarea", {rows: "5", maxlength: "8000", "aria-label": "Brief"});
   brief.value = p.brief;
   const criteria = el("textarea", {rows: "4", "aria-label": "Acceptance criteria, one per line"});
   criteria.value = p.criteria.join("\n");
+  brief.dataset.field = `${p.id}:brief`;
+  criteria.dataset.field = `${p.id}:criteria`;
   const created = !!p.task_ref;                  // the task exists already (a retry): its fields are edited in the tracker
   for (const f of [title, kind, brief, criteria]) f.disabled = created;
   const decide = async (what, body, run) => {
@@ -279,8 +290,8 @@ function proposalForm(p) {
                  el("div", {class: "pending-act"},
                     el("button", {type: "button", title: "Create the task and approve it", onclick: () => decide("approve", created ? {} : {edits: edits()}, false)}, "Approve"),
                     el("button", {type: "button", title: "Create the task, approve it and start a run", onclick: () => decide("approve", created ? {run: true} : {edits: edits(), run: true}, true)}, "Approve and run"),
-                    el("button", {type: "button", onclick: () => decide("dismiss", {}, false)}, "Dismiss"),
-                    created ? el("span", {class: "muted"}, "the task exists; approving it again finishes the job") : null));
+                    created ? el("span", {class: "muted"}, "the task exists; approving it again finishes the job")
+                            : el("button", {type: "button", onclick: () => decide("dismiss", {}, false)}, "Dismiss")));
   return box;
 }
 

@@ -37,6 +37,14 @@ class Parse(unittest.TestCase):
         two = block([dict(ENTRY, title="first")]) + block([dict(ENTRY, title="second")])
         self.assertEqual([p["title"] for p in verdict.parse_followups(two, KINDS)[0]], ["second"])
 
+    def test_long_info_strings_and_deep_nesting_do_not_break_it(self):
+        quoted = "```python linenos\n## Follow-ups\n```json x\n[]\n```\n\n" + block([ENTRY]).replace("```json", "```json title=x")
+        self.assertEqual(verdict.parse_followups(quoted, KINDS), ([ENTRY], []))
+        only = "```python linenos\n## Follow-ups\n```json x\n[]\n```\n"
+        self.assertEqual(verdict.parse_followups(only, KINDS), ([], []))
+        good, problems = verdict.parse_followups("## Follow-ups\n```json\n" + "[" * 200000 + "\n```\n", KINDS)
+        self.assertEqual((good, len(problems)), ([], 1))
+
     def test_no_heading_is_no_proposals_and_a_heading_without_a_block_is_a_problem(self):
         self.assertEqual(verdict.parse_followups("a report", KINDS), ([], []))
         self.assertEqual(verdict.parse_followups("## Follow-ups\nnone", KINDS)[0], [])
@@ -204,6 +212,14 @@ class Proposing(Fixture):
             status, out = self.call("POST", f"/api/proposals/{second}/approve", {})
         self.assertEqual(status, 502)
         self.assertEqual((r.store.proposal(second)["status"], r.store.proposal(second)["task_ref"]), ("proposed", None))
+
+    def test_a_proposal_whose_task_exists_cannot_be_dismissed(self):
+        r, run_id = self.investigate(INVESTIGATE + block([ENTRY]))
+        pid = self.proposals()[0]["id"]
+        with mock.patch.object(r.approvals, "approve", side_effect=__import__("switchyard.approvals", fromlist=["x"]).ApprovalError(502, "down")):
+            self.call("POST", f"/api/proposals/{pid}/approve", {})
+        self.assertEqual(self.call("POST", f"/api/proposals/{pid}/dismiss", {})[0], 409)
+        self.assertEqual(r.store.proposal(pid)["status"], "proposed")
 
     def test_approve_and_run_starts_the_childs_run(self):
         r, run_id = self.investigate(INVESTIGATE + block([ENTRY]))

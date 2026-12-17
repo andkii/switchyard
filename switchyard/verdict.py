@@ -63,7 +63,7 @@ def questions(text):
 
 
 FOLLOWUPS_HEADING = re.compile(r"^#{1,6}[ \t]*follow-?ups[ \t]*:?[ \t]*$", re.I)
-FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*([A-Za-z0-9_-]*)[ \t]*$")
+FENCE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})[ \t]*([^\s`]*)[^`]*$")      # an info string may be long (CommonMark); a backtick fence's has no backtick
 MAX_PROPOSALS, MAX_TITLE, MAX_BRIEF, MAX_CRITERIA, MAX_CRITERION = 10, 200, 8000, 10, 500
 
 
@@ -127,7 +127,7 @@ def parse_followups(text, kinds):
         return [], ["no json block under the Follow-ups heading"]
     try:
         entries = json.loads("\n".join(block))
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:
         return [], [f"the block is not JSON: {err}"]
     if not isinstance(entries, list):
         return [], ["the block is not a list"]

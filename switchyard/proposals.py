@@ -114,6 +114,8 @@ class Proposals:
                 raise ProposalError(404, f"no proposal {proposal_id!r}")
             if p["status"] != "proposed":
                 raise ProposalError(409, f"that proposal is already {p['status']}")
+            if p["task_ref"]:
+                raise ProposalError(409, "the task was already created from this proposal: approve it again to finish, or remove the task in the tracker")
             self.store.update_proposal(proposal_id, status="dismissed")
             self.store.event("proposal_dismissed", {"proposal": proposal_id, "task_ref": p["task_ref"]}, p["run_id"])
         return {"proposal": proposal_id, "dismissed": True}

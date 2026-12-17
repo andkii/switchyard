@@ -123,7 +123,7 @@ def split_description(description_html):
 
 
 MARKER = re.compile(r"switchyard-[a-z]+ [A-Za-z0-9/_-]+")
-MARKER_AT_END = re.compile(r"\s*<p>\s*(switchyard-[a-z]+ [A-Za-z0-9/_-]+)\s*</p>\s*$")
+MARKER_AT_END = re.compile(r"\s*<p(?:\s[^>]*)?>\s*(switchyard-[a-z]+ [A-Za-z0-9/_-]+)\s*</p>(?:\s*<p(?:\s[^>]*)?>\s*(?:<br\s*/?>)?\s*</p>)*\s*$")      # attributes on the paragraph and empty paragraphs after it are what an editor may add
 
 
 def pull_marker(description_html):
