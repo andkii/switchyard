@@ -270,10 +270,59 @@ class Dispatch(Base):
     def test_a_bug_in_one_duty_does_not_end_the_tick(self):
         self.resume()
         self.ready("1")
-        with mock.patch.object(self.sched, "observe", side_effect=RuntimeError("boom")):
+        with mock.patch.object(self.sched, "rearm", side_effect=RuntimeError("boom")):
             self.tick()
         self.assertEqual(len(self.runner.calls), 1)
         self.assertIn("boom", self.sched.view()["last_error"])
+
+
+class Hardening(Base):
+    def test_a_failing_crossing_check_stops_the_dispatch_of_that_tick(self):
+        self.resume()
+        self.ready("1")
+        with mock.patch.object(self.sched, "check_crossings", side_effect=OSError("disk")):
+            self.tick()
+        self.assertEqual(self.runner.calls, [])
+        self.tick(10)
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_a_project_whose_tracker_read_failed_does_not_stop_the_others(self):
+        self.make(mutate=lambda raw: raw["projects"].append(dict(raw["projects"][0], id="two")))
+        self.resume()
+        self.collector.tasks = {"ex": {"error": "tracker down"}, "two": [{"ref": "5", "ready": True}]}
+        self.tick()
+        self.assertEqual(self.runner.calls, [("two", "5", "auto", True)])
+
+    def test_a_task_left_out_of_a_tick_is_not_recorded_again(self):
+        self.make(limits={"max_parallel": 9})
+        self.resume()
+        refs = [str(i) for i in range(8)]
+        for ref in refs:
+            self.runner.answers[ref] = {"refused": "is_ready", "message": "no"}
+        self.ready(*refs)
+        for _ in range(4):
+            self.tick(10)
+        self.assertEqual(len(self.store.events(kind="dispatch_refused")), 8)
+
+    def test_an_observer_error_stands_while_no_run_is_due(self):
+        self.store.start_run("r", "ex", "1", {}, "claude", "/w", "agent/x", "base")
+        self.store.event("pr_created", {"url": "u"}, "r")
+        self.store.end_run("r", "review_ready")
+        with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("gh down")):
+            self.tick()
+            self.tick(10)
+            self.tick(400)
+        self.assertEqual(len(self.store.events(kind="tracker_error")), 1)
+        self.tick(10)
+        self.assertIn("gh down", self.sched.view()["observer_error"])
+
+    def test_last_error_clears_when_a_tick_has_none(self):
+        self.resume()
+        with mock.patch.object(self.sched, "rearm", side_effect=RuntimeError("boom")):
+            self.tick()
+        self.assertIsNotNone(self.sched.view()["last_error"])
+        self.tick(10)
+        self.assertIsNone(self.sched.view()["last_error"])
 
 
 class Crossings(Base):
