@@ -15,7 +15,7 @@ from .model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Limits, Pipeline, P
 SECTIONS = {
     "server": {"port", "state_dir"},
     "usage": {"ceiling_pct", "max_age_s", "claude_snapshot"},
-    "limits": {"max_parallel", "max_parallel_per_agent", "max_diff_bytes"},              # P2/P3
+    "limits": {"max_parallel", "max_parallel_per_agent", "max_diff_bytes", "max_unreviewed", "max_auto_runs_per_day"},              # P2/P3
     "agents": None,          # one table per agent, AGENT_KEYS
     "trackers": None,        # one table per tracker, TRACKER_KEYS
     "projects": None,        # array of tables, PROJECT_KEYS
@@ -224,7 +224,7 @@ def parse_limits(raw):
     check_keys("[limits]", raw, SECTIONS["limits"])
     defaults = Limits()
     values = {}
-    for key in ("max_parallel", "max_diff_bytes"):
+    for key in ("max_parallel", "max_diff_bytes", "max_unreviewed", "max_auto_runs_per_day"):
         values[key] = positive("[limits]", raw, key) if key in raw else getattr(defaults, key)
     per_agent = raw.get("max_parallel_per_agent", defaults.max_parallel_per_agent)
     if not isinstance(per_agent, dict) or not all(k in AGENT_NAMES and isinstance(v, int) and not isinstance(v, bool) and v > 0
@@ -385,6 +385,8 @@ def parse_project_extras(where, table):
         out["worktree_setup"] = tuple(tuple(a) for a in setup)
     if "auto_dispatch" in table:
         out["auto_dispatch"] = need(where, table, "auto_dispatch", bool)
+        if out["auto_dispatch"] and not (table.get("state_in_progress") and table.get("state_in_review")):
+            raise ConfigError(f"{where}: auto_dispatch needs state_in_progress and state_in_review, or an unattended run is invisible in the tracker")
     for key in ("default_kind", "worktree_dir", "branch"):
         if key in table:
             out[key] = need(where, table, key, str)

@@ -260,6 +260,7 @@ def raw_config(repo):
         "trackers": {"t": {"command": ["true"]}},
         "projects": [{"id": "ex", "repo": repo, "default_branch": "main", "tracker": "t", "tracker_project": "P",
                       "worktree_setup": [["npm", "ci"]], "auto_dispatch": True, "default_kind": "deliver",
+                      "state_in_progress": "Doing", "state_in_review": "In review",
                       "worktree_dir": ".claude/worktrees", "branch": "agent/{key}-{run8}",
                       "extra_allow": {"write": ["Bash(npm test)"], "read": []}}],
         "pipelines": {

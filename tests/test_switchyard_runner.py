@@ -106,6 +106,7 @@ def pipelines():
 def unset_states(raw):
     for key in ("state_in_progress", "state_in_review"):
         raw["projects"][0].pop(key, None)
+    raw["projects"][0]["auto_dispatch"] = False             # auto_dispatch needs both names (workflow.md 5D.1): these tests are about an owner's run
 
 
 class Base(unittest.TestCase):
@@ -275,6 +276,21 @@ class Gates(Base):
         out = r.dispatch("ex", "1")
         self.assertEqual(out["refused"], "selftest")
         self.assertEqual(r.store.runs(), [])
+
+    def test_a_quiet_refusal_writes_no_event_and_the_trigger_and_slots_are_recorded(self):
+        r = self.make(unset_states)
+        out = r.dispatch("nope", "1", trigger="auto", quiet=True)
+        self.assertEqual(out["refused"], "project")
+        self.assertEqual(r.store.events(kind="dispatch_refused"), [])
+        r.dispatch("nope", "1")
+        self.assertEqual(len(r.store.events(kind="dispatch_refused")), 1)        # the owner's click is never quiet
+        self.behavior({"author": {"sleep": 30}})
+        first = r.dispatch("ex", "1", trigger="auto", quiet=True)
+        self.assertEqual((r.store.events(first["run_id"], "run_started")[0]["data"]["trigger"], r.trigger_of(first["run_id"]), r.slots_used()),
+                         ("auto", "auto", 1))
+        r.stop(first["run_id"])
+        r.join(first["run_id"], 20)
+        self.assertEqual(r.slots_used(), 0)
 
     def test_the_claim_prevents_a_second_run_of_a_task(self):
         self.behavior({"author": {"sleep": 30}})

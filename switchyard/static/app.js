@@ -575,13 +575,30 @@ function renderTrack(st) {
     signal("stale", sessions.filter(notRunning).length, "not running"));
 }
 
+function renderAuto(st) {
+  // The Auto lamp (workflow.md 5D.3): shown only when a project has auto_dispatch; the button pauses or resumes, and says why it is paused.
+  const button = document.getElementById("auto"), auto = st.scheduler;
+  button.hidden = !auto || !auto.enabled.length;
+  if (button.hidden) return;
+  button.textContent = auto.paused ? "Auto: paused" : "Auto: on";
+  button.className = "gear " + (auto.paused ? "bad" : "ok");
+  const waiting = Object.entries(auto.waiting || {}).map(([k, w]) => `${k || "all"}: ${w.message}`);
+  button.title = [auto.paused ? "Unattended runs are paused" + (auto.reason ? ": " + auto.reason : "") + ". Click to resume." : "Unattended runs are on. Click to pause.",
+                  auto.last_error ? "scheduler error: " + auto.last_error : "", auto.observer_error ? "PR check: " + auto.observer_error : "", ...waiting]
+    .filter(Boolean).join("\n");
+  button.onclick = async () => {
+    try { await api("/api/scheduler", "POST", {paused: !auto.paused}); }
+    catch (err) { notice(err.message, true); }
+  };
+}
+
 function render() {
   if (!last) return;
   const st = last;
   document.getElementById("errors").replaceChildren(
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
-  renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  renderAuto(st); renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
   document.getElementById("setup-open").textContent = st.setup ? "Set up" : "Checks";   // the way back into the setup, and later the checks
   if (st.setup && !setupShown) { setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
   if (runDetail && !document.getElementById("drawer").hidden) {

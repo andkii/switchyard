@@ -102,6 +102,8 @@ class Limits:                      # [limits]; initial values of design section 
     max_parallel: int = 2
     max_parallel_per_agent: dict = field(default_factory=lambda: {"claude": 2})
     max_diff_bytes: int = 200000
+    max_unreviewed: int = 3               # the scheduler starts nothing while this many runs await the owner (workflow.md 5D.4)
+    max_auto_runs_per_day: int = 6        # runs the scheduler may start in 24 hours (5D.4)
 
 
 @dataclass(frozen=True)

@@ -88,7 +88,7 @@ STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed",
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
                "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
-               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed")
+               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed")
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 
@@ -177,7 +177,7 @@ class Store:
     def close(self):
         self.db.close()
 
-    def start_run(self, run_id, project, task_ref, task_snapshot, author, worktree, branch, base_commit):
+    def start_run(self, run_id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, trigger="owner"):
         """Insert the run, which is the claim on the task; ActiveRun when the task already has an active one."""
         try:
             with self.transaction():
@@ -185,7 +185,7 @@ class Store:
                                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (run_id, project, task_ref, json.dumps(task_snapshot, sort_keys=True), author, worktree, branch,
                                  base_commit, self.now()))
-                self.event("run_started", {"project": project, "task_ref": task_ref, "branch": branch}, run_id)
+                self.event("run_started", {"project": project, "task_ref": task_ref, "branch": branch, "trigger": trigger}, run_id)
         except sqlite3.IntegrityError:
             # the claim, not a reused run id or a missing column: the open run of this task is there to be seen
             if self.active_run(project, task_ref):
