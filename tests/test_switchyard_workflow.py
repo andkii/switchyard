@@ -189,7 +189,7 @@ class Tables(unittest.TestCase):
         children = self.st.children_of("w1")
         self.assertEqual([(c["plan_id"], c["task_ref"], c["depends_on"]) for c in children], [("S1", "9", []), ("S2", None, ["S1"])])
         with self.assertRaises(store.StoreError):
-            self.st.set_child("w1", "S1", plan_id="x")
+            self.st.set_child("w1", "S1", foo=1)
         self.st.start_run("r1", "ex", "1", {}, "claude", "/w", "b", "base", workflow_id="w1", plan_id="S1")
         self.assertEqual((self.st.run("r1")["workflow_id"], self.st.run("r1")["plan_id"]), ("w1", "S1"))
         self.st.add_stage("r1", 1, "review", "claude")
