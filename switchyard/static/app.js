@@ -1121,11 +1121,12 @@ function agentRows(s, refresh) {
 function projectForm(s, refresh) {
   const field = (label, attrs) => el("input", Object.assign({type: "text", spellcheck: "false", placeholder: label, "aria-label": label, size: "30"}, attrs));
   const id = field("Project id (a short name)"), repo = field("Repository path (the main checkout)", {size: "50"});
+  const branch = field("Default branch (empty: read from origin/HEAD)", {size: "36"});
   const tracker = el("select", {"aria-label": "Tracker"}, ...s.trackers.map(t => el("option", {value: t}, t)));
   const project = field("Tracker project"), progress = el("select", {"aria-label": "State when work starts"}), review = el("select", {"aria-label": "State when a PR is open"});
   const note = el("span", {class: "note"}), listing = el("div", {class: "muted"});
   const none = el("option", {value: ""}, "(none)");
-  const fillStates = states => { for (const sel of [progress, review]) sel.replaceChildren(none.cloneNode(true), ...states.filter(x => x.category === "started").map(x => el("option", {value: x.name}, x.name))); };
+  const fillStates = states => { for (const sel of [progress, review]) sel.replaceChildren(none.cloneNode(true), ...states.filter(x => !["completed", "cancelled"].includes(x.category)).map(x => el("option", {value: x.name}, x.name))); };
   fillStates([]);
   const find = el("button", {type: "button", onclick: async () => {
     note.textContent = "Asking the tracker."; note.className = "note";
@@ -1143,12 +1144,13 @@ function projectForm(s, refresh) {
   const add = el("button", {type: "button", onclick: async () => {
     try {
       await api("/api/setup/project", "POST", {id: id.value, repo: repo.value, tracker: tracker.value, tracker_project: project.value,
-                                               state_in_progress: progress.value, state_in_review: review.value});
+                                               state_in_progress: progress.value, state_in_review: review.value,
+                                               default_branch: branch.value});
       await refresh();
     } catch (err) { note.textContent = err.message; note.className = "note bad"; }
   }}, "Add project");
   const added = (s.draft.projects || []).map(p => el("div", {class: "muted"}, `Added: ${p.id} (${p.repo}, branch ${p.default_branch})`));
-  return [...added, el("div", {class: "cred-check"}, id, repo), el("div", {class: "cred-check"}, tracker, find, project), listing,
+  return [...added, el("div", {class: "cred-check"}, id, repo, branch), el("div", {class: "cred-check"}, tracker, find, project), listing,
           el("div", {class: "cred-check"}, el("span", {class: "muted"}, "Work started:"), progress, el("span", {class: "muted"}, "PR open:"), review, add, note)];
 }
 

@@ -392,13 +392,33 @@ class Finish(Api):
         return self.call("POST", "/api/setup/defaults", {})
 
     def test_each_step_is_checked_with_the_others_and_a_wrong_one_leaves_the_draft_alone(self):
+        self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})[0], 200)
         before = setup.read_draft(self.state)
-        for path, body in (("agent", {"name": "codex"}), ("agent", {"name": "nope"}), ("project", {"id": "x", "repo": self.repo, "tracker": "local", "tracker_project": "p", "default_branch": "main"}),
-                           ("project", {"id": "x", "repo": "relative", "tracker": "local", "tracker_project": "p"}),
-                           ("project", {"id": "x", "repo": self.dir, "tracker": "local", "tracker_project": "p"})):
+        sub = os.path.join(self.repo, "src")
+        os.makedirs(sub)
+        good = {"id": "x", "repo": self.repo, "tracker": "local", "tracker_project": "p", "default_branch": "main"}
+        for path, body in (("agent", {"name": "codex"}), ("agent", {"name": "nope"}),
+                           ("project", good),                                                        # no agent yet: the author is not defined
+                           ("project", dict(good, repo="relative")), ("project", dict(good, repo=self.dir)),
+                           ("project", dict(good, repo=sub)),                                        # a folder inside a checkout, not its top
+                           ("defaults", {})):                                                        # before the Claude agent
             with self.subTest(path=path, body=body):
                 self.assertEqual(self.call("POST", f"/api/setup/{path}", body)[0], 400)
-        self.assertEqual(setup.read_draft(self.state), before)           # no tracker yet, no agent, not a git repository, not absolute
+        self.assertEqual(setup.read_draft(self.state), before)
+
+    def test_finish_without_the_standard_pipelines_is_refused_and_a_removed_project_can_be_set_up_again(self):
+        from switchyard import settings
+        settings.write(self.state, {"projects": [{"id": "ex", "_remove": True}]})
+        self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})[0], 200)
+        self.call("POST", "/api/setup/agent", {"name": "claude"})
+        self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "local", "tracker_project": "local", "default_branch": "main"})
+        status, body = self.call("POST", "/api/setup/finish", {})
+        self.assertEqual(status, 400)
+        self.assertIn("the standard pipelines", body["error"])
+        self.call("POST", "/api/setup/defaults", {})
+        digest = self.call("POST", "/api/setup/finish", {})[1]["digest"]
+        self.assertEqual(self.call("POST", "/api/setup/finish", {"confirm": digest})[0], 200)
+        self.assertEqual([p.id for p in config.load(self.config_path).projects], ["ex"])
 
     def test_the_branch_comes_from_origin_head_or_must_be_given(self):
         self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})
@@ -445,7 +465,7 @@ class Finish(Api):
         page = config.load(self.config_path)
         text = init.render(8790, [{"id": "ex", "repo": self.repo, "default_branch": "main", "tracker_project": "PROJ",
                                    "state_in_progress": "Doing", "state_in_review": "Review"}], "/usr/bin/claude", None)
-        made = config.parse(tomllib.loads(text.replace('state_dir', 'state_dir')))
+        made = config.parse(tomllib.loads(text))
         for field in ("projects", "usage", "trackers"):
             with self.subTest(field=field):
                 self.assertEqual(getattr(page, field), getattr(made, field))

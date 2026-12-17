@@ -526,9 +526,10 @@ class Handler(BaseHTTPRequestHandler):
         if what not in ("tracker", "projects", "states", "agent", "project", "defaults", "finish", "discard"):
             return self.send_error(404)
         if what == "discard":            # the draft cannot be used: delete it and start the steps again
-            setup_module.discard_draft(server.collector.config.server.state_dir)
-            server.draft_error = None
-            server.refresh_setup()
+            with server.settings_lock:
+                setup_module.discard_draft(server.collector.config.server.state_dir)
+                server.draft_error = None
+                server.refresh_setup()
             return self.send_json(200, {"discarded": True})
         body, error = self.read_json_body() if what not in ("defaults", "finish") or self.headers.get("Content-Length") else ({}, None)
         if error:
@@ -580,6 +581,8 @@ class Handler(BaseHTTPRequestHandler):
         every command and path are guarded values, so the first answer is a 409 listing them with a digest to send back."""
         server = self.server
         state_dir = server.collector.config.server.state_dir
+        if server.config_path is None:
+            return self.send_json(409, {"error": "the server was not started from a config file"})
         with server.settings_lock:
             if server.restarting:
                 return self.send_json(409, {"error": "the server is restarting"})
