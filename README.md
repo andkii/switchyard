@@ -33,3 +33,4 @@ To use Switchyard's data in your own Claude Code: `claude mcp add switchyard -- 
 - Changes: [`CHANGELOG.md`](CHANGELOG.md)
 - The rules its agents follow: [eng-laws](https://github.com/andkii/eng-laws)
 - Tests: `python3 -m unittest discover -s tests`
+- Git hooks (refuse a push to, and a commit on, `main`): `git config core.hooksPath .githooks`. Switchyard refuses to start a run in a repository without a `core.hooksPath`.

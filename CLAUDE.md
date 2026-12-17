@@ -1,0 +1,23 @@
+# Switchyard: instructions for agents working in this repository
+
+Switchyard is a local dashboard and runner for coding agents. Python 3.11 or later, standard library only (a test fails on any other import under `switchyard/`). The design is in `docs/designs/switchyard.md` (S§n) and `docs/designs/workflow.md`; read the section a change touches before changing it.
+
+## How to work
+
+- You work in your own git worktree on your own branch. Commit your work there with `git add` and `git commit`. You do not push, open pull requests, merge, change git config or touch the tracker: Switchyard does the push and the pull request when the run ends.
+- You cannot run an interpreter (`python3`, `node`, `sh` and the like are refused in your session), so you cannot run the tests. Read the code and the tests carefully instead; CI runs `python3 -m unittest discover -s tests` on the pull request and the reviewers read your diff.
+- A change in behaviour has a test that fails without it, next to the tests of that module (`tests/test_switchyard_<module>.py`), and an entry under "Unreleased" in `CHANGELOG.md`. A change to what the design says is a change to the design section in the same commit.
+- Keep a change to what the task asks. Do not reformat, rename or tidy code you are not changing, and do not delete or shorten existing comments.
+- Commit messages are Conventional Commits with the ticket key at the end of the subject (`fix(runner): ... [SWYD-27]`).
+
+## Do not
+
+- Edit `.githooks/`, `.claude/`, `.github/workflows/`, the state directory, or any file holding credentials. These are the owner's controls; your session refuses them and a diff that touches them is a gate crossing.
+- Put a secret, a token, a host name, a private project name or a personal path in code, tests, docs or commit messages. This repository is public.
+- Read or print environment variables such as `PLANE_*`.
+- Add a dependency, a network call from Switchyard's own code to anything but the configured tracker adapter and `gh`, or a path by which an agent could push, merge or reach the tracker.
+- Answer a question you cannot answer from the code or the design by guessing: say so in the report, or ask under "Questions for the owner".
+
+## Layout
+
+`switchyard/`: `web.py` (HTTP, page routes), `runner.py` (gates, stages, outcomes), `store.py` (SQLite), `collector.py` (sources and state), `config.py` and `settings.py` (config and its overlay), `credentials.py`, `enforce.py` and `selftest.py` (guard rules and their test), `drivers/` (Claude and Codex CLIs), `adapters/` (trackers), `mcp.py`, `prompts/` (stage prompts), `static/` (the page). Tests mirror the modules in `tests/`.
