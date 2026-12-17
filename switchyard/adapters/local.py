@@ -147,7 +147,7 @@ def handle(req, path):
         state = req.get("state")
         if not isinstance(state, str) or state not in named:
             raise Refused(f"set_state: {state!r} is not a state of this project")
-        if named[state]["category"] in CLOSED:
+        if named[state]["category"] in CLOSED and req.get("allow_closed") is not True:
             raise Refused(f"set_state: {state!r} is a {named[state]['category']} state; Switchyard never closes a task")
         task["state"] = state
         save(path, data)

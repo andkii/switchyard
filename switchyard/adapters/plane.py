@@ -354,7 +354,7 @@ def handle(req):
     ids = [sid for sid, s in ctx["states"].items() if s["name"] == req["state"]]
     if len(ids) != 1:
         raise Refused(f"set_state: expected one state named {req['state']!r} in this project, found {len(ids)}")
-    if ctx["states"][ids[0]]["group"] in CLOSED:
+    if ctx["states"][ids[0]]["group"] in CLOSED and req.get("allow_closed") is not True:
         raise Refused(f"set_state: {req['state']!r} is a {ctx['states'][ids[0]]['group']} state; Switchyard never closes a task")
     plane.call("PATCH", f"{plane.root}/work-items/{req['ref']}/", {"state": ids[0]})
     return {}

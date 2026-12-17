@@ -165,18 +165,22 @@ def comment(command, project, ref, body):
     call(command, {"op": "comment", "project": project, "ref": ref, "body": body})
 
 
-def set_state(command, project, ref, state):
+def set_state(command, project, ref, state, allow_closed=False):
     """Set a task's state by the tracker's name for it. Refuses a name that is not among the project's states and
-    one whose category is closed, so Switchyard cannot send Done or cancelled (S§1), whatever the adapter does."""
+    one whose category is closed, so Switchyard cannot send Done or cancelled (S§1), whatever the adapter does.
+    `allow_closed` is sent only by the owner's Mark done route (workflow.md 5D.7)."""
     states = list_states(command, project)
     named = {s.name: s for s in states}
     if len(named) != len(states):
         raise TrackerError("set_state: two states of this project share a name; refusing to guess which")
     if state not in named:
         raise TrackerError(f"set_state: {state!r} is not a state of this project")
-    if named[state].category in CLOSED_CATEGORIES:
+    if named[state].category in CLOSED_CATEGORIES and not allow_closed:
         raise TrackerError(f"set_state: {state!r} is a {named[state].category} state; Switchyard never closes a task")
-    call(command, {"op": "set_state", "project": project, "ref": ref, "state": state})
+    request = {"op": "set_state", "project": project, "ref": ref, "state": state}
+    if allow_closed:
+        request["allow_closed"] = True
+    call(command, request)
 
 
 def list_children(command, project, ref):

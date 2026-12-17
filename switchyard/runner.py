@@ -880,7 +880,81 @@ class Runner:
                                                   "model", "effort", "model_seen", "model_reason", "plugins")}
                             for s in self.store.stages(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
-                    proposals=self.store.proposals_of(run_id))
+                    proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events))
+
+    INTERVENTIONS = ("answer", "stop", "stop (waiting run)", "remove worktree")
+
+    def pilot(self, run, events):
+        """The pilot measures of one run (workflow.md 5D.5): how it started, what the owner had to do, and how long review took."""
+        closed = next((e["data"] for e in events if e["kind"] == "pr_closed"), None)
+        review = None
+        if closed and run["ended_at"]:
+            at = next((e["at"] for e in events if e["kind"] == "pr_closed"), None)
+            review = at - run["ended_at"] if at is not None else None          # when the observer saw it: as coarse as the observer
+        audit = next((e["data"] for e in reversed(events) if e["kind"] == "run_audit"), None)
+        return {"outcome": run["outcome"], "trigger": self.trigger_of(run["id"]),
+                "interventions": sum(1 for e in events if e["kind"] == "owner_action" and e["data"].get("action") in self.INTERVENTIONS),
+                "review_seconds": review, "pr": closed["state"] if closed else None,
+                "crossing": bool(audit and audit.get("crossing"))}
+
+    def pilot_totals(self):
+        """The total line of the Running panel: runs, how many reached review, and the gate crossings summed over all runs."""
+        runs = self.store.runs()
+        audits = [e for e in self.store.events(kind="run_audit") if e["data"].get("crossing")]
+        return {"runs": len(runs), "review_ready": sum(1 for r in runs if r["outcome"] == "review_ready"), "crossings": len(audits)}
+
+    def merged_tasks(self):
+        """{"<project>/<ref>": true} for each task whose newest run with a pull request has a merged one that the observer saw
+        (workflow.md 5D.7): the page shows Mark done for these."""
+        out = {}
+        closed = {e["run_id"] for e in self.store.events(kind="pr_closed") if e["data"].get("state") == "MERGED"}
+        opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
+        seen = set()
+        for run in reversed(self.store.runs()):
+            key = (run["project"], run["task_ref"])
+            if key in seen or run["id"] not in opened:
+                continue
+            seen.add(key)
+            if run["id"] in closed:
+                out[f"{key[0]}/{key[1]}"] = True
+        return out
+
+    def mark_done(self, project_id, task_ref):
+        """The owner's Mark done (workflow.md 5D.7): after a merge, move the task to the project's `state_done`. The merge is read again
+        now; a closed state is sent only here, with `allow_closed`. {done, pr} or {error, code}."""
+        project = self.projects.get(project_id)
+        if project is None:
+            return {"error": f"{project_id!r} is not a project of the config", "code": 404}
+        if not project.state_done:
+            return {"error": "the project has no state_done: name the state Mark done sets", "code": 409}
+        with self.lock:
+            if self.restarting:
+                return {"error": "the server is restarting to apply settings", "code": 409}
+        run = next((r for r in self.store.runs_of(project_id, task_ref) if self.store.events(r["id"], "pr_created")), None)
+        if run is None:
+            return {"error": "no run of this task opened a pull request", "code": 409}
+        try:
+            task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
+        except tracker.TrackerError as err:
+            return {"error": f"the task could not be read from the tracker: {err}", "code": 502}
+        if task.category in ("completed", "cancelled"):
+            return {"error": f"{task.key} is already closed", "code": 409}
+        try:
+            prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
+        except githost.GitHostError as err:
+            return {"error": f"the pull request could not be read: {err}", "code": 502}
+        merged = next((p for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")), None)
+        if merged is None:
+            return {"error": "no pull request of the branch is merged", "code": 409}
+        try:
+            tracker.set_state(self.tracker_command(project), project.tracker_project, task_ref, project.state_done, allow_closed=True)
+        except tracker.TrackerError as err:
+            return {"error": f"the state could not be set: {err}", "code": 502}
+        self.tracker_step(project, run["id"], "comment",
+                          lambda: tracker.comment(self.tracker_command(project), project.tracker_project, task_ref,
+                                                  f"Marked done by the owner: PR #{merged.get('number')} merged."))
+        self.event("owner_action", {"action": "mark done", "ref": task_ref}, run["id"])
+        return {"done": task_ref, "pr": merged.get("number")}
 
     def mark_reviewed(self, run_id):
         """The owner has read a finished run (the page's Reviewed button): its card leaves Needs you (workflow.md 5F.1)."""

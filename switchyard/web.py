@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 2 and parts[1] == "clear":
                 return self.clear_credential(parts[0])
             return self.send_error(404)
-        if (path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] in ("approve", "withdraw")) or \
+        if (path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] in ("approve", "withdraw", "done")) or \
                 (path.startswith("/api/runs/") and len(parts) == 2 and parts[1] == "reviewed") or \
                 (path.startswith("/api/proposals/") and len(parts) == 2 and parts[1] in ("approve", "dismiss")):
             if self.from_mcp() or not self.origin_ok():
@@ -229,6 +229,10 @@ class Handler(BaseHTTPRequestHandler):
         project, ref, what = parts
         if len(ref) > self.MAX_FIELD or not ref.isprintable():
             return self.send_json(400, {"error": "task_ref is a short printable string"})
+        if what == "done":
+            out = runner.mark_done(project, ref)
+            self.log_message("task %s/%s mark done: %s", project, ref, out.get("error") or "done")
+            return self.send_json(out.pop("code", 200), out)
         run = body.get("run", False)
         if not isinstance(run, bool):
             return self.send_json(400, {"error": "run must be true or false"})
@@ -990,6 +994,8 @@ class Server(ThreadingHTTPServer):
         collector.extras["proposals"] = runner.proposals.listing if runner is not None else (lambda: [])
         collector.extras["kinds"] = (lambda: sorted(runner.config.pipelines)) if runner is not None else (lambda: [])
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
+        collector.extras["merged"] = runner.merged_tasks if runner is not None else (lambda: {})
+        collector.extras["pilot"] = runner.pilot_totals if runner is not None else (lambda: None)
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons
         collector.extras["started"] = lambda: self.started

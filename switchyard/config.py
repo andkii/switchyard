@@ -32,7 +32,7 @@ AGENT_KEYS = {"command", "roles", "guard_plugin", "plugins"}
 TRACKER_KEYS = {"command", "env", "secrets"}
 PROJECT_KEYS = {"id", "repo", "default_branch", "tracker", "tracker_project", "author", "worktree_setup",
                 "auto_dispatch", "default_kind", "worktree_dir", "branch", "extra_allow",
-                "state_in_progress", "state_in_review"}
+                "state_in_progress", "state_in_review", "state_done"}
 WINDOWS = ("five_hour", "seven_day")
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
 ROLES = ("write", "read")
@@ -479,13 +479,15 @@ def parse_projects(raw, agents, trackers):
         if author not in agents:
             raise ConfigError(f"{where}.author {author!r} is not defined in [agents]")
         names = {}
-        for key in ("state_in_progress", "state_in_review"):
+        for key in ("state_in_progress", "state_in_review", "state_done"):
             if key in table:
                 names[key] = need(where, table, key, str)
                 if not names[key].strip():
                     raise ConfigError(f"{where}.{key} must not be empty")
         if names.get("state_in_progress") is not None and names.get("state_in_progress") == names.get("state_in_review"):
             raise ConfigError(f"{where}: state_in_progress and state_in_review must be different states")
+        if names.get("state_done") is not None and names["state_done"] in (names.get("state_in_progress"), names.get("state_in_review")):
+            raise ConfigError(f"{where}: state_done must differ from state_in_progress and state_in_review")
         projects.append(Project(id=pid, repo=os.path.realpath(repo), default_branch=need(where, table, "default_branch", str),
                                 tracker=tracker, tracker_project=need(where, table, "tracker_project", str), author=author,
                                 **names, **parse_project_extras(where, table)))

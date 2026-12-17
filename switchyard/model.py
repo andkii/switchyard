@@ -30,6 +30,7 @@ class Project:
     author: AgentName = "claude"
     state_in_progress: str | None = None    # the tracker's name for work started (section 5B.3)
     state_in_review: str | None = None      # the tracker's name for a PR open
+    state_done: str | None = None           # the state the owner's Mark done sets after a merge (workflow.md 5D.7); no name, no button
     worktree_setup: tuple[tuple[str, ...], ...] = ()
     auto_dispatch: bool = False
     default_kind: str = "deliver"           # pipeline for tasks the tracker does not tag with a kind
