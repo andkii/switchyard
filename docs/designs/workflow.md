@@ -291,6 +291,49 @@ Owner decision 2026-12-16: everything is configurable from the page, secrets inc
 - **Applying.** A saved overlay applies on restart; between save and restart the server runs the old config, and its marker stays current for it. `POST /api/restart` (page only) is refused with port 0 (the new process would get another port) and while any run is active or setting up (`worktree_setup` runs inside an active run). It sets a `restarting` flag that makes `dispatch`, `answer`, Ask and terminal opens refuse, re-checks for active runs under the runner's start lock, finishes the HTTP response, calls `Runner.shutdown()` and closes terminals, flushes stdout and stderr, then the main thread runs `os.execv(sys.executable, sys.orig_argv)`: the same interpreter, flags and arguments, the same pid and environment. Python's descriptors are non-inheritable (PEP 446), so the listening socket, event streams and SQLite handle close; stage process groups are not in play because none is active. A run waiting for an answer holds no process and is left alone by `Runner.recover()` in the new process. The page's event stream retries and finds the server. The endpoint file's temporary names are random (5C.1), so a stale one cannot stop the start.
 - **Page.** A Settings section per config table, a field per value with its type and source, Save, and Save and restart.
 
+## 5D. Unattended dispatch (P3)
+
+Owner decision 2026-12-17: P3 is built next, before P2d and P2e, once the first real run (P2c-4 AC5) has been done by hand. What P3 adds is the scheduler and the pilot measures. Most of what S§12 lists for P3 exists since P2c-3: the concurrency limits (`limits.max_parallel`, `max_parallel_per_agent`), the usage gate before every stage with its unknown-reading rule (D11), and `dispatch_refused` events naming the gate. P3 does not change them; it adds a caller that is not the owner's click, so every property the gates give an owner-started run must hold for a run nobody is watching.
+
+### 5D.1 The scheduler
+
+- **Where.** `switchyard/scheduler.py`, one `Scheduler` object with a `tick(now)` method (the clock is a parameter, as in `Pending`) and a thread that calls it every 60 seconds (S§7.1 step 1). It starts in `serve()` when at least one project has `auto_dispatch = true` and runs are configured, and stops with the server. It never runs while `Server.restarting` is set.
+- **Candidates.** Per project with `auto_dispatch = true`, the tasks of the collector's last read whose `ready` flag is set (`is_ready`, 5B.2). Oldest `updated_at` first, then `ref`. The list can be 60 seconds old; it does not matter, because `dispatch` fetches the task again and checks every gate itself (`gate_task`). The scheduler adds no gate of its own beyond the three below and never calls anything but `Runner.dispatch`.
+- **Slots.** One tick starts at most as many runs as there are free slots under `max_parallel` (and the author's `max_parallel_per_agent`), counted from the store, and stops at the first `dispatch` refusal whose gate is `usage`, `concurrency`, `fetch` or `claim` (a later task meets the same refusal). A refusal at a gate that depends on the task (`is_ready`, `pipeline`, `criteria`) skips that task and goes on; one that depends on the project (`selftest`, `hooks_path`) skips the project for this tick.
+- **A task is picked at most once per entry into the ready state.** A task whose last run (any outcome) ended after the task's `updated_at` is not a candidate. After a run Switchyard writes the ticket comment and sets `in_review` before it ends the run, so the task's `updated_at` is at or before `ended_at` when Switchyard's own writes went through; the owner moving the task back to ready makes `updated_at` newer, and the task is a candidate again. If the tracker write failed, the task stays ready and not touched, and the rule keeps the scheduler from starting it again every minute. This is the loop guard; there is no retry counter and no timer. It rests on `updated_at` moving when a state changes, which the `local` adapter does and Plane is assumed to do (not verified against a real Plane yet; the first unattended pass checks it before `auto_dispatch` is switched on).
+- **Backlog gate.** The scheduler (not the owner's click) starts nothing while `limits.max_unreviewed` runs are waiting for the owner: runs that ended `review_ready` or `checks_failed` and whose PR is neither merged nor closed (5D.3), counting manual runs. A refusal here is a `dispatch_refused` event naming the gate `backlog`. Review capacity, not CPU, is the bottleneck (S§14.2, `max_parallel`).
+- **Refusals are recorded when they change.** A task that is refused for the same gate and message as at the last tick writes no new event; the first refusal and every change do. The scheduler keeps the last refusal per task in memory (lost at restart; one more event then). Without this a task waiting for usage would write 60 events an hour.
+- **Provenance.** `run_started` carries `trigger: "auto"` (the owner's click: `"owner"`), the run detail shows it, and the delegation record in the PR body says "started by the scheduler".
+
+### 5D.2 The pause
+
+- A run nobody watches needs a stop that is immediate and not a settings change. `state_dir/scheduler.json` holds `{"paused": bool}`, written atomically (mode 0600, the same writer as the settings). It is page-only: `POST /api/scheduler {paused}` answers 403 to the MCP header or a cross Origin like the settings routes, and no MCP tool exists for it. A model must not be able to start unattended work, so there is no pending-action form of it either.
+- **The initial state is paused.** With no file the scheduler is paused, so switching `auto_dispatch` on in the config (a guarded change, 5C.2) starts nothing until the owner presses Resume on the page. The state survives restarts, so a restart for new settings does not start or stop unattended work. Pausing changes no run in flight; the owner stops those one by one (`Stop`) as now.
+- Pause and resume are `owner_action` events (`pause auto-dispatch`, `resume auto-dispatch`).
+- `/api/state` carries `scheduler`: `{enabled: [project ids], paused, last_tick, waiting: {"<project>/<ref>": {gate, message}}}`. The page shows an Auto lamp in the header (off, paused, running) with the Pause or Resume button, and on a ready task the reason the scheduler is not starting it ("waiting: usage 5 h 83 % over 80 %").
+
+### 5D.3 The pilot measures
+
+S§12 P3 AC3 wants the numbers that replace the initial values of S§14.2. The run detail gains a Pilot block and the Running panel a total line:
+
+| Measure | Source |
+|---|---|
+| outcome, review_ready or not | the run row |
+| turns and seconds per stage, against the caps | the stage rows (shown since P2c-4) |
+| owner interventions | the run's `owner_action` events (answer, stop, remove worktree) |
+| owner review time | from `ended_at` to the first time the PR was seen merged or closed (observed, so as coarse as the poll) |
+| gate crossings | the run's `run_audit` (`crossing`), summed over all runs |
+
+The PR state is observed by the scheduler's own tick, also when no project has `auto_dispatch`: for each ended run with a `pr_created` event and no `pr_closed` event, one `gh pr list --head <branch> --state all --json number,state,mergedAt,closedAt` (`githost.prs_of_branch` gains `closedAt`), at most 10 runs per tick, only runs ended within the last 30 days. A merged or closed PR writes `pr_closed {state, at}` (new event kind). The observation also drives the backlog gate. The total line reads "N runs, M review_ready, crossings: K", with K in the failure colour when it is not 0.
+
+### 5D.4 Configuration
+
+`[limits] max_unreviewed` (integer, default 3: the author's estimate, next to `max_parallel` in S§14.2). `auto_dispatch` stays a per-project bool, default false, a guarded setting. Nothing else is configurable: the tick is 60 seconds, the order is oldest first.
+
+### 5D.5 Not in P3
+
+Quiet hours or a daily budget (the usage gate already bounds spend, and an owner who wants fewer runs lowers a ceiling or the pause); priorities (the tracker's order is not read); an automatic retry of a run that failed (S§7.4: the owner moves the task back); raising `max_parallel` (needs the pilot data); the P2d/P2e workflow (a design task is not dispatched by the scheduler until P2d exists: only tasks whose kind names a pipeline other than `design` are candidates).
+
 ## 6. Task workflow
 
 ### 6.1 Shape
@@ -527,7 +570,7 @@ Clicking a node opens its detail: a stage log, the review card, the child's task
 
 ## 7. Phases (replace S§12 P2)
 
-Each slice is one PR with its own review. P3 and P4 stay as in S§12.
+Each slice is one PR with its own review. P3 is section 5D (its criteria are below); P4 stays as in S§12.
 
 **P2a, session terminal** (section 4).
 - AC1 A unit test performs the WebSocket handshake against the server and checks the `Sec-WebSocket-Accept` value against RFC 6455's example (key `dGhlIHNhbXBsZSBub25jZQ==`, accept `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`).
@@ -635,6 +678,17 @@ Each slice is one PR with its own review. P3 and P4 stay as in S§12.
 - AC5 Settings and restart routes answer 401 without the token, 403 for a wrong Host, a cross Origin or `X-Switchyard-Origin: mcp`; no MCP tool exists for them (tests).
 - AC6 `doctor`, `selftest` and `mcp --config` read the same merged config as `serve` (tests).
 - AC7 Manual: edit a usage ceiling on the page, Save and restart, and the header shows the new ceiling. UNVERIFIABLE in CI.
+
+**P3, scheduler and pilot measures** (section 5D), built before P2d. The limits and the usage gate of S§12 P3 AC1 to AC2b exist since P2c-3.
+- AC1 With the `local` tracker, a fake `claude` and `gh`, a project with `auto_dispatch = true`, an unpaused scheduler and three ready tasks: `tick` starts runs up to `max_parallel` and no more, oldest `updated_at` first, `run_started` carries `trigger: "auto"`; the next tick with the slots full starts none and writes no event.
+- AC2 A usage reading at the ceiling: `tick` starts nothing and writes one `dispatch_refused` naming `usage`; a second tick with the same refusal writes none; when the reading drops, the next tick starts the run. With no reading or a stale one, at most one stage of that agent runs (S§12 P3 AC2b, through the scheduler).
+- AC3 The paused scheduler starts nothing, and a missing `scheduler.json` is paused. `POST /api/scheduler` writes the file and an `owner_action`; it answers 401 without the token, 403 for a wrong Host, a cross Origin or the MCP header; no MCP tool maps to it. The pause survives a new `Scheduler` over the same `state_dir`.
+- AC4 A task whose last run ended after its `updated_at` is not a candidate (the tracker write failed): ten ticks start nothing. After the task's state is set again (its `updated_at` newer than the run's end), the next tick starts it.
+- AC5 `limits.max_unreviewed` runs with an open PR: `tick` starts none, one `dispatch_refused` names `backlog`; a merged or closed PR (observed through `pr_closed`) frees a slot. An owner's click is not held by it.
+- AC6 A refusal at a task gate skips that task and starts the next; at `selftest` or `hooks_path` it skips the project; at `usage`, `concurrency`, `fetch` or `claim` it ends the tick (tests, one per gate).
+- AC7 The Pilot block of the run detail shows interventions, outcome, per-stage turns and seconds and the owner review time (from `pr_closed`); the total line counts crossings from `run_audit` (a test makes a crossing and sees K = 1).
+- AC8 `/api/state` carries `scheduler` as in 5D.2; a stopped server leaves no thread (tests).
+- AC9 Manual, UNVERIFIABLE in CI: with `auto_dispatch` on and the scheduler resumed, a ready task in the real tracker is picked within a minute, its run ends in a PR, and the task is not picked again while it stays in review. The first unattended pass also checks that Plane moves `updated_at` when a state changes.
 
 **P2d, design phase and owner review** (sections 6.2 to 6.4 and 6.7, design review view).
 - AC1 With the `local` tracker, a fake `gh` and a bare remote: Start on a `design` kind task leads to a pushed design branch, a draft PR (fake `gh` recorded), review comments with scores, and the state `awaiting_owner`.
