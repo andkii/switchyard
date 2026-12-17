@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 ADAPTERS = os.path.join(os.path.dirname(__file__), "..", "switchyard", "adapters")
 sys.path.insert(0, ADAPTERS)
@@ -55,6 +56,8 @@ def handle_with(items, req, states=None, env=ENV, calls=None):
             return results["/"]
         if method != "GET":
             return {}
+        if key.startswith("/work-items/") and key != "/work-items/":          # one work item, by id
+            return next(i for i in items if i["id"] == key.split("/")[2])
         return {"results": results[key], "next_page_results": False}
 
     saved_env, saved_call = dict(os.environ), plane.Plane.call
@@ -405,6 +408,55 @@ class Transport(unittest.TestCase):
 class Comment(unittest.TestCase):
     def test_text_escaped_into_paragraphs(self):
         self.assertEqual(plane.text_to_html("a <b>\nline2\n\nnext"), "<p>a &lt;b&gt;<br>line2</p><p>next</p>")
+
+
+class MarkReady(unittest.TestCase):
+    """The ready mark is a label: mark_ready adds or removes it on one work item (design workflow.md 5F.1)."""
+
+    def run_op(self, labels, ready, calls):
+        items = [item(1, "s-todo", labels, id=PROJECT)]
+        return handle_with(items, {"op": "mark_ready", "project": PROJECT, "ref": PROJECT, "ready": ready}, calls=calls)
+
+    def patches(self, calls):
+        return [c for c in calls if c[0] == "PATCH"]
+
+    def test_adds_the_label_and_keeps_the_others(self):
+        calls = []
+        self.run_op(["l-bug"], True, calls)
+        self.assertEqual(self.patches(calls), [("PATCH", f"/work-items/{PROJECT}/", {"labels": ["l-bug", "l-ready"]})])
+
+    def test_removes_only_the_label(self):
+        calls = []
+        self.run_op(["l-ready", "l-bug"], False, calls)
+        self.assertEqual(self.patches(calls), [("PATCH", f"/work-items/{PROJECT}/", {"labels": ["l-bug"]})])
+
+    def test_nothing_to_change_sends_nothing(self):
+        for labels, ready in ((["l-ready"], True), (["l-bug"], False)):
+            with self.subTest(labels=labels, ready=ready):
+                calls = []
+                self.run_op(labels, ready, calls)
+                self.assertEqual(self.patches(calls), [])
+
+    def test_the_label_name_comes_from_the_environment_and_a_missing_one_is_refused(self):
+        with self.assertRaises(plane.Refused) as ctx:
+            handle_with([item(1, "s-todo", [], id=PROJECT)], {"op": "mark_ready", "project": PROJECT, "ref": PROJECT, "ready": True},
+                        env=dict(ENV, SWYD_PLANE_READY_LABEL="go"))
+        self.assertIn("'go'", str(ctx.exception))
+
+    def test_a_label_given_as_an_object_is_read_as_its_id_and_a_duplicate_name_is_refused(self):
+        calls = []
+        self.run_op([{"id": "l-ready"}, "l-bug"], False, calls)
+        self.assertEqual(self.patches(calls), [("PATCH", f"/work-items/{PROJECT}/", {"labels": ["l-bug"]})])
+        twice = dict(CTX, labels={**CTX["labels"], "l-ready2": "agent-ready"})
+        with mock.patch.dict(CTX, twice):
+            with self.assertRaises(plane.Refused):
+                self.run_op([], True, [])
+
+    def test_ready_must_be_a_boolean_and_the_ref_a_plane_id(self):
+        for req in ({"ready": "yes"}, {"ready": 1}, {}, {"ready": True, "ref": "../x"}):
+            with self.subTest(req=req):
+                with self.assertRaises(plane.Refused):
+                    handle_with([], dict({"op": "mark_ready", "project": PROJECT, "ref": PROJECT}, **req))
 
 
 if __name__ == "__main__":

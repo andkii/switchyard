@@ -115,9 +115,26 @@ def list_tasks(command, project, categories, limit=None):
     return [to_task(t) for t in tasks], to_states(out, "list")
 
 
-def is_ready(task):
-    """Ready for an agent: the tracker's own mark (`plan_approved`) on a task not yet started (section 5B.2)."""
-    return task.plan_approved and task.category in ("backlog", "unstarted")
+def ready(plan_approved, category, approval=None):
+    """Ready for an agent (workflow.md 5F.1): a task not yet started that Switchyard's own record approves, or that has no
+    record and that the tracker marks (`plan_approved`). A withdrawn record withdraws whatever the tracker's mark says: the
+    mark may be a copy not yet removed, or a read some seconds old. `approval` is the store's row."""
+    if category not in ("backlog", "unstarted"):
+        return False
+    if approval:
+        return approval["state"] == "approved"
+    return bool(plan_approved)
+
+
+def is_ready(task, approval=None):
+    return ready(task.plan_approved, task.category, approval)
+
+
+def mark_ready(command, project, ref, is_ready_now):
+    """Set or remove the tracker's ready mark (the label, for Plane): the tracker's copy of Switchyard's approval."""
+    if not isinstance(is_ready_now, bool):
+        raise ValueError("mark_ready: ready must be true or false")
+    call(command, {"op": "mark_ready", "project": project, "ref": ref, "ready": is_ready_now})
 
 
 def comment(command, project, ref, body):

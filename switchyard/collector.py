@@ -53,6 +53,8 @@ class Collector:
         self.values, self.errors, self.refreshed_at = {}, {}, {}
         self.version = 0
         self.cond = threading.Condition()
+        self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
+        self.after_tasks = None           # called after a read of the tasks (the approvals' tracker copies are retried there)
         self.extras = {}                  # name -> callable: parts of the state that live outside the sources (runs, pending actions)
 
     def default_sources(self):
@@ -79,6 +81,11 @@ class Collector:
             except Exception as err:
                 log(f"tasks for {project.id}: {describe(err)}")
                 out[project.id] = {"error": describe(err)}
+        if self.after_tasks is not None:
+            try:
+                self.after_tasks()
+            except Exception as err:             # a failed retry must not fail the read
+                log(f"after the tasks: {describe(err)}")
         return out
 
     def read_prs(self):
@@ -147,7 +154,7 @@ class Collector:
                           "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review}
                          for p in self.config.projects],
             "hand_sessions": self.values.get("hand_sessions") or [],
-            "tasks": {pid: v.get("tasks", v) for pid, v in (self.values.get("tasks") or {}).items()},
+            "tasks": {pid: self.with_approvals(pid, v.get("tasks", v)) for pid, v in (self.values.get("tasks") or {}).items()},
             "task_states": {pid: v["states"] for pid, v in (self.values.get("tasks") or {}).items() if "states" in v},
             "prs": self.values.get("prs") or {},
             "usage": (self.values.get("claude_usage") or []) + (self.values.get("codex_usage") or []),
@@ -155,6 +162,18 @@ class Collector:
             "errors": dict(self.errors),
             "refreshed_at": dict(self.refreshed_at),
         }
+
+    def with_approvals(self, project_id, tasks):
+        """Each task with `ready` decided by Switchyard's approvals as well as the tracker's mark, and `approval` (the row, or null)."""
+        if not isinstance(tasks, list):
+            return tasks
+        rows = self.approvals(project_id)
+        out = []
+        for t in tasks:
+            row = rows.get(t.get("ref"))
+            out.append(dict(t, ready=tracker.ready(t.get("plan_approved"), t.get("category"), row),
+                            approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule", "tries")} if row else None))
+        return out
 
     def wait(self, version, timeout):
         """Block until the state changes past `version` or `timeout` passes; return the current state."""

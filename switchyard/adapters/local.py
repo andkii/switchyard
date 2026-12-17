@@ -97,6 +97,13 @@ def handle(req, path):
         data["comments"].setdefault(req["ref"], []).append(req["body"])
         save(path, data)
         return {}
+    if op == "mark_ready":
+        task = find(data, req.get("ref"))
+        if not isinstance(req.get("ready"), bool):
+            raise Refused("mark_ready: ready must be true or false")
+        task["plan_approved"] = req["ready"]
+        save(path, data)
+        return {}
     if op == "set_state":
         task, named = find(data, req.get("ref")), {s["name"]: s for s in data["states"]}
         state = req.get("state")
