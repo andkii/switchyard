@@ -153,22 +153,22 @@ class Runner:
         auto = row.auto
         if auto is None:
             return model, effort, None
-        pick, reason = None, "base"
+        candidates = []
         if auto.low and auto.low_at_pct is not None:
-            over = sorted((w, r["used_pct"]) for w, r in self.fresh_readings(agent_name).items() if r["used_pct"] >= auto.low_at_pct)
+            try:                           # a reading that cannot be used loses the usage rule only: the size rule and the row's values stay
+                over = sorted((w, r["used_pct"]) for w, r in self.fresh_readings(agent_name).items() if r["used_pct"] >= auto.low_at_pct)
+            except Exception:
+                over = []
             if over:
-                pick, reason = auto.low, f"usage: {over[0][0]} {over[0][1]:g}% is at or over {auto.low_at_pct:g}%"
-        if pick is None and auto.high and auto.high_at_criteria is not None and len(task.criteria) >= auto.high_at_criteria:
-            pick, reason = auto.high, f"size: {len(task.criteria)} criteria, at least {auto.high_at_criteria}"
-        if pick:
-            changed = False
-            if not spec.model and pick.get("model"):
-                model, changed = pick["model"], True
-            if not spec.effort and pick.get("effort"):
-                effort, changed = pick["effort"], True
-            if not changed:
-                reason = "base"
-        return model, effort, reason
+                candidates.append((auto.low, f"usage: {over[0][0]} {over[0][1]:g}% is at or over {auto.low_at_pct:g}%"))
+        if auto.high and auto.high_at_criteria is not None and len(task.criteria) >= auto.high_at_criteria:
+            candidates.append((auto.high, f"size: {len(task.criteria)} criteria, at least {auto.high_at_criteria}"))
+        for pick, reason in candidates:    # usage first; a rule that would change nothing for this stage does not use up the next
+            new_model = pick.get("model") if not spec.model else None
+            new_effort = pick.get("effort") if not spec.effort else None
+            if new_model or new_effort:
+                return new_model or model, new_effort or effort, reason
+        return model, effort, "base"
 
     def usage_gate(self, agent):
         """None when a stage of `agent` may start; else the reason. D11: at or over the ceiling refuses; with no reading, or only
@@ -485,10 +485,7 @@ class Runner:
             before = next((s for s in reversed(self.store.stages(run_id)) if s["name"] == spec.name), None)
             model, effort, reason = (before["model"], before["effort"], before["model_reason"]) if before else (spec.model, spec.effort, None)
         else:
-            try:
-                model, effort, reason = self.choose_model(spec, task, agent_name)
-            except Exception:              # a reading that cannot be used must not stop the stage: the base values apply
-                model, effort, reason = spec.model, spec.effort, None
+            model, effort, reason = self.choose_model(spec, task, agent_name)
         self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason)
         settings_path = os.path.join(self.config.server.state_dir, f"stage-settings-{run_id[:8]}-{seq}.json")
 

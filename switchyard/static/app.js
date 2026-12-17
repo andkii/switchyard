@@ -965,7 +965,9 @@ function configNodes(data) {
     const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
     const setValue = value => {
       current = value;
-      if (sameJson(value, fileValue)) deleteIn(draft, path); else setIn(draft, path, value);
+      if (sameJson(value, fileValue)) deleteIn(draft, path);
+      else if (value === "" && path[0] === "work") setIn(draft, path, null);          // a cleared model or effort takes the value away (null), it is not an empty one
+      else setIn(draft, path, value);
       say("Not saved yet.");
       back.hidden = false;
     };

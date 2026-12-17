@@ -1,6 +1,7 @@
 """Tests for model and effort per kind of work (P2g, docs/designs/workflow.md 5E): the [work.<kind>] table, precedence, `auto`,
 what is recorded, the store migration and the settings guard. The runner and the fake `claude` are those of test_switchyard_runner."""
 import copy
+import dataclasses
 import os
 import sqlite3
 import sys
@@ -11,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard import config, settings, store  # noqa: E402
+from switchyard.model import AutoRule as AutoRuleOf  # noqa: E402
 from test_switchyard_runner import Base, PASS  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
@@ -75,7 +77,7 @@ class Parse(unittest.TestCase):
         for key, value in (("model", "-x"), ("model", "a b"), ("model", ""), ("effort", "extreme"), ("effort", "")):
             with self.subTest(key=key, value=value):
                 self.rejected(lambda r: r["pipelines"]["deliver"]["stages"][0].update({key: value}))
-        for value in ("sonnet", "claude-sonnet-5-5", "opus[1m]", "a.b:c_d"):
+        for value in ("sonnet", "claude-sonnet-5-5", "opus[1m]", "a.b:c_d", "claude-3-5-sonnet@20240620", "arn:aws:bedrock:r:1:profile/x"):
             self.parsed(lambda r: r["pipelines"]["deliver"]["stages"][0].update(model=value))
 
 
@@ -97,6 +99,9 @@ class Choose(Base):
         now = r.clock()
         r.store.event("usage", {"agent": "claude", "window": window, "used_pct": pct, "resets_at": resets_at or int(now) + 3600,
                                 "source": "claude_rate_limit_event", "observed_at": observed_at or int(now)})
+
+    def runs_of(self, r, ref):
+        return r.store.runs_of("ex", ref)[0]["id"]
 
     def rows(self, r, run_id):
         return {s["name"]: s for s in r.store.stages(run_id)}
@@ -170,6 +175,33 @@ class Choose(Base):
         self.run_to_end(r, "1")
         self.assertEqual(argv_of(self.records("author")[0]), {"--model": "haiku", "--effort": "high"})
 
+    def test_a_failure_while_choosing_loses_auto_only_the_rows_values_still_apply(self):
+        r = self.make_work({"implement": {"model": "sonnet", "effort": "high", "auto": AUTO}})
+        real = r.fresh_readings
+
+        def broken(agent):                       # the usage gate reads fine; only `auto` hits the unusable reading
+            if sys._getframe(1).f_code.co_name == "choose_model":
+                raise TypeError("a reading without used_pct")
+            return real(agent)
+
+        r.fresh_readings = broken
+        self.behavior({"review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")      # two criteria: the size rule alone still applies
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "opus", "--effort": "max"})
+        r.config.work["implement"] = dataclasses.replace(r.config.work["implement"], auto=dataclasses.replace(AutoRuleOf(), low=AUTO["low"], low_at_pct=50.0))
+        self.run_to_end(r, "2")
+        self.assertEqual(argv_of(self.records("author")[1]), {"--model": "sonnet", "--effort": "high"})
+        self.assertEqual(self.rows(r, self.runs_of(r, "2"))["author"]["model_reason"], "base")
+
+    def test_a_usage_rule_that_changes_nothing_leaves_the_size_rule_its_turn(self):
+        auto = {"low": {"model": "haiku"}, "high": {"effort": "max"}, "low_at_pct": 50, "high_at_criteria": 2}
+        r = self.make_work({"implement": {"auto": auto}}, lambda raw: raw["pipelines"]["deliver"]["stages"][0].update(model="sonnet"))
+        self.usage(r, 70)
+        self.behavior({"review": {"text": PASS}})
+        _, run_id = self.run_to_end(r, "1")                      # low would only change the model, which the stage owns
+        self.assertEqual(argv_of(self.records("author")[0]), {"--model": "sonnet", "--effort": "max"})
+        self.assertTrue(self.rows(r, run_id)["author"]["model_reason"].startswith("size"))
+
     def test_an_empty_auto_never_changes_the_base_and_a_row_without_auto_has_no_reason(self):
         r = self.make_work({"implement": {"model": "sonnet", "auto": {}}, "review": {"model": "opus"}})
         self.usage(r, 70)
@@ -236,6 +268,12 @@ class Migration(unittest.TestCase):
                     self.assertEqual((row["output"], row["model"], row["model_seen"]), ("kept", None, None))
                 finally:
                     opened.close()
+
+
+class Overlay(unittest.TestCase):
+    def test_a_null_in_the_overlay_removes_a_work_value_the_file_set(self):
+        merged = settings.merge({"work": {"fix": {"model": "sonnet", "effort": "high"}}}, {"work": {"fix": {"model": None}}})
+        self.assertEqual(merged["work"]["fix"], {"effort": "high"})
 
 
 class Guard(unittest.TestCase):
