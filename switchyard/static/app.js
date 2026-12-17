@@ -373,9 +373,11 @@ function answerForm(run) {
 
 // What a stage ran on (workflow.md 5E.1): what Switchyard passed, what the CLI says it used, and why `auto` chose.
 function stageModelNote(s) {
+  let plugins = [];
+  try { plugins = s.plugins ? Object.entries(JSON.parse(s.plugins)).map(([id, on]) => `${id} ${on ? "on" : "off"}`) : []; } catch { /* a value that is not JSON shows nothing */ }
   const passed = [s.model ? `model ${s.model}` : null, s.effort ? `effort ${s.effort}` : null].filter(Boolean).join(", ");
   const parts = [passed ? `passed: ${passed}` : "passed: nothing (the CLI's own default)", s.model_seen ? `ran on: ${s.model_seen}` : null,
-                 s.model_reason ? `choice: ${s.model_reason}` : null].filter(Boolean);
+                 s.model_reason ? `choice: ${s.model_reason}` : null, plugins.length ? `plugins set: ${plugins.join(", ")}` : null].filter(Boolean);
   return el("div", {class: "muted"}, parts.join(" · "));
 }
 
@@ -874,7 +876,7 @@ const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review",
 const keyOfList = path => path.length === 1 && path[0] === "projects" ? "id"
                         : path.length === 3 && path[0] === "pipelines" && path[2] === "stages" ? "name" : null;
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const isGuarded = path => (path[0] === "work" && (path[1] === "review" || path[1] === "check")) || !(FREE_TOP.includes(path[0]) || (path[0] === "projects" && path.length >= 3 && FREE_PROJECT.includes(path[2])));
+const isGuarded = path => (path[0] === "work" && (path[1] === "review" || path[1] === "check" || path[2] === "plugins")) || !(FREE_TOP.includes(path[0]) || (path[0] === "projects" && path.length >= 3 && FREE_PROJECT.includes(path[2])));
 
 // Every value of the config as [path, value]: tables go down, the keyed lists go down by their key.
 function leaves(value, path = [], out = []) {

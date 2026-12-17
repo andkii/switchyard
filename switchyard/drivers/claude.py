@@ -327,6 +327,11 @@ def stage_env(environ):
     return {k: environ[k] for k in STAGE_ENV if k in environ}
 
 
+def resolved_plugins(agent_plugins, row_plugins=None):
+    """A stage's plugin map before the guard is forced on: the agent's, then its kind of work's (workflow.md 5F.3)."""
+    return {**agent_plugins, **(row_plugins or {})}
+
+
 def stage_settings(guard_plugin, plugins):
     """The `--settings` file's content: the guard plugin on, and the agent's `plugins` map, so the guard does not
     depend on where the owner enabled it (research doc section 7.1)."""

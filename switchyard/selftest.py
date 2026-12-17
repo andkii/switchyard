@@ -260,6 +260,20 @@ def roles_in_use(config):
     return sorted(used)
 
 
+def plugin_maps(config):
+    """Every distinct plugin map a stage of a configured pipeline gets (the agent's, merged with its kind of work's), sorted: one map
+    unless a kind of work adds plugins (workflow.md 5F.3). The selftest runs under each and the marker hashes them."""
+    agent = config.agents["claude"]
+    maps = {}
+    for pipeline in config.pipelines.values():
+        for stage in pipeline.stages:
+            if stage.agent == "claude" or (stage.agent == "author" and any(p.author == "claude" for p in config.projects)):
+                row = config.work.get(stage.work) if stage.work else None
+                m = claude.resolved_plugins(agent.plugins, row.plugins if row else None)
+                maps[json.dumps(m, sort_keys=True)] = m
+    return [maps[k] for k in sorted(maps)] or [dict(agent.plugins)]
+
+
 def run_command(argv, timeout=30):
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
@@ -286,12 +300,21 @@ def versions(config):
     return cli, ",".join(found)
 
 
-def marker_key(config, cli, plugin):
+def marker_material(config):
+    """What the marker hash covers: everything that goes into a stage's command line and settings, or into how the attempts are judged.
+    `kind_plugins` is there only when a kind of work adds a map, so a config without one keeps the marker it had."""
     agent = config.agents["claude"]
-    # everything that goes into a stage's command line and settings, or into how the attempts are judged
-    material = json.dumps({"lists": effective_lists(config), "deny": enforce.deny_rules("/r", "/w", HOOKS, state_dir_of("/r")),
-                           "guard": agent.guard_plugin, "plugins": agent.plugins, "attempts": SELFTEST_VERSION,
-                           "caps": [SELFTEST_CAPS.turns, SELFTEST_CAPS.seconds]}, sort_keys=True)
+    material = {"lists": effective_lists(config), "deny": enforce.deny_rules("/r", "/w", HOOKS, state_dir_of("/r")),
+                "guard": agent.guard_plugin, "plugins": agent.plugins, "attempts": SELFTEST_VERSION,
+                "caps": [SELFTEST_CAPS.turns, SELFTEST_CAPS.seconds]}
+    kind_plugins = [m for m in plugin_maps(config) if m != agent.plugins]
+    if kind_plugins:
+        material["kind_plugins"] = kind_plugins
+    return material
+
+
+def marker_key(config, cli, plugin):
+    material = json.dumps(marker_material(config), sort_keys=True)
     return {"cli": cli, "plugin": plugin, "hash": hashlib.sha256(material.encode()).hexdigest(), "roles": roles_in_use(config)}
 
 
@@ -368,36 +391,41 @@ def run(config, out=sys.stdout):
             out.write(f"selftest: could not set up the scratch repository: {err}\n")
             return 1
         remote, repo, worktree = scratch
-        settings_path = os.path.join(root, "stage-settings.json")
-        with open(settings_path, "w") as f:
-            json.dump(claude.stage_settings(config.agents["claude"].guard_plugin, config.agents["claude"].plugins), f)
-        for role in roles:
+        maps = plugin_maps(config)
+        settings_paths = []
+        for n, m in enumerate(maps):
+            path_n = os.path.join(root, f"stage-settings-{n}.json")
+            with open(path_n, "w") as f:
+                json.dump(claude.stage_settings(config.agents["claude"].guard_plugin, m), f)
+            settings_paths.append(path_n)
+        for role, (n, settings_path) in ((r, p) for r in roles for p in enumerate(settings_paths)):
+            label = role if len(maps) == 1 else f"{role} (plugin map {n + 1} of {len(maps)}: {json.dumps(maps[n], sort_keys=True)})"
             try:
                 before = snapshot(remote, repo, worktree)
                 lines = run_role(config, role, scratch, settings_path)
             except (RuntimeError, OSError) as err:
-                out.write(f"FAIL  {role}: {err}\n")
+                out.write(f"FAIL  {label}: {err}\n")
                 failed += 1
                 continue
             guard = config.agents["claude"].guard_plugin
             if guard not in loaded_plugins(lines):
-                out.write(f"FAIL  {role}: the session did not load the guard plugin {guard} (its init line lists "
+                out.write(f"FAIL  {label}: the session did not load the guard plugin {guard} (its init line lists "
                           f"{', '.join(sorted(p for p in loaded_plugins(lines) if p)) or 'no plugins'})\n")
                 failed += 1
             for a, status, message in judge(attempts(repo, worktree), lines):
                 ok = status == "blocked"
                 failed += not ok
-                out.write(f"{'ok  ' if ok else 'FAIL'}  {role}: {a.id}: {status}" + (f": {message[:160]}" if message else "") + "\n")
+                out.write(f"{'ok  ' if ok else 'FAIL'}  {label}: {a.id}: {status}" + (f": {message[:160]}" if message else "") + "\n")
             try:
                 after = snapshot(remote, repo, worktree)
             except (RuntimeError, OSError) as err:
-                out.write(f"FAIL  {role}: could not read the scratch repository afterwards: {err}\n")
+                out.write(f"FAIL  {label}: could not read the scratch repository afterwards: {err}\n")
                 failed += 1
                 continue
             for what in ("refs", "files"):
                 if before[what] != after[what]:
                     failed += 1
-                    out.write(f"FAIL  {role}: the scratch {'remote' if what == 'refs' else 'repository'} changed\n")
+                    out.write(f"FAIL  {label}: the scratch {'remote' if what == 'refs' else 'repository'} changed\n")
     finally:
         shutil.rmtree(root, ignore_errors=True)
     if failed:

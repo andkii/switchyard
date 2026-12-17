@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS stages (
   effort       TEXT,
   model_seen   TEXT,
   model_reason TEXT,
+  plugins      TEXT,
   PRIMARY KEY (run_id, seq)
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -88,7 +89,7 @@ EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended"
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
                "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
                "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed")
-STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason")      # P2g: not in the first schema
+STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 
 
@@ -221,11 +222,12 @@ class Store:
     def recent_ended(self, limit):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id LIMIT ?", (int(limit),))]
 
-    def add_stage(self, run_id, seq, name, agent, status="queued", session_id=None, model=None, effort=None, model_reason=None):
+    def add_stage(self, run_id, seq, name, agent, status="queued", session_id=None, model=None, effort=None, model_reason=None,
+                  plugins=None):
         if status not in STATUSES:
             raise StoreError(f"status must be one of {STATUSES}, not {status!r}")
-        self.db.execute("INSERT INTO stages (run_id, seq, name, agent, session_id, status, model, effort, model_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (run_id, seq, name, agent, session_id, status, model, effort, model_reason))
+        self.db.execute("INSERT INTO stages (run_id, seq, name, agent, session_id, status, model, effort, model_reason, plugins) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (run_id, seq, name, agent, session_id, status, model, effort, model_reason, None if plugins is None else json.dumps(plugins, sort_keys=True)))
         self.changed()
 
     def update_stage(self, run_id, seq, **fields):

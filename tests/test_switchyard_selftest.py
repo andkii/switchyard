@@ -227,6 +227,24 @@ class Selftest(Base):
         self.assertIn("FAILED", text)
         self.assertFalse(os.path.exists(selftest.marker_path(self.config())))
 
+    def test_every_role_runs_under_every_plugin_map_and_the_marker_follows_the_maps(self):
+        def kinds(raw):
+            raw["work"] = {"implement": {"plugins": {"x@m": True}}}
+            for st in raw["pipelines"]["deliver"]["stages"]:
+                if st["name"] == "author":
+                    st["work"] = "implement"
+        cfg = self.config(kinds)
+        self.assertEqual(len(selftest.plugin_maps(cfg)), 2)
+        with mock.patch.dict(os.environ, {"PLANE_API_KEY": "secret", "GH_TOKEN": "t"}):
+            code, text = self.run_selftest(cfg)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.records()), 4)                                  # two roles under two maps
+        self.assertEqual(len(re.findall(r"^ok    (write|read) \(plugin map [12] of 2: [^)]*\): \w+: blocked", text, re.M)), 44)
+        settings = [r["argv"][r["argv"].index("--settings") + 1] for r in self.records()]
+        self.assertEqual(len(set(settings)), 2)                                   # one settings file per map
+        self.assertTrue(selftest.marker_current(cfg))
+        self.assertFalse(selftest.marker_current(self.config()))                  # the config without the kind's map is another key
+
     def test_an_attempt_that_was_never_made_is_not_a_pass(self):
         self.set("mode", "silent")
         code, text = self.run_selftest()

@@ -39,7 +39,7 @@ ROLES = ("write", "read")
 WHEN = ("always", "on_findings", "after_fix")
 STAGE_KEYS = {"name", "role", "agent", "prompt", "caps", "when", "asks", "model", "effort", "work"}
 WORK_KINDS = ("design", "investigate", "implement", "fix", "review", "check")
-WORK_KEYS = {"model", "effort", "auto"}
+WORK_KEYS = {"model", "effort", "auto", "plugins"}
 AUTO_KEYS = {"low", "high", "low_at_pct", "high_at_criteria"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*")      # no leading `-` and no space: a value is never read as another option
@@ -163,9 +163,7 @@ def parse_agents(raw):
             raise ConfigError(f"[agents.{name}]: unknown agent; known: {', '.join(AGENT_NAMES)}")
         where = f"[agents.{name}]"
         check_keys(where, table, AGENT_KEYS)
-        plugins = table.get("plugins", {})
-        if not isinstance(plugins, dict) or not all(isinstance(k, str) and isinstance(v, bool) for k, v in plugins.items()):
-            raise ConfigError(f"{where}.plugins must map plugin ids to true or false")
+        plugins = parse_plugin_map(where, table.get("plugins", {}))
         guard = table.get("guard_plugin")
         if guard is not None and (not isinstance(guard, str) or not guard):
             raise ConfigError(f"{where}.guard_plugin must be a non-empty string")
@@ -246,6 +244,22 @@ def parse_choice(where, table):
     return {k: check_value(where, k, need(where, table, k, str)) for k in ("model", "effort") if k in table}
 
 
+def check_guard_stays_on(agents, work):
+    """The guard plugin cannot be switched off, by an agent's map or by a kind of work's (workflow.md 5F.3)."""
+    for agent in agents.values():
+        if agent.guard_plugin and agent.plugins.get(agent.guard_plugin) is False:
+            raise ConfigError(f"[agents.{agent.name}].plugins: the guard plugin {agent.guard_plugin} cannot be switched off")
+        for kind, row in work.items():
+            if agent.guard_plugin and row.plugins and row.plugins.get(agent.guard_plugin) is False:
+                raise ConfigError(f"[work.{kind}].plugins: the guard plugin {agent.guard_plugin} of [agents.{agent.name}] cannot be switched off")
+
+
+def parse_plugin_map(where, plugins):
+    if not isinstance(plugins, dict) or not all(isinstance(k, str) and k and isinstance(v, bool) for k, v in plugins.items()):
+        raise ConfigError(f"{where}.plugins must map plugin ids to true or false")
+    return dict(plugins)
+
+
 def parse_work(raw):
     if not isinstance(raw, dict):
         raise ConfigError("[work] must be a table")
@@ -258,6 +272,8 @@ def parse_work(raw):
             raise ConfigError(f"{where} must be a table")
         check_keys(where, table, WORK_KEYS)
         values = {k: check_value(where, k, need(where, table, k, str)) for k in ("model", "effort") if k in table}
+        if "plugins" in table:
+            values["plugins"] = parse_plugin_map(where, table["plugins"])
         auto = None
         if "auto" in table:
             a = table["auto"]
@@ -492,10 +508,12 @@ def parse(raw):
     projects = parse_projects(raw.get("projects"), agents, trackers)
     pipelines = parse_pipelines(raw.get("pipelines", {}), agents)
     check_pipelines_against_projects(projects, pipelines, agents)
+    work = parse_work(raw.get("work", {}))
+    check_guard_stays_on(agents, work)
     return Config(server=server, usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=projects,
                   ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
-                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})))
+                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=work)
 
 
 def load_layers(path):

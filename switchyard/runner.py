@@ -481,12 +481,17 @@ class Runner:
         seq = len(self.store.stages(run_id)) + 1
         session_id = resume[0] if resume else str(uuid.uuid4())
         name = f"answer:{spec.name}" if resume else spec.name
+        before = None
         if resume:                         # the same session goes on with the model it started with, and `auto` is not asked again
             before = next((s for s in reversed(self.store.stages(run_id)) if s["name"] == spec.name), None)
             model, effort, reason = (before["model"], before["effort"], before["model_reason"]) if before else (spec.model, spec.effort, None)
         else:
             model, effort, reason = self.choose_model(spec, task, agent_name)
-        self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason)
+        row = self.config.work.get(spec.work) if spec.work else None
+        plugins = claude.resolved_plugins(agent.plugins, row.plugins if row else None)
+        if before is not None and before["plugins"] is not None:      # a resumed session keeps the plugins it started with, whatever the config says now
+            plugins = json.loads(before["plugins"])
+        self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason, plugins=plugins)
         settings_path = os.path.join(self.config.server.state_dir, f"stage-settings-{run_id[:8]}-{seq}.json")
 
         def fail(message):
@@ -498,7 +503,7 @@ class Runner:
             allow, deny = self.role_lists(run, project, agent_name, spec.role)
             os.makedirs(self.config.server.state_dir, exist_ok=True)
             with open(settings_path, "w") as f:                    # one file per stage: stages of other runs read theirs meanwhile
-                json.dump(claude.stage_settings(agent.guard_plugin, agent.plugins), f)
+                json.dump(claude.stage_settings(agent.guard_plugin, plugins), f)
             argv = claude.stage_argv(agent.command, dataclasses.replace(spec, model=model, effort=effort), allow, deny, settings_path, session_id,
                                      resume=bool(resume))
         except Exception as err:
@@ -856,7 +861,7 @@ class Runner:
         summary = next((e["data"]["body"] for e in reversed(events) if e["kind"] == "run_summary"), None)
         return dict(self.run_view(run), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
                     stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output",
-                                                  "model", "effort", "model_seen", "model_reason")}
+                                                  "model", "effort", "model_seen", "model_reason", "plugins")}
                             for s in self.store.stages(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
                     proposals=self.store.proposals_of(run_id))
