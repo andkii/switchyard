@@ -103,7 +103,7 @@ class Scheduler:
             try:
                 duty(now)
             except Exception as err:            # a bug in one duty must not end the thread or the other duty
-                self.last_error = f"{duty.__name__}: {type(err).__name__}: {err}"
+                self.last_error = f"{getattr(duty, "__name__", "duty")}: {type(err).__name__}: {err}"
                 log(self.last_error)
 
     def tasks(self):
@@ -118,16 +118,17 @@ class Scheduler:
         self.observe_prs(now)
 
     def rearm(self, now):
-        """A task that has an ended run and is now not ready has been seen leaving the ready state: write `task_rearmed` once."""
-        for project_id, tasks in self.tasks().items():
-            for task in tasks:
-                if task.get("ready"):
-                    continue
-                runs = self.store.runs_of(project_id, task["ref"])
-                if not runs or not runs[0]["ended_at"]:
-                    continue
-                if not any(e["data"].get("run") == runs[0]["id"] for e in self.store.events(kind="task_rearmed")):
-                    self.store.event("task_rearmed", {"run": runs[0]["id"]})
+        """A task whose newest run has ended and that the tracker now lists as not ready (or no longer lists) has been seen leaving the
+        ready state: write `task_rearmed` once for that run. A project whose tasks were not read (an error) is not judged."""
+        tasks, seen = self.tasks(), set()
+        for run in self.store.recent_ended(200):
+            key = (run["project"], run["task_ref"])
+            if key in seen or not isinstance(tasks.get(run["project"]), list):
+                continue
+            seen.add(key)
+            if any(t.get("ref") == run["task_ref"] and t.get("ready") for t in tasks[run["project"]]) or self.rearmed(run["id"]):
+                continue
+            self.store.event("task_rearmed", {"run": run["id"]})
 
     def rearmed(self, run_id):
         return any(e["data"].get("run") == run_id for e in self.store.events(kind="task_rearmed"))
@@ -214,7 +215,7 @@ class Scheduler:
                 self.refused(f"{project_id}/", project_id, None, "daily",
                              f"{len(started)} runs started by the scheduler in 24 hours (max_auto_runs_per_day {limits.max_auto_runs_per_day})")
             return
-        free = limits.max_parallel - self.runner.slots_used()
+        free = min(limits.max_parallel - self.runner.slots_used(), limits.max_auto_runs_per_day - len(started))
         if free <= 0:
             return
         candidates = self.candidates()
@@ -231,7 +232,12 @@ class Scheduler:
                     return
                 attempts += 1
                 self.attempted[key] = now
-                result = self.runner.dispatch(project_id, task["ref"], trigger="auto", quiet=True)
+                try:
+                    result = self.runner.dispatch(project_id, task["ref"], trigger="auto", quiet=True)
+                except Exception as err:            # one candidate's bug must not cost the others their turn (5D.2)
+                    self.last_error = f"dispatch {key}: {type(err).__name__}: {err}"
+                    log(self.last_error)
+                    continue
             if "run_id" in result:
                 self.last_gate.pop(key, None)
                 free -= 1

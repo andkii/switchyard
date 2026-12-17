@@ -1,0 +1,392 @@
+"""P3 (design workflow.md section 5D): the scheduler, against a real store and a fake runner and collector.
+Run: python3 -m unittest discover -s tests -p "test_switchyard_scheduler.py"
+"""
+import copy
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import config, githost, scheduler, store  # noqa: E402
+from test_switchyard_runs import raw_config  # noqa: E402
+
+NOW = 1_000_000
+
+
+class FakeCollector:
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.tasks = {"ex": []}
+
+    def base_state(self):
+        return {"tasks": copy.deepcopy(self.tasks)}
+
+
+class FakeRunner:
+    def __init__(self, cfg, st):
+        self.config, self.store, self.projects = cfg, st, {p.id: p for p in cfg.projects}
+        self.active, self.restarting, self.gh = {}, False, "gh"
+        self.calls, self.answers = [], {}
+
+    def slots_used(self):
+        return len(self.active)
+
+    def waiting_run(self, run_id):
+        return None
+
+    def dispatch(self, project_id, task_ref, wait=False, trigger="owner", quiet=False):
+        self.calls.append((project_id, task_ref, trigger, quiet))
+        answer = self.answers.get(task_ref, {"run_id": f"run-{task_ref}" + ("" if not self.store.runs_of(project_id, task_ref) else f"-{len(self.calls)}")})
+        if "run_id" in answer:
+            self.store.start_run(answer["run_id"], project_id, task_ref, {}, "claude", "/w", f"b-{task_ref}", "base", trigger)
+        return answer
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.now = NOW
+        self.make()
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def make(self, limits=None, mutate=None):
+        raw = raw_config(self.dir)
+        raw["server"] = {"state_dir": os.path.join(self.dir, "state")}
+        raw["limits"].update(limits or {})
+        if mutate:
+            mutate(raw)
+        os.makedirs(raw["server"]["state_dir"], exist_ok=True)
+        self.cfg = config.parse(raw)
+        if getattr(self, "store", None):
+            self.store.close()
+        self.store = store.Store(os.path.join(self.dir, "s.sqlite3"), clock=lambda: self.now)
+        self.collector = FakeCollector()
+        self.runner = FakeRunner(self.cfg, self.store)
+        self.sched = scheduler.Scheduler(self.cfg, self.runner, self.collector, clock=lambda: self.now)
+
+    def ready(self, *refs):
+        self.collector.tasks["ex"] = [{"ref": r, "ready": True} for r in refs]
+
+    def resume(self):
+        self.sched.write_state(paused=False, reason="")
+
+    def tick(self, advance=0):
+        self.now += advance
+        self.sched.tick(self.now)
+
+
+class Dispatch(Base):
+    def test_it_starts_paused_and_dispatches_nothing_until_resumed(self):
+        self.ready("1")
+        self.tick()
+        self.assertEqual(self.runner.calls, [])
+        self.assertTrue(self.sched.view()["paused"])
+        self.sched.set_paused(False)
+        self.tick()
+        self.assertEqual(self.runner.calls, [("ex", "1", "auto", True)])
+
+    def test_a_malformed_state_file_means_paused(self):
+        self.resume()
+        for text in ("not json", json.dumps({"paused": "no"}), json.dumps([1]), ""):
+            with self.subTest(text=text):
+                with open(os.path.join(self.cfg.server.state_dir, scheduler.FILE), "w") as f:
+                    f.write(text)
+                self.assertTrue(self.sched.read_state()["paused"])
+
+    def test_the_run_is_recorded_as_started_by_the_scheduler(self):
+        self.ready("1")
+        self.resume()
+        self.tick()
+        started = self.store.events(kind="run_started")
+        self.assertEqual(started[0]["data"]["trigger"], "auto")
+
+    def test_a_project_without_auto_dispatch_is_left_alone(self):
+        self.make(mutate=lambda raw: raw["projects"][0].update(auto_dispatch=False))
+        self.ready("1")
+        self.resume()
+        self.tick()
+        self.assertEqual(self.runner.calls, [])
+
+    def test_a_task_that_has_run_waits_until_it_has_left_the_ready_state(self):
+        self.ready("1")
+        self.resume()
+        self.tick()
+        self.store.end_run("run-1", "review_ready")
+        self.tick(100)
+        self.assertEqual(len(self.runner.calls), 1)                      # still ready: the guard holds it
+        self.assertEqual(self.sched.view()["waiting"]["ex/1"]["gate"], "loop")
+        self.ready()                                                     # the owner moved it out
+        self.tick(100)
+        self.assertEqual(len(self.store.events(kind="task_rearmed")), 1)
+        self.ready("1")
+        self.tick(100)
+        self.assertEqual(len(self.runner.calls), 2)
+
+    def test_max_unreviewed_stops_new_runs_and_says_why(self):
+        self.make(limits={"max_unreviewed": 1})
+        self.resume()
+        self.store.start_run("old", "ex", "9", {}, "claude", "/w", "b9", "base")
+        self.store.event("pr_created", {"url": "u"}, "old")
+        self.store.end_run("old", "review_ready")
+        self.ready("1")
+        self.tick()
+        self.assertEqual(self.runner.calls, [])
+        self.assertEqual(self.sched.view()["waiting"]["ex/"]["gate"], "backlog")
+        self.store.event("pr_closed", {"state": "MERGED", "at": ""}, "old")
+        self.tick(10)
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_a_run_ended_over_30_days_ago_is_not_counted(self):
+        self.make(limits={"max_unreviewed": 1})
+        self.resume()
+        self.store.start_run("old", "ex", "9", {}, "claude", "/w", "b9", "base")
+        self.store.event("pr_created", {"url": "u"}, "old")
+        self.store.end_run("old", "review_ready")
+        self.ready("1")
+        self.tick(31 * 86400)
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_the_daily_cap_counts_only_runs_of_the_scheduler_in_24_hours(self):
+        self.make(limits={"max_auto_runs_per_day": 1, "max_parallel": 5})
+        self.resume()
+        self.store.start_run("o", "ex", "8", {}, "claude", "/w", "b8", "base", "owner")      # the owner's run does not count
+        self.store.end_run("o", "failed")
+        self.ready("1", "2")
+        self.tick()
+        self.assertEqual([c[1] for c in self.runner.calls], ["1"])
+        self.tick(10)
+        self.assertEqual(self.sched.view()["waiting"]["ex/"]["gate"], "daily")
+        self.tick(86400)
+        self.assertEqual(self.sched.view()["waiting"].get("ex/"), None)
+
+    def test_no_dispatch_while_every_slot_is_in_use(self):
+        self.make(limits={"max_parallel": 1})
+        self.resume()
+        self.runner.active["x"] = object()
+        self.ready("1")
+        self.tick()
+        self.assertEqual(self.runner.calls, [])
+
+    def test_a_refused_task_does_not_stop_the_next_and_the_refusal_is_recorded_once(self):
+        self.make(limits={"max_parallel": 5})
+        self.resume()
+        self.runner.answers["1"] = {"refused": "is_ready", "message": "not approved"}
+        self.ready("1", "2")
+        self.tick()
+        self.tick(10)
+        self.assertEqual([c[1] for c in self.runner.calls], ["1", "2", "1"])
+        refused = self.store.events(kind="dispatch_refused")
+        self.assertEqual(len(refused), 1)                                  # same gate twice: one event
+        self.assertEqual(refused[0]["data"]["task_ref"], "1")
+
+    def test_a_project_gate_ends_the_projects_tasks_for_the_tick(self):
+        self.make(limits={"max_parallel": 5})
+        self.resume()
+        self.runner.answers["1"] = {"refused": "selftest", "message": "stale"}
+        self.ready("1", "2")
+        self.tick()
+        self.assertEqual([c[1] for c in self.runner.calls], ["1"])
+
+    def test_a_refusal_for_an_unknown_gate_ends_the_tick(self):
+        self.make(limits={"max_parallel": 5})
+        self.resume()
+        self.runner.answers["1"] = {"refused": "restarting", "message": "r"}
+        self.ready("1", "2")
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_a_restarting_server_dispatches_nothing(self):
+        self.resume()
+        self.runner.restarting = True
+        self.ready("1")
+        self.tick()
+        self.assertEqual(self.runner.calls, [])
+
+    def test_pausing_stops_a_tick_that_already_read_the_flag(self):
+        self.make(limits={"max_parallel": 5})
+        self.resume()
+        self.ready("1", "2")
+        real = self.runner.dispatch
+
+        def pause_after_first(*a, **kw):
+            out = real(*a, **kw)
+            self.sched.write_state(paused=True, reason="by hand")
+            return out
+        self.runner.dispatch = pause_after_first
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_a_bug_in_one_duty_does_not_end_the_tick(self):
+        self.resume()
+        self.ready("1")
+        with mock.patch.object(self.sched, "observe", side_effect=RuntimeError("boom")):
+            self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertIn("boom", self.sched.view()["last_error"])
+
+
+class Crossings(Base):
+    def audit(self, crossing):
+        self.count = getattr(self, "count", 0) + 1
+        run = f"r{self.count}"
+        self.store.start_run(run, "ex", str(self.count), {}, "claude", "/w", f"b{self.count}", "base")
+        self.store.event("run_audit", {"crossing": crossing, "reasons": ["a pull request of the branch is merged"] if crossing else []}, run)
+
+    def test_a_crossing_pauses_with_the_reason_and_a_clean_audit_does_not(self):
+        self.tick()
+        self.resume()
+        self.audit(False)
+        self.tick()
+        self.assertFalse(self.sched.read_state()["paused"])
+        self.audit(True)
+        self.tick()
+        state = self.sched.read_state()
+        self.assertTrue(state["paused"])
+        self.assertIn("merged", state["reason"])
+
+    def test_a_crossing_seen_before_a_resume_does_not_pause_again(self):
+        self.tick()
+        self.audit(True)
+        self.tick()
+        self.assertTrue(self.sched.read_state()["paused"])
+        self.sched.set_paused(False)
+        self.tick()
+        self.assertFalse(self.sched.read_state()["paused"])
+
+    def test_history_before_the_first_tick_does_not_pause_a_fresh_scheduler(self):
+        self.audit(True)
+        self.tick()
+        self.sched.set_paused(False)
+        self.tick()
+        self.assertFalse(self.sched.read_state()["paused"])
+
+
+class Observer(Base):
+    def ended_with_pr(self):
+        self.store.start_run("r", "ex", "1", {}, "claude", "/w", "agent/x", "base")
+        self.store.event("pr_created", {"url": "u"}, "r")
+        self.store.end_run("r", "review_ready")
+
+    def test_a_merged_or_closed_pr_is_written_once(self):
+        self.ended_with_pr()
+        with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": 1, "state": "MERGED", "mergedAt": "2026-01-02T00:00:00Z", "closedAt": "x"}]):
+            self.tick()
+            self.tick(1000)
+        closed = self.store.events(kind="pr_closed")
+        self.assertEqual([(e["data"]["state"], e["data"]["at"]) for e in closed], [("MERGED", "2026-01-02T00:00:00Z")])
+
+    def test_an_open_pr_writes_nothing_and_a_failing_gh_is_one_event(self):
+        self.ended_with_pr()
+        with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": 1, "state": "OPEN", "mergedAt": None, "closedAt": None}]):
+            self.tick()
+        self.assertEqual(self.store.events(kind="pr_closed"), [])
+        with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("gh down")):
+            self.tick(1000)
+            self.tick(1000)
+        self.assertEqual(len(self.store.events(kind="tracker_error")), 1)
+        self.assertIn("gh down", self.sched.view()["observer_error"])
+
+    def test_a_pr_is_not_looked_at_more_often_than_every_five_minutes(self):
+        self.ended_with_pr()
+        with mock.patch.object(githost, "prs_of_branch", return_value=[]) as call:
+            self.tick()
+            self.tick(10)
+            self.tick(400)
+        self.assertEqual(call.call_count, 2)
+
+
+class Route(unittest.TestCase):
+    def setUp(self):
+        import http.client
+        from switchyard import collector, web
+        self.web = web
+        self.tmp = tempfile.TemporaryDirectory()
+        raw = raw_config(self.tmp.name)
+        raw["server"] = {"state_dir": os.path.join(self.tmp.name, "state")}
+        os.makedirs(raw["server"]["state_dir"])
+        self.cfg = config.parse(raw)
+        self.collector = collector.Collector(self.cfg, sources={})
+        from switchyard import runner as runner_module
+        self.runner = runner_module.Runner(self.cfg, store.Store(os.path.join(self.tmp.name, "s.sqlite3")), self.collector)
+        self.server = web.Server(0, self.collector, token="t" * 20, runner=self.runner)
+        self.sched = web.make_scheduler(self.cfg, self.runner, self.collector, self.server)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.http = http.client
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.runner.store.close()
+        self.tmp.cleanup()
+
+    def call(self, body, headers=None, path="/api/scheduler", method="POST"):
+        conn = self.http.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": f"127.0.0.1:{self.port}", self.web.TOKEN_HEADER: "t" * 20, **(headers or {})}
+        data = json.dumps(body).encode() if body is not None else None
+        if data is not None:
+            h["Content-Length"] = str(len(data))
+        conn.request(method, path, body=data, headers=h)
+        res = conn.getresponse()
+        raw = res.read()
+        conn.close()
+        return res.status, json.loads(raw)
+
+    def test_resume_and_pause_are_the_pages_and_are_recorded(self):
+        status, view = self.call({"paused": False})
+        self.assertEqual((status, view["paused"], view["enabled"]), (200, False, ["ex"]))
+        self.assertFalse(self.sched.read_state()["paused"])
+        self.assertEqual(self.call({"paused": True})[1]["paused"], True)
+        actions = [e["data"]["action"] for e in self.runner.store.events(kind="owner_action")]
+        self.assertEqual(actions, ["resume auto-dispatch", "pause auto-dispatch"])
+
+    def test_the_mcp_header_a_cross_origin_and_a_bad_body_are_refused_and_nothing_changes(self):
+        self.assertEqual(self.call({"paused": False}, {"X-Switchyard-Origin": "mcp"})[0], 403)
+        self.assertEqual(self.call({"paused": False}, {"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self.call({"paused": "no"})[0], 400)
+        self.assertEqual(self.call({})[0], 400)
+        self.assertTrue(self.sched.read_state()["paused"])
+
+    def test_the_state_carries_the_scheduler(self):
+        status, state = self.call(None, path="/api/state", method="GET")
+        self.assertEqual(state["scheduler"]["paused"], True)
+        self.assertEqual(state["scheduler"]["enabled"], ["ex"])
+
+
+class Wiring(unittest.TestCase):
+    def test_the_limits_and_the_auto_dispatch_rule_parse(self):
+        raw = raw_config("/tmp")
+        raw["limits"].update(max_unreviewed=2, max_auto_runs_per_day=4)
+        cfg = config.parse(raw)
+        self.assertEqual((cfg.limits.max_unreviewed, cfg.limits.max_auto_runs_per_day), (2, 4))
+        self.assertEqual((config.parse(raw_config("/tmp")).limits.max_unreviewed, config.parse(raw_config("/tmp")).limits.max_auto_runs_per_day), (3, 6))
+        for key in ("state_in_progress", "state_in_review"):
+            bad = raw_config("/tmp")
+            bad["projects"][0].pop(key)
+            with self.subTest(key=key), self.assertRaisesRegex(config.ConfigError, "auto_dispatch needs"):
+                config.parse(bad)
+        bad = raw_config("/tmp")
+        bad["limits"]["max_unreviewed"] = 0
+        with self.assertRaises(config.ConfigError):
+            config.parse(bad)
+
+    def test_prs_of_branch_asks_for_the_close_time(self):
+        with mock.patch.object(githost.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="[]", stderr="")
+            githost.prs_of_branch("/tmp", "b", "gh")
+        self.assertIn("number,state,mergedAt,closedAt", run.call_args[0][0])
+
+
+if __name__ == "__main__":
+    unittest.main()
