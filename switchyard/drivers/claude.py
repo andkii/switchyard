@@ -431,9 +431,15 @@ def read_stage(lines, observed_at=None):
     return read
 
 
+def version_key(version):
+    """Sort key of a plugin version: numbers compare as numbers (0.1.10 after 0.1.5), anything else after them as text."""
+    return tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"[.\-+]", str(version)))
+
+
 def laws_text(command, plugin_id, timeout=30):
     """The laws file (ENGINEERING_LAWS.md) of the installed plugin, found through `claude plugin list --json`
-    `installPath`; ClaudeError when the plugin is not installed or has no such file."""
+    `installPath`; ClaudeError when the plugin is not installed or has no such file. The same plugin is listed once per
+    scope and project it is installed for, at whatever version that install has: the newest version's file is the one used."""
     try:
         proc = subprocess.run([command, "plugin", "list", "--json"], capture_output=True, text=True, timeout=timeout,
                               stdin=subprocess.DEVNULL)
@@ -442,12 +448,12 @@ def laws_text(command, plugin_id, timeout=30):
         raise ClaudeError(f"claude plugin list --json: {err}") from None
     if not isinstance(listed, list):
         raise ClaudeError("claude plugin list --json did not print a list")
-    for entry in listed:
-        if isinstance(entry, dict) and entry.get("id") == plugin_id and isinstance(entry.get("installPath"), str):
-            path = os.path.join(entry["installPath"], "ENGINEERING_LAWS.md")
-            try:
-                with open(path, encoding="utf-8") as f:
-                    return f.read()
-            except OSError:
-                continue
+    entries = [e for e in listed if isinstance(e, dict) and e.get("id") == plugin_id and isinstance(e.get("installPath"), str)]
+    for entry in sorted(entries, key=lambda e: version_key(e.get("version", "")), reverse=True):
+        path = os.path.join(entry["installPath"], "ENGINEERING_LAWS.md")
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            continue
     raise ClaudeError(f"no ENGINEERING_LAWS.md under an installPath of {plugin_id} in `claude plugin list --json`")
