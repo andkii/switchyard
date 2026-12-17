@@ -444,4 +444,18 @@ def load_layers(path):
 
 
 def load(path):
-    return parse(load_layers(path)[2])
+    file_raw, overlay, merged = load_layers(path)
+    try:
+        return parse(merged)
+    except ConfigError as err:
+        if overlay:                    # say where the cause may be, and that the file alone is checked separately
+            from . import settings
+            try:
+                parse(file_raw)
+                alone = f"{path} alone is valid"
+            except ConfigError:
+                alone = f"{path} is not valid either"
+            where = settings.path(parse_server(file_raw.get("server", {})).state_dir)
+            raise ConfigError(f"{err} (the settings overlay {where} is merged over {path}; {alone}. "
+                              f"Fix or delete the overlay to start again)") from None
+        raise

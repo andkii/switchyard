@@ -14,6 +14,7 @@ from .config import ConfigError
 FILE = "settings.json"
 KEYED = {("projects",): "id", ("pipelines", "*", "stages"): "name"}        # lists merged by a key, as their path says
 FREE_TOP = {"usage", "limits", "ask", "term"}                                  # free to change without confirmation
+GUARDED_UNDER_FREE = {("usage", "claude_snapshot")}                            # a file the server reads: a path, so guarded
 FREE_PROJECT = {"tracker_project", "state_in_progress", "state_in_review", "default_kind"}
 
 
@@ -121,6 +122,8 @@ def flatten(raw, where=()):
 
 
 def is_guarded(where):
+    if where[:2] in GUARDED_UNDER_FREE:
+        return True
     if where[0] in FREE_TOP:
         return False
     return not (where[0] == "projects" and len(where) >= 3 and where[2] in FREE_PROJECT)
@@ -159,4 +162,5 @@ def plan(config_path, new_overlay):
     found = changes(merged, new_merged)
     guarded = [c for c in found if c["guarded"]]
     return {"file": file_raw, "overlay": overlay, "merged": merged, "new_merged": new_merged, "config": new_config,
+            "state_dir": config_module.parse_server(file_raw.get("server", {})).state_dir,
             "changes": found, "guarded": guarded, "digest": digest(guarded)}

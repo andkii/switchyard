@@ -126,6 +126,15 @@ class Merge(unittest.TestCase):
         guarded[0]["new"] = "something else"
         self.assertNotEqual(first, settings.digest(guarded))
 
+    def test_the_digest_covers_the_path_not_only_the_values(self):
+        a = [{"path": ["projects", "a", "repo"], "old": "x", "new": "y"}]
+        b = [{"path": ["projects", "b", "repo"], "old": "x", "new": "y"}]
+        self.assertNotEqual(settings.digest(a), settings.digest(b))
+
+    def test_a_path_the_server_reads_is_guarded_even_under_a_free_section(self):
+        self.assertTrue(settings.is_guarded(("usage", "claude_snapshot")))
+        self.assertFalse(settings.is_guarded(("usage", "max_age_s")))
+
     def test_a_bad_overlay_file_is_a_config_error(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
@@ -278,7 +287,7 @@ class SettingsRoutes(Fixture):
 
     def test_guarded_includes_commands_roles_plugins_pipelines_credentials_and_removals(self):
         self.serve()
-        for overlay in ({"agents": {"claude": {"command": "x"}}},
+        for overlay in ({"usage": {"claude_snapshot": "/tmp/somewhere"}}, {"agents": {"claude": {"command": "x"}}},
                         {"agents": {"claude": {"roles": {"write": {"allow": ["Read", "Bash(rm:*)"]}}}}},
                         {"agents": {"claude": {"guard_plugin": "other@x"}}},
                         {"agents": {"claude": {"plugins": {"p@x": True}}}},
@@ -324,20 +333,133 @@ class SettingsRoutes(Fixture):
             self.assertEqual(out["refused"], "selftest", out)
 
 
+class Startup(Fixture):
+    def test_an_overlay_that_stops_the_config_parsing_is_named_with_the_way_out(self):
+        with open(settings.path(self.state_dir), "w") as f:
+            json.dump({"projects": [{"id": "gone", "tracker_project": "X"}]}, f)             # a partial project: no repo
+        with self.assertRaises(config.ConfigError) as raised:
+            config.load(self.path)
+        message = str(raised.exception)
+        self.assertIn(settings.path(self.state_dir), message)
+        self.assertIn("alone is valid", message)
+        self.assertIn("delete the overlay", message)
+
+    def test_serve_gets_the_config_path_and_the_merged_config_from_main(self):
+        with mock.patch.object(cli, "serve") as served:
+            self.assertEqual(cli.main(["serve", "--config", self.path]), 0)
+        args = served.call_args.args
+        self.assertEqual(args[2], self.path)
+        self.assertEqual(args[3], config.load_layers(self.path)[2])
+
+    def test_serve_ends_in_the_exec_after_the_runner_is_shut_down_and_the_socket_is_closed(self):
+        import socket
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.raw["server"]["port"] = port
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        cfg = config.load(self.path)
+        merged = config.load_layers(self.path)[2]
+        order = []
+        built = []
+        real_make = web.make_runner
+
+        def make(c, col):
+            r = real_make(c, col)
+            self.runners.append(r)
+            built.append(r)
+            real_shutdown = r.shutdown
+            r.shutdown = lambda: (order.append("runner.shutdown"), real_shutdown())[1]
+            return r
+
+        def execv(*args):
+            order.append(("execv", args))
+            raise SystemExit                                       # stands in for the process being replaced
+
+        done = threading.Thread(target=lambda: web.serve(cfg, collector.Collector(cfg, sources={}), self.path, merged, execv=execv), daemon=True)
+        with mock.patch.object(web, "make_runner", make):
+            done.start()
+            kept = None
+            deadline = time.time() + 20
+            while time.time() < deadline and not kept:
+                from switchyard import endpoint
+                kept = endpoint.read(self.state_dir)
+                time.sleep(0.05)
+            self.assertTrue(kept)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            conn.request("POST", "/api/restart", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: kept["token"]})
+            res = conn.getresponse()
+            body = json.loads(res.read())
+            conn.close()
+            self.assertEqual((res.status, body["restarting"]), (200, True))
+            done.join(20)
+        self.assertFalse(done.is_alive())
+        self.assertEqual(order, ["runner.shutdown", ("execv", (sys.executable, sys.orig_argv))])
+        with socket.socket() as again:                              # the listening socket is closed before the exec
+            again.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            again.bind(("127.0.0.1", port))
+
+
 class Restart(Fixture):
     def test_a_restart_with_nothing_running_refuses_new_work_shuts_the_runner_down_and_execs_the_same_command(self):
         self.serve()
         with mock.patch.object(self.runner, "shutdown", wraps=self.runner.shutdown) as shutdown:
             status, out = self.call("POST", "/api/restart")
-            self.assertEqual((status, out), (200, {"restarting": True}))
+            self.assertEqual((status, out), (200, {"restarting": True, "started": self.server.started}))
             self.thread.join(10)
             self.assertFalse(self.thread.is_alive())                         # serve_forever ended
             self.assertTrue(self.server.restart_requested)
             self.assertEqual(self.runner.dispatch("ex", "1")["refused"], "restarting")
             self.assertIn("restarting", self.runner.answer("nope", "x")["error"])
+            viewer = mock.Mock()
+            self.server.terminals.open["s1"] = viewer
             self.server.exec_self()
             shutdown.assert_called_once()
+            viewer.close.assert_called_once_with(1001, "the server restarts")
         self.assertEqual(self.exec_calls, [(sys.executable, sys.orig_argv)])
+
+    def test_a_waiting_run_whose_project_is_gone_from_the_saved_config_blocks_the_restart(self):
+        self.behavior({"author": {"texts": ["## Questions for the owner\nWhich?\n"]}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(self.runner.store.run(run_id)["outcome"], None)
+        other = copy.deepcopy(self.raw)
+        other["projects"][0]["id"] = "renamed"
+        with open(self.path, "w") as f:
+            f.write(toml(other))
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 409, out)
+        self.assertIn(run_id[:8], out["error"])
+        self.assertFalse(self.runner.restarting)
+        self.assertFalse(self.server.restarting)
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+
+    def test_a_save_is_refused_during_a_restart_and_when_the_state_dir_moved_in_the_file(self):
+        self.serve()
+        moved = copy.deepcopy(self.raw)
+        moved["server"]["state_dir"] = os.path.join(self.dir, "elsewhere")
+        with open(self.path, "w") as f:
+            f.write(toml(moved))
+        status, out = self.save({"usage": {"max_age_s": 5}})
+        self.assertEqual(status, 409, out)
+        self.assertIn("state_dir", out["error"])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        self.assertFalse(os.path.exists(settings.path(os.path.join(self.dir, "elsewhere"))))
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.assertTrue(self.runner.begin_restart())
+        self.server.restarting = True
+        self.assertEqual(self.save({"usage": {"max_age_s": 5}})[0], 409)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+    def test_the_state_carries_a_start_id_the_page_waits_to_change(self):
+        self.serve()
+        started = self.call("GET", "/api/state")[1]["started"]
+        self.assertEqual(self.call("POST", "/api/restart")[1]["started"], started)
+        self.assertTrue(started)
 
     def test_ask_and_terminals_are_refused_once_a_restart_is_under_way(self):
         self.serve()

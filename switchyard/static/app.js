@@ -822,7 +822,7 @@ function valueInput(path, original, current, onChange) {
   if (typeof original === "boolean")
     return el("input", {type: "checkbox", "aria-label": label, checked: current, onchange: e => onChange(e.target.checked)});
   if (typeof original === "number")
-    return el("input", {type: "number", step: "any", "aria-label": label, value: current, onchange: e => { if (e.target.value !== "") onChange(Number(e.target.value)); }});
+    return el("input", {type: "number", step: "any", "aria-label": label, value: current, onchange: e => { if (e.target.value !== "" && Number.isFinite(Number(e.target.value))) onChange(Number(e.target.value)); }});
   if (typeof original === "string")
     return el("input", {type: "text", spellcheck: "false", "aria-label": label, value: current, onchange: e => onChange(e.target.value)});
   const box = el("input", {type: "text", spellcheck: "false", "aria-label": label + " (JSON)", value: JSON.stringify(current),
@@ -830,9 +830,13 @@ function valueInput(path, original, current, onChange) {
   return box;
 }
 
-function configNodes(data, reload) {
+let settingsNote = "";             // what the last save said, shown again when the drawer reloads
+let restarting = false;
+
+function configNodes(data) {
   const draft = JSON.parse(JSON.stringify(data.overlay));
-  const status = el("div", {class: "note", role: "status"});
+  const status = el("div", {class: "note", role: "status"}, settingsNote);
+  settingsNote = "";
   const review = el("div", {class: "guarded", hidden: true});
   const actions = el("div", {class: "cred-edit"});
   let restartBtn = null;
@@ -843,13 +847,15 @@ function configNodes(data, reload) {
     let current = original;
     const note = el("span", {class: "src " + (fromOverlay ? "stored" : "unset")}, fromOverlay ? "overlay" : "file");
     const guard = isGuarded(path) ? el("span", {class: "muted", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
-    const back = el("button", {type: "button", hidden: !fromOverlay, onclick: () => { deleteIn(draft, path); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; }}, "Back to the file's value");
-    const input = valueInput(path, original, current, value => {
+    const back = el("button", {type: "button", hidden: !fromOverlay, onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; }}, "Back to the file's value");
+    const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
+    const setValue = value => {
       current = value;
-      if (sameJson(value, (data.file_leaves.get(path.join("\u0000")) ?? null))) deleteIn(draft, path); else setIn(draft, path, value);
+      if (sameJson(value, fileValue)) deleteIn(draft, path); else setIn(draft, path, value);
       say("Not saved yet.");
       back.hidden = false;
-    });
+    };
+    let input = valueInput(path, original, current, setValue);
     return el("div", {class: "cred"}, el("div", {class: "cred-name"}, path.slice(-1)[0], note, guard), el("div", {class: "cred-edit"}, input, back));
   };
 
@@ -863,8 +869,9 @@ function configNodes(data, reload) {
     review.hidden = true;
     try {
       const r = await api("/api/settings", "POST", confirm ? {overlay: draft, confirm} : {overlay: draft});
-      say(r.changed.length ? `Saved ${r.changed.length} change(s).` + (r.restart_pending ? " Restart to apply." : "") +
-          (r.selftest_needed ? " The selftest marker is not current for these settings: run `switchyard selftest` before the next run." : "") : "Nothing changed.");
+      settingsNote = r.changed.length ? `Saved ${r.changed.length} change(s).` + (r.restart_pending ? " Restart to apply." : "") +
+          (r.selftest_needed ? " The selftest marker is not current for these settings: run `switchyard selftest` before the next run." : "") : "Nothing changed.";
+      if (!restarting) await reloadDrawer();             // sources, banner and inputs as saved
       return r;
     } catch (err) {
       if (err.status === 409 && err.body && err.body.guarded) { showReview(err.body); return null; }
@@ -882,13 +889,14 @@ function configNodes(data, reload) {
   }
 
   async function restart() {
-    if (!confirm("Restart the server now? The page reconnects by itself.")) return;
+    if (!confirm("Restart the server now? Pending confirmations, an Ask in progress and open terminals are dropped. The page reconnects by itself.")) return;
     try {
-      await api("/api/restart", "POST");
+      const {started} = await api("/api/restart", "POST");
+      restarting = true;
       say("Restarting. This page reconnects when the server is back.");
       for (let i = 0; i < 60; i++) {
         await new Promise(r => setTimeout(r, 1000));
-        try { await api("/api/state"); location.reload(); return; } catch { /* not back yet */ }
+        try { if ((await api("/api/state")).started !== started) { location.reload(); return; } } catch { /* not back yet */ }
       }
       say("The server did not come back within a minute: check its log.", true);
     } catch (err) { say(err.message, true); }

@@ -379,17 +379,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(error[0], {"error": error[1]})
         if not isinstance(body, dict) or not isinstance(body.get("overlay"), dict):
             return self.send_json(400, {"error": "body must be {overlay, confirm?}"})
-        try:
-            plan = settings.plan(server.config_path, body["overlay"])
-        except config_module.ConfigError as err:
-            return self.send_json(400, {"error": str(err)})
-        if plan["guarded"] and body.get("confirm") != plan["digest"]:
-            return self.send_json(409, {"error": "this changes guarded settings: check them and send the save again with the digest",
-                                        "guarded": plan["guarded"], "digest": plan["digest"]})
-        try:
-            settings.write(server.collector.config.server.state_dir, body["overlay"])
-        except (credentials.CredentialsError, OSError) as err:
-            return self.send_json(500, {"error": str(err)})
+        with server.settings_lock:                   # the plan, its confirmation and the write are one step
+            if server.restarting:
+                return self.send_json(409, {"error": "the server is restarting: save again after it is back"})
+            try:
+                plan = settings.plan(server.config_path, body["overlay"])
+            except config_module.ConfigError as err:
+                return self.send_json(400, {"error": str(err)})
+            if plan["state_dir"] != server.collector.config.server.state_dir:
+                return self.send_json(409, {"error": "[server].state_dir in the file differs from the running server's: restart the server first"})
+            if plan["guarded"] and body.get("confirm") != plan["digest"]:
+                return self.send_json(409, {"error": "this changes guarded settings: check them and send the save again with the digest",
+                                            "guarded": plan["guarded"], "digest": plan["digest"]})
+            try:
+                settings.write(plan["state_dir"], body["overlay"])
+            except (credentials.CredentialsError, OSError) as err:
+                return self.send_json(500, {"error": str(err)})
         paths = [".".join(c["path"]) for c in plan["changes"]]
         self.log_message("settings saved: %s", ", ".join(paths) or "no change")
         if server.runner is not None:
@@ -405,10 +410,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(409, {"error": why})
         if server.runner is not None and not server.runner.begin_restart():
             return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
-        server.restarting = True
+        with server.settings_lock:
+            if server.runner is not None:
+                orphan = self.orphaned_runs()
+                if orphan:
+                    server.runner.restarting = False
+                    return self.send_json(409, {"error": orphan})
+            server.restarting = True
         server.restart_requested = True
-        self.send_json(200, {"restarting": True})
+        self.send_json(200, {"restarting": True, "started": server.started})
         threading.Thread(target=server.shutdown, daemon=True).start()
+
+    def orphaned_runs(self):
+        """Why a restart would strand a waiting run: its project or pipeline is gone from the saved config. None when all are there."""
+        try:
+            saved = config_module.load(self.server.config_path)
+        except config_module.ConfigError as err:
+            return f"the saved config is not valid: {err}"
+        projects = {p.id: p for p in saved.projects}
+        for run in self.server.runner.store.runs(active_only=True):
+            project = projects.get(run["project"])
+            kind = (json.loads(run["task_snapshot"]).get("kind") or project.default_kind) if project else None
+            if project is None or kind not in saved.pipelines:
+                return f"run {run['id'][:8]} waits for an answer, but its project or pipeline is not in the saved config: answer or stop it first"
+        return None
 
     def set_credential(self):
         """POST /api/credentials {name, value}: store one declared value. The body is never logged."""
@@ -693,12 +718,15 @@ class Server(ThreadingHTTPServer):
         self.runner = runner
         self.config_path, self.running, self.execv = config_path, running, execv      # `running`: the merged raw config the server started with
         self.restarting = self.restart_requested = False
+        self.settings_lock = threading.Lock()
+        self.started = secrets.token_hex(8)                          # told to the page, which waits for another after a restart
         self.pending = Pending(record=self.record, on_change=collector.poke)
         if runner is not None:
             runner.store.on_change = collector.poke        # a run, a stage or an event is a change of the page's state
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons
+        collector.extras["started"] = lambda: self.started
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
         self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None)
@@ -720,10 +748,10 @@ def make_runner(config, collector):
     return runner
 
 
-def serve(config, collector, config_path=None, running=None):
+def serve(config, collector, config_path=None, running=None, execv=os.execv):
     kept = endpoint.read(config.server.state_dir)
     server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32),
-                    runner=make_runner(config, collector), config_path=config_path, running=running)
+                    runner=make_runner(config, collector), config_path=config_path, running=running, execv=execv)
     port = server.server_address[1]
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
@@ -745,6 +773,11 @@ def serve(config, collector, config_path=None, running=None):
         print(time.strftime("%H:%M:%S"), "stopped", flush=True)
     finally:
         if server.restart_requested:
+            for sig in (signal.SIGTERM, signal.SIGINT):        # a stop now ends the process, not a half-made restart
+                try:
+                    signal.signal(sig, signal.SIG_DFL)
+                except ValueError:
+                    pass
             server.exec_self()
         if server.runner:
             server.runner.shutdown()
