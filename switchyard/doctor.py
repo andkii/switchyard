@@ -42,7 +42,7 @@ def trackers_answer(config):
     closed one (design workflow.md section 5B.3)."""
     failures, seen = [], set()
     for project in config.projects:
-        names = {"state_in_progress": project.state_in_progress, "state_in_review": project.state_in_review}
+        names = {"state_in_progress": project.state_in_progress, "state_in_review": project.state_in_review, "state_done": project.state_done}
         if project.tracker in seen and not any(names.values()):
             continue
         seen.add(project.tracker)
@@ -56,8 +56,10 @@ def trackers_answer(config):
                 continue
             if name not in states:
                 failures.append(f"{project.id}.{key} {name!r} is not a state of its tracker project")
-            elif states[name].category in CLOSED_CATEGORIES:
+            elif states[name].category in CLOSED_CATEGORIES and key != "state_done":      # Mark done is the one state that closes (5D.7)
                 failures.append(f"{project.id}.{key} {name!r} is a {states[name].category} state")
+            elif key == "state_done" and states[name].category not in CLOSED_CATEGORIES:
+                failures.append(f"{project.id}.state_done {name!r} is a {states[name].category} state, not a closed one")
     return "; ".join(failures) or None
 
 

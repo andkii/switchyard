@@ -870,7 +870,7 @@ class Api(Base):
 class MarkDone(Base):
     """Workflow.md 5D.7 and 5D.5: the owner's Mark done after a merge, and the pilot measures of a run."""
     TOKEN, serve, post = Api.TOKEN, Api.serve, Api.post
-    PR = [{"number": 7, "state": "MERGED", "mergedAt": "2026-01-02T00:00:00Z", "closedAt": "2026-01-02T00:00:00Z"}]
+    PR = [{"number": 7, "state": "MERGED", "mergedAt": "2026-01-02T00:00:00Z", "closedAt": "2026-01-02T00:00:00Z", "baseRefName": "main"}]
 
     def setup_run(self, with_pr=True, done="Shipped", prs=None, trigger="owner"):
         r = self.make(lambda raw: raw["projects"][0].update(state_done=done) if done else None)
@@ -892,7 +892,7 @@ class MarkDone(Base):
         self.assertEqual(r.store.run("r1")["outcome"], "review_ready")             # the run is left as it was
 
     def test_it_refuses_without_a_state_done_a_pr_a_merge_or_when_closed_already(self):
-        cases = [("no state_done", dict(done=None), "no state_done"), ("no PR run", dict(with_pr=False), "opened a pull request"),
+        cases = [("no state_done", dict(done=None), "no state_done"), ("no PR run", dict(with_pr=False), "ended with a pull request"),
                  ("not merged", dict(prs=[{"number": 7, "state": "OPEN", "mergedAt": None, "closedAt": None}]), "is merged")]
         for name, kw, text in cases:
             with self.subTest(name):
@@ -906,6 +906,25 @@ class MarkDone(Base):
         with open(self.tracker_file, "w") as f:
             json.dump(data, f)
         self.assertIn("already closed", self.setup_run().mark_done("ex", "1")["error"])
+
+    def test_a_pr_merged_into_another_branch_is_not_a_merge(self):
+        r = self.setup_run(prs=[dict(self.PR[0], baseRefName="elsewhere")])
+        self.assertIn("merged into main", r.mark_done("ex", "1")["error"])
+        self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
+
+    def test_the_review_time_is_the_prs_own_time_when_written(self):
+        r = self.setup_run()
+        run = r.store.run("r1")
+        merged_at = run["ended_at"] + 90
+        iso = __import__("datetime").datetime.fromtimestamp(merged_at, __import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        r.store.event("pr_closed", {"state": "MERGED", "at": iso}, "r1")
+        self.assertEqual(r.run_detail("r1")["pilot"]["review_seconds"], 90)
+
+    def test_a_task_already_in_the_done_state_is_refused_so_a_double_click_writes_once(self):
+        r = self.setup_run(done="Backlog")          # a non-closed state: the closed check cannot save a second click
+        self.assertEqual(r.mark_done("ex", "1")["done"], "1")
+        self.assertIn("already closed", r.mark_done("ex", "1")["error"])
+        self.assertEqual(self.comments("1").count("Marked done by the owner: PR #7 merged."), 1)
 
     def test_only_this_route_may_send_a_closed_state(self):
         r = self.setup_run()
@@ -935,12 +954,17 @@ class MarkDone(Base):
         self.assertEqual(r.merged_tasks(), {})
         r.store.event("pr_closed", {"state": "MERGED", "at": "x"}, "r1")
         self.assertEqual(r.merged_tasks(), {"ex/1": True})
-        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", "agent/L-1b", "base")    # a newer run without a PR: nothing to mark
-        self.assertEqual(r.merged_tasks(), {"ex/1": True})
-        r.store.event("pr_created", {"url": "u"}, "r2")
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", "agent/L-1b", "base")    # a newer run is working on the task
         self.assertEqual(r.merged_tasks(), {})
+        self.assertIn("has not ended with a pull request", r.mark_done("ex", "1")["error"])           # and the click is refused too
+        self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
+        r.store.event("pr_created", {"url": "u"}, "r2")
+        r.store.end_run("r2", "review_ready")
+        self.assertEqual(r.merged_tasks(), {})                                               # its PR is not closed yet
         r.store.event("run_audit", {"crossing": True, "reasons": ["x"]}, "r1")
-        self.assertEqual(r.pilot_totals(), {"runs": 2, "review_ready": 1, "crossings": 1})
+        self.assertEqual(r.pilot_totals(), {"runs": 2, "review_ready": 2, "crossings": 1})
+        r.store.event("run_audit", {"crossing": False, "reasons": []}, "r1")                 # the run's last audit decides, as in its Pilot block
+        self.assertEqual(r.pilot_totals()["crossings"], 0)
 
     def test_the_pilot_block_of_the_run_detail(self):
         r = self.setup_run(trigger="auto")

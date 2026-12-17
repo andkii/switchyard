@@ -486,7 +486,7 @@ class Wiring(unittest.TestCase):
         with mock.patch.object(githost.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="[]", stderr="")
             githost.prs_of_branch("/tmp", "b", "gh")
-        self.assertIn("number,state,mergedAt,closedAt", run.call_args[0][0])
+        self.assertIn("number,state,mergedAt,closedAt,baseRefName", run.call_args[0][0])
 
 
 if __name__ == "__main__":
