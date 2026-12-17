@@ -782,7 +782,7 @@ class Api(Base):
     def serve(self, r):
         cfg = r.config
         server = web.Server(0, collector.Collector(cfg, sources={}), token=self.TOKEN, runner=r)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close()))
         return server.server_address[1]
 
@@ -838,7 +838,7 @@ class Api(Base):
     def test_without_pipelines_the_endpoints_say_runs_are_not_configured(self):
         cfg = config.parse(dict(raw_config(self.repo), pipelines={}, server={"state_dir": os.path.join(self.dir, "st")}))
         server = web.Server(0, collector.Collector(cfg, sources={}), token=self.TOKEN)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close()))
         self.assertEqual(self.post(server.server_address[1], "/api/runs", {"project": "ex", "task_ref": "1"})[0], 404)
         self.assertIsNone(web.make_runner(cfg, None))

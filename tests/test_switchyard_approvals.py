@@ -217,7 +217,7 @@ class Approving(Fixture):
         c.run_source("tasks")
         server = web.Server(0, c, token="test-token-0123456789")
         self.port = server.server_address[1]
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close()))
         status, got = self.call("GET", "/api/tasks/ex/1")
         self.assertEqual((status, got["ready"], got["approval"]), (200, True, None))

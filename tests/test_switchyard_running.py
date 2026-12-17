@@ -33,7 +33,7 @@ class Fixture(Base):
         if clock:
             self.server.pending.clock = clock
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close()))
         return r
 
@@ -170,7 +170,7 @@ class RunningPanel(Fixture):
         self.collector = collector.Collector(self.make().config, sources={})
         self.server = web.Server(0, self.collector, token=TOKEN)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close()))
         state = self.state()
         self.assertEqual((state["runs"], state["pending"], state["runner"]), ([], [], False))

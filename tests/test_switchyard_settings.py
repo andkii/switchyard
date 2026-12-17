@@ -178,7 +178,7 @@ class Fixture(Base):
         self.exec_calls = []
         self.server = web.Server(0, self.collector, token=TOKEN, runner=self.runner, config_path=self.path, running=merged,
                                  execv=lambda *a: self.exec_calls.append(a))
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close()))
         self.port = self.server.server_address[1]

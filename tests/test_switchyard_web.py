@@ -32,7 +32,7 @@ class Web(unittest.TestCase):
         self.collector = collector.Collector(cfg, sources={"hand_sessions": lambda: list(self.sessions)})
         self.server = web.Server(0, self.collector, token=TOKEN)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
 
     def tearDown(self):
@@ -161,7 +161,7 @@ class TrackerStates(unittest.TestCase):
         c.run_source("tasks")
         self.server = web.Server(0, c, token=TOKEN)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -247,7 +247,7 @@ class Detail(unittest.TestCase):
         c.run_source("hand_sessions")
         self.server = web.Server(0, c, token=TOKEN)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
