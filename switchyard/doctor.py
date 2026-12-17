@@ -5,6 +5,7 @@ opens a Claude or Codex credential file (C1, C2).
 """
 import errno
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import config as config_module
-from . import credentials, endpoint, selftest, tracker
+from . import credentials, endpoint, preflight, selftest, tracker
 from .model import CLOSED_CATEGORIES
 
 TIMEOUT_S = 30
@@ -60,19 +61,28 @@ def trackers_answer(config):
     return "; ".join(failures) or None
 
 
-def git_hooks_path(config):
+def git_hooks_path(config, scratch=True):
     """Every project's `core.hooksPath` is set: Switchyard refuses to dispatch without it (design section 10), because
-    the project's own hooks are what refuse a default-branch push from any process. Only when pipelines are configured."""
-    unset = []
+    the project's own hooks are what refuse a default-branch push from any process. Only when pipelines are configured.
+    And the hooks there really refuse a commit on and a push to the project's default branch, tried in a scratch repository."""
+    unset, refusing = [], []
     for project in config.projects:
         try:
-            proc = subprocess.run(["git", "-C", project.repo, "config", "--get", "core.hooksPath"], capture_output=True, text=True,
+            proc = subprocess.run(["git", "-C", project.repo, "config", "--type=path", "--get", "core.hooksPath"], capture_output=True, text=True,
                                   timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired) as err:
             return f"cannot run git for {project.id}: {err}"
         if proc.returncode != 0 or not proc.stdout.strip():
             unset.append(project.id)
-    return f"core.hooksPath is unset in {', '.join(unset)}" if unset else None
+            continue
+        value = proc.stdout.strip()
+        if not scratch:
+            continue
+        problem = preflight.hooks_refuse(value if os.path.isabs(value) else os.path.join(project.repo, value), project.default_branch)
+        if problem:
+            refusing.append(f"{project.id}: {problem}")
+    found = ([f"core.hooksPath is unset in {', '.join(unset)}"] if unset else []) + refusing
+    return "; ".join(found) or None
 
 
 def guard_plugin(config):
@@ -160,23 +170,15 @@ def run_command(argv):
     return None
 
 
-def run(path, out=sys.stdout):
-    try:
-        config, config_error = config_module.load(path), None
-    except config_module.Incomplete as err:        # what is set is still checked, so a half-done setup shows what works
-        try:
-            config, config_error = config_module.parse_partial(config_module.load_layers(path)[2]), \
-                f"not set up yet ({err}): run `switchyard serve` and open the page"
-        except config_module.ConfigError as inner:
-            config, config_error = None, str(inner)
-    except config_module.ConfigError as err:
-        config, config_error = None, str(err)
-    failed = 0
+def results(config, config_error, scratch_hooks=True):
+    """Every check as {name, status, problem, fix, required, ...}: status is ok, fail, warn or skip. `doctor` prints from this and
+    the setup page shows it, so the two cannot disagree (workflow.md 5C.3). `credentials` also carries each name's source."""
     for check in CHECKS:
+        row = {"name": check.name, "fix": check.fix, "required": check.required, "problem": None}
         if check.name == "config":
             problem = config_error
         elif (check.needs_config or check.needs) and config is None:
-            out.write(f"skip  {check.name}: no valid config\n")
+            yield dict(row, status="skip", problem="no valid config")
             continue
         elif check.applies and not check.applies(config):
             continue
@@ -185,17 +187,44 @@ def run(path, out=sys.stdout):
                 problem = "no [agents.claude] in the config"
             else:
                 continue
+        elif check.name == "git hooks":
+            problem = check.test(config, scratch=scratch_hooks)
         elif check.test:
             problem = check.test(config)
         else:
             argv = [config.agents[check.needs].command if a == f"{{{check.needs}}}" else a for a in check.argv]
             problem = run_command(argv)
-        if problem is None:
-            out.write(f"ok    {check.name}\n")
-        else:
-            failed += check.required
-            out.write(f"{'FAIL' if check.required else 'warn'}  {check.name}: {problem}\n      fix: {check.fix}\n")
         if check.name == "credentials":        # each declared name and where its value comes from, never the value
-            for row in credentials.listing(config)["credentials"]:
-                out.write(f"      {row['name']}: {row['source']}\n")
+            row["sources"] = {r["name"]: r["source"] for r in credentials.listing(config)["credentials"]}
+        yield dict(row, status="ok" if problem is None else ("fail" if check.required else "warn"), problem=problem)
+
+
+def load_for_checks(path):
+    """(config, config_error) as `run` and the page need them: a config that is only incomplete is still checked."""
+    try:
+        return config_module.load(path), None
+    except config_module.Incomplete as err:        # what is set is still checked, so a half-done setup shows what works
+        try:
+            return (config_module.parse_partial(config_module.load_layers(path)[2]),
+                    f"not set up yet ({err}): run `switchyard serve` and open the page")
+        except config_module.ConfigError as inner:
+            return None, str(inner)
+    except config_module.ConfigError as err:
+        return None, str(err)
+
+
+def run(path, out=sys.stdout):
+    config, config_error = load_for_checks(path)
+    failed = 0
+    for row in results(config, config_error):
+        if row["status"] == "skip":
+            out.write(f"skip  {row['name']}: {row['problem']}\n")
+            continue
+        if row["status"] == "ok":
+            out.write(f"ok    {row['name']}\n")
+        else:
+            failed += row["required"]
+            out.write(f"{'FAIL' if row['required'] else 'warn'}  {row['name']}: {row['problem']}\n      fix: {row['fix']}\n")
+        for name, source in row.get("sources", {}).items():
+            out.write(f"      {name}: {source}\n")
     return 1 if failed else 0

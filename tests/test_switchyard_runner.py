@@ -269,6 +269,13 @@ class Gates(Base):
         r.stop(first["run_id"])
         r.join(first["run_id"], 20)
 
+    def test_a_selftest_running_from_the_page_holds_every_dispatch(self):
+        r = self.make(unset_states)
+        r.hold = lambda: "a selftest is running from the page: it replaces the marker"
+        out = r.dispatch("ex", "1")
+        self.assertEqual(out["refused"], "selftest")
+        self.assertEqual(r.store.runs(), [])
+
     def test_the_claim_prevents_a_second_run_of_a_task(self):
         self.behavior({"author": {"sleep": 30}})
         r = self.make(unset_states)

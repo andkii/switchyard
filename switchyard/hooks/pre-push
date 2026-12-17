@@ -1,0 +1,9 @@
+#!/bin/sh
+# Refuses a push to the default branch from any process (docs/designs/switchyard.md section 10): changes reach it through a pull request.
+# Written for one project by Switchyard's setup (docs/designs/workflow.md 5C.3): the branch below is that project's default branch.
+while read local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/__DEFAULT_BRANCH__) echo "push to the default branch (__DEFAULT_BRANCH__) refused: open a pull request" >&2; exit 1 ;;
+  esac
+done
+exit 0

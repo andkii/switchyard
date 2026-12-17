@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuses a commit made directly on the default branch (a worktree branch or a feature branch is where work is committed).
+# Written for one project by Switchyard's setup (docs/designs/workflow.md 5C.3): the branch below is that project's default branch.
+[ "$(git symbolic-ref --short HEAD 2>/dev/null)" = __DEFAULT_BRANCH__ ] && { echo "commit on the default branch (__DEFAULT_BRANCH__) refused: use a branch" >&2; exit 1; }
+exit 0

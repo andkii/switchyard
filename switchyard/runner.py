@@ -92,6 +92,7 @@ class Runner:
         self.lock = threading.RLock()
         self.laws = None
         self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
+        self.hold = None                      # a callable giving a reason to start nothing now (a selftest running), or None
         self.restarting = False               # set once the server is about to re-exec itself: no run may start
         self.runs_cache = None                # (store.changes, time, views) of runs_state
         self.approvals = Approvals(config, store, clock)
@@ -258,6 +259,9 @@ class Runner:
         with self.lock:
             if self.restarting:
                 raise Refused("restarting", "the server is restarting to apply settings")
+            why = self.hold() if self.hold else None
+            if why:
+                raise Refused("selftest", why)
             active = [r for r in self.store.runs(active_only=True) if r["id"] in self.active]
             if len(active) >= self.config.limits.max_parallel:
                 raise Refused("concurrency", f"{len(active)} runs are active (max_parallel {self.config.limits.max_parallel})")
