@@ -116,6 +116,26 @@ class LocalTracker(unittest.TestCase):
         self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith("tmp")], [])
 
 
+    def test_create_child_adds_a_backlog_task_under_the_parent_with_its_marker_and_scrubs_marker_lines(self):
+        marker = "switchyard-proposal r1/p1"
+        out = tracker.create_child(self.command, "P", "1", "  Two\nlines ", "Real.\nswitchyard-proposal x/y\nMore.", ["a", "switchyard-child q/r"], "investigate", marker)
+        child = next(t for t in self.read()["tasks"] if t["ref"] == out["ref"])
+        self.assertEqual((child["title"], child["brief"], child["criteria"], child["kind"]), ("Two lines", "Real.\nMore.", ["a"], "investigate"))
+        self.assertEqual((child["parent_ref"], child["state"], child["plan_approved"], child["marker"]), ("1", "Backlog", False, marker))
+        listed = {t.ref: t for t in tracker.list_children(self.command, "P", "1")}
+        self.assertEqual(listed[out["ref"]].marker, marker)
+        self.assertIsNone(listed["2"].marker)
+
+    def test_create_child_refuses_a_bad_request_and_creates_nothing(self):
+        before = self.read()
+        base = {"op": "create_child", "project": "P", "parent_ref": "1", "title": "t", "brief": "b", "criteria": [], "kind": None,
+                "marker": "switchyard-proposal r1/p1"}
+        for more in ({"marker": "free text"}, {"marker": None}, {"parent_ref": "nope"}, {"title": " "}, {"criteria": "a"}, {"kind": 4}):
+            with self.subTest(more=more):
+                self.assertNotEqual(self.run_adapter(dict(base, **more)).returncode, 0)
+        self.assertEqual(self.read(), before)
+
+
 class Store(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -269,6 +289,16 @@ class PipelineConfig(unittest.TestCase):
         raw = copy.deepcopy(self.raw)
         edit(raw)
         return raw
+
+    def test_proposals_from_names_one_of_the_pipelines_stages(self):
+        names = [st["name"] for st in self.raw["pipelines"]["deliver"]["stages"]]
+        ok = config.parse(self.changed(lambda r: r["pipelines"]["deliver"].update(proposals_from=names[-1])))
+        self.assertEqual(ok.pipelines["deliver"].proposals_from, names[-1])
+        self.assertIsNone(config.parse(self.raw).pipelines["deliver"].proposals_from)
+        for bad in ("nope", 3, ""):
+            with self.subTest(bad=bad):
+                with self.assertRaises(config.ConfigError):
+                    config.parse(self.changed(lambda r: r["pipelines"]["deliver"].update(proposals_from=bad)))
 
     def test_parses(self):
         cfg = config.parse(self.raw)

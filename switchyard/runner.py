@@ -16,12 +16,13 @@ from dataclasses import asdict
 
 from . import enforce, githost, selftest, tracker, verdict
 from .approvals import Approvals
+from .proposals import Proposals
 from .drivers import claude
 from .model import Task
 from .store import ActiveRun, Store
 
 PROMPT_DIR = os.path.join(os.path.dirname(__file__), "prompts")
-PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings")
+PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds")
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 
 
@@ -93,6 +94,7 @@ class Runner:
         self.restarting = False               # set once the server is about to re-exec itself: no run may start
         self.runs_cache = None                # (store.changes, time, views) of runs_state
         self.approvals = Approvals(config, store, clock)
+        self.proposals = Proposals(config, store, self.approvals, dispatch=lambda project, ref: self.dispatch(project, ref))
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
@@ -389,7 +391,8 @@ class Runner:
         with open(path, encoding="utf-8") as f:
             template = f.read()
         values = {"task.key": task.key, "task.title": task.title, "task.brief": task.brief, "task.criteria": criteria_text(task),
-                  "worktree": run["worktree"], "branch": run["branch"], "default_branch": project.default_branch}
+                  "worktree": run["worktree"], "branch": run["branch"], "default_branch": project.default_branch,
+                  "kinds": ", ".join(sorted(self.config.pipelines))}
         rows = [(r, self.spec_of(pipeline, r)) for r in self.store.stages(run["id"])]
         if "{diff}" in template:
             if pipeline.output == "report":      # no diff in a report pipeline: a check stage reads the stage before it
@@ -624,6 +627,11 @@ class Runner:
                 self.event("tracker_error", {"what": "push or pr create", "error": str(err)}, run_id)
         elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed"):
             notes.append("the run made no commits: no branch pushed, no pull request")
+        if outcome == "review_ready":
+            try:
+                self.proposals.record(run, pipeline, stages)
+            except Exception as err:               # the report stands whatever happened to the proposals
+                self.event("run_error", {"error": f"proposals: {type(err).__name__}: {err}"}, run_id)
         body = self.summary_comment(run, project, task, pipeline, stages, outcome, pr_url, notes, summary)
         self.event("run_summary", {"body": body}, run_id)
         self.tracker_step(project, run_id, "comment summary", tracker.comment, task.ref, body)
@@ -810,7 +818,8 @@ class Runner:
         return dict(self.run_view(run), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
                     stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output")}
                             for s in self.store.stages(run_id)],
-                    events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]])
+                    events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
+                    proposals=self.store.proposals_of(run_id))
 
     def mark_reviewed(self, run_id):
         """The owner has read a finished run (the page's Reviewed button): its card leaves Needs you (workflow.md 5F.1)."""

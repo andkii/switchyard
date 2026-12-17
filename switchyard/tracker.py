@@ -70,8 +70,11 @@ def to_task(d):
         parent = d.get("parent_ref")
         if parent is not None and not isinstance(parent, str):
             raise TypeError("parent_ref must be a string or null")
+        marker = d.get("marker")
+        if marker is not None and not isinstance(marker, str):
+            raise TypeError("marker must be a string or null")
         return Task(**fields, kind=kind, criteria=tuple(criteria), plan_approved=d["plan_approved"],
-                    category=d["category"], parent_ref=parent)
+                    category=d["category"], parent_ref=parent, marker=marker)
     except (KeyError, TypeError, AttributeError) as err:
         raise TrackerError(f"invalid task {d.get('key', d.get('ref')) if isinstance(d, dict) else d!r}: {err}") from None
 
@@ -128,6 +131,16 @@ def ready(plan_approved, category, approval=None):
 
 def is_ready(task, approval=None):
     return ready(task.plan_approved, task.category, approval)
+
+
+def create_child(command, project, parent_ref, title, brief, criteria, kind, marker):
+    """Create a task under `parent_ref` (workflow.md 5F.2); it is not marked ready. `kind` None: the project's default kind.
+    `marker` is written as the last line of its description and comes back on the task, so a retry finds it. {ref, key, url}."""
+    out = call(command, {"op": "create_child", "project": project, "parent_ref": parent_ref, "title": title, "brief": brief,
+                         "criteria": list(criteria), "kind": kind, "marker": marker})
+    if not all(isinstance(out.get(k), str) and out[k] for k in ("ref", "key")) or not isinstance(out.get("url", ""), str):
+        raise TrackerError("create_child: the answer needs a ref and a key")
+    return {"ref": out["ref"], "key": out["key"], "url": out.get("url", "")}
 
 
 def mark_ready(command, project, ref, is_ready_now):
