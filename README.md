@@ -1,8 +1,8 @@
 # <img src="docs/assets/logo.png" alt="" height="80" align="absbottom"> Switchyard
 
-**One place to run and watch the whole engineering lifecycle, with coding agents doing the work and you holding the gates.**
+**One place to manage the whole engineering lifecycle, from the first question to the merged pull request and on, with coding agents doing the work, you holding the gates, and every step in view.**
 
-Switchyard is a local orchestrator and dashboard. Your tracker keeps the tasks; Switchyard connects them to the agents (Claude Code today, Codex next) and to git and your pull requests, so a piece of work can be investigated, designed, planned, implemented, reviewed and handed to you for merging without you leaving one page, and so you can see, at every step, what is happening, what it cost and what is waiting for you.
+Switchyard is a local orchestrator and manager with a dashboard on top: it does not only show the work, it starts it, steers it and gates it. Your tracker keeps the tasks; Switchyard connects them to the agents (Claude Code today, Codex next) and to git and your pull requests, so a piece of work can be investigated, designed, planned, implemented, reviewed and handed to you for merging without you leaving one page, and so you can see, at every step, what is happening, what it cost and what is waiting for you.
 
 It runs on your own machine, uses your existing Claude and Codex subscriptions (no API keys; it never reads your logins), and is plain Python with no dependencies. Plane is the supported tracker; others can be added with a small adapter.
 
