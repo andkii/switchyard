@@ -362,7 +362,7 @@ class Transport(unittest.TestCase):
                 self.wfile.write(raw)
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.env = {"PLANE_API_KEY": "k", "PLANE_BASE_URL": f"http://127.0.0.1:{self.server.server_address[1]}",
                     "PLANE_WORKSPACE_SLUG": "ws"}
         self.saved = dict(os.environ)

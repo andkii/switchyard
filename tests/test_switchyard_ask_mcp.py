@@ -95,7 +95,7 @@ class Fixture(unittest.TestCase):
         self.server = web.Server(0, self.c, token=TOKEN)
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def post(self, body, token=TOKEN, origin=None, path="/api/ask"):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
