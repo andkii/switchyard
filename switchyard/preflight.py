@@ -25,18 +25,23 @@ def hooks_dir(state_dir, project_id):
     return os.path.join(state_dir, "hooks", project_id)
 
 
+def clean_env():
+    """The environment for git in a scratch repository: no GIT_* (a GIT_DIR from an IDE or a hook would aim it at another repository)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(*args, cwd=None):
-    return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, cwd=cwd)
+    return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, cwd=cwd, env=clean_env())
 
 
 def current_value(repo):
     """`core.hooksPath` of the repository as configured, or None."""
-    proc = git("-C", repo, "config", "--get", "core.hooksPath")
+    proc = git("-C", repo, "config", "--type=path", "--get", "core.hooksPath")      # git expands ~ in a path value
     return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
 
 
 def check_project(project):
-    if not SAFE_ID.fullmatch(project.id):
+    if not SAFE_ID.fullmatch(project.id) or not project.id.strip("."):
         raise ConfigError(f"the project id {project.id!r} is not usable in a directory name (letters, digits, . _ -)")
     if not SAFE_BRANCH.fullmatch(project.default_branch) or ".." in project.default_branch:
         raise ConfigError(f"the default branch {project.default_branch!r} cannot be written into a hook")
@@ -46,6 +51,8 @@ def write_hooks(state_dir, project):
     """The two hooks of this project, from the shipped templates with its default branch, mode 0755. Returns their directory."""
     check_project(project)
     target = hooks_dir(state_dir, project.id)
+    if os.path.realpath(target).startswith(os.path.realpath(project.repo) + os.sep):
+        raise ConfigError(f"{target} is inside the repository {project.repo}: the hooks are never written there")
     os.makedirs(target, mode=0o700, exist_ok=True)
     for name in HOOK_NAMES:
         with open(os.path.join(TEMPLATES, name), encoding="utf-8") as f:
@@ -70,7 +77,8 @@ def plan(config, project_id):
     if current and os.path.normpath(os.path.join(project.repo, current)) != os.path.normpath(directory):
         refused = f"core.hooksPath is already set to {current!r} in {project.repo}: change it yourself if you want these hooks instead"
     return {"project": project.id, "repo": project.repo, "directory": directory,
-            "command": ["git", "-C", project.repo, "config", "core.hooksPath", directory], "current": current, "refused": refused}
+            "command": ["git", "-C", project.repo, "config", "core.hooksPath", directory], "current": current, "refused": refused,
+            "replaces": os.path.isdir(directory)}
 
 
 def apply(config, project_id):
@@ -87,26 +95,25 @@ def apply(config, project_id):
 
 
 def hooks_refuse(directory, branch):
-    """Run the hooks in a scratch repository: a commit on `branch` and a push to it must be refused, a commit on another branch
-    and a push to another must not be. Returns None, or what is wrong. Runs the hook files of `directory` as git would."""
+    """Run the hooks in a scratch repository: a commit on `branch` and a push to it must be refused. Returns None, or what is wrong.
+    It runs the hook files of `directory` as git would, so the page does it only when asked. Whether other branches are refused is the
+    project's business and is not judged: the setup commit is made with --no-verify."""
     if not os.path.isdir(directory):
         return f"{directory} does not exist"
     root = tempfile.mkdtemp(prefix="switchyard-hooks-")
     try:
         repo, remote = os.path.join(root, "repo"), os.path.join(root, "remote.git")
-        env = ["-c", "user.name=switchyard", "-c", "user.email=switchyard@localhost", "-c", f"core.hooksPath={directory}"]
-        if git("init", "-q", "--bare", remote).returncode != 0 or git("init", "-q", "-b", branch, repo).returncode != 0:
+        env = ["-c", "user.name=switchyard", "-c", "user.email=switchyard@localhost", "-c", "commit.gpgsign=false",
+               "-c", "init.templateDir=", "-c", f"core.hooksPath={directory}"]
+        if git("init", "-q", "--bare", remote).returncode != 0 or git(*env, "init", "-q", "-b", branch, repo).returncode != 0:
             return "could not make a scratch repository"
-        on_default = git(*env, "commit", "-q", "--allow-empty", "-m", "x", cwd=repo)
-        if on_default.returncode == 0:
+        if git(*env, "commit", "-q", "--allow-empty", "-m", "x", cwd=repo).returncode == 0:
             return f"the hooks in {directory} do not refuse a commit on {branch}"
-        git("-C", repo, "checkout", "-q", "-b", "work")
-        if git(*env, "commit", "-q", "--allow-empty", "-m", "x", cwd=repo).returncode != 0:
-            return f"the hooks in {directory} refuse a commit on another branch"
+        if git(*env, "checkout", "-q", "-b", "switchyard-scratch", cwd=repo).returncode != 0 or \
+                git(*env, "commit", "-q", "--no-verify", "--allow-empty", "-m", "x", cwd=repo).returncode != 0:
+            return "could not make a scratch commit"
         if git(*env, "push", "-q", remote, f"HEAD:refs/heads/{branch}", cwd=repo).returncode == 0:
             return f"the hooks in {directory} do not refuse a push to {branch}"
-        if git(*env, "push", "-q", remote, "HEAD:refs/heads/other", cwd=repo).returncode != 0:
-            return f"the hooks in {directory} refuse a push to another branch"
         return None
     except (OSError, subprocess.TimeoutExpired) as err:
         return f"could not run git: {err}"
@@ -134,7 +141,7 @@ class SelftestJob:
     def __init__(self):
         self.lock = threading.Lock()
         self.running = False
-        self.lines, self.code = [], None
+        self.lines, self.code, self.partial = [], None, ""
 
     class Out:
         def __init__(self, job):
@@ -142,7 +149,9 @@ class SelftestJob:
 
         def write(self, text):
             with self.job.lock:
-                self.job.lines.extend(t for t in text.splitlines() if t)
+                self.job.partial += text
+                *whole, self.job.partial = self.job.partial.split("\n")          # a write that does not end a line waits for the rest
+                self.job.lines.extend(t for t in whole if t)
 
         def flush(self):
             pass
@@ -151,7 +160,7 @@ class SelftestJob:
         with self.lock:
             if self.running:
                 return False
-            self.running, self.lines, self.code = True, [], None
+            self.running, self.lines, self.code, self.partial = True, [], None, ""
         threading.Thread(target=self.work, args=(config, run or selftest.run), daemon=True).start()
         return True
 
@@ -163,7 +172,10 @@ class SelftestJob:
             self.Out(self).write(f"selftest: {type(err).__name__}: {err}")
         finally:
             with self.lock:
-                self.running, self.code = False, code
+                if self.partial:
+                    self.lines.append(self.partial)
+                    self.partial = ""
+                self.running, self.code = False, 1 if code is None else code
 
     def status(self):
         with self.lock:

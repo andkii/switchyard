@@ -61,14 +61,14 @@ def trackers_answer(config):
     return "; ".join(failures) or None
 
 
-def git_hooks_path(config):
+def git_hooks_path(config, scratch=True):
     """Every project's `core.hooksPath` is set: Switchyard refuses to dispatch without it (design section 10), because
     the project's own hooks are what refuse a default-branch push from any process. Only when pipelines are configured.
     And the hooks there really refuse a commit on and a push to the project's default branch, tried in a scratch repository."""
     unset, refusing = [], []
     for project in config.projects:
         try:
-            proc = subprocess.run(["git", "-C", project.repo, "config", "--get", "core.hooksPath"], capture_output=True, text=True,
+            proc = subprocess.run(["git", "-C", project.repo, "config", "--type=path", "--get", "core.hooksPath"], capture_output=True, text=True,
                                   timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired) as err:
             return f"cannot run git for {project.id}: {err}"
@@ -76,12 +76,13 @@ def git_hooks_path(config):
             unset.append(project.id)
             continue
         value = proc.stdout.strip()
+        if not scratch:
+            continue
         problem = preflight.hooks_refuse(value if os.path.isabs(value) else os.path.join(project.repo, value), project.default_branch)
         if problem:
             refusing.append(f"{project.id}: {problem}")
-    if unset:
-        return f"core.hooksPath is unset in {', '.join(unset)}"
-    return "; ".join(refusing) or None
+    found = ([f"core.hooksPath is unset in {', '.join(unset)}"] if unset else []) + refusing
+    return "; ".join(found) or None
 
 
 def guard_plugin(config):
@@ -169,7 +170,7 @@ def run_command(argv):
     return None
 
 
-def results(config, config_error):
+def results(config, config_error, scratch_hooks=True):
     """Every check as {name, status, problem, fix, required, ...}: status is ok, fail, warn or skip. `doctor` prints from this and
     the setup page shows it, so the two cannot disagree (workflow.md 5C.3). `credentials` also carries each name's source."""
     for check in CHECKS:
@@ -186,6 +187,8 @@ def results(config, config_error):
                 problem = "no [agents.claude] in the config"
             else:
                 continue
+        elif check.name == "git hooks":
+            problem = check.test(config, scratch=scratch_hooks)
         elif check.test:
             problem = check.test(config)
         else:
