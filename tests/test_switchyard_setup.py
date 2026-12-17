@@ -42,6 +42,24 @@ class Missing(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.load_layers(path)
 
+    def test_a_wrong_type_is_not_incomplete_and_an_overlay_does_not_turn_incomplete_into_an_error(self):
+        for raw in ({"agents": "claude"}, {"agents": {"claude": {"command": "c"}}, "projects": {"id": "x"}}):
+            with self.subTest(raw=raw):
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.parse(raw)
+                self.assertNotIsInstance(caught.exception, config.Incomplete)
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.parse_partial(raw)
+                self.assertNotIsInstance(caught.exception, config.Incomplete)
+        path = os.path.join(self.dir, "c.toml")
+        with open(path, "w") as f:
+            f.write(f'[server]\nstate_dir = "{self.dir}/state"\n')
+        os.makedirs(os.path.join(self.dir, "state"), mode=0o700)
+        with open(os.path.join(self.dir, "state", "settings.json"), "w") as f:
+            json.dump({"limits": {"max_parallel": 3}}, f)
+        with self.assertRaises(config.Incomplete):
+            config.load(path)
+
     def test_a_part_that_is_not_set_is_incomplete_and_a_wrong_value_is_not(self):
         with self.assertRaises(config.Incomplete):
             config.parse({})
@@ -107,98 +125,16 @@ class ServeInSetupMode(unittest.TestCase):
                 proc.wait(timeout=10)
 
 
-def make_repo(directory, name="repo", branch="main"):
-    repo = os.path.join(directory, name)
-    subprocess.run(["git", "init", "-q", "-b", branch, repo], check=True)
-    return repo
-
-
-class Finish(Api):
-    """The rest of the steps and Finish (part 2: AC3, AC4)."""
-
-    def setUp(self):
-        super().setUp()
-        self.config_path = os.path.join(self.dir, "none.toml")
-        self.server.config_path = self.config_path
-        self.repo = make_repo(self.dir)
-        from unittest import mock
-        patch = mock.patch.object(setup.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "claude" else None)
-        patch.start()
-        self.addCleanup(patch.stop)
-
-    def steps(self):
-        self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})[0], 200)
-        self.assertEqual(self.call("POST", "/api/setup/agent", {"name": "claude"})[0], 200)
-        status, body = self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "local",
-                                                                  "tracker_project": "local", "default_branch": "main",
-                                                                  "state_in_progress": "Doing"})
-        self.assertEqual(status, 200, body)
-        return self.call("POST", "/api/setup/defaults", {})
-
-    def test_each_step_is_checked_with_the_others_and_a_wrong_one_leaves_the_draft_alone(self):
-        before = setup.read_draft(self.state)
-        for path, body in (("agent", {"name": "codex"}), ("agent", {"name": "nope"}), ("project", {"id": "x", "repo": self.repo, "tracker": "local", "tracker_project": "p", "default_branch": "main"}),
-                           ("project", {"id": "x", "repo": "relative", "tracker": "local", "tracker_project": "p"}),
-                           ("project", {"id": "x", "repo": self.dir, "tracker": "local", "tracker_project": "p"})):
-            with self.subTest(path=path, body=body):
-                self.assertEqual(self.call("POST", f"/api/setup/{path}", body)[0], 400)
-        self.assertEqual(setup.read_draft(self.state), before)           # no tracker yet, no agent, not a git repository, not absolute
-
-    def test_the_branch_comes_from_origin_head_or_must_be_given(self):
-        self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})
-        self.call("POST", "/api/setup/agent", {"name": "claude"})
-        status, body = self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "local", "tracker_project": "local"})
-        self.assertEqual(status, 400)
-        self.assertIn("default_branch", body["error"])
-
-    def test_finish_lists_the_guarded_settings_then_writes_the_overlay_and_a_restart_starts_normally(self):
-        self.steps()
-        status, body = self.call("POST", "/api/setup/finish", {})
-        self.assertEqual(status, 409, body)
-        paths = {".".join(c["path"]) for c in body["guarded"]}
-        self.assertIn("agents.claude.guard_plugin", paths)
-        self.assertTrue(any(p.startswith("pipelines.deliver") for p in paths))
-        self.assertFalse(os.path.exists(settings_path(self.state)))                  # nothing was written without the digest
-        self.assertEqual(self.call("POST", "/api/setup/finish", {"confirm": "wrong"})[0], 409)
-        status, body = self.call("POST", "/api/setup/finish", {"confirm": body["digest"]})
-        self.assertEqual(status, 200, body)
-        self.assertTrue(body["saved"])
-        self.assertFalse(os.path.exists(setup.path(self.state)))                     # the draft is gone
-        full = config.load(self.config_path)                                         # a missing file and the overlay: a complete config
-        self.assertEqual((sorted(full.pipelines), sorted(full.trackers), [p.id for p in full.projects]),
-                         (["deliver", "investigate"], ["local"], ["ex"]))
-        self.assertEqual((full.projects[0].state_in_progress, full.usage.ceiling_pct["five_hour"]), ("Doing", 80.0))
-
-    def test_finish_with_something_missing_is_a_400_that_names_it(self):
-        self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})
-        status, body = self.call("POST", "/api/setup/finish", {})
-        self.assertEqual(status, 400)
-        self.assertIn("agents", body["error"])
-        self.assertIn("the Claude agent", body["missing"])
-
-    def test_the_page_setup_and_init_make_the_same_config_for_the_same_answers(self):
-        import tomllib
-        from switchyard import init
-        self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
-        self.call("POST", "/api/setup/agent", {"name": "claude"})
-        self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "plane", "tracker_project": "PROJ",
-                                                   "default_branch": "main", "state_in_progress": "Doing", "state_in_review": "Review"})
-        self.call("POST", "/api/setup/defaults", {})
-        digest = self.call("POST", "/api/setup/finish", {})[1]["digest"]
-        self.assertEqual(self.call("POST", "/api/setup/finish", {"confirm": digest})[0], 200)
-        page = config.load(self.config_path)
-        text = init.render(8790, [{"id": "ex", "repo": self.repo, "default_branch": "main", "tracker_project": "PROJ",
-                                   "state_in_progress": "Doing", "state_in_review": "Review"}], "/usr/bin/claude", None)
-        made = config.parse(tomllib.loads(text.replace('state_dir', 'state_dir')))
-        for field in ("projects", "usage", "trackers"):
-            with self.subTest(field=field):
-                self.assertEqual(getattr(page, field), getattr(made, field))
-        self.assertEqual(page.agents["claude"].command, made.agents["claude"].command)
-
-
-def settings_path(state_dir):
-    from switchyard import settings
-    return settings.path(state_dir)
+class Agents(unittest.TestCase):
+    def test_the_agents_found_on_path_with_their_versions_and_the_standard_pipelines_parse(self):
+        from switchyard import defaults, settings
+        found = setup.found_agents(which=lambda n: "/bin/claude" if n == "claude" else None, version=lambda c: "9.9 (Claude Code)")
+        self.assertEqual({a["name"]: (a["command"], a["version"]) for a in found},
+                         {"claude": ("/bin/claude", "9.9 (Claude Code)"), "codex": (None, None)})
+        raw = {"agents": {"claude": {"command": "claude"}}, "trackers": {"t": {"command": ["x"]}}, "usage": config.USAGE_DEFAULTS,
+               "projects": [{"id": "a", "repo": ROOT, "default_branch": "main", "tracker": "t", "tracker_project": "P"}]}
+        full = config.parse(settings.merge(raw, defaults.standard()))
+        self.assertEqual((sorted(full.pipelines), full.pipelines["investigate"].proposals_from), (["deliver", "investigate"], "investigate"))
 
 
 class Adapters(unittest.TestCase):
@@ -225,6 +161,15 @@ class Adapters(unittest.TestCase):
                                     ("local", {"file": os.path.join(d, "missing.json")}), ("plane", {"x": "y"})):
                 with self.subTest(adapter=adapter, values=values), self.assertRaises(config.ConfigError):
                     setup.tracker_table(adapter, values)
+
+    def test_an_adapter_whose_description_cannot_be_read_is_skipped_not_fatal(self):
+        for source in ("DESCRIPTION = dict(name='x')\n", "DESCRIPTION = {'name': 1, 'env': [], 'secrets': []}\n", "def (\n"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, "bad.py"), "w") as f:
+                    f.write(source)
+                from unittest import mock
+                with mock.patch.object(setup.importlib.util, "find_spec", lambda name: type("S", (), {"origin": os.path.join(d, "bad.py")})()):
+                    self.assertIsNone(setup.description_of("bad"))
 
     def test_the_local_adapter_has_one_project_and_the_op_wrapper_checks_the_shape(self):
         with tempfile.TemporaryDirectory() as d:
@@ -305,6 +250,89 @@ class Api(unittest.TestCase):
         os.unlink(self.tasks)
         self.assertFalse(self.call("POST", "/api/setup/projects", {"tracker": "local"})[1]["ok"])
 
+    def test_a_tracker_the_whole_config_rejects_is_not_kept_in_the_draft(self):
+        self.running["agents"] = {"claude": {"command": "claude"}}
+        self.running["trackers"] = {"other": {"command": ["x"]}}
+        self.running["projects"] = [{"id": "p", "repo": self.dir, "default_branch": "main", "tracker": "gone", "tracker_project": "P"}]   # wrong by itself
+        status, body = self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(setup.read_draft(self.state), {})
+
+    def test_a_draft_that_cannot_be_read_does_not_stop_serve_the_page_says_so_and_can_discard_it(self):
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.toml")
+            with open(path, "w") as f:
+                f.write(f'[server]\nport = 0\nstate_dir = "{d}/state"\n')
+            os.makedirs(os.path.join(d, "state"), mode=0o700)
+            with open(os.path.join(d, "state", "setup.json"), "w") as f:
+                f.write("{not json")
+            proc = subprocess.Popen([sys.executable, "-m", "switchyard", "serve", "--config", path], cwd=ROOT, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                port = int(proc.stdout.readline().rsplit(":", 1)[1])
+                from switchyard import endpoint
+                token = endpoint.read(os.path.join(d, "state"))["token"]
+
+                def call(method, route, body=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    data = json.dumps(body).encode() if body is not None else None
+                    conn.request(method, route, body=data, headers={web.TOKEN_HEADER: token, **({"Content-Length": str(len(data))} if data else {})})
+                    res = conn.getresponse()
+                    out = json.loads(res.read())
+                    conn.close()
+                    return res.status, out
+                self.assertIn("setup.json", call("GET", "/api/setup")[1]["draft_error"])
+                self.assertEqual(call("POST", "/api/setup/discard", {})[0], 200)
+                self.assertIsNone(call("GET", "/api/setup")[1]["draft_error"])
+                self.assertFalse(os.path.exists(os.path.join(d, "state", "setup.json")))
+            finally:
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=10)
+
+    def test_setup_mode_starts_no_runner_even_when_pipelines_and_claude_are_configured(self):
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.toml")
+            with open(path, "w") as f:
+                f.write(f'''[server]
+port = 0
+state_dir = "{d}/state"
+[usage]
+ceiling_pct = {{ five_hour = 80, seven_day = 85 }}
+max_age_s = 900
+[agents.claude]
+command = "claude"
+roles.read = {{ allow = ["Read"] }}
+[pipelines.investigate]
+output = "report"
+run_caps = {{ turns = 5, seconds = 60 }}
+stages = [{{ name = "i", role = "read", agent = "claude", prompt = "prompts/investigate.md", caps = {{ turns = 5, seconds = 60 }} }}]
+''')
+            proc = subprocess.Popen([sys.executable, "-m", "switchyard", "serve", "--config", path], cwd=ROOT, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                port = int(proc.stdout.readline().rsplit(":", 1)[1])
+                from switchyard import endpoint
+                token = endpoint.read(os.path.join(d, "state"))["token"]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", "/api/state", headers={web.TOKEN_HEADER: token})
+                state = json.loads(conn.getresponse().read())
+                conn.close()
+                self.assertTrue(state["setup"])
+                self.assertFalse(state["runner"])                                    # no Run buttons
+                self.assertFalse(os.path.exists(os.path.join(d, "state", "switchyard.sqlite3")))
+            finally:
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=10)
+
+    def test_a_tracker_id_that_is_already_in_the_config_is_refused_and_a_bad_tracker_value_is_a_404(self):
+        self.running["trackers"] = {"plane": {"command": ["mine"]}}
+        status, body = self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
+        self.assertEqual(status, 400)
+        self.assertIn("already", body["error"])
+        self.assertEqual(self.call("POST", "/api/setup/projects", {"tracker": ["x"]})[0], 404)
+
     def test_a_bad_tracker_is_a_400_and_leaves_the_draft_alone(self):
         for body in ({"adapter": "nope"}, {"adapter": "local", "arguments": {"file": "relative"}}, {}):
             with self.subTest(body=body):
@@ -331,6 +359,102 @@ class Api(unittest.TestCase):
     def test_no_mcp_tool_names_setup(self):
         from switchyard import mcp
         self.assertFalse([t.name for t in mcp.TOOLS if "setup" in t.path.lower() or "setup" in t.name.lower()])
+
+
+def make_repo(directory, name="repo", branch="main"):
+    repo = os.path.join(directory, name)
+    subprocess.run(["git", "init", "-q", "-b", branch, repo], check=True)
+    return repo
+
+
+class Finish(Api):
+    """The rest of the steps and Finish (part 2: AC3, AC4)."""
+
+    def setUp(self):
+        super().setUp()
+        self.config_path = os.path.join(self.dir, "c.toml")
+        with open(self.config_path, "w") as f:                       # only the state directory: the test's own, not the owner's
+            f.write(f'[server]\nstate_dir = "{self.state}"\n')
+        self.server.config_path = self.config_path
+        self.repo = make_repo(self.dir)
+        from unittest import mock
+        patch = mock.patch.object(setup.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "claude" else None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def steps(self):
+        self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})[0], 200)
+        self.assertEqual(self.call("POST", "/api/setup/agent", {"name": "claude"})[0], 200)
+        status, body = self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "local",
+                                                                  "tracker_project": "local", "default_branch": "main",
+                                                                  "state_in_progress": "Doing"})
+        self.assertEqual(status, 200, body)
+        return self.call("POST", "/api/setup/defaults", {})
+
+    def test_each_step_is_checked_with_the_others_and_a_wrong_one_leaves_the_draft_alone(self):
+        before = setup.read_draft(self.state)
+        for path, body in (("agent", {"name": "codex"}), ("agent", {"name": "nope"}), ("project", {"id": "x", "repo": self.repo, "tracker": "local", "tracker_project": "p", "default_branch": "main"}),
+                           ("project", {"id": "x", "repo": "relative", "tracker": "local", "tracker_project": "p"}),
+                           ("project", {"id": "x", "repo": self.dir, "tracker": "local", "tracker_project": "p"})):
+            with self.subTest(path=path, body=body):
+                self.assertEqual(self.call("POST", f"/api/setup/{path}", body)[0], 400)
+        self.assertEqual(setup.read_draft(self.state), before)           # no tracker yet, no agent, not a git repository, not absolute
+
+    def test_the_branch_comes_from_origin_head_or_must_be_given(self):
+        self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})
+        self.call("POST", "/api/setup/agent", {"name": "claude"})
+        status, body = self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "local", "tracker_project": "local"})
+        self.assertEqual(status, 400)
+        self.assertIn("default_branch", body["error"])
+
+    def test_finish_lists_the_guarded_settings_then_writes_the_overlay_and_a_restart_starts_normally(self):
+        self.steps()
+        status, body = self.call("POST", "/api/setup/finish", {})
+        self.assertEqual(status, 409, body)
+        paths = {".".join(c["path"]) for c in body["guarded"]}
+        self.assertIn("agents.claude.guard_plugin", paths)
+        self.assertTrue(any(p.startswith("pipelines.deliver") for p in paths))
+        self.assertFalse(os.path.exists(settings_path(self.state)))                  # nothing was written without the digest
+        self.assertEqual(self.call("POST", "/api/setup/finish", {"confirm": "wrong"})[0], 409)
+        status, body = self.call("POST", "/api/setup/finish", {"confirm": body["digest"]})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["saved"])
+        self.assertFalse(os.path.exists(setup.path(self.state)))                     # the draft is gone
+        full = config.load(self.config_path)                                         # the file with only a [server] table and the overlay: a complete config
+        self.assertEqual((sorted(full.pipelines), sorted(full.trackers), [p.id for p in full.projects]),
+                         (["deliver", "investigate"], ["local"], ["ex"]))
+        self.assertEqual((full.projects[0].state_in_progress, full.usage.ceiling_pct["five_hour"]), ("Doing", 80.0))
+
+    def test_finish_with_something_missing_is_a_400_that_names_it(self):
+        self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})
+        status, body = self.call("POST", "/api/setup/finish", {})
+        self.assertEqual(status, 400)
+        self.assertIn("agents", body["error"])
+        self.assertIn("the Claude agent", body["missing"])
+
+    def test_the_page_setup_and_init_make_the_same_config_for_the_same_answers(self):
+        import tomllib
+        from switchyard import init
+        self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
+        self.call("POST", "/api/setup/agent", {"name": "claude"})
+        self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "plane", "tracker_project": "PROJ",
+                                                   "default_branch": "main", "state_in_progress": "Doing", "state_in_review": "Review"})
+        self.call("POST", "/api/setup/defaults", {})
+        digest = self.call("POST", "/api/setup/finish", {})[1]["digest"]
+        self.assertEqual(self.call("POST", "/api/setup/finish", {"confirm": digest})[0], 200)
+        page = config.load(self.config_path)
+        text = init.render(8790, [{"id": "ex", "repo": self.repo, "default_branch": "main", "tracker_project": "PROJ",
+                                   "state_in_progress": "Doing", "state_in_review": "Review"}], "/usr/bin/claude", None)
+        made = config.parse(tomllib.loads(text.replace('state_dir', 'state_dir')))
+        for field in ("projects", "usage", "trackers"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(page, field), getattr(made, field))
+        self.assertEqual(page.agents["claude"].command, made.agents["claude"].command)
+
+
+def settings_path(state_dir):
+    from switchyard import settings
+    return settings.path(state_dir)
 
 
 if __name__ == "__main__":

@@ -582,6 +582,7 @@ function render() {
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
   renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  document.getElementById("setup-open").hidden = !st.setup;                  // the way back into the setup after the drawer is closed
   if (st.setup && !setupShown) { setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
   if (runDetail && !document.getElementById("drawer").hidden) {
     const sig = JSON.stringify((st.runs || []).find(r => r.id === runDetail.id) || null);
@@ -1106,17 +1107,107 @@ function projectsButton(tracker) {
   return el("div", {class: "cred-check"}, btn, out);
 }
 
+function agentRows(s, refresh) {
+  return s.agents.map(a => {
+    const note = el("span", {class: "note"});
+    const use = el("button", {type: "button", disabled: !a.command, onclick: async () => {
+      try { await api("/api/setup/agent", "POST", {name: a.name}); await refresh(); } catch (err) { note.textContent = err.message; note.className = "note bad"; }
+    }}, (s.draft.agents || {})[a.name] ? "Use again" : "Use");
+    return el("div", {class: "cred-check"}, el("span", null, a.name), el("span", {class: "muted"}, a.command ? `${a.command}${a.version ? " (" + a.version + ")" : ""}` : "not found on PATH"),
+              use, (s.draft.agents || {})[a.name] ? el("span", {class: "src stored"}, "added") : null, note);
+  });
+}
+
+function projectForm(s, refresh) {
+  const field = (label, attrs) => el("input", Object.assign({type: "text", spellcheck: "false", placeholder: label, "aria-label": label, size: "30"}, attrs));
+  const id = field("Project id (a short name)"), repo = field("Repository path (the main checkout)", {size: "50"});
+  const tracker = el("select", {"aria-label": "Tracker"}, ...s.trackers.map(t => el("option", {value: t}, t)));
+  const project = field("Tracker project"), progress = el("select", {"aria-label": "State when work starts"}), review = el("select", {"aria-label": "State when a PR is open"});
+  const note = el("span", {class: "note"}), listing = el("div", {class: "muted"});
+  const none = el("option", {value: ""}, "(none)");
+  const fillStates = states => { for (const sel of [progress, review]) sel.replaceChildren(none.cloneNode(true), ...states.filter(x => x.category === "started").map(x => el("option", {value: x.name}, x.name))); };
+  fillStates([]);
+  const find = el("button", {type: "button", onclick: async () => {
+    note.textContent = "Asking the tracker."; note.className = "note";
+    try {
+      const r = await api("/api/setup/projects", "POST", {tracker: tracker.value});
+      if (!r.ok) { note.textContent = r.error; note.className = "note bad"; return; }
+      note.textContent = "";
+      listing.replaceChildren("Projects: ", ...r.projects.map(p => el("button", {type: "button", onclick: async () => {
+        project.value = p.id;
+        const st = await api("/api/setup/states", "POST", {tracker: tracker.value, project: p.id});
+        if (st.ok) fillStates(st.states); else { note.textContent = st.error; note.className = "note bad"; }
+      }}, p.name)));
+    } catch (err) { note.textContent = err.message; note.className = "note bad"; }
+  }}, "List the tracker's projects");
+  const add = el("button", {type: "button", onclick: async () => {
+    try {
+      await api("/api/setup/project", "POST", {id: id.value, repo: repo.value, tracker: tracker.value, tracker_project: project.value,
+                                               state_in_progress: progress.value, state_in_review: review.value});
+      await refresh();
+    } catch (err) { note.textContent = err.message; note.className = "note bad"; }
+  }}, "Add project");
+  const added = (s.draft.projects || []).map(p => el("div", {class: "muted"}, `Added: ${p.id} (${p.repo}, branch ${p.default_branch})`));
+  return [...added, el("div", {class: "cred-check"}, id, repo), el("div", {class: "cred-check"}, tracker, find, project), listing,
+          el("div", {class: "cred-check"}, el("span", {class: "muted"}, "Work started:"), progress, el("span", {class: "muted"}, "PR open:"), review, add, note)];
+}
+
+// Finish: the first answer lists every guarded value (commands, paths, the standard pipelines) grouped by table; Confirm sends the digest.
+function finishBlock(refresh) {
+  const out = el("div");
+  const say = (text, bad) => out.replaceChildren(el("div", {class: "note" + (bad ? " bad" : "")}, text));
+  async function restart() {
+    try {
+      const {started} = await api("/api/restart", "POST");
+      say("Restarting. This page reconnects when the server is back.");
+      for (let i = 0; i < 60; i++) {
+        await new Promise(r => setTimeout(r, 1000));
+        try { if ((await api("/api/state")).started !== started) { location.reload(); return; } } catch { /* not back yet */ }
+      }
+      say("The server did not come back within a minute: check its log.", true);
+    } catch (err) { say(err.message, true); }
+  }
+  async function finish(confirm) {
+    try {
+      const r = await api("/api/setup/finish", "POST", confirm ? {confirm} : {});
+      out.replaceChildren(el("div", {class: "note good"}, "Saved." + (r.selftest_needed ? " Run `switchyard selftest` before the first run." : "")),
+                          el("button", {type: "button", disabled: !r.restart_possible, onclick: restart}, "Restart now"));
+    } catch (err) {
+      if (err.body && err.body.guarded) {
+        const groups = new Map();
+        for (const c of err.body.guarded) { const key = c.path.slice(0, 2).join("."); groups.set(key, [...(groups.get(key) || []), c]); }
+        out.replaceChildren(el("div", {class: "muted"}, "These settings can change what an agent may do or run. Check them, then confirm."),
+          ...[...groups].map(([key, list]) => el("details", null, el("summary", null, `${key} (${list.length})`),
+              ...list.map(c => el("div", {class: "muted"}, c.path.join(".") + " = " + JSON.stringify(c.new))))),
+          el("button", {type: "button", onclick: () => finish(err.body.digest)}, "Confirm and save"));
+      } else say(err.message, true);
+    }
+  }
+  return el("div", null, el("button", {type: "button", onclick: () => finish()}, "Finish"), out);
+}
+
 function openSetup() {
   openDrawer("Set up Switchyard", async () => {
     const s = await api("/api/setup");
     if (!s.setup) return [empty("Switchyard is set up. Change its settings under Settings.")];
     const creds = (await api("/api/credentials")).credentials;
     const refresh = async () => reloadDrawer();
-    return [el("div", {class: "muted"}, `Not set yet: ${s.missing.join(", ")}. Each step is saved as you go; nothing here edits a file.`),
+    const broken = s.draft_error ? el("div", {class: "bad"}, "The saved steps cannot be used and are ignored: " + s.draft_error + " ",
+      el("button", {type: "button", onclick: async () => { await api("/api/setup/discard", "POST", {}); await refresh(); }}, "Discard them and start again")) : null;
+    const defaults = el("button", {type: "button", onclick: async () => {
+      try { await api("/api/setup/defaults", "POST", {}); await refresh(); } catch (err) { notice(err.message, true); }
+    }}, "Add the standard pipelines");
+    return [broken,
+            el("div", {class: "muted"}, `Not set yet: ${s.missing.join(", ") || "nothing: press Finish"}. Each step is saved as you go; nothing here edits a file.`),
             el("h3", null, "1. Tracker"),
             ...s.trackers.map(t => el("div", null, el("div", {class: "cred-name"}, t, el("span", {class: "src stored"}, "added")),
                 ...creds.filter(c => c.trackers.includes(t)).map(c => credentialRow(c, refresh)), projectsButton(t))),
-            adapterForm(s, refresh)];
+            adapterForm(s, refresh),
+            el("h3", null, "2. Agent"), ...agentRows(s, refresh),
+            el("h3", null, "3. Project"), ...(s.trackers.length ? projectForm(s, refresh) : [empty("Add a tracker first.")]),
+            el("h3", null, "4. Standard pipelines"),
+            el("div", {class: "muted"}, "The deliver and investigate pipelines and the tool lists of the agent's roles. Needs the Claude agent."), defaults,
+            el("h3", null, "5. Finish"), finishBlock(refresh)];
   });
 }
 
@@ -1457,6 +1548,7 @@ function start() {
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", () => reloadDrawer(true));   // Reload skips caches
   document.getElementById("settings-open").addEventListener("click", openSettings);
+  document.getElementById("setup-open").addEventListener("click", openSetup);
   setInterval(tick, 1000);
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();

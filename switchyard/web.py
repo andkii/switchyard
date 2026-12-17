@@ -510,11 +510,11 @@ class Handler(BaseHTTPRequestHandler):
         if server.setup:
             try:
                 draft = setup_module.read_draft(config.server.state_dir)
-            except config_module.ConfigError as err:
-                return self.send_json(500, {"error": str(err)})
+            except config_module.ConfigError as err:        # shown, and the page offers to discard it
+                server.draft_error = str(err)
         return self.send_json(200, {"setup": server.setup, "missing": setup_module.missing(config), "adapters": setup_module.shipped(),
                                     "trackers": sorted(config.trackers), "draft": draft,
-                                    "agents": setup_module.found_agents() if server.setup else []})
+                                    "agents": setup_module.found_agents() if server.setup else [], "draft_error": server.draft_error})
 
     def setup_post(self, path):
         """POST /api/setup/<step>: tracker {adapter, arguments?}, projects {tracker}, states {tracker, project}, agent {name},
@@ -523,8 +523,13 @@ class Handler(BaseHTTPRequestHandler):
         if not server.setup:
             return self.send_json(409, {"error": "the server is set up: change settings under Settings"})
         what = path.rsplit("/", 1)[1]
-        if what not in ("tracker", "projects", "states", "agent", "project", "defaults", "finish"):
+        if what not in ("tracker", "projects", "states", "agent", "project", "defaults", "finish", "discard"):
             return self.send_error(404)
+        if what == "discard":            # the draft cannot be used: delete it and start the steps again
+            setup_module.discard_draft(server.collector.config.server.state_dir)
+            server.draft_error = None
+            server.refresh_setup()
+            return self.send_json(200, {"discarded": True})
         body, error = self.read_json_body() if what not in ("defaults", "finish") or self.headers.get("Content-Length") else ({}, None)
         if error:
             return self.send_json(error[0], {"error": error[1]})
@@ -532,7 +537,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "body must be an object"})
         config = server.collector.config
         if what in ("projects", "states"):
-            command = config.trackers.get(body.get("tracker"))
+            command = config.trackers.get(body.get("tracker")) if isinstance(body.get("tracker"), str) else None
             if command is None:
                 return self.send_json(404, {"error": f"unknown tracker {body.get('tracker')!r}: add it first"})
             try:
@@ -883,9 +888,9 @@ class Server(ThreadingHTTPServer):
         draft = setup_module.read_draft(self.collector.config.server.state_dir)
         self.collector.config = config_module.parse_partial(settings.merge(self.running or {}, draft))
 
-    def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False):
+    def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
         super().__init__(("127.0.0.1", port), Handler)
-        self.setup = setup
+        self.setup, self.draft_error = setup, draft_error        # draft_error: the draft was not usable at start, and is ignored until discarded
         self.collector = collector
         self.runner = runner
         self.config_path, self.running, self.execv = config_path, running, execv      # `running`: the merged raw config the server started with
@@ -926,10 +931,11 @@ def make_runner(config, collector):
     return runner
 
 
-def serve(config, collector, config_path=None, running=None, execv=os.execv, setup=False):
+def serve(config, collector, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
     kept = endpoint.read(config.server.state_dir)
     server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32),
-                    runner=make_runner(config, collector), config_path=config_path, running=running, execv=execv, setup=setup)
+                    runner=None if setup else make_runner(config, collector), config_path=config_path, running=running, execv=execv,
+                    setup=setup, draft_error=draft_error)
     port = server.server_address[1]
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)

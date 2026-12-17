@@ -50,12 +50,25 @@ def description_of(name):
     spec = importlib.util.find_spec(f"{adapters_package.__name__}.{name}")
     if spec is None or not spec.origin or not spec.origin.endswith(".py"):
         return None
-    with open(spec.origin, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "DESCRIPTION" for t in node.targets):
-            return ast.literal_eval(node.value)
+    try:
+        with open(spec.origin, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "DESCRIPTION" for t in node.targets):
+                description = ast.literal_eval(node.value)
+                return description if well_formed(description, name) else None
+    except (OSError, SyntaxError, ValueError):       # one adapter that cannot be read must not hide the others
+        return None
     return None
+
+
+def well_formed(description, module):
+    """A description whose name is the adapter's module name (the command is built from it) and whose lists are lists of strings."""
+    names = lambda v: isinstance(v, list) and all(isinstance(n, str) for n in v)       # noqa: E731
+    arguments = description.get("arguments", []) if isinstance(description, dict) else None
+    return (isinstance(description, dict) and description.get("name") == module and names(description.get("env"))
+            and names(description.get("secrets")) and isinstance(arguments, list)
+            and all(isinstance(a, dict) and isinstance(a.get("name"), str) for a in arguments))
 
 
 def shipped():
@@ -115,6 +128,8 @@ def stage(state_dir, running, change):
 
 def add_tracker(state_dir, running, adapter, values):
     """Put the tracker in the draft, after the config's own checks of the table. Returns the table."""
+    if adapter in (running or {}).get("trackers", {}):
+        raise ConfigError(f"[trackers.{adapter}] is already in the config: change it under Settings")
     table = tracker_table(adapter, values)
     config_module.parse_trackers({adapter: table}, state_dir)
     stage(state_dir, running, lambda draft: draft.setdefault("trackers", {}).__setitem__(adapter, table))
@@ -130,8 +145,9 @@ def tool_version(command):
     return proc.stdout.strip().splitlines()[0] if proc.returncode == 0 and proc.stdout.strip() else None
 
 
-def found_agents(which=shutil.which, version=tool_version):
+def found_agents(which=None, version=None):
     """The agents (config.AGENT_NAMES) looked for on PATH: [{name, command, version}], command None when not found."""
+    which, version = which or shutil.which, version or tool_version
     out = []
     for name in config_module.AGENT_NAMES:
         command = which(name)
@@ -139,11 +155,11 @@ def found_agents(which=shutil.which, version=tool_version):
     return out
 
 
-def add_agent(state_dir, running, name, which=shutil.which):
+def add_agent(state_dir, running, name, which=None):
     """The agent's command, as found on PATH, into the draft. Returns the command. Roles and the guard come with the standard pipelines."""
     if name not in config_module.AGENT_NAMES:
         raise ConfigError(f"unknown agent {name!r}: {', '.join(config_module.AGENT_NAMES)}")
-    command = which(name)
+    command = (which or shutil.which)(name)
     if not command:
         raise ConfigError(f"{name} is not on PATH: install it and open this page again")
     stage(state_dir, running, lambda draft: draft.setdefault("agents", {}).setdefault(name, {}).__setitem__("command", command))
@@ -210,6 +226,15 @@ def finish(state_dir, new_overlay):
         os.unlink(path(state_dir))
     except FileNotFoundError:
         pass
+
+
+def discard_draft(state_dir):
+    """Delete the draft: the way back when it cannot be used."""
+    with LOCK:
+        try:
+            os.unlink(path(state_dir))
+        except FileNotFoundError:
+            pass
 
 
 def projects_of(command):
