@@ -18,3 +18,7 @@ include = ["switchyard*"]
 
 [tool.setuptools.package-data]
 switchyard = ["static/*", "static/vendor/*", "prompts/*"]
+
+[tool.coverage.run]
+source = ["switchyard"]
+parallel = true          # one data file per process: the test files run in several
