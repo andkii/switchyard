@@ -94,4 +94,4 @@ Then approve a task in the page and press Run.
 - Design: [`docs/designs/switchyard.md`](docs/designs/switchyard.md) (the system) and [`docs/designs/workflow.md`](docs/designs/workflow.md) (the task lifecycle)
 - Changes: [`CHANGELOG.md`](CHANGELOG.md)
 - The rules its agents follow: [eng-laws](https://github.com/andkii/eng-laws)
-- Tests: `python3 tests/timing_run.py` (parallel, with a timing report) or `python3 -m unittest discover -s tests`
+- Tests: `python3 tests/timing_run.py` (with a timing report) or `python3 -m unittest discover -s tests`
