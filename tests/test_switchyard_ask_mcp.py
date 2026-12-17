@@ -268,6 +268,7 @@ class AskEndpoint(Fixture):
 
 
 class AskDisconnect(Fixture):
+    ask_seconds = 2            # the fake sleeps 30 s and teardown waits for the Ask cap: 15 s made this one test 8% of the suite
     def test_closed_page_frees_the_slot_at_once(self):
         # code review P1.6: claude kept the slot until its next write, so the page's next question got 409
         with mock.patch.dict(os.environ, {"FAKE_MODE": "sleep"}):
