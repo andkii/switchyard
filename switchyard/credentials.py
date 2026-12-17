@@ -66,16 +66,20 @@ def read(state_dir):
 
 
 def write_all(state_dir, data):
+    write_private(state_dir, FILE, data)
+
+
+def write_private(state_dir, name, data):
     """Atomic: a random temporary file in the same directory (0600, never an existing one), fsync, rename, fsync of the directory."""
     if os.path.islink(state_dir):
-        raise CredentialsError(f"{state_dir} is a symbolic link: not storing credentials through it")
+        raise CredentialsError(f"{state_dir} is a symbolic link: not storing {name} through it")
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     st = os.stat(state_dir)
     if st.st_mode & 0o777 != 0o700:
         if st.st_uid != os.getuid():
-            raise CredentialsError(f"{state_dir} is not yours and is not mode 0700: not storing credentials there")
+            raise CredentialsError(f"{state_dir} is not yours and is not mode 0700: not storing {name} there")
         os.chmod(state_dir, 0o700)
-    target = path(state_dir)
+    target = os.path.join(state_dir, name)
     for stale in glob.glob(glob.escape(target) + ".*.tmp"):      # a crash between create and rename leaves one, with the secrets in it
         try:
             os.unlink(stale)

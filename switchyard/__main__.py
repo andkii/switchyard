@@ -35,7 +35,8 @@ def main(argv=None):
     if args.command == "service":
         return service.install(args.config)
     try:
-        config = config_module.load(args.config)
+        merged = config_module.load_layers(args.config)[2]
+        config = config_module.parse(merged)
     except config_module.ConfigError as err:
         print(f"switchyard: invalid config: {err}", file=sys.stderr)
         return 2
@@ -50,7 +51,7 @@ def main(argv=None):
         print(f"{kept['url']}/#{kept['token']}")
         return 0
     try:
-        serve(config, Collector(config))
+        serve(config, Collector(config), args.config, merged)
     except OSError as err:
         print(f"switchyard: {err}", file=sys.stderr)
         return 1

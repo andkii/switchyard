@@ -431,10 +431,17 @@ def parse(raw):
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines)
 
 
-def load(path):
+def load_layers(path):
+    """(the file's raw config, the settings overlay, the two merged). The overlay is found in the state_dir the file names."""
+    from . import settings
     try:
         with open(path, "rb") as f:
-            raw = tomllib.load(f)
+            file_raw = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as err:
         raise ConfigError(f"{path}: {err}") from None
-    return parse(raw)
+    overlay = settings.read(parse_server(file_raw.get("server", {})).state_dir)
+    return file_raw, overlay, settings.merge(file_raw, overlay)
+
+
+def load(path):
+    return parse(load_layers(path)[2])

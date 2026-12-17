@@ -29,7 +29,7 @@ MAX_MESSAGE = 65536            # a pasted block of text; the PTY takes it in one
 READ_CHUNK = 65536
 # The stage environment allow-list of switchyard.md section 7.2, with the terminal type xterm.js emulates.
 ENV_KEYS = ("HOME", "PATH", "LANG", "USER")
-CLOSE_NORMAL, CLOSE_PROTOCOL, CLOSE_TOO_BIG = 1000, 1002, 1009
+CLOSE_NORMAL, CLOSE_GOING_AWAY, CLOSE_PROTOCOL, CLOSE_TOO_BIG = 1000, 1001, 1002, 1009
 CLOSE_TOKEN, CLOSE_TAKEN_OVER = 4401, 4409
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 
@@ -249,6 +249,13 @@ class Terminals:
         self.lock = threading.Lock()
         self.open = {}                 # session id -> Viewer
         self.waiting = 0               # upgraded connections whose token has not come yet
+
+    def close_all(self, code, reason):
+        """Close every open viewer (the server is about to re-exec itself)."""
+        with self.lock:
+            viewers = list(self.open.values())
+        for viewer in viewers:
+            viewer.close(code, reason)
 
     def reserve(self, session_id):
         """Count a new connection toward max_open before its upgrade, so connections waiting for their token
