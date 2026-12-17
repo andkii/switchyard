@@ -347,7 +347,7 @@ CREATE TABLE events (                      -- append-only; the "logs what it did
 );
 ```
 
-Event kinds: `dispatch_refused` (with the gate that refused), `run_started`, `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `settings_changed` (a credential or setting changed: the name only, never a value; from P2m), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`. The current usage per agent and window is the newest `usage` event; nothing else stores it.
+Event kinds: `dispatch_refused` (with the gate that refused), `run_started` (with `trigger`: `owner` or `auto`), `stage_started`, `stage_ended`, `usage` (one `UsageReading`), `tracker_call`, `tracker_error`, `owner_action` (stop, answer, dispatch, pause and resume of auto-dispatch), `guard_missing` (a stage killed because its `init` line lacked the guard plugin), `settings_changed` (a credential or setting changed: the name only, never a value; from P2m), `pr_closed` (the observer saw the run's PR merged or closed, P3), `run_audit` (at the end of a run: PR state from `gh`, task state from the tracker, whether the run's branch head differs from `base_commit` and is reachable from `origin/<default_branch>`; a merged PR, a Done task or such a head is a gate crossing), `run_ended`. The current usage per agent and window is the newest `usage` event; nothing else stores it.
 
 ### 6.5 State machines
 
@@ -561,7 +561,7 @@ The tool lists are config (section 6.1), but a fixed forbidden set lives in code
 
 ## 12. Phases
 
-Each phase starts only when the owner accepts the previous one.
+Each phase starts only when the owner accepts the previous one (P3 was moved ahead of P2d and P2e by the owner on 2026-12-17: `workflow.md` section 5D).
 
 **P0, spikes** (answers the Claude and Plane [U] items, no product code): `--max-turns`, `--permission-prompts none`, `--allowedTools`/`--disallowedTools` patterns and the guard under `claude -p` on the current Claude Code; whether `rate_limit_event` appears on every `-p` run and what a run that hits the plan limit prints and exits with; whether background sessions refresh `rate_limits`; the shape of a `max_turns` stop in the `result` line; `-p` with `--session-id` and with `--resume` (does a resumed `-p` run continue the session or fork it); `--strict-mcp-config` with no `--mcp-config`; whether `claude -p` works with the stage environment allow-list (section 7.2); the permission rule syntax for absolute paths in deny rules; `--model` and `--effort` under `-p`; the Plane adapter's four ops against the real API, including the `agent-ready` label filter. Output: a findings section appended to the research doc.
 - AC1 Each item above has a recorded result (observed output or a documented source) in the research doc, or is marked still [U] with the reason.
@@ -642,6 +642,8 @@ These are initial values, not measurements. The pilot measures of P3 (turns and 
 | `max_parallel` | 2 (Claude 2) | one owner reviews the PRs; human review of agent code got slower (+3.5x latency) with fewer inline comments (-22%) as workload grew (Yu et al., arXiv:2606.22721, abstract). Raise only with P3 review-time data |
 | usage ceilings | 5-hour 80 %, 7-day 85 % | keeps headroom for the owner's own interactive sessions on the same plan |
 | usage max age | 15 min | readings older than one typical stage count as unknown |
+| `max_unreviewed` | 3 | one full parallel batch (`max_parallel`) and one more run awaiting the owner; the scheduler stops there so unreviewed work does not pile up (the review-latency finding under `max_parallel`) |
+| `max_auto_runs_per_day` | 6 | the author's estimate of what one owner can review in a day; bounds what a wrongly marked ready task can cost |
 
 ## 15. Not verified
 
