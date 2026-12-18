@@ -60,13 +60,13 @@ class Workflows:
                 self.runner.event("tracker_error", {"what": "workflow record on the pr", "error": str(err)}, run_id)
         self.runner.tracker_step(project, run_id, "workflow record", tracker.comment, row["task_ref"], f"Switchyard: {text}")
 
-    def comments_since_last_revision(self, row, current=False):
+    def comments_since_last_revision(self, row, current=False, view=None):
         """The owner's comments on the design PR since the last revision started (Switchyard's own never count), oldest first.
         `current`: the revision being started counts as the last one's start, so the comments are those since the one before it."""
         if not row["design_pr"]:
             return []
         repo = self.project_of(row).repo
-        view = githost.pr_view(repo, row["design_pr"], command=self.runner.gh)
+        view = view or githost.pr_view(repo, row["design_pr"], command=self.runner.gh)
         login = self.login(repo)
         moves = self.store.transitions_of(row["id"])
         starts = sorted(t["at"] for t in moves if t["to_state"] == "revising")
@@ -267,6 +267,46 @@ class Workflows:
         return {k: row[k] for k in ("id", "project", "task_ref", "kind", "state", "design_path", "design_pr", "approved_sha", "revisions",
                                     "created_at", "ended_at")}
 
+    def document(self, row):
+        """The design as the page shows it: {head_sha, text, plan, plan_error, comments}. Each part that cannot be read is null, with its reason
+        in `problems`, so a failing `gh` still lets the owner Stop."""
+        out = {"head_sha": None, "text": None, "plan": None, "plan_error": None, "comments": [], "problems": []}
+        if not row["design_pr"] or not row["design_path"]:
+            return out
+        project = self.project_of(row)
+        try:
+            view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
+            out["head_sha"] = view.get("headRefOid") or None
+            out["comments"] = [{"at": at, "body": body} for at, body in self.comments_since_last_revision(row, view=view)]
+        except githost.GitHostError as err:
+            out["problems"].append(str(err))
+        ref = out["head_sha"] or (f"refs/heads/{row['design_branch']}" if row["design_branch"] else None)
+        if ref is None:
+            out["problems"].append("the design has no branch and the pull request could not be read")
+            return out
+
+        def show():
+            return subprocess.run(["git", "-C", project.repo, "show", f"{ref}:{row['design_path']}"], capture_output=True, text=True,
+                                  timeout=60, stdin=subprocess.DEVNULL)
+        try:
+            shown = show()
+            if shown.returncode != 0 and out["head_sha"]:      # a commit the owner pushed on GitHub is not here until fetched
+                githost.fetch_origin(project.repo)
+                shown = show()
+        except (OSError, subprocess.TimeoutExpired, githost.GitHostError) as err:
+            out["problems"].append(f"the design file could not be read: {err}")
+            return out
+        if shown.returncode != 0:
+            out["problems"].append(f"the design file could not be read: {shown.stderr.strip()[-200:]}")
+            return out
+        out["text"] = shown.stdout[:400_000]
+        try:
+            out["plan"] = [{"id": e.id, "title": e.title, "brief": e.brief, "criteria": list(e.criteria), "depends_on": list(e.depends_on)}
+                           for e in plan.parse(shown.stdout)]
+        except plan.PlanError as err:
+            out["plan_error"] = str(err)
+        return out
+
     def detail(self, workflow_id):
         row = self.get(workflow_id)
         runs = [r for r in self.store.runs() if r["workflow_id"] == workflow_id]
@@ -274,4 +314,7 @@ class Workflows:
         return dict(self.view(row), design_branch=row["design_branch"], transitions=self.store.transitions_of(workflow_id),
                     runs=[{"id": r["id"], "outcome": r["outcome"], "started_at": r["started_at"], "ended_at": r["ended_at"]} for r in runs],
                     scores=scores, max_revisions=self.definition(row).max_revisions,
-                    children=self.store.children_of(workflow_id))
+                    children=self.store.children_of(workflow_id),
+                    reviews=[{"run_id": r["id"], "stage": s["name"], "seq": s["seq"], "output": s["output"]}
+                     for r in runs for s in self.store.stages(r["id"]) if any(x["seq"] == s["seq"] for x in scores[r["id"]])],
+                    document=self.document(row))

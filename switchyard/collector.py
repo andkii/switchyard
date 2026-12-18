@@ -151,7 +151,7 @@ class Collector:
         return {
             "server_time": int(time.time()),
             "projects": [{"id": p.id, "repo": p.repo, "default_branch": p.default_branch, "tracker": p.tracker,
-                          "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review, "state_done": p.state_done}
+                          "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review, "state_done": p.state_done, "default_kind": p.default_kind}
                          for p in self.config.projects],
             "hand_sessions": self.values.get("hand_sessions") or [],
             "tasks": {pid: self.with_approvals(pid, v.get("tasks", v)) for pid, v in (self.values.get("tasks") or {}).items()},

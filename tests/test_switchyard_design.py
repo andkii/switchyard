@@ -222,6 +222,42 @@ class Design(DesignBase):
         with self.assertRaisesRegex(workflow.WorkflowError, "only a design that awaits you"):
             self.flows.approve(wid, sha)
 
+    def test_the_detail_carries_the_document_the_plan_the_reviews_and_the_owners_comments(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha, comments=["Cut S2.", "<!-- switchyard -->\nSwitchyard: review"], strangers=["spam"])
+        d = self.flows.detail(wid)
+        doc = d["document"]
+        self.assertEqual((doc["head_sha"], [c["body"] for c in doc["comments"]], [e["id"] for e in doc["plan"]]), (sha, ["Cut S2."], ["S1", "S2"]))
+        self.assertIn("# Design", doc["text"])
+        self.assertEqual([(r["stage"], r["seq"]) for r in d["reviews"]], [("review", 2)])
+        self.assertEqual(d["max_revisions"], 2)
+
+    def test_the_detail_survives_a_failing_gh_and_a_bad_plan(self):
+        bad = DOC.replace('"depends_on": ["S1"]', '"depends_on": ["S9"]')
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: bad}}, "review": {"text": PASS + SCORES}})
+        out = self.start()
+        doc = self.flows.detail(out["workflow_id"])["document"]
+        self.assertIn("S9", doc["plan_error"])
+        self.assertIsNone(doc["plan"])
+        self.assertIn("# Design", doc["text"])
+
+    def test_the_detail_fetches_a_head_the_owner_pushed_and_reports_an_unreadable_one(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        row = self.state(wid)
+        self.view(sha="1" * 40)                                              # a head no repository has
+        doc = self.flows.detail(wid)["document"]
+        self.assertIsNone(doc["text"])
+        self.assertTrue(doc["problems"] and "could not be read" in doc["problems"][0])
+        self.assertEqual(doc["head_sha"], "1" * 40)                          # Stop and Retry stay possible: the detail still came back
+        self.assertEqual(self.flows.detail(wid)["state"], row["state"])
+        self.r.store.db.execute("UPDATE workflows SET design_branch = NULL WHERE id = ?", (wid,))
+        os.remove(os.path.join(self.bin, "view.json"))
+        doc = self.flows.detail(wid)["document"]                             # no head from gh and no branch: said so, not "refs/heads/None"
+        self.assertIn("no branch", doc["problems"][0])
+
     def test_approve_refuses_a_plan_that_does_not_parse(self):
         bad = DOC.replace('"depends_on": ["S1"]', '"depends_on": ["S9"]')
         self.behavior({"author": {"touch": [PATH], "content": {PATH: bad}}, "review": {"text": PASS + SCORES}})
