@@ -134,7 +134,11 @@ class Agents(unittest.TestCase):
         raw = {"agents": {"claude": {"command": "claude"}}, "trackers": {"t": {"command": ["x"]}}, "usage": config.USAGE_DEFAULTS,
                "projects": [{"id": "a", "repo": ROOT, "default_branch": "main", "tracker": "t", "tracker_project": "P"}]}
         full = config.parse(settings.merge(raw, defaults.standard()))
-        self.assertEqual((sorted(full.pipelines), full.pipelines["investigate"].proposals_from), (["deliver", "investigate"], "investigate"))
+        self.assertEqual((sorted(full.pipelines), full.pipelines["investigate"].proposals_from), (["deliver", "design", "investigate"], "investigate"))
+        self.assertEqual(sorted(full.rubrics), ["design"])                           # the design rubric and the `feature` workflow ride with them
+        flow = full.workflows["feature"]
+        self.assertEqual([(p.name, p.pipeline, p.rubric) for p in flow.phases], [("design", "design", "design"), ("implement", "deliver", None)])
+        self.assertEqual((full.pipelines["design"].output, flow.design_dir, flow.max_revisions), ("design", "docs/designs", 3))
 
 
 class Adapters(unittest.TestCase):
@@ -442,7 +446,9 @@ class Finish(Api):
         self.assertFalse(os.path.exists(setup.path(self.state)))                     # the draft is gone
         full = config.load(self.config_path)                                         # the file with only a [server] table and the overlay: a complete config
         self.assertEqual((sorted(full.pipelines), sorted(full.trackers), [p.id for p in full.projects]),
-                         (["deliver", "investigate"], ["local"], ["ex"]))
+                         (["deliver", "design", "investigate"], ["local"], ["ex"]))
+        self.assertEqual(sorted(full.workflows), ["feature"])
+        self.assertTrue(any(p.startswith("workflows.feature") for p in paths) and any(p.startswith("rubrics.design") for p in paths))
         self.assertEqual((full.projects[0].state_in_progress, full.usage.ceiling_pct["five_hour"]), ("Doing", 80.0))
 
     def test_finish_with_something_missing_is_a_400_that_names_it(self):

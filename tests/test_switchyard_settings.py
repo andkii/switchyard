@@ -521,8 +521,63 @@ class Restart(Fixture):
             self.assertIn(self.call(method, path, body)[0], (404, 409))
 
 
+class DesignWorkflow(Fixture):
+    """The page's button that gives an install that is already set up a design workflow (workflow.md 6.4)."""
+
+    def test_it_is_guarded_then_writes_the_pipeline_rubric_and_workflow_and_only_once(self):
+        self.serve()
+        status, body = self.call("POST", "/api/settings/design_workflow", {})
+        self.assertEqual(status, 409, body)
+        paths = {".".join(c["path"]) for c in body["guarded"]}
+        self.assertTrue(any(p.startswith("workflows.feature") for p in paths) and any(p.startswith("pipelines.design") for p in paths), paths)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))              # nothing written without the digest
+        self.assertEqual(self.call("POST", "/api/settings/design_workflow", {"confirm": "wrong"})[0], 409)
+        status, out = self.call("POST", "/api/settings/design_workflow", {"confirm": body["digest"]})
+        self.assertEqual(status, 200, out)
+        _, _, merged = config.load_layers(self.path)
+        full = config.parse(merged)
+        self.assertEqual((sorted(full.workflows), full.pipelines["design"].output, sorted(full.rubrics)), (["feature"], "design", ["design"]))
+        status, again = self.call("POST", "/api/settings/design_workflow", {})
+        self.assertEqual((status, "already has a workflow" in again["error"]), (409, True))
+
+    def test_a_bad_kind_and_a_missing_deliver_pipeline_are_refused(self):
+        self.serve()
+        for kind in ("../x", "a b", 3):
+            self.assertEqual(self.call("POST", "/api/settings/design_workflow", {"kind": kind})[0], 400, kind)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        from switchyard import defaults
+        roles = {"agents": {"claude": {"roles": {"write": {}, "read": {}}}}}
+        with self.assertRaisesRegex(ValueError, "there is none"):
+            defaults.design_additions("feature", dict(roles, pipelines={}))
+        with self.assertRaisesRegex(ValueError, "not a design pipeline"):
+            defaults.design_additions("feature", dict(roles, pipelines={"deliver": {}, "design": {"output": "pr"}}))
+        with self.assertRaisesRegex(ValueError, "standard roles first"):
+            defaults.design_additions("feature", {"pipelines": {"deliver": {}}})
+        with self.assertRaisesRegex(ValueError, "name of a pipeline"):
+            defaults.design_additions("deliver", dict(roles, pipelines={"deliver": {}}))
+        mine = dict(roles, pipelines={"deliver": {}, "design": {"output": "design"}}, rubrics={"design": {"dimensions": []}})
+        self.assertEqual(sorted(defaults.design_additions("bug", mine)), ["workflows"])              # a design pipeline and rubric of the owner's stay
+
+    def test_the_body_may_be_empty_a_confirm_must_be_text_and_a_second_kind_can_be_added(self):
+        self.serve()
+        for body in ({"confirm": 5}, [1], "x"):
+            self.assertEqual(self.call("POST", "/api/settings/design_workflow", body)[0], 400, body)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("POST", "/api/settings/design_workflow", headers={"Host": f"127.0.0.1:{self.port}", web.TOKEN_HEADER: TOKEN, "Content-Length": "0"})
+        res = conn.getresponse()
+        self.assertEqual(res.status, 409)                                                      # no body: the guarded plan for `feature`
+        self.assertIn("guarded", json.loads(res.read()))
+        conn.close()
+        status, body = self.call("POST", "/api/settings/design_workflow", {})
+        self.call("POST", "/api/settings/design_workflow", {"confirm": body["digest"]})
+        status, body = self.call("POST", "/api/settings/design_workflow", {"kind": "bug"})
+        self.assertEqual(status, 409)
+        self.assertEqual(sorted({c["path"][0] for c in body["guarded"]}), ["workflows"])          # the pipeline and rubric are there already
+
+
 class Guards(Fixture):
-    ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None))
+    ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None),
+              ("POST", "/api/settings/design_workflow", {}))
 
     def test_settings_and_restart_check_token_host_origin_and_the_mcp_header(self):
         self.serve()

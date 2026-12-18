@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config as config_module
 from . import credentials, doctor, endpoint, selftest, settings, taskview, term, tracker
+from . import defaults as defaults_module
 from . import preflight
 from . import setup as setup_module
 from .approvals import ApprovalError
@@ -116,9 +117,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(401, "Missing or wrong token")
         path = self.path.split("?", 1)[0]
         parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
-        if path in ("/api/settings", "/api/restart"):
+        if path in ("/api/settings", "/api/restart", "/api/settings/design_workflow"):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "settings are for the page only"})
+            if path == "/api/settings/design_workflow":
+                return self.add_design_workflow()
             return self.save_settings() if path == "/api/settings" else self.restart()
         if path.startswith("/api/setup/"):
             if self.from_mcp() or not self.origin_ok():
@@ -471,9 +474,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(error[0], {"error": error[1]})
         if not isinstance(body, dict) or not isinstance(body.get("overlay"), dict):
             return self.send_json(400, {"error": "body must be {overlay, confirm?}"})
+        return self.write_overlay(body["overlay"], body.get("confirm"))
+
+    def add_design_workflow(self):
+        """POST /api/settings/design_workflow {kind?, confirm?}: the standard design pipeline, rubric and `[workflows.<kind>]` into the overlay of an
+        install that is already set up (workflow.md 5C.3, 6.4). Guarded like any change to what agents may run."""
+        server = self.server
+        if server.config_path is None:
+            return self.send_json(404, {"error": "the server was not started from a config file"})
+        body, error = self.read_json_body() if self.headers.get("Content-Length") not in (None, "0") else ({}, None)
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        kind = body.get("kind", "feature") if isinstance(body, dict) else None
+        if not isinstance(kind, str) or not config_module.PIPELINE_NAME.fullmatch(kind) or not isinstance(body.get("confirm", ""), str):
+            return self.send_json(400, {"error": "body must be {kind?, confirm?}: a kind uses only letters, digits, _ and -"})
+
+        def build():          # read under the settings lock: a save from another tab between the read and the write is not lost
+            _, overlay, merged = config_module.load_layers(server.config_path)
+            return settings.merge(overlay, defaults_module.design_additions(kind, merged))
+        return self.write_overlay(build, body.get("confirm") or None)
+
+    def write_overlay(self, overlay, confirm):
+        """The plan of an overlay, its confirmation and its write, as one step. `overlay` is a dict, or a function that builds it under the lock
+        (ValueError from it is a 409 with its message, a ConfigError a 500)."""
+        server = self.server
         with server.settings_lock:                   # the plan, its confirmation and the write are one step
             if server.restarting:
                 return self.send_json(409, {"error": "the server is restarting: save again after it is back"})
+            if callable(overlay):
+                try:
+                    overlay = overlay()
+                except ValueError as err:
+                    return self.send_json(409, {"error": str(err)})
+                except config_module.ConfigError as err:
+                    return self.send_json(500, {"error": str(err)})
+            body = {"overlay": overlay, "confirm": confirm}
             try:
                 plan = settings.plan(server.config_path, body["overlay"])
             except config_module.ConfigError as err:
