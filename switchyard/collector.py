@@ -135,8 +135,8 @@ class Collector:
             self.cond.notify_all()
 
     def snapshot(self):
-        """The state of the sources only, without the runs and pending actions (no store read): for the callers that need sessions,
-        PRs or usage."""
+        """The state of the sources only, without the runs and pending actions: for the callers that need sessions, PRs or usage.
+        The tasks in it carry the approvals, which are read from the store, so do not call it from inside a store transaction."""
         with self.cond:
             version = self.version                 # read before the state: a change after it is a later version, so the page asks again
         return version, self.base_state()

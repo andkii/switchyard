@@ -124,8 +124,7 @@ class Scheduler:
             self.last_error = None
 
     def tasks(self):
-        with self.collector.cond:
-            return self.collector.base_state()["tasks"]
+        return self.collector.base_state()["tasks"]          # not under the collector's lock: it reads the approvals from the store
 
     def tasks_read_at(self):
         """When the collector last read the tasks, or None: a snapshot older than a run's end says nothing about what the run did."""

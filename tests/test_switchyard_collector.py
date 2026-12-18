@@ -51,9 +51,8 @@ def make_config(repo, tracker_command, **usage):
 
 
 class LockOrder(unittest.TestCase):
-    def test_reading_the_state_while_a_store_write_pokes_does_not_deadlock(self):
-        # A store write holds the store's lock and calls `poke` (needs `cond`); the state read must not hold `cond` while it reads the
-        # approvals from the store (needs the store's lock): the two in the other order wedged the page and a run that was ending.
+    def interleave(self, read):
+        """`read(collector)` against a store write that holds the store's lock and calls `poke`. True when both finish."""
         with tempfile.TemporaryDirectory() as tmp:
             c = collector.Collector(make_config(tmp, ["true"]), sources={})
             c.values["tasks"] = {"ex": {"tasks": [{"ref": "1", "plan_approved": False, "category": "backlog"}], "states": []}}
@@ -65,23 +64,29 @@ class LockOrder(unittest.TestCase):
                 with store_lock:
                     return {}
             c.approvals = approvals
-            done = []
-
-            def reader():
-                done.append(c.state())
 
             def writer():
                 with store_lock:                 # a write in a transaction
                     reading.wait(5)              # the reader is inside its state read
                     c.poke()                     # the write tells the page
                     release.set()
-            threads = [threading.Thread(target=reader, daemon=True), threading.Thread(target=writer, daemon=True)]
+            threads = [threading.Thread(target=read, args=(c,), daemon=True), threading.Thread(target=writer, daemon=True)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join(5)
-            self.assertEqual([t.is_alive() for t in threads], [False, False])
-            self.assertEqual(len(done), 1)
+            return [t.is_alive() for t in threads] == [False, False]
+
+    def test_reading_the_state_while_a_store_write_pokes_does_not_deadlock(self):
+        # A store write holds the store's lock and calls `poke` (needs `cond`); a state read must not hold `cond` while it reads the
+        # approvals from the store (needs the store's lock): the two in the other order wedged the page and a run that was ending.
+        self.assertTrue(self.interleave(lambda c: c.state()))
+        self.assertTrue(self.interleave(lambda c: c.snapshot()))
+
+    def test_the_schedulers_task_read_does_not_hold_the_collectors_lock_either(self):
+        from types import SimpleNamespace
+        from switchyard import scheduler
+        self.assertTrue(self.interleave(lambda c: scheduler.Scheduler.tasks(SimpleNamespace(collector=c))))
 
 
 class Bookkeeping(unittest.TestCase):
