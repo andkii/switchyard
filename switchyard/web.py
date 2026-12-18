@@ -149,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(403, {"error": "Origin not allowed"})
             return self.ask()
         if path == "/api/workflows" or (path.startswith("/api/workflows/") and len(parts) == 2
-                                        and parts[1] in ("request_changes", "approve", "stop", "retry")):
+                                        and parts[1] in ("request_changes", "approve", "stop", "retry", "run_child")):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "starting, approving and stopping a design are for the page only"})
             return self.workflow_action(path, parts)
@@ -756,7 +756,7 @@ class Handler(BaseHTTPRequestHandler):
         return next((t for t in tasks if t["ref"] == ref), None) if isinstance(tasks, list) else None
 
     def workflow_action(self, path, parts):
-        """POST /api/workflows {project, task_ref} and /api/workflows/<id>/(request_changes {text}|approve {head_sha}|stop {reason}|retry)
+        """POST /api/workflows {project, task_ref} and /api/workflows/<id>/(request_changes {text}|approve {head_sha}|stop {reason}|retry|run_child {plan_id})
         (workflow.md 6.3). The owner's own: no MCP tool maps to them, so a model never starts, approves or stops a design."""
         runner = self.server.runner
         if runner is None:
@@ -777,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = flows.start(project, ref)
             else:
                 workflow_id, action = parts
-                for key in ("text", "head_sha", "reason"):
+                for key in ("text", "head_sha", "reason", "plan_id"):
                     if key in body and not isinstance(body[key], str):
                         return self.send_json(400, {"error": f"{key} must be a string"})
                 text = body.get("text", "")
@@ -786,7 +786,8 @@ class Handler(BaseHTTPRequestHandler):
                 out = {"request_changes": lambda: flows.request_changes(workflow_id, text),
                        "approve": lambda: flows.approve(workflow_id, body.get("head_sha")),
                        "stop": lambda: flows.stop(workflow_id, body.get("reason", "")),
-                       "retry": lambda: flows.retry(workflow_id)}[action]()
+                       "retry": lambda: flows.retry(workflow_id),
+                       "run_child": lambda: flows.run_child(workflow_id, body.get("plan_id") or "")}[action]()
         except WorkflowError as err:
             return self.send_json(err.code, {"error": err.message})
         self.log_message("workflow %s", path.rsplit("/", 1)[-1])

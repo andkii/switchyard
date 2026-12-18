@@ -1,7 +1,8 @@
 """The task workflow's design phase (docs/designs/workflow.md 6.1 to 6.4): Start, Request changes, Approve, Stop and Retry, and the
 transitions that follow a design run's outcome. Every owner transition is the owner's click on the page; Switchyard's own follow
-recorded run outcomes. Children and rework are P2e."""
+recorded run outcomes. Children (P2e-1) are made on approval and run from the page; rework and the ready state are P2e-2."""
 import datetime
+import json
 import subprocess
 import threading
 import uuid
@@ -45,7 +46,7 @@ class Workflows:
         return next(p for p in self.definition(row).phases if p.name == "design")
 
     def design_dir(self, run):
-        return self.definition(self.get(run["workflow_id"])).design_dir if run["workflow_id"] else ""
+        return self.definition(self.get(run["workflow_id"])).design_dir if run["workflow_id"] and not run["plan_id"] else ""
 
     def project_of(self, row):
         return self.runner.projects[row["project"]]
@@ -93,7 +94,7 @@ class Workflows:
 
     def owner_comment_text(self, run):
         """`{owner_comments}` of a revision prompt: the comments since the last revision, then the owner's request text."""
-        if not run["workflow_id"]:
+        if not run["workflow_id"] or run["plan_id"]:           # a child's run is not a revision of the design
             return ""
         row = self.get(run["workflow_id"])
         asked = [t["reason"] for t in self.store.transitions_of(row["id"]) if t["to_state"] == "revising"][-1:]
@@ -204,23 +205,130 @@ class Workflows:
                 raise WorkflowError(f"the design pull request is {view.get('state')}: only an open one can be approved")
             if view.get("headRefOid") != head_sha:
                 raise WorkflowError("the pull request has moved since you looked: reload the design and approve what you read")
-            try:
-                githost.fetch_origin(project.repo)
-                shown = subprocess.run(["git", "-C", project.repo, "show", f"{head_sha}:{row['design_path']}"], capture_output=True, text=True,
-                                       timeout=60, stdin=subprocess.DEVNULL)
-                if shown.returncode != 0:
-                    raise WorkflowError(f"the design file could not be read at {head_sha[:8]}: {shown.stderr.strip()[-200:]}", 502)
-                entries = plan.parse(shown.stdout)
-            except plan.PlanError as err:
-                raise WorkflowError(f"the plan cannot be approved: {err}") from None
-            except (githost.GitHostError, OSError, subprocess.TimeoutExpired) as err:
-                raise WorkflowError(f"the design file could not be read: {err}", 502) from None
+            entries = self.plan_at(project, row, head_sha)
+            if self.phase_named(row, "implement") is None:
+                raise WorkflowError(f"the workflow of {row['kind']!r} has no implement phase: its children would have no pipeline")
             try:
                 self.store.transition(workflow_id, "approved", "owner", f"approved at {head_sha[:8]}", expect="awaiting_owner", approved_sha=head_sha)
             except StoreError as err:
                 raise WorkflowError(str(err)) from None
             self.record(self.get(workflow_id), f"design approved at {head_sha[:8]}: {len(entries)} plan entries ({', '.join(e.id for e in entries)})")
-        return {"workflow_id": workflow_id, "state": "approved", "entries": [e.id for e in entries]}
+            error = self.create_children(self.get(workflow_id), entries)
+        return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"], "entries": [e.id for e in entries], "children_error": error}
+
+    def plan_at(self, project, row, sha):
+        """The plan of the design file at commit `sha` (6.3): WorkflowError when the file cannot be read or the plan does not parse."""
+        try:
+            githost.fetch_origin(project.repo)
+            shown = subprocess.run(["git", "-C", project.repo, "show", f"{sha}:{row['design_path']}"], capture_output=True, text=True,
+                                   timeout=60, stdin=subprocess.DEVNULL)
+            if shown.returncode != 0:
+                raise WorkflowError(f"the design file could not be read at {sha[:8]}: {shown.stderr.strip()[-200:]}", 502)
+            return plan.parse(shown.stdout)
+        except plan.PlanError as err:
+            raise WorkflowError(f"the plan cannot be approved: {err}") from None
+        except (githost.GitHostError, OSError, subprocess.TimeoutExpired) as err:
+            raise WorkflowError(f"the design file could not be read: {err}", 502) from None
+
+    def phase_named(self, row, name):
+        return next((p for p in self.definition(row).phases if p.name == name), None)
+
+    # --- children (6.3, 6.5) ------------------------------------------------------------------------------------
+
+    def create_children(self, row, entries):
+        """One tracker item per plan entry that has none, each with the marker `switchyard-child <workflow>/<entry>` and no ready label. The row
+        is written before the tracker is asked, and a row without a `task_ref` first looks the marker up, so a crash between the two creates no
+        duplicate. When every entry has its item the workflow moves to `implementing`. None, or the text of the failure (it stays `approved`)."""
+        project = self.project_of(row)
+        command, tracker_project = self.runner.tracker_command(project), project.tracker_project
+        path, pr = row["design_path"], row["design_pr"]
+        try:
+            listed = None
+            for entry in entries:
+                have = {c["plan_id"]: c for c in self.store.children_of(row["id"])}
+                child = have.get(entry.id)
+                if child is None:
+                    self.store.add_child(row["id"], entry.id, entry.depends_on, plan.entry_hash(entry))
+                elif child["task_ref"]:
+                    continue
+                marker = f"switchyard-child {row['id']}/{entry.id}"
+                if listed is None:
+                    listed = {t.marker: t for t in tracker.list_children(command, tracker_project, row["task_ref"]) if t.marker}
+                found = listed.get(marker)
+                if found:
+                    ref, key = found.ref, found.key
+                else:
+                    brief = f"{entry.brief}\n\nPart of the design `{path}` (pull request #{pr})." + (
+                        f" It depends on the plan entries {', '.join(entry.depends_on)}." if entry.depends_on else "")
+                    made = tracker.create_child(command, tracker_project, row["task_ref"], entry.title, brief, list(entry.criteria), None, marker)
+                    ref, key = made["ref"], made["key"]
+                self.store.set_child(row["id"], entry.id, task_ref=ref, task_key=key)
+        except Exception as err:         # whatever it is, the workflow stays `approved` and the owner is told, not left with a 500
+            message = f"the children could not all be created: {type(err).__name__}: {err}"
+            self.runner.event("tracker_error", {"what": "children of a design", "workflow": row["id"], "error": message})
+            return message
+        try:
+            self.store.transition(row["id"], "implementing", "switchyard", f"{len(entries)} children created", expect="approved")
+        except StoreError as err:
+            return str(err)
+        self.record(self.get(row["id"]), f"{len(entries)} child tasks created; run them from the design page once the design is merged")
+        return None
+
+    def design_merged(self, row, project):
+        """Whether the design pull request is merged (6.3, Children): the child's worktree is branched from the default branch, which then holds the design."""
+        try:
+            view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
+            return view.get("state") == "MERGED" and view.get("baseRefName", project.default_branch) == project.default_branch
+        except githost.GitHostError as err:
+            raise WorkflowError(f"the design pull request could not be read: {err}", 502) from None
+
+    def child_merged(self, project, child):
+        """Whether a run of this child (a `review_ready` or `checks_failed` one: both push a pull request) has a pull request merged into the
+        default branch."""
+        for run in self.store.runs_of(project.id, child["task_ref"]):
+            if run["plan_id"] == child["plan_id"] and run["workflow_id"] == child["workflow_id"] and run["outcome"] in ("review_ready", "checks_failed"):
+                try:
+                    if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
+                           for p in githost.prs_of_branch(project.repo, run["branch"], self.runner.gh)):
+                        return True
+                except githost.GitHostError as err:
+                    raise WorkflowError(f"the pull request of {child['task_key']} could not be read: {err}", 502) from None
+        return False
+
+    def run_child(self, workflow_id, plan_id):
+        """Run one child with the workflow's implement pipeline (6.3): refused, naming the cause, while the design PR or a dependency's is not
+        merged. {workflow_id, plan_id, run_id}."""
+        def look():
+            row = self.get(workflow_id)
+            if row["state"] != "implementing":
+                raise WorkflowError(f"the workflow is {row['state']}: children run while it is implementing")
+            children = {c["plan_id"]: c for c in self.store.children_of(workflow_id)}
+            child = children.get(plan_id)
+            if child is None or child["dropped_at"] or not child["task_ref"]:
+                raise WorkflowError(f"{plan_id!r} is not a child that can run", 404 if child is None else 409)
+            return row, children, child
+        row, children, child = look()
+        project = self.project_of(row)
+        cause = None            # the `gh` reads are made outside the lock, so a slow one does not hold Stop; the state is read again under it
+        if not self.design_merged(row, project):
+            cause = f"the design pull request #{row['design_pr']} is not merged"
+        elif self.child_merged(project, child):
+            cause = "its own pull request is already merged"
+        else:
+            for dep in child["depends_on"]:
+                if dep in children and not children[dep]["dropped_at"] and not self.child_merged(project, children[dep]):
+                    cause = f"{dep} ({children[dep]['task_key']}) has no merged pull request yet"
+                    break
+        if cause:
+            self.runner.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause})
+            raise WorkflowError(f"{child['task_key']} cannot run: {cause}")
+        with self.lock:
+            row, children, child = look()
+            out = self.runner.dispatch(project.id, child["task_ref"], workflow={"row": row, "phase": self.phase_named(row, "implement"),
+                                                                                "plan_id": plan_id, "skip_approval": True})
+            if "run_id" not in out:
+                raise WorkflowError(f"the child run was refused at {out['refused']}: {out['message']}")
+            return {"workflow_id": workflow_id, "plan_id": plan_id, "run_id": out["run_id"]}
 
     def stop(self, workflow_id, reason=""):
         """Stop: a design run in progress is stopped first; children already created stay in the tracker (6.3)."""
@@ -245,6 +353,9 @@ class Workflows:
         """Retry after `failed`: the design pipeline runs again on the same branch and PR; `revisions` is unchanged (6.3)."""
         with self.lock:
             row = self.get(workflow_id)
+            if row["state"] == "approved":          # the children that are missing are made; the others stay (6.3)
+                error = self.create_children(row, self.plan_at(self.project_of(row), row, row["approved_sha"]))
+                return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"], "children_error": error}
             if row["state"] != "failed":
                 raise WorkflowError(f"the workflow is {row['state']}: only a failed one can be retried")
             try:
@@ -264,8 +375,9 @@ class Workflows:
         return [self.view(r) for r in [*live, *ended]]
 
     def view(self, row):
+        runs = self.store.runs_of_workflow(row["id"])
         return {k: row[k] for k in ("id", "project", "task_ref", "kind", "state", "design_path", "design_pr", "approved_sha", "revisions",
-                                    "created_at", "ended_at")}
+                                    "created_at", "ended_at")} | {"runs": len(runs), "active_runs": sum(1 for r in runs if not r["ended_at"])}      # the drawer reloads when a child run starts or ends
 
     def document(self, row):
         """The design as the page shows it: {head_sha, text, plan, plan_error, comments}. Each part that cannot be read is null, with its reason
@@ -309,10 +421,11 @@ class Workflows:
 
     def detail(self, workflow_id):
         row = self.get(workflow_id)
-        runs = [r for r in self.store.runs() if r["workflow_id"] == workflow_id]
+        runs = self.store.runs_of_workflow(workflow_id)
         scores = {r["id"]: self.store.scores_of(r["id"]) for r in runs}
         return dict(self.view(row), design_branch=row["design_branch"], transitions=self.store.transitions_of(workflow_id),
-                    runs=[{"id": r["id"], "outcome": r["outcome"], "started_at": r["started_at"], "ended_at": r["ended_at"]} for r in runs],
+                    runs=[{"id": r["id"], "outcome": r["outcome"], "started_at": r["started_at"], "ended_at": r["ended_at"], "plan_id": r["plan_id"]}
+                          for r in runs],
                     scores=scores, max_revisions=self.definition(row).max_revisions,
                     children=self.store.children_of(workflow_id),
                     reviews=[{"run_id": r["id"], "stage": s["name"], "seq": s["seq"], "output": s["output"]}

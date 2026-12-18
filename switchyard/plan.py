@@ -7,7 +7,7 @@ from .model import PlanEntry
 
 BLOCK = re.compile(r"^```switchyard-plan[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
 MAX_BYTES = 200_000
-ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")      # no ".": the id is part of the child's marker, which the adapters match on [A-Za-z0-9/_-]
 KEYS = {"id", "title", "brief", "criteria", "depends_on"}
 MAX_ENTRIES = 40
 
