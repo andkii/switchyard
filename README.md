@@ -6,7 +6,9 @@ Switchyard is a local orchestrator and manager with a dashboard on top: it does 
 
 It runs on your own machine, uses your existing Claude and Codex subscriptions (no API keys; it never reads your logins), and is plain Python with no dependencies. Plane is the supported tracker; others can be added with a small adapter.
 
-## The idea
+![The Switchyard dashboard](https://i.imgur.com/ZtuLaQA.png)
+
+## 💡 The idea
 
 Coding agents are good at a step of the work and bad at owning all of it. The rest is management: deciding what to work on, giving each piece a clear statement of done, keeping agents inside safe limits, checking what they produce with fresh eyes, noticing when plan usage or quality drifts, and keeping a record of what happened and why. Switchyard is that management layer.
 
@@ -16,51 +18,52 @@ Three rules shape everything:
 - **Everything is observable.** Every run, stage, model, plugin set, usage reading, decision and refusal is recorded and shown on the page. If an agent did it, you can see when, with what, and what it said.
 - **The tracker stays the source of truth.** Switchyard does not replace it. It reads tasks, writes back state, comments and approvals, and creates follow-up tasks you approved.
 
-## The lifecycle
+## 🧭 The lifecycle
 
-Where each part of an engineering lifecycle stands. "Built" is in the repository now; "designed" has a reviewed design in [`docs/designs/`](docs/designs/) and is not built; "goal" is the direction, not yet designed.
+Where each part of an engineering lifecycle stands. ✅ built is in the repository now; 📐 designed has a reviewed design in [`docs/designs/`](docs/designs/) and is not built; 🗺️ planned is next in line; 🎯 goal is the direction, not yet designed.
 
 | Stage | What Switchyard does | State |
 |---|---|---|
-| Intake | Reads your tracker's tasks and states; you approve a task from the page, and the approval is mirrored to the tracker | built |
-| Investigate | A read-only agent studies a question or a defect and reports; audits and research spikes are investigations | built |
-| Follow-up | An investigation proposes follow-up work (a fix, a design, a deeper investigation); you edit, approve or dismiss each proposal on the page; approving creates the task under the original one | built |
-| Design | An agent writes a design as a pull request; cold reviewers score it; you approve, request changes or send it back; approval records the exact version you approved | designed |
-| Plan | An approved design becomes child tasks with dependencies, shown as a flow | designed |
-| Implement | An agent works in its own worktree and branch inside a guard; Switchyard pushes the branch and opens the pull request | built |
-| Review | Fresh agent sessions review the diff and check each acceptance criterion; you review the pull request | built |
-| Merge | You merge. Switchyard never does | by design |
-| Unattended running | A scheduler starts approved tasks on its own within limits (daily cap, backlog gate, usage ceiling, a pause switch), and measures how well that works | designed |
-| Chains | Investigations and designs that propose work can approve it automatically within limits; code-writing work always waits for you | planned |
-| Model and plugins per kind of work | Choose the model, effort and plugins for design, investigation, implementation, review and checks, with an optional rule-based automatic choice | built |
-| Deployment | Release and roll out what you merged, with the same gates and record | goal |
-| Monitoring and feedback | Watch what runs in production and the health of the work itself, and turn what is found into the next tasks | goal |
+| 📥 Intake | Reads your tracker's tasks and states; you approve a task from the page, and the approval is mirrored to the tracker | ✅ built |
+| 🔎 Investigate | A read-only agent studies a question or a defect and reports; audits and research spikes are investigations | ✅ built |
+| ➕ Follow-up | An investigation proposes follow-up work (a fix, a design, a deeper investigation); you edit, approve or dismiss each proposal on the page; approving creates the task under the original one | ✅ built |
+| 📝 Design | An agent writes a design as a pull request; cold reviewers score it; you approve, request changes or send it back; approval records the exact version you approved | ✅ built |
+| 🧩 Plan | An approved design becomes child tasks with dependencies, shown as a flow | ✅ children built, 📐 flow view designed |
+| 🛠️ Implement | An agent works in its own worktree and branch inside a guard; Switchyard pushes the branch and opens the pull request | ✅ built |
+| 👀 Review | Fresh agent sessions review the diff and check each acceptance criterion; you review the pull request | ✅ built |
+| 🔀 Merge | You merge. Switchyard never does | 🔒 by design |
+| ⏱️ Unattended running | A scheduler starts approved tasks on its own within limits (daily cap, backlog gate, usage ceiling, a pause switch), and measures how well that works | ✅ built |
+| 🔗 Chains | Investigations and designs that propose work can approve it automatically within limits; code-writing work always waits for you | 🗺️ planned |
+| ⚙️ Model and plugins per kind of work | Choose the model, effort and plugins for design, investigation, implementation, review and checks, with an optional rule-based automatic choice | ✅ built |
+| 🚀 Deployment | Release and roll out what you merged, with the same gates and record | 🎯 goal |
+| 📈 Monitoring and feedback | Watch what runs in production and the health of the work itself, and turn what is found into the next tasks | 🎯 goal |
 
 Deployment, monitoring and what sits between them are the direction of the project, not something it does today. The rule that Switchyard takes no production action on its own stands until it is designed and you decide otherwise.
 
-## What works today
+## ✅ What works today
 
 - **One dashboard** of your Claude Code sessions (and which are waiting for you), your tracker's tasks, your open pull requests with their checks, and how much of your Claude and Codex plan you have used. Open a background session to use its terminal in the page, or read any session's conversation.
 - **Runs.** Start an agent on an approved task from the page. It works in its own worktree on its own branch, inside a guard (tool allow-lists, deny rules, and a self-test that proves the guard blocks a push, a merge and a config change before any run is allowed). Switchyard then pushes the branch, opens the pull request and posts a summary comment.
 - **Cold review.** Reviews are separate agent sessions with read-only tools and no memory of the author's reasoning.
+- **Designs.** For a kind of work with a design phase, Start design writes a design document and a plan as a draft pull request, scored by cold reviewers; you request changes, approve (the plan is shown first), or stop. Approval makes one child task per plan entry, which you run from the design page once the design is merged; a child that finds the design wrong sends the workflow to rework.
 - **Approval and proposals** from the page, mirrored to the tracker, with finished runs waiting in Needs you until you mark them reviewed.
 - **Per-kind settings**: model, effort and plugins for each kind of work, shown per stage in the run detail.
 - **Settings and credentials from the page**, including a guarded-change confirmation for anything that affects what agents may do.
 - **Ask**: ask a question about your tasks, sessions and pull requests in plain language. An MCP server (`claude mcp add switchyard -- switchyard mcp`) gives your own Claude Code the same data; it can propose actions, and nothing happens until you confirm on the page.
 
-## Roadmap
+## 🗺️ Roadmap
 
 In the order planned:
 
-1. Unattended dispatch and pilot measures (scheduler, pause, limits, a "Mark done" button that is yours alone).
-2. The design phase with owner review, then child tasks and the flow view: the full path from an idea to reviewed pull requests.
+1. ✅ Unattended dispatch and pilot measures (scheduler, pause, limits, a "Mark done" button that is yours alone).
+2. 🚧 The design phase with owner review, then child tasks and the flow view: the full path from an idea to reviewed pull requests. The design phase, children, rework and the ready state are built; the flow view is next.
 3. Chains: approved-by-policy follow-up work for investigations and designs, with depth and usage limits.
 4. Codex as a stage agent next to Claude.
 5. Deployment and monitoring, and the loop that feeds what they find back into the tracker. These need their own design first.
 
 The details, the decisions behind them and the open questions are in [`docs/designs/switchyard.md`](docs/designs/switchyard.md) and [`docs/designs/workflow.md`](docs/designs/workflow.md).
 
-## Set up
+## 🔧 Set up
 
 You need Linux or WSL, Python 3.11 or later, `git`, and `gh` and `claude` signed in.
 
@@ -89,7 +92,7 @@ Then approve a task in the page and press Run.
 
 **Use it from your own Claude Code.** `claude mcp add switchyard -- switchyard mcp` gives it your tasks, sessions, pull requests and runs. It can propose actions; nothing happens until you confirm on the page.
 
-## More
+## 📚 More
 
 - Design: [`docs/designs/switchyard.md`](docs/designs/switchyard.md) (the system) and [`docs/designs/workflow.md`](docs/designs/workflow.md) (the task lifecycle)
 - Changes: [`CHANGELOG.md`](CHANGELOG.md)
