@@ -1044,6 +1044,7 @@ class Server(ThreadingHTTPServer):
         collector.extras["proposals"] = runner.proposals.listing if runner is not None else (lambda: [])
         collector.extras["kinds"] = (lambda: sorted(runner.config.pipelines)) if runner is not None else (lambda: [])
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
+        collector.extras["workflow_kinds"] = (lambda: sorted(k for k, w in runner.config.workflows.items() if any(p.name == "design" for p in w.phases))) if runner is not None else (lambda: [])
         collector.extras["workflows"] = runner.workflows.listing if runner is not None else (lambda: [])
         collector.extras["merged"] = runner.merged_tasks if runner is not None else (lambda: {})
         collector.extras["pilot"] = runner.pilot_totals if runner is not None else (lambda: None)

@@ -488,7 +488,16 @@ const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
    waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
    t.ready && last && last.runner ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
    approvable(t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
+   designable(projectId, t) ? el("button", {type: "button", title: "Start a design: a design document and a plan, reviewed before any code", onclick: () => startDesign(projectId, t)}, "Start design") : null,
    markable(projectId, t) ? el("button", {type: "button", title: "The pull request is merged: move the task to " + doneState(projectId), onclick: () => markDone(projectId, t)}, "Mark done") : null]);
+
+// Start design (workflow.md 6.3): for a task whose kind has a workflow with a design phase and no workflow that has not ended.
+const designable = (projectId, t) => last && last.runner && t.ready && (last.workflow_kinds || []).includes(t.kind || ((last.projects.find(p => p.id === projectId) || {}).default_kind))
+  && !(last.workflows || []).some(w => w.project === projectId && w.task_ref === t.ref && !w.ended_at);
+function startDesign(projectId, t) {
+  if (!confirm(`Start a design for ${t.key} (${t.title})?\nIt uses your Claude plan and ends in a draft pull request for you to review.`)) return;
+  act("/api/workflows", {project: projectId, task_ref: t.ref}, `Design started for ${t.key}.`);
+}
 
 // Why the scheduler is not starting a ready task (workflow.md 5D.3).
 const waitingReason = (projectId, t) => {
@@ -618,13 +627,78 @@ function renderAuto(st) {
   };
 }
 
+// --- designs (workflow.md 6.7): the list, and the review drawer with the owner's actions --------------------------------
+
+const FLOW_STATE = {designing: "designing", awaiting_owner: "waits for your review", revising: "revising", approved: "approved",
+                    implementing: "implementing", rework: "needs rework", ready: "ready", stopped: "stopped", failed: "failed"};
+let flowOpen = null;
+
+function renderFlows(st) {
+  const flows = (st.workflows || []).filter(w => show(w.project));
+  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions]));
+  const box = document.getElementById("flows");
+  document.getElementById("n-flows").textContent = flows.filter(w => !w.ended_at).length;
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.replaceChildren(...(flows.length ? flows.map(w => row(null,
+    el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, `${w.project} ${w.task_ref} (${w.kind})`),
+    [el("span", {class: w.state === "failed" ? "bad" : ""}, FLOW_STATE[w.state] || w.state), w.revisions ? `${w.revisions} revisions` : null])) : [empty("No design started.")]));
+}
+
+function openWorkflow(id) {
+  flowOpen = id;
+  openDrawer("Design", async () => workflowNodes(await api("/api/workflows/" + encodeURIComponent(id))));
+}
+
+function workflowNodes(d) {
+  const doc = d.document || {};
+  const act2 = (what, body, done) => async () => { if (await act(`/api/workflows/${encodeURIComponent(d.id)}/${what}`, body, done)) openWorkflow(d.id); };
+  const nodes = [el("div", {class: "meta"}, ...[d.project, d.task_ref, d.kind, FLOW_STATE[d.state] || d.state, `${d.revisions}/${d.max_revisions} revisions`,
+    d.design_pr ? `PR #${d.design_pr}` : null].filter(Boolean).map(m => el("span", null, m)))];
+  for (const problem of doc.problems || []) nodes.push(el("div", {class: "err"}, problem));
+  const buttons = [];
+  if (d.state === "awaiting_owner") {
+    const text = el("textarea", {rows: 4, placeholder: "What should change (also add comments on the pull request)", maxlength: 20000});
+    buttons.push(text,
+      el("button", {type: "button", title: "Start a revision on the same branch", onclick: async () => {
+        if (await act(`/api/workflows/${encodeURIComponent(d.id)}/request_changes`, {text: text.value}, "A revision started.")) openWorkflow(d.id);
+      }}, "Request changes"),
+      el("button", {type: "button", title: "Approve the design as shown at this head", disabled: !doc.head_sha || !doc.plan,
+        onclick: () => {
+          if (!confirm(`Approve the design at ${doc.head_sha.slice(0, 8)}?\nThe plan has ${doc.plan.length} entries: ${doc.plan.map(e => e.id).join(", ")}.`)) return;
+          act2("approve", {head_sha: doc.head_sha}, "Approved.")();
+        }}, "Approve"));
+  }
+  if (d.state === "failed") buttons.push(el("button", {type: "button", onclick: act2("retry", {}, "Retrying.")}, "Retry"));
+  if (!d.ended_at) buttons.push(el("button", {type: "button", onclick: () => { if (confirm("Stop this design? Children already created stay in the tracker.")) act2("stop", {}, "Stopped.")(); }}, "Stop"));
+  nodes.push(el("div", {class: "answer"}, ...buttons));
+  if (d.state === "awaiting_owner" && !doc.plan) nodes.push(el("div", {class: "err"}, "The plan cannot be approved yet: " + (doc.plan_error || "the design could not be read")));
+  if (doc.plan) nodes.push(el("h3", null, "Plan", el("span", null, doc.plan.length)), ...doc.plan.map(e => el("div", {class: "event"},
+    el("b", null, `${e.id} ${e.title}`), e.depends_on.length ? ` (after ${e.depends_on.join(", ")})` : "", el("div", {class: "muted"}, e.criteria.join("; ")))));
+  nodes.push(el("h3", null, "Reviews", el("span", null, d.reviews.length)));
+  const scored = Object.values(d.scores).flat();
+  for (const review of d.reviews) {
+    const mine = (d.scores[review.run_id] || []).filter(s => s.seq === review.seq);
+    nodes.push(fold(`review:${review.run_id}:${review.seq}`, `${review.stage} (run ${review.run_id.slice(0, 8)})`,
+      el("div", null, ...mine.map(s => el("div", {class: "event"}, `${s.dimension}: `, el("b", null, `${s.value}/10`), el("span", {class: "muted"}, " " + s.reason))),
+        el("div", {class: "md"}, ...markdown(review.output || "")))));
+  }
+  if (!d.reviews.length) nodes.push(empty(scored.length ? "" : "No review yet."));
+  if ((doc.comments || []).length) nodes.push(el("h3", null, "Your comments on the pull request", el("span", null, doc.comments.length)),
+    ...doc.comments.map(c => el("div", {class: "event"}, c.body.slice(0, 400))));
+  nodes.push(el("h3", null, "Document"), doc.text ? fold("doc:" + d.id, "Source", el("pre", null, doc.text)) : empty("Not available."));
+  nodes.push(fold("transitions:" + d.id, d.transitions.length + " transitions", d.transitions.map(t =>
+    el("div", {class: "event"}, el("span", {class: "muted"}, new Date(t.at * 1000).toLocaleTimeString() + " "), `${t.from_state || "-"} to ${t.to_state} by ${t.actor}: `, el("span", {class: "muted"}, (t.reason || "").slice(0, 200))))));
+  return nodes;
+}
+
 function render() {
   if (!last) return;
   const st = last;
   document.getElementById("errors").replaceChildren(
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st);
-  renderAuto(st); renderNeeds(st); renderRuns(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  renderAuto(st); renderNeeds(st); renderRuns(st); renderFlows(st); renderSessions(st); renderPrs(st); renderTasks(st);
   document.getElementById("setup-open").textContent = st.setup ? "Set up" : "Checks";   // the way back into the setup, and later the checks
   if (st.setup && !setupShown) { setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
   if (runDetail && !document.getElementById("drawer").hidden) {
