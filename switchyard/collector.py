@@ -135,32 +135,38 @@ class Collector:
             self.cond.notify_all()
 
     def snapshot(self):
-        """The state of the sources only, without the runs and pending actions (no store read): for the callers that need sessions,
-        PRs or usage."""
+        """The state of the sources only, without the runs and pending actions: for the callers that need sessions, PRs or usage.
+        The tasks in it carry the approvals, which are read from the store, so do not call it from inside a store transaction."""
         with self.cond:
-            return self.version, self.base_state()
+            version = self.version                 # read before the state: a change after it is a later version, so the page asks again
+        return version, self.base_state()
 
     def state(self):
         with self.cond:
-            version, state = self.version, self.base_state()
+            version = self.version
+        state = self.base_state()
         for name, fn in self.extras.items():       # outside the lock: they read the store, whose writes call `poke`
             state[name] = fn()
         return version, state
 
     def base_state(self):
+        """The sources' state. `cond` is held only to copy the values: the approvals are read from the store afterwards, because a store
+        write holds the store's lock and calls `poke`, which takes `cond` (holding both here in the other order is a deadlock)."""
+        with self.cond:
+            values, errors, refreshed = dict(self.values), dict(self.errors), dict(self.refreshed_at)
         return {
             "server_time": int(time.time()),
             "projects": [{"id": p.id, "repo": p.repo, "default_branch": p.default_branch, "tracker": p.tracker,
                           "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review, "state_done": p.state_done, "default_kind": p.default_kind}
                          for p in self.config.projects],
-            "hand_sessions": self.values.get("hand_sessions") or [],
-            "tasks": {pid: self.with_approvals(pid, v.get("tasks", v)) for pid, v in (self.values.get("tasks") or {}).items()},
-            "task_states": {pid: v["states"] for pid, v in (self.values.get("tasks") or {}).items() if "states" in v},
-            "prs": self.values.get("prs") or {},
-            "usage": (self.values.get("claude_usage") or []) + (self.values.get("codex_usage") or []),
+            "hand_sessions": values.get("hand_sessions") or [],
+            "tasks": {pid: self.with_approvals(pid, v.get("tasks", v)) for pid, v in (values.get("tasks") or {}).items()},
+            "task_states": {pid: v["states"] for pid, v in (values.get("tasks") or {}).items() if "states" in v},
+            "prs": values.get("prs") or {},
+            "usage": (values.get("claude_usage") or []) + (values.get("codex_usage") or []),
             "usage_limits": {"ceiling_pct": self.config.usage.ceiling_pct, "max_age_s": self.config.usage.max_age_s},
-            "errors": dict(self.errors),
-            "refreshed_at": dict(self.refreshed_at),
+            "errors": errors,
+            "refreshed_at": refreshed,
         }
 
     def with_approvals(self, project_id, tasks):
