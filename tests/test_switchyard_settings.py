@@ -546,10 +546,33 @@ class DesignWorkflow(Fixture):
             self.assertEqual(self.call("POST", "/api/settings/design_workflow", {"kind": kind})[0], 400, kind)
         self.assertFalse(os.path.exists(settings.path(self.state_dir)))
         from switchyard import defaults
-        with self.assertRaisesRegex(ValueError, "no deliver|there is none"):
-            defaults.design_additions("feature", {"pipelines": {}})
+        roles = {"agents": {"claude": {"roles": {"write": {}, "read": {}}}}}
+        with self.assertRaisesRegex(ValueError, "there is none"):
+            defaults.design_additions("feature", dict(roles, pipelines={}))
         with self.assertRaisesRegex(ValueError, "not a design pipeline"):
-            defaults.design_additions("feature", {"pipelines": {"deliver": {}, "design": {"output": "pr"}}})
+            defaults.design_additions("feature", dict(roles, pipelines={"deliver": {}, "design": {"output": "pr"}}))
+        with self.assertRaisesRegex(ValueError, "standard roles first"):
+            defaults.design_additions("feature", {"pipelines": {"deliver": {}}})
+        with self.assertRaisesRegex(ValueError, "name of a pipeline"):
+            defaults.design_additions("deliver", dict(roles, pipelines={"deliver": {}}))
+        mine = dict(roles, pipelines={"deliver": {}, "design": {"output": "design"}}, rubrics={"design": {"dimensions": []}})
+        self.assertEqual(sorted(defaults.design_additions("bug", mine)), ["workflows"])              # a design pipeline and rubric of the owner's stay
+
+    def test_the_body_may_be_empty_a_confirm_must_be_text_and_a_second_kind_can_be_added(self):
+        self.serve()
+        for body in ({"confirm": 5}, [1], "x"):
+            self.assertEqual(self.call("POST", "/api/settings/design_workflow", body)[0], 400, body)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("POST", "/api/settings/design_workflow", headers={"Host": f"127.0.0.1:{self.port}", web.TOKEN_HEADER: TOKEN, "Content-Length": "0"})
+        res = conn.getresponse()
+        self.assertEqual(res.status, 409)                                                      # no body: the guarded plan for `feature`
+        self.assertIn("guarded", json.loads(res.read()))
+        conn.close()
+        status, body = self.call("POST", "/api/settings/design_workflow", {})
+        self.call("POST", "/api/settings/design_workflow", {"confirm": body["digest"]})
+        status, body = self.call("POST", "/api/settings/design_workflow", {"kind": "bug"})
+        self.assertEqual(status, 409)
+        self.assertEqual(sorted({c["path"][0] for c in body["guarded"]}), ["workflows"])          # the pipeline and rubric are there already
 
 
 class Guards(Fixture):

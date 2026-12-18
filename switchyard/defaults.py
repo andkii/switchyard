@@ -78,7 +78,12 @@ def design_additions(kind, merged):
     config as it stands) has none of that name, and `[workflows.<kind>]` pointing at them and at `deliver`. ValueError says what is in the way."""
     if kind in (merged.get("workflows") or {}):
         raise ValueError(f"{kind!r} already has a workflow")
+    roles = ((merged.get("agents") or {}).get("claude") or {}).get("roles") or {}
+    if not {"write", "read"} <= set(roles):
+        raise ValueError("the design pipeline uses the Claude agent's `write` and `read` roles, and they are not both there: add the standard roles first")
     pipelines = merged.get("pipelines") or {}
+    if kind in pipelines:          # a kind with a workflow no longer runs as one pipeline (S§7): its plain tasks would be refused
+        raise ValueError(f"{kind!r} is the name of a pipeline: tasks of that kind run as it, and a workflow would refuse them; use another kind")
     if "deliver" not in pipelines:
         raise ValueError("the implement phase runs the `deliver` pipeline, and there is none: add the standard pipelines first")
     out = {"workflows": {kind: copy.deepcopy(WORKFLOWS["feature"])}}

@@ -1226,7 +1226,7 @@ function configNodes(data) {
           data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
           data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
           ...parts,
-          Object.keys(data.merged.workflows || {}).length ? null : designBlock(),
+          designBlock(),
           el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", ")),
           review, actions, status];
 }

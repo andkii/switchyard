@@ -482,27 +482,33 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server
         if server.config_path is None:
             return self.send_json(404, {"error": "the server was not started from a config file"})
-        body, error = self.read_json_body()
+        body, error = self.read_json_body() if self.headers.get("Content-Length") not in (None, "0") else ({}, None)
         if error:
             return self.send_json(error[0], {"error": error[1]})
         kind = body.get("kind", "feature") if isinstance(body, dict) else None
         if not isinstance(kind, str) or not config_module.PIPELINE_NAME.fullmatch(kind) or not isinstance(body.get("confirm", ""), str):
             return self.send_json(400, {"error": "body must be {kind?, confirm?}: a kind uses only letters, digits, _ and -"})
-        try:
+
+        def build():          # read under the settings lock: a save from another tab between the read and the write is not lost
             _, overlay, merged = config_module.load_layers(server.config_path)
-            added = defaults_module.design_additions(kind, merged)
-        except config_module.ConfigError as err:
-            return self.send_json(500, {"error": str(err)})
-        except ValueError as err:
-            return self.send_json(409, {"error": str(err)})
-        return self.write_overlay(settings.merge(overlay, added), body.get("confirm") or None)
+            return settings.merge(overlay, defaults_module.design_additions(kind, merged))
+        return self.write_overlay(build, body.get("confirm") or None)
 
     def write_overlay(self, overlay, confirm):
+        """The plan of an overlay, its confirmation and its write, as one step. `overlay` is a dict, or a function that builds it under the lock
+        (ValueError from it is a 409 with its message, a ConfigError a 500)."""
         server = self.server
-        body = {"overlay": overlay, "confirm": confirm}
         with server.settings_lock:                   # the plan, its confirmation and the write are one step
             if server.restarting:
                 return self.send_json(409, {"error": "the server is restarting: save again after it is back"})
+            if callable(overlay):
+                try:
+                    overlay = overlay()
+                except ValueError as err:
+                    return self.send_json(409, {"error": str(err)})
+                except config_module.ConfigError as err:
+                    return self.send_json(500, {"error": str(err)})
+            body = {"overlay": overlay, "confirm": confirm}
             try:
                 plan = settings.plan(server.config_path, body["overlay"])
             except config_module.ConfigError as err:
