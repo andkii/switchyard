@@ -17,6 +17,57 @@ class WorkflowError(Exception):
         self.message, self.code = message, code
 
 
+GATE_STATES = {"designing": "queued", "awaiting_owner": "waiting", "revising": "changes", "stopped": "stopped", "failed": "failed"}
+
+
+def graph(state, runs, reviews, children):
+    """The flow view's nodes and edges (workflow.md 6.7), as data: `col` and `row` are grid places the page turns into pixels.
+    One design node per design run with its review node, the owner gate, then one node per child in a column by its depth in `depends_on`."""
+    nodes, edges = [], []
+    designs = sorted((r for r in runs if r["plan_id"] is None), key=lambda r: r["started_at"])
+    last = None
+    for row, run in enumerate(designs):
+        n = len({r["seq"] for r in reviews if r["run_id"] == run["id"]})
+        nodes.append({"id": "design:" + run["id"], "label": "Design", "state": run["outcome"] if run["ended_at"] else "running", "col": 0, "row": row, "run_id": run["id"]})
+        last = "design:" + run["id"]
+        if n:
+            nodes.append({"id": "review:" + run["id"], "label": f"Review x{n}", "state": "done", "col": 1, "row": row, "run_id": run["id"]})
+            edges.append([last, "review:" + run["id"]])
+            last = "review:" + run["id"]
+        if last and row < len(designs) - 1:
+            edges.append([last, "gate"])           # a revision's gate is the same node: every earlier design leads to it
+    nodes.append({"id": "gate", "label": "Your approval", "state": GATE_STATES.get(state, "approved"), "col": 2, "row": 0, "run_id": None})
+    if last:
+        edges.append([last, "gate"])
+    by_id = {c["plan_id"]: c for c in children}
+    depth = {}
+
+    def level(plan_id, seen=()):
+        if plan_id not in depth:
+            deps = [d for d in by_id[plan_id]["depends_on"] if d in by_id and d not in seen and d != plan_id]
+            depth[plan_id] = 1 + max([level(d, seen + (plan_id,)) for d in deps], default=0)
+        return depth[plan_id]
+    rows = {}
+    for child in children:
+        col = 2 + level(child["plan_id"])
+        runs_of = sorted((r for r in runs if r["plan_id"] == child["plan_id"]), key=lambda r: r["started_at"])
+        if child["dropped_at"]:
+            state_of = "dropped"
+        elif runs_of:
+            state_of = runs_of[-1]["outcome"] if runs_of[-1]["ended_at"] else "running"
+        else:
+            ready = lambda d: d in by_id and any(r["plan_id"] == d and r["outcome"] == "review_ready" for r in runs)
+            state_of = "queued" if all(ready(d) for d in child["depends_on"] if d in by_id) else "blocked"
+        rows[col] = rows.get(col, -1) + 1
+        nodes.append({"id": "child:" + child["plan_id"], "label": f"{child['plan_id']} {child['task_key'] or ''}".strip(), "state": state_of,
+                      "col": col, "row": rows[col], "run_id": runs_of[-1]["id"] if runs_of else None})
+        deps = [d for d in child["depends_on"] if d in by_id]
+        edges.extend(["child:" + d, "child:" + child["plan_id"]] for d in deps)
+        if not deps:
+            edges.append(["gate", "child:" + child["plan_id"]])
+    return {"nodes": nodes, "edges": edges}
+
+
 class Workflows:
     def __init__(self, runner):
         self.runner = runner
@@ -544,11 +595,12 @@ class Workflows:
         row = self.get(workflow_id)
         runs = self.store.runs_of_workflow(workflow_id)
         scores = {r["id"]: self.store.scores_of(r["id"]) for r in runs}
+        run_rows = [{"id": r["id"], "outcome": r["outcome"], "started_at": r["started_at"], "ended_at": r["ended_at"], "plan_id": r["plan_id"]}
+                    for r in runs]
+        children = self.store.children_of(workflow_id)
+        reviews = [{"run_id": r["id"], "stage": s["name"], "seq": s["seq"], "output": s["output"]}
+                   for r in runs for s in self.store.stages(r["id"]) if any(x["seq"] == s["seq"] for x in scores[r["id"]])]
         return dict(self.view(row), design_branch=row["design_branch"], transitions=self.store.transitions_of(workflow_id),
-                    runs=[{"id": r["id"], "outcome": r["outcome"], "started_at": r["started_at"], "ended_at": r["ended_at"], "plan_id": r["plan_id"]}
-                          for r in runs],
-                    scores=scores, max_revisions=self.definition(row).max_revisions,
-                    children=self.store.children_of(workflow_id), design_changes=self.design_changes(row) if row["state"] == "rework" else [],
-                    reviews=[{"run_id": r["id"], "stage": s["name"], "seq": s["seq"], "output": s["output"]}
-                     for r in runs for s in self.store.stages(r["id"]) if any(x["seq"] == s["seq"] for x in scores[r["id"]])],
-                    document=self.document(row))
+                    runs=run_rows, scores=scores, max_revisions=self.definition(row).max_revisions,
+                    children=children, design_changes=self.design_changes(row) if row["state"] == "rework" else [],
+                    reviews=reviews, graph=graph(row["state"], run_rows, reviews, children), document=self.document(row))

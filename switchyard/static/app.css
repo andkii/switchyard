@@ -258,3 +258,16 @@ body.dragging iframe { pointer-events: none; }
 .pending-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; margin: .25rem 0; padding: .25rem .4rem; background: var(--bg); border-radius: 3px; }
 .guarded { border: 1px solid var(--warn, #b8860b); border-radius: 3px; padding: .4rem .5rem; margin: .5rem 0; }
 .guarded .event { overflow-wrap: anywhere; }
+
+.flowwrap { overflow-x: auto; margin: .4rem 0; }
+.flowgraph { display: block; }
+.fg-edge { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.fg-node rect { fill: var(--panel); stroke: var(--off); stroke-width: 1.5; }
+.fg-node text { fill: var(--text); font-size: 11px; }
+.fg-node .fg-state { fill: var(--muted); font-size: 10px; }
+.fg-click { cursor: pointer; }
+.fg-click:hover rect, .fg-click:focus rect { stroke-width: 2.5; }
+.fg-running rect, .fg-waiting rect, .fg-changes rect { stroke: var(--amber); }
+.fg-review_ready rect, .fg-done rect, .fg-approved rect { stroke: var(--green); }
+.fg-failed rect, .fg-checks_failed rect, .fg-stopped rect, .fg-design_change rect { stroke: var(--red); }
+.fg-queued rect, .fg-blocked rect, .fg-dropped rect { stroke-dasharray: 4 3; }

@@ -4,7 +4,7 @@ What was built but never observed working against the real thing. Each row says 
 
 ## Page (driven in a browser against a scratch server: 2026-12-18)
 
-Checked: Designs list and drawer, Approve, Request changes refusal, children with Run and its refusal, Start design, Settings "Add the design workflow", the Set up drawer opening, the pilot total line.
+Checked: the flow graph for one design with two children and a node click, Designs list and drawer, Approve, Request changes refusal, children with Run and its refusal, Start design, Settings "Add the design workflow", the Set up drawer opening, the pilot total line.
 
 | Not checked | What settles it |
 |---|---|
@@ -12,7 +12,7 @@ Checked: Designs list and drawer, Approve, Request changes refusal, children wit
 | Mark done | A merged pull request in the observer and a project done state; click it, see the ticket move |
 | Pilot block in a run drawer | Open a finished run's drawer |
 | Set up drawer steps beyond opening | A fresh state directory: walk every step |
-| Flow view | Not built (P2e-3) |
+| Flow view with many children, long labels, or a design with several revisions | A scratch workflow with 6 children and 3 revisions; screenshot |
 | Layout at narrow widths | Screenshots at 800 and 500 px |
 
 ## Tracker (Plane)
