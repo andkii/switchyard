@@ -638,7 +638,7 @@ def load_layers(path):
     except (OSError, tomllib.TOMLDecodeError) as err:
         raise ConfigError(f"{path}: {err}") from None
     overlay = settings.read(parse_server(file_raw.get("server", {})).state_dir)
-    return file_raw, overlay, settings.merge(file_raw, overlay)
+    return file_raw, overlay, settings.effective(file_raw, overlay)
 
 
 def load(path):

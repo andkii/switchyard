@@ -521,63 +521,8 @@ class Restart(Fixture):
             self.assertIn(self.call(method, path, body)[0], (404, 409))
 
 
-class DesignWorkflow(Fixture):
-    """The page's button that gives an install that is already set up a design workflow (workflow.md 6.4)."""
-
-    def test_it_is_guarded_then_writes_the_pipeline_rubric_and_workflow_and_only_once(self):
-        self.serve()
-        status, body = self.call("POST", "/api/settings/design_workflow", {})
-        self.assertEqual(status, 409, body)
-        paths = {".".join(c["path"]) for c in body["guarded"]}
-        self.assertTrue(any(p.startswith("workflows.feature") for p in paths) and any(p.startswith("pipelines.design") for p in paths), paths)
-        self.assertFalse(os.path.exists(settings.path(self.state_dir)))              # nothing written without the digest
-        self.assertEqual(self.call("POST", "/api/settings/design_workflow", {"confirm": "wrong"})[0], 409)
-        status, out = self.call("POST", "/api/settings/design_workflow", {"confirm": body["digest"]})
-        self.assertEqual(status, 200, out)
-        _, _, merged = config.load_layers(self.path)
-        full = config.parse(merged)
-        self.assertEqual((sorted(full.workflows), full.pipelines["design"].output, sorted(full.rubrics)), (["feature"], "design", ["design"]))
-        status, again = self.call("POST", "/api/settings/design_workflow", {})
-        self.assertEqual((status, "already has a workflow" in again["error"]), (409, True))
-
-    def test_a_bad_kind_and_a_missing_deliver_pipeline_are_refused(self):
-        self.serve()
-        for kind in ("../x", "a b", 3):
-            self.assertEqual(self.call("POST", "/api/settings/design_workflow", {"kind": kind})[0], 400, kind)
-        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
-        from switchyard import defaults
-        roles = {"agents": {"claude": {"roles": {"write": {}, "read": {}}}}}
-        with self.assertRaisesRegex(ValueError, "there is none"):
-            defaults.design_additions("feature", dict(roles, pipelines={}))
-        with self.assertRaisesRegex(ValueError, "not a design pipeline"):
-            defaults.design_additions("feature", dict(roles, pipelines={"deliver": {}, "design": {"output": "pr"}}))
-        with self.assertRaisesRegex(ValueError, "standard roles first"):
-            defaults.design_additions("feature", {"pipelines": {"deliver": {}}})
-        with self.assertRaisesRegex(ValueError, "name of a pipeline"):
-            defaults.design_additions("deliver", dict(roles, pipelines={"deliver": {}}))
-        mine = dict(roles, pipelines={"deliver": {}, "design": {"output": "design"}}, rubrics={"design": {"dimensions": []}})
-        self.assertEqual(sorted(defaults.design_additions("bug", mine)), ["workflows"])              # a design pipeline and rubric of the owner's stay
-
-    def test_the_body_may_be_empty_a_confirm_must_be_text_and_a_second_kind_can_be_added(self):
-        self.serve()
-        for body in ({"confirm": 5}, [1], "x"):
-            self.assertEqual(self.call("POST", "/api/settings/design_workflow", body)[0], 400, body)
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
-        conn.request("POST", "/api/settings/design_workflow", headers={"Host": f"127.0.0.1:{self.port}", web.TOKEN_HEADER: TOKEN, "Content-Length": "0"})
-        res = conn.getresponse()
-        self.assertEqual(res.status, 409)                                                      # no body: the guarded plan for `feature`
-        self.assertIn("guarded", json.loads(res.read()))
-        conn.close()
-        status, body = self.call("POST", "/api/settings/design_workflow", {})
-        self.call("POST", "/api/settings/design_workflow", {"confirm": body["digest"]})
-        status, body = self.call("POST", "/api/settings/design_workflow", {"kind": "bug"})
-        self.assertEqual(status, 409)
-        self.assertEqual(sorted({c["path"][0] for c in body["guarded"]}), ["workflows"])          # the pipeline and rubric are there already
-
-
 class Guards(Fixture):
-    ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None),
-              ("POST", "/api/settings/design_workflow", {}))
+    ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None))
 
     def test_settings_and_restart_check_token_host_origin_and_the_mcp_header(self):
         self.serve()
@@ -626,3 +571,56 @@ class OneConfig(Fixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuiltIn(unittest.TestCase):
+    """The design pipeline, its rubric and the workflow of the kind `feature` are built in: no setting turns them on (workflow.md 6.4)."""
+    RAW = {"agents": {"claude": {"command": "claude"}}, "trackers": {"t": {"command": ["x"]}}, "usage": config.USAGE_DEFAULTS,
+           "projects": [{"id": "a", "repo": os.path.join(os.path.dirname(__file__), ".."), "default_branch": "main", "tracker": "t", "tracker_project": "P"}]}
+
+    def file(self, **more):
+        from switchyard import defaults
+        std = defaults.standard()
+        return dict(self.RAW, agents={"claude": dict(self.RAW["agents"]["claude"], **std["agents"]["claude"])}, pipelines=std["pipelines"], **more)
+
+    def test_a_config_with_deliver_and_the_roles_has_the_design_workflow_without_any_setting(self):
+        file_raw = self.file()
+        self.assertNotIn("workflows", file_raw)
+        cfg = config.parse(settings.effective(file_raw, {}))
+        self.assertEqual(sorted(cfg.pipelines), ["deliver", "design", "investigate"])
+        self.assertEqual(cfg.pipelines["design"].output, "design")
+        self.assertEqual(sorted(cfg.rubrics), ["design"])
+        flow = cfg.workflows["feature"]
+        self.assertEqual([(p.name, p.pipeline) for p in flow.phases], [("design", "design"), ("implement", "deliver")])
+        self.assertEqual((flow.design_dir, flow.max_revisions), ("docs/designs", 3))
+
+    def test_what_the_owner_sets_wins_and_a_null_switches_an_entry_off(self):
+        file_raw = self.file()
+        tuned = config.parse(settings.effective(file_raw, {"workflows": {"feature": {"max_revisions": 5}}}))
+        self.assertEqual((tuned.workflows["feature"].max_revisions, len(tuned.workflows["feature"].phases)), (5, 2))   # over the built-in, not instead of it
+        quicker = config.parse(settings.effective(file_raw, {"pipelines": {"design": {"run_caps": {"turns": 7}}}}))
+        self.assertEqual(quicker.pipelines["design"].run_caps.turns, 7)
+        off = config.parse(settings.effective(file_raw, {"workflows": {"feature": None}}))
+        self.assertEqual(off.workflows, {})
+        self.assertIn("design", off.pipelines)                                                  # only the workflow was switched off
+        own = self.file(workflows={"feature": {"phases": [{"name": "implement", "pipeline": "deliver"}]}})
+        self.assertEqual([p.name for p in config.parse(settings.effective(own, {})).workflows["feature"].phases], ["implement"])
+
+    def test_nothing_is_added_when_the_install_cannot_run_it(self):
+        from switchyard import defaults
+        roles = {"agents": {"claude": {"roles": {"write": {}, "read": {}}}}}
+        built = lambda raw: defaults.built_in(raw, raw)
+        self.assertEqual(built({"pipelines": {"deliver": {}}}), {})                                          # no standard roles
+        self.assertEqual(built(dict(roles, pipelines={})), {})                                               # no deliver pipeline
+        self.assertEqual(built(dict(roles, pipelines={"deliver": {}, "feature": {}})), {})                   # tasks of kind feature run as a pipeline
+        self.assertNotIn("workflows", built(dict(roles, pipelines={"deliver": {}, "design": {"output": "pr"}})))   # a pipeline named design that is not one
+        keep = dict(roles, pipelines={"deliver": {}, "design": {"output": "design"}}, rubrics={"design": {"dimensions": []}})
+        self.assertEqual(sorted(built(keep)), ["workflows"])                                                 # their pipeline and rubric stay
+
+    def test_the_effective_config_is_what_the_settings_plan_and_the_selftest_see(self):
+        file_raw = self.file()
+        merged = settings.effective(file_raw, {})
+        self.assertEqual(settings.changes(merged, settings.effective(file_raw, {})), [])                   # saving nothing changes nothing
+        base = config.parse(merged)
+        without = config.parse(settings.merge(file_raw, {}))
+        self.assertEqual(selftest.marker_material(base), selftest.marker_material(without))                # the selftest marker is not made stale by it
