@@ -486,13 +486,15 @@ const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
   el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
   [t.kind ? el("span", {class: "tag"}, t.kind) : null,
    waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
-   t.ready && last && last.runner ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
+   t.ready && last && last.runner && !hasWorkflow(projectId, t) ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
    approvable(t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
    designable(projectId, t) ? el("button", {type: "button", title: "Start a design: a design document and a plan, reviewed before any code", onclick: () => startDesign(projectId, t)}, "Start design") : null,
    markable(projectId, t) ? el("button", {type: "button", title: "The pull request is merged: move the task to " + doneState(projectId), onclick: () => markDone(projectId, t)}, "Mark done") : null]);
 
 // Start design (workflow.md 6.3): for a task whose kind has a workflow with a design phase and no workflow that has not ended.
-const designable = (projectId, t) => last && last.runner && t.ready && (last.workflow_kinds || []).includes(t.kind || ((last.projects.find(p => p.id === projectId) || {}).default_kind))
+// A task whose kind has a workflow does not run as one pipeline (the runner refuses it): the page offers Start design and no Run.
+const hasWorkflow = (projectId, t) => (last.workflow_kinds || []).includes(t.kind || ((last.projects.find(p => p.id === projectId) || {}).default_kind));
+const designable = (projectId, t) => last && last.runner && t.ready && hasWorkflow(projectId, t)
   && !(last.workflows || []).some(w => w.project === projectId && w.task_ref === t.ref && !w.ended_at);
 function startDesign(projectId, t) {
   if (!confirm(`Start a design for ${t.key} (${t.title})?\nIt uses your Claude plan and ends in a draft pull request for you to review.`)) return;
