@@ -211,7 +211,7 @@ class Runner:
         if project is None:
             return self.refuse(project_id, task_ref, "project", f"{project_id!r} is not a project of the config", quiet)
         try:
-            task = self.gate_task(project, task_ref, ready=workflow is None or workflow["row"]["state"] == "designing" and not workflow.get("retry"))
+            task = self.gate_task(project, task_ref, ready=workflow is None or not workflow.get("skip_approval"))
             pipeline = self.gate_pipeline(project, task, workflow["phase"] if workflow else None)
             run = self.gate_start(project, task, pipeline, trigger, workflow)
         except Refused as r:
@@ -236,6 +236,8 @@ class Runner:
             task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
         except tracker.TrackerError as err:
             raise Refused("is_ready", f"the task could not be read from the tracker: {err}") from None
+        if not ready and task.category in ("completed", "cancelled"):
+            raise Refused("is_ready", f"{task.key} is in a {task.category} state: its design cannot go on")
         if ready and not tracker.is_ready(task, self.approvals.row(project.id, task.ref)):
             why = (f"is in state {task.state!r} (category {task.category})" if task.category not in ("backlog", "unstarted")
                    else "is not approved (approve it on the page, or mark it ready in the tracker)")
@@ -257,6 +259,8 @@ class Runner:
             return self.config.pipelines[phase.pipeline]
         kind = task.kind or project.default_kind
         pipeline = self.config.pipelines.get(kind)
+        if kind in self.config.workflows:
+            raise Refused("pipeline", f"{kind!r} has a workflow: its tasks run through Start design on the page, not as one pipeline")
         if pipeline is not None and pipeline.output == "design":
             raise Refused("pipeline", f"{kind!r} is a design pipeline: it runs only as the design phase of a workflow (Start a design from the page)")
         if pipeline is None:
@@ -292,7 +296,11 @@ class Runner:
             reuse = workflow["row"]["design_branch"] if workflow and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
             try:
                 if reuse:          # a revision or a retry goes on the design branch, so the PR keeps one history (workflow.md 6.3)
-                    branch, base = reuse, githost.rev(project.repo, f"refs/heads/{reuse}")
+                    branch = reuse
+                    try:       # what the PR holds: the owner's own pushes are in it, an unpushed local commit is not
+                        base = githost.rev(project.repo, f"refs/remotes/origin/{reuse}")
+                    except githost.GitHostError:
+                        base = githost.rev(project.repo, f"refs/heads/{reuse}")
                     last = self.store.runs_of(project.id, task.ref)
                     prior = next((r["worktree"] for r in last if r["workflow_id"] == workflow["row"]["id"] and os.path.isdir(r["worktree"])), None)
                     worktree = prior or worktree
@@ -351,6 +359,8 @@ class Runner:
                 pass                                     # a revision on the design branch finds its worktree where it was
             else:
                 githost.add_worktree(project.repo, run["worktree"], run["branch"], run["base_commit"], existing=bool(wf and wf["design_branch"]))
+            if wf and wf["design_branch"]:               # start from what the PR holds: a commit of an earlier run that was never pushed is dropped
+                githost.reset_hard(run["worktree"], run["base_commit"])
         except githost.GitHostError as err:
             return "failed", {"error": f"worktree: {err}"}
         for command in project.worktree_setup:
@@ -766,47 +776,55 @@ class Runner:
         if dirty:
             return "failed", None, {}, ["the worktree has uncommitted changes: the design is not in the branch"]
         try:
-            paths = githost.changed_paths(run["worktree"], run["base_commit"]) if commits else []
+            changed = githost.changed_status(run["worktree"], run["base_commit"]) if commits else []
         except githost.GitHostError as err:
             return "failed", None, {}, [f"the changed files could not be read: {err}"]
-        if wf["design_path"]:
-            ok = bool(paths) and set(paths) <= {wf["design_path"]}
-        else:
-            ok = len(paths) == 1 and paths[0].startswith(design_dir + "/") and paths[0].endswith(".md") and paths[0].count("/") == design_dir.count("/") + 1
+        paths = [p for _, p in changed]
+        regular = all(os.path.isfile(os.path.join(run["worktree"], p)) and not os.path.islink(os.path.join(run["worktree"], p)) for _, p in changed)
+        if wf["design_path"]:         # a revision changes the design file, which exists, and nothing else
+            ok = bool(changed) and set(paths) == {wf["design_path"]} and all(s == "M" for s, _ in changed) and regular
+        else:                         # the first run adds one new Markdown file directly under design_dir
+            ok = (len(changed) == 1 and changed[0][0] == "A" and paths[0].startswith(design_dir + "/") and paths[0].endswith(".md")
+                  and paths[0].count("/") == design_dir.count("/") + 1 and regular)
         if not ok:
             return "failed", None, {}, [f"a design run writes exactly one Markdown file directly under {design_dir}/ (and a revision only that file); it changed: {', '.join(paths) or 'nothing'}"]
         path = wf["design_path"] or paths[0]
+        known = {"path": path, "branch": run["branch"], "pr": wf["design_pr"]}      # what a failure below still records, so Retry finds the branch and the PR
         try:
             githost.push_branch(project.repo, run["branch"], project.default_branch)
-            number, url = wf["design_pr"], None
-            if number is None:
+            url = None
+            if known["pr"] is None:
                 url = githost.create_pr(project.repo, run["branch"], project.default_branch, f"design: {task.title} [{task.key}]",
                                         f"Design for {task.key}: {task.title}\n\nThe design is `{path}`; the plan is its `switchyard-plan` block.",
                                         command=self.gh, draft=True)
                 match = re.search(r"/pull/(\d+)", url)
-                if not match:
-                    raise githost.GitHostError(f"gh pr create printed no pull request URL: {url!r}")
-                number = int(match.group(1))
+                if match:
+                    known["pr"] = int(match.group(1))
+                else:                          # the PR exists: find it by its branch rather than lose it
+                    found = [p for p in githost.prs_of_branch(project.repo, run["branch"], self.gh) if p.get("state") == "OPEN"]
+                    if not found:
+                        raise githost.GitHostError(f"gh pr create printed no pull request URL ({url!r}) and none was found for the branch")
+                    known["pr"] = found[0]["number"]
                 self.event("pr_created", {"url": url}, run["id"])
-            self.post_reviews(project, number, stages)
+            self.post_reviews(project, known["pr"], stages, run["id"])
         except githost.GitHostError as err:
             self.event("tracker_error", {"what": "push or design pr", "error": str(err)}, run["id"])
-            return "failed", None, {}, [f"push or pull request failed: {err}"]
-        return outcome, url, {"path": path, "branch": run["branch"], "pr": number}, notes
+            return "failed", None, known, [f"push or pull request failed: {err}"]
+        return outcome, url, known, notes
 
-    def post_reviews(self, project, number, stages):
+    def post_reviews(self, project, number, stages, run_id=None):
         """The verdict, findings and scores of each review stage as one comment of the PR (workflow.md 6.4). A failure to comment is a note."""
         for stage in stages:
-            if stage["status"] != "succeeded" or not stage["output"] or self.rubric_marker(stage) is None:
+            if stage["status"] != "succeeded" or not stage["output"] or not self.was_scored(stage):
                 continue
             try:
                 githost.pr_comment(project.repo, number, f"review `{stage['name']}` ({stage['agent']})\n\n{stage['output']}", command=self.gh)
             except githost.GitHostError as err:
-                self.event("tracker_error", {"what": "review comment", "error": str(err)})
+                self.event("tracker_error", {"what": "review comment", "error": str(err)}, run_id)
 
-    def rubric_marker(self, stage):
-        """A review stage that was scored (its scores are in the store), or None."""
-        return True if self.store.scores_of(stage["run_id"]) and any(s["seq"] == stage["seq"] for s in self.store.scores_of(stage["run_id"])) else None
+    def was_scored(self, stage):
+        """A review stage whose scores are in the store."""
+        return any(s["seq"] == stage["seq"] for s in self.store.scores_of(stage["run_id"]))
 
     def post_questions(self, run, project, task, summary):
         self.tracker_step(project, run["id"], "comment questions", tracker.comment, task.ref,

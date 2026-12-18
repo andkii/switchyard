@@ -1,6 +1,7 @@
 """The task workflow's design phase (docs/designs/workflow.md 6.1 to 6.4): Start, Request changes, Approve, Stop and Retry, and the
 transitions that follow a design run's outcome. Every owner transition is the owner's click on the page; Switchyard's own follow
 recorded run outcomes. Children and rework are P2e."""
+import datetime
 import subprocess
 import threading
 import uuid
@@ -19,6 +20,7 @@ class Workflows:
     def __init__(self, runner):
         self.runner = runner
         self.lock = threading.Lock()          # owner actions on workflows, one at a time
+        self.owner_login = None
 
     @property
     def store(self):
@@ -63,21 +65,31 @@ class Workflows:
         `current`: the revision being started counts as the last one's start, so the comments are those since the one before it."""
         if not row["design_pr"]:
             return []
-        view = githost.pr_view(self.project_of(row).repo, row["design_pr"], command=self.runner.gh)
-        starts = sorted(t["at"] for t in self.store.transitions_of(row["id"]) if t["to_state"] == "revising")
+        repo = self.project_of(row).repo
+        view = githost.pr_view(repo, row["design_pr"], command=self.runner.gh)
+        login = self.login(repo)
+        moves = self.store.transitions_of(row["id"])
+        starts = sorted(t["at"] for t in moves if t["to_state"] == "revising")
+        last_review = max((t["id"] for t in moves if t["to_state"] == "awaiting_owner"), default=0)
+        current = current or any(t["to_state"] == "revising" and t["id"] > last_review for t in moves)    # a revision (or its Retry) not yet answered
         since = (starts[-2] if len(starts) > 1 else 0) if current else (starts[-1] if starts else 0)
         out = []
-        for at, body in githost.owner_comments(view):
+        for at, body in githost.owner_comments(view, login):
             out.append((at, body))
         return out if since == 0 else [(at, body) for at, body in out if self.after(at, since)]
 
     @staticmethod
     def after(iso, epoch):
-        import datetime
         try:
             return int(datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()) >= epoch
         except ValueError:
             return True
+
+    def login(self, repo):
+        """The owner's GitHub login, read once from `gh`; a failure is a GitHostError and no comment counts."""
+        if self.owner_login is None:
+            self.owner_login = githost.gh_login(repo, command=self.runner.gh)
+        return self.owner_login
 
     def owner_comment_text(self, run):
         """`{owner_comments}` of a revision prompt: the comments since the last revision, then the owner's request text."""
@@ -107,6 +119,8 @@ class Workflows:
         definition = self.config.workflows.get(kind)
         if definition is None or not any(p.name == "design" for p in definition.phases):
             raise WorkflowError(f"the kind {kind!r} has no workflow with a design phase")
+        if not task.criteria:
+            raise WorkflowError(f"{task.key} has no acceptance criteria: nothing to design against")
         workflow_id = str(uuid.uuid4())
         try:
             self.store.start_workflow(workflow_id, project_id, task_ref, kind)
@@ -120,9 +134,10 @@ class Workflows:
         out = self.runner.dispatch(row["project"], row["task_ref"], workflow={"row": row, "phase": self.phase(row), **flags})
         if "run_id" in out:
             return {"workflow_id": workflow_id, "run_id": out["run_id"]}
-        try:
+        try:         # a refusal costs the owner no revision
+            refund = {"revisions": max(0, row["revisions"] - 1)} if row["state"] == "revising" else {}
             self.store.transition(workflow_id, "failed", "switchyard", f"the design run was refused at {out['refused']}: {out['message']}",
-                                  expect=("designing", "revising"))
+                                  expect=("designing", "revising"), **refund)
         except StoreError:
             pass
         raise WorkflowError(f"the design run was refused at {out['refused']}: {out['message']}")
@@ -134,6 +149,8 @@ class Workflows:
         row = self.store.workflow(run["workflow_id"])
         if row is None:
             return
+        known = {k: design[k] for k in ("path", "branch", "pr") if design.get(k)}
+        fields = {f"design_{k}": v for k, v in known.items()}
         try:
             if outcome in ("review_ready", "checks_failed") and design:
                 self.store.transition(row["id"], "awaiting_owner", "switchyard", outcome, run["id"], expect=("designing", "revising"),
@@ -142,7 +159,7 @@ class Workflows:
                 self.store.transition(row["id"], "stopped", "switchyard", "the design run was stopped", run["id"], expect=("designing", "revising"))
             else:
                 self.store.transition(row["id"], "failed", "switchyard", outcome if outcome != "review_ready" else "no design was produced",
-                                      run["id"], expect=("designing", "revising"))
+                                      run["id"], expect=("designing", "revising"), **fields)
         except StoreError:
             pass                                # the owner stopped it first, or another outcome landed
 
@@ -168,7 +185,7 @@ class Workflows:
             except StoreError as err:
                 raise WorkflowError(str(err)) from None
             self.record(self.get(workflow_id), f"changes requested (revision {row['revisions'] + 1}): {text or 'see the pull request comments'}")
-        return self.launch(workflow_id)
+            return self.launch(workflow_id, skip_approval=True)
 
     def approve(self, workflow_id, head_sha):
         """Approve the design at the head the page showed. The plan is parsed from the design file at that commit (6.3)."""
@@ -183,6 +200,8 @@ class Workflows:
                 view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
             except githost.GitHostError as err:
                 raise WorkflowError(f"the pull request could not be read: {err}", 502) from None
+            if view.get("state") != "OPEN":
+                raise WorkflowError(f"the design pull request is {view.get('state')}: only an open one can be approved")
             if view.get("headRefOid") != head_sha:
                 raise WorkflowError("the pull request has moved since you looked: reload the design and approve what you read")
             try:
@@ -212,12 +231,15 @@ class Workflows:
             for run in self.store.runs(active_only=True):
                 if run["workflow_id"] == workflow_id:
                     self.runner.stop(run["id"])
+                    self.runner.join(run["id"], 30)          # its outcome may move the workflow first: the stop is then of what it became
             try:
-                self.store.transition(workflow_id, "stopped", "owner", reason.strip() or "stopped by you", expect=row["state"])
+                self.store.transition(workflow_id, "stopped", "owner", reason.strip() or "stopped by you",
+                                      expect=("designing", "awaiting_owner", "revising", "approved", "implementing", "rework"))
             except StoreError as err:
-                raise WorkflowError(str(err)) from None
+                if not self.get(workflow_id)["ended_at"]:       # the stopped run's own end ended it first: the stop took effect
+                    raise WorkflowError(str(err)) from None
             self.record(self.get(workflow_id), f"workflow stopped: {reason.strip() or 'by the owner'}")
-        return {"workflow_id": workflow_id, "state": "stopped"}
+        return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}
 
     def retry(self, workflow_id):
         """Retry after `failed`: the design pipeline runs again on the same branch and PR; `revisions` is unchanged (6.3)."""
@@ -229,7 +251,8 @@ class Workflows:
                 self.store.transition(workflow_id, "designing", "owner", "retry", expect="failed")
             except StoreError as err:
                 raise WorkflowError(str(err)) from None
-        return self.launch(workflow_id, retry=True)
+            started = any(r["workflow_id"] == workflow_id for r in self.store.runs_of(row["project"], row["task_ref"]))
+            return self.launch(workflow_id, skip_approval=started)        # a start that was refused is checked in full, as a Start is
 
     # --- what the page shows ------------------------------------------------------------------------------------
 

@@ -148,6 +148,11 @@ class Handler(BaseHTTPRequestHandler):
             if not self.origin_ok():
                 return self.send_json(403, {"error": "Origin not allowed"})
             return self.ask()
+        if path == "/api/workflows" or (path.startswith("/api/workflows/") and len(parts) == 2
+                                        and parts[1] in ("request_changes", "approve", "stop", "retry")):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "starting, approving and stopping a design are for the page only"})
+            return self.workflow_action(path, parts)
         if path.startswith("/api/pending/") and len(parts) == 2 and parts[1] in ("confirm", "cancel"):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "a pending action is confirmed on the page only"})
@@ -183,11 +188,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/runs":
             return {"tool": "start_run", "body": True, "check": self.check_start, "perform": self.start_run,
                     "summary": self.start_summary}
-        if path == "/api/workflows" or (path.startswith("/api/workflows/") and len(parts) == 2
-                                        and parts[1] in ("request_changes", "approve", "stop", "retry")):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "starting, approving and stopping a design are for the page only"})
-            return self.workflow_action(path, parts)
         if path.startswith("/api/runs/") and len(parts) == 2 and parts[1] in ("stop", "answer"):
             run_id, what = parts
             return {"tool": "stop_run" if what == "stop" else "answer_run", "body": what == "answer",

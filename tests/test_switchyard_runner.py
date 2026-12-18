@@ -80,6 +80,8 @@ with open(os.path.join(here, "gh.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
 if sys.argv[1:3] == ["pr", "create"]:
     print("https://github.com/example/repo/pull/7")
+elif sys.argv[1:3] == ["api", "user"]:
+    print("the-owner")
 elif sys.argv[1:3] == ["pr", "view"]:
     path = os.path.join(here, "view.json")
     print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
