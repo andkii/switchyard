@@ -631,7 +631,7 @@ function renderAuto(st) {
 
 const FLOW_STATE = {designing: "designing", awaiting_owner: "waits for your review", revising: "revising", approved: "approved",
                     implementing: "implementing", rework: "needs rework", ready: "ready", stopped: "stopped", failed: "failed"};
-let flowOpen = null;
+let flowOpen = null;               // {id, sig} while the drawer shows a design
 
 function renderFlows(st) {
   const flows = (st.workflows || []).filter(w => show(w.project));
@@ -646,8 +646,25 @@ function renderFlows(st) {
 }
 
 function openWorkflow(id) {
-  flowOpen = id;
   openDrawer("Design", async () => workflowNodes(await api("/api/workflows/" + encodeURIComponent(id))));
+  flowOpen = {id};
+}
+
+// While a design is open in the drawer it is fetched again when its state or revision count changes (a revision finishing shows its buttons).
+async function refreshWorkflow() {
+  const open = flowOpen;
+  if (!open) return;
+  const seq = drawerSeq;
+  try {
+    const nodes = workflowNodes(await api("/api/workflows/" + encodeURIComponent(open.id)));
+    if (flowOpen === open && seq === drawerSeq) {
+      const body = document.getElementById("drawer-body");
+      const typed = body.querySelector(".answer textarea") ? body.querySelector(".answer textarea").value : "";
+      body.replaceChildren(...nodes);
+      const box = body.querySelector(".answer textarea");
+      if (box && typed) box.value = typed;
+    }
+  } catch (err) { /* the next change tries again */ }
 }
 
 function workflowNodes(d) {
@@ -660,13 +677,16 @@ function workflowNodes(d) {
   if (d.state === "awaiting_owner") {
     const text = el("textarea", {rows: 4, placeholder: "What should change (also add comments on the pull request)", maxlength: 20000});
     buttons.push(text,
-      el("button", {type: "button", title: "Start a revision on the same branch", onclick: async () => {
+      el("button", {type: "button", title: "Start a revision on the same branch", disabled: d.revisions >= d.max_revisions, onclick: async e => {
+        e.target.disabled = true;
         if (await act(`/api/workflows/${encodeURIComponent(d.id)}/request_changes`, {text: text.value}, "A revision started.")) openWorkflow(d.id);
+        else e.target.disabled = false;
       }}, "Request changes"),
       el("button", {type: "button", title: "Approve the design as shown at this head", disabled: !doc.head_sha || !doc.plan,
-        onclick: () => {
+        onclick: e => {
           if (!confirm(`Approve the design at ${doc.head_sha.slice(0, 8)}?\nThe plan has ${doc.plan.length} entries: ${doc.plan.map(e => e.id).join(", ")}.`)) return;
-          act2("approve", {head_sha: doc.head_sha}, "Approved.")();
+          e.target.disabled = true;         // a second click would be a 409 that hides "Approved."
+          act2("approve", {head_sha: doc.head_sha}, "Approved.")().then(() => { e.target.disabled = false; });
         }}, "Approve"));
   }
   if (d.state === "failed") buttons.push(el("button", {type: "button", onclick: act2("retry", {}, "Retrying.")}, "Retry"));
@@ -676,15 +696,14 @@ function workflowNodes(d) {
   if (doc.plan) nodes.push(el("h3", null, "Plan", el("span", null, doc.plan.length)), ...doc.plan.map(e => el("div", {class: "event"},
     el("b", null, `${e.id} ${e.title}`), e.depends_on.length ? ` (after ${e.depends_on.join(", ")})` : "", el("div", {class: "muted"}, e.criteria.join("; ")))));
   nodes.push(el("h3", null, "Reviews", el("span", null, d.reviews.length)));
-  const scored = Object.values(d.scores).flat();
   for (const review of d.reviews) {
     const mine = (d.scores[review.run_id] || []).filter(s => s.seq === review.seq);
     nodes.push(fold(`review:${review.run_id}:${review.seq}`, `${review.stage} (run ${review.run_id.slice(0, 8)})`,
       el("div", null, ...mine.map(s => el("div", {class: "event"}, `${s.dimension}: `, el("b", null, `${s.value}/10`), el("span", {class: "muted"}, " " + s.reason))),
         el("div", {class: "md"}, ...markdown(review.output || "")))));
   }
-  if (!d.reviews.length) nodes.push(empty(scored.length ? "" : "No review yet."));
-  if ((doc.comments || []).length) nodes.push(el("h3", null, "Your comments on the pull request", el("span", null, doc.comments.length)),
+  if (!d.reviews.length) nodes.push(empty("No scored review yet."));
+  if ((doc.comments || []).length) nodes.push(el("h3", null, "Your comments on the pull request since the last revision", el("span", null, doc.comments.length)),
     ...doc.comments.map(c => el("div", {class: "event"}, c.body.slice(0, 400))));
   nodes.push(el("h3", null, "Document"), doc.text ? fold("doc:" + d.id, "Source", el("pre", null, doc.text)) : empty("Not available."));
   nodes.push(fold("transitions:" + d.id, d.transitions.length + " transitions", d.transitions.map(t =>
@@ -701,6 +720,10 @@ function render() {
   renderAuto(st); renderNeeds(st); renderRuns(st); renderFlows(st); renderSessions(st); renderPrs(st); renderTasks(st);
   document.getElementById("setup-open").textContent = st.setup ? "Set up" : "Checks";   // the way back into the setup, and later the checks
   if (st.setup && !setupShown) { setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
+  if (flowOpen && !document.getElementById("drawer").hidden) {
+    const sig = JSON.stringify((st.workflows || []).find(w => w.id === flowOpen.id) || null);
+    if (sig !== flowOpen.sig) { flowOpen.sig = sig; refreshWorkflow(); }
+  }
   if (runDetail && !document.getElementById("drawer").hidden) {
     const sig = JSON.stringify((st.runs || []).find(r => r.id === runDetail.id) || null);
     if (sig !== runDetail.sig) { runDetail.sig = sig; refreshRunDetail(); }       // only when this run changed, not on every tick of the state
@@ -712,6 +735,7 @@ function render() {
 // Shows the drawer with a title and stops whatever filled it before.
 function showDrawer(title, reloadable) {
   runDetail = null;
+  flowOpen = null;
   stopAsk();
   drawerSeq++;
   drawerLoad = null;
@@ -743,6 +767,7 @@ async function reloadDrawer(fresh) {
 
 function closeDrawer() {
   runDetail = null;
+  flowOpen = null;
   document.getElementById("drawer").hidden = true;
   document.getElementById("drawer-body").replaceChildren();        // nothing typed into a field stays in a hidden page
   drawerLoad = null;

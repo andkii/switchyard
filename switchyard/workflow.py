@@ -60,13 +60,13 @@ class Workflows:
                 self.runner.event("tracker_error", {"what": "workflow record on the pr", "error": str(err)}, run_id)
         self.runner.tracker_step(project, run_id, "workflow record", tracker.comment, row["task_ref"], f"Switchyard: {text}")
 
-    def comments_since_last_revision(self, row, current=False):
+    def comments_since_last_revision(self, row, current=False, view=None):
         """The owner's comments on the design PR since the last revision started (Switchyard's own never count), oldest first.
         `current`: the revision being started counts as the last one's start, so the comments are those since the one before it."""
         if not row["design_pr"]:
             return []
         repo = self.project_of(row).repo
-        view = githost.pr_view(repo, row["design_pr"], command=self.runner.gh)
+        view = view or githost.pr_view(repo, row["design_pr"], command=self.runner.gh)
         login = self.login(repo)
         moves = self.store.transitions_of(row["id"])
         starts = sorted(t["at"] for t in moves if t["to_state"] == "revising")
@@ -277,12 +277,25 @@ class Workflows:
         try:
             view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
             out["head_sha"] = view.get("headRefOid") or None
-            out["comments"] = [{"at": at, "body": body} for at, body in githost.owner_comments(view, self.login(project.repo))]
+            out["comments"] = [{"at": at, "body": body} for at, body in self.comments_since_last_revision(row, view=view)]
         except githost.GitHostError as err:
             out["problems"].append(str(err))
-        ref = out["head_sha"] or f"refs/heads/{row['design_branch']}"
-        shown = subprocess.run(["git", "-C", project.repo, "show", f"{ref}:{row['design_path']}"], capture_output=True, text=True, timeout=60,
-                               stdin=subprocess.DEVNULL)
+        ref = out["head_sha"] or (f"refs/heads/{row['design_branch']}" if row["design_branch"] else None)
+        if ref is None:
+            out["problems"].append("the design has no branch and the pull request could not be read")
+            return out
+
+        def show():
+            return subprocess.run(["git", "-C", project.repo, "show", f"{ref}:{row['design_path']}"], capture_output=True, text=True,
+                                  timeout=60, stdin=subprocess.DEVNULL)
+        try:
+            shown = show()
+            if shown.returncode != 0 and out["head_sha"]:      # a commit the owner pushed on GitHub is not here until fetched
+                githost.fetch_origin(project.repo)
+                shown = show()
+        except (OSError, subprocess.TimeoutExpired, githost.GitHostError) as err:
+            out["problems"].append(f"the design file could not be read: {err}")
+            return out
         if shown.returncode != 0:
             out["problems"].append(f"the design file could not be read: {shown.stderr.strip()[-200:]}")
             return out

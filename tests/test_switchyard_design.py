@@ -243,6 +243,21 @@ class Design(DesignBase):
         self.assertIsNone(doc["plan"])
         self.assertIn("# Design", doc["text"])
 
+    def test_the_detail_fetches_a_head_the_owner_pushed_and_reports_an_unreadable_one(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        row = self.state(wid)
+        self.view(sha="1" * 40)                                              # a head no repository has
+        doc = self.flows.detail(wid)["document"]
+        self.assertIsNone(doc["text"])
+        self.assertTrue(doc["problems"] and "could not be read" in doc["problems"][0])
+        self.assertEqual(doc["head_sha"], "1" * 40)                          # Stop and Retry stay possible: the detail still came back
+        self.assertEqual(self.flows.detail(wid)["state"], row["state"])
+        self.r.store.db.execute("UPDATE workflows SET design_branch = NULL WHERE id = ?", (wid,))
+        os.remove(os.path.join(self.bin, "view.json"))
+        doc = self.flows.detail(wid)["document"]                             # no head from gh and no branch: said so, not "refs/heads/None"
+        self.assertIn("no branch", doc["problems"][0])
+
     def test_approve_refuses_a_plan_that_does_not_parse(self):
         bad = DOC.replace('"depends_on": ["S1"]', '"depends_on": ["S9"]')
         self.behavior({"author": {"touch": [PATH], "content": {PATH: bad}}, "review": {"text": PASS + SCORES}})
