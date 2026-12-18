@@ -497,7 +497,7 @@ const hasWorkflow = (projectId, t) => (last.workflow_kinds || []).includes(t.kin
 const designable = (projectId, t) => last && last.runner && t.ready && hasWorkflow(projectId, t)
   && !(last.workflows || []).some(w => w.project === projectId && w.task_ref === t.ref && !w.ended_at);
 function startDesign(projectId, t) {
-  if (!confirm(`Start a design for ${t.key} (${t.title})?\nIt uses your Claude plan and ends in a draft pull request for you to review.\nA design agent with write access to a draft branch runs first, then a read-only reviewer; the guard blocks a push to the default branch, a merge and any config change. What each stage may do is under [pipelines.design] in Settings.`)) return;
+  if (!confirm(`Start a design for ${t.key} (${t.title})?\nIt uses your Claude plan and ends in a draft pull request for you to review.\nA design agent with write access to a draft branch runs first, then a read-only reviewer, then the same writer once more to fix what the review found, then the reviewer again; the guard blocks a push to the default branch, a merge and any config change. What each stage may do is under [pipelines.design] in Settings.`)) return;
   act("/api/workflows", {project: projectId, task_ref: t.ref}, `Design started for ${t.key}.`);
 }
 

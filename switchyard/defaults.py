@@ -44,14 +44,20 @@ PIPELINES = {
     },
 }
 
+# The author writes the design, a cold review scores it and lists its findings, the author fixes those once, and a second cold review
+# scores the result: the findings do not wait for the owner unanswered (workflow.md 6.4).
 PIPELINES["design"] = {
     "output": "design",
-    "run_caps": {"turns": 100, "seconds": 5400},
+    "run_caps": {"turns": 280, "seconds": 10800},
     "stages": [
         {"name": "design", "role": "write", "agent": "author", "prompt": "prompts/design.md",
          "caps": {"turns": 50, "seconds": 2700}, "asks": True},
         {"name": "design_review", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md",
          "caps": {"turns": 25, "seconds": 900}},
+        {"name": "fix", "role": "write", "agent": "author", "prompt": "prompts/design-fix.md",
+         "caps": {"turns": 40, "seconds": 1800}, "when": "on_findings", "asks": True},
+        {"name": "final_check", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md",
+         "caps": {"turns": 25, "seconds": 900}, "when": "after_fix"},
     ],
 }
 

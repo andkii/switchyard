@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -p "test_switchyard_design.py"
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -28,11 +29,14 @@ RUBRIC = {"dimensions": [{"id": "fit", "question": "Does it fit?", "high_means":
 
 
 class DesignBase(Base):
+    FIX_ROUND = []          # stages after the review: the fix round of the standard design pipeline, for the tests of it
+
     def setUp(self):
         super().setUp()
-        self.raw["pipelines"] = dict(pipelines(), design={"output": "design", "run_caps": {"turns": 100, "seconds": 3000}, "stages": [
+        self.raw["pipelines"] = dict(pipelines(), design={"output": "design", "run_caps": {"turns": 200, "seconds": 6000}, "stages": [
             {"name": "design", "role": "write", "agent": "author", "prompt": "prompts/design.md", "caps": {"turns": 40, "seconds": 1500}},
-            {"name": "review", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md", "caps": {"turns": 20, "seconds": 600}}]})
+            {"name": "review", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md", "caps": {"turns": 20, "seconds": 600}}]
+            + self.FIX_ROUND})
         self.raw["rubrics"] = {"design": RUBRIC}
         self.raw["workflows"] = {"feature": {"phases": [{"name": "design", "pipeline": "design", "rubric": "design"},
                                                        {"name": "implement", "pipeline": "deliver"}], "max_revisions": 2}}
@@ -57,6 +61,59 @@ class DesignBase(Base):
 
     def head(self, wid):
         return subprocess.run(["git", "-C", self.repo, "rev-parse", f"refs/heads/{self.state(wid)['design_branch']}"], capture_output=True, text=True).stdout.strip()
+
+
+FINDINGS = PASS + "- S2 is too big for one run\n" + SCORES          # PASS ends with the heading `## Findings`
+
+
+class FixRound(DesignBase):
+    FIX_ROUND = [{"name": "fix", "role": "write", "agent": "author", "prompt": "prompts/design-fix.md", "caps": {"turns": 30, "seconds": 900},
+                  "when": "on_findings"},
+                 {"name": "final_check", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md", "caps": {"turns": 20, "seconds": 600},
+                  "when": "after_fix"}]
+
+    def test_findings_get_one_fix_by_the_author_and_a_second_review_before_the_owner_sees_the_design(self):
+        fixed = DOC.replace("Text.", "Text, with S2 split.")
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "fix": {"touch": [PATH], "content": {PATH: fixed}},
+                       "review": {"texts": [FINDINGS, PASS + SCORES.replace("fit: 8", "fit: 9")]}})
+        out = self.start()
+        run = self.r.store.run(out["run_id"])
+        self.assertEqual([(s["name"], s["status"]) for s in self.r.store.stages(out["run_id"])],
+                         [("design", "succeeded"), ("review", "succeeded"), ("fix", "succeeded"), ("final_check", "succeeded")])
+        w = self.state(out["workflow_id"])
+        self.assertEqual((w["state"], w["design_path"], run["outcome"]), ("awaiting_owner", PATH, "review_ready"))
+        fix_prompt = next(r["prompt"] for r in self.records("fix"))
+        self.assertIn("S2 is too big for one run", fix_prompt)                       # the review's finding is in the author's prompt
+        self.assertIn("docs/designs/", fix_prompt)
+        shown = subprocess.run(["git", "-C", self.repo, "show", f"{self.state(out['workflow_id'])['design_branch']}:{PATH}"], capture_output=True, text=True).stdout
+        self.assertIn("S2 split", shown)                                              # the pushed design is the fixed one
+        self.assertEqual(sorted({s["seq"] for s in self.r.store.scores_of(out["run_id"])}), [2, 4])   # both reviews are scored
+        posted = [c["argv"][-1] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
+        self.assertTrue(any("review `review`" in c for c in posted) and any("review `final_check`" in c for c in posted))
+        self.assertTrue(any("author reply `fix`" in c for c in posted))              # what the author left open is on the pull request
+
+    def test_no_findings_no_fix_round(self):
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS + SCORES}})
+        out = self.start()
+        self.assertEqual([s["name"] for s in self.r.store.stages(out["run_id"])], ["design", "review"])
+        self.assertEqual(self.state(out["workflow_id"])["state"], "awaiting_owner")
+
+    def test_the_standard_design_pipeline_has_the_fix_round_and_room_for_it(self):
+        from switchyard import defaults
+        stages = defaults.PIPELINES["design"]["stages"]
+        self.assertEqual([(s["name"], s.get("when", "always")) for s in stages],
+                         [("design", "always"), ("design_review", "always"), ("fix", "on_findings"), ("final_check", "after_fix")])
+        self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["turns"], sum(s["caps"]["turns"] for s in stages))
+        self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["seconds"], sum(s["caps"]["seconds"] for s in stages))
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "switchyard", "prompts", "design-fix.md")))
+        # room for an answered question in each asking stage as well (an answer runs the asking stage's caps again)
+        asking = sum(s["caps"]["turns"] for s in stages if s.get("asks"))
+        self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["turns"], sum(s["caps"]["turns"] for s in stages) + asking)
+
+    def test_the_fix_prompt_uses_only_placeholders_the_runner_fills(self):
+        from switchyard import runner
+        text = open(os.path.join(ROOT, "switchyard", "prompts", "design-fix.md")).read()
+        self.assertLessEqual(set(re.findall(r"{([a-z_.]+)}", text)), set(runner.PLACEHOLDERS))
 
 
 class Design(DesignBase):
