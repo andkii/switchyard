@@ -333,6 +333,46 @@ class Children(DesignBase):
         self.assertIn("It depends on the plan entries S1.", tasks[kids[1]["task_ref"]]["brief"])
         self.assertEqual(self.state(wid)["state"], "implementing")
 
+    def test_the_flow_graph_has_design_review_gate_and_children_by_depth_with_their_states(self):
+        wid, _ = self.approved()
+        g = self.flows.detail(wid)["graph"]
+        by_id = {n["id"]: n for n in g["nodes"]}
+        self.assertEqual([(n["label"], n["col"]) for n in g["nodes"] if n["id"].startswith("design:")], [("Design 1", 0)])
+        self.assertEqual((by_id["gate"]["state"], by_id["gate"]["col"]), ("approved", 2))
+        s1, s2 = by_id["child:S1"], by_id["child:S2"]
+        self.assertEqual((s1["col"], s1["state"]), (3, "not_run"))
+        self.assertEqual((s2["col"], s2["state"]), (4, "blocked"))          # S1 has no review_ready run yet
+        self.assertIn(["gate", "child:S1"], g["edges"])
+        self.assertIn(["child:S1", "child:S2"], g["edges"])
+        self.assertNotIn(["gate", "child:S2"], g["edges"])
+        self.assertTrue(any(e[1] == "gate" for e in g["edges"]))
+
+    def test_the_flow_graph_over_plain_data(self):
+        def kid(plan_id, deps=(), dropped=None):
+            return {"plan_id": plan_id, "depends_on": list(deps), "dropped_at": dropped, "task_key": "K-" + plan_id}
+        run = lambda i, plan_id, outcome, ended=2.0, at=1.0: {"id": i, "plan_id": plan_id, "outcome": outcome, "started_at": at, "ended_at": ended}
+        runs = [run("d1", None, "review_ready", at=1), run("d2", None, None, ended=None, at=2), run("c1", "A", "review_ready", at=3), run("c2", "B", None, ended=None, at=4)]
+        reviews = [{"run_id": "d1", "seq": 1}, {"run_id": "d1", "seq": 1}]
+        g = workflow.graph("implementing", runs, reviews, [kid("A"), kid("B", ["A"]), kid("C", ["B", "A"]), kid("D", dropped=5), kid("E", ["Z"])])
+        by_id = {n["id"]: n for n in g["nodes"]}
+        self.assertEqual([by_id[i]["state"] for i in ("design:d1", "design:d2")], ["review_ready", "running"])
+        self.assertEqual((by_id["review:d1"]["label"], by_id["review:d1"]["col"]), ("Review x1", 1))
+        self.assertEqual([by_id[i]["label"] for i in ("design:d1", "design:d2")], ["Design 1", "Design 2"])
+        killed = workflow.graph("designing", [run("k", None, None)], [], [])           # an ended run with no outcome (recovered) still has a state
+        self.assertEqual([n["state"] for n in killed["nodes"] if n["id"] == "design:k"], ["ended"])
+        self.assertNotIn("review:d2", by_id)                                # no scored review for the second design yet
+        self.assertEqual({k: (by_id["child:" + k]["col"], by_id["child:" + k]["state"]) for k in "ABCDE"},
+                         {"A": (3, "review_ready"), "B": (4, "running"), "C": (5, "blocked"), "D": (3, "dropped"), "E": (3, "not_run")})
+        self.assertEqual(sorted(by_id["child:" + k]["row"] for k in "ADE"), [0, 1, 2])   # three children in one column: three rows
+        self.assertIn(["gate", "child:E"], g["edges"])                       # an unknown dependency is ignored, as no dependency
+        self.assertIn(["review:d1", "design:d2"], g["edges"])                  # a revision follows the review before it
+        self.assertEqual([e for e in g["edges"] if e[1] == "gate"], [["design:d2", "gate"]])   # only the last design leads to the gate
+        dropped = workflow.graph("implementing", [], [], [kid("A", dropped=1), kid("B", ["A"])])
+        self.assertEqual({n["id"]: n["state"] for n in dropped["nodes"]}["child:B"], "not_run")   # a dropped dependency is not waited for
+        self.assertNotIn(["child:A", "child:B"], dropped["edges"])
+        self.assertEqual({n["id"]: n["state"] for n in workflow.graph("rework", [], [], [])["nodes"]}["gate"], "changes")
+        self.assertEqual(workflow.graph("stopped", [], [], [])["nodes"], [{"id": "gate", "label": "Your approval", "state": "stopped", "col": 2, "row": 0, "run_id": None}])
+
     def test_a_failure_on_the_second_entry_leaves_approved_and_a_retry_makes_only_the_missing_one(self):
         real, calls = tracker.create_child, []
 

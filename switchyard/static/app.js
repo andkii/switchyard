@@ -669,6 +669,35 @@ async function refreshWorkflow() {
   } catch (err) { /* the next change tries again */ }
 }
 
+// The flow view (workflow.md 6.7): the server sends the nodes and edges (`d.graph`), this draws them left to right in SVG. A node with a run opens that run.
+const SVG = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...children) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) e.setAttribute(k, v);
+  for (const c of children) if (c != null) e.append(c);
+  return e;
+}
+function flowGraph(g) {
+  const W = 128, H = 30, GX = 36, GY = 14, pad = 8;
+  const x = n => pad + n.col * (W + GX), y = n => pad + n.row * (H + GY);
+  const byId = Object.fromEntries(g.nodes.map(n => [n.id, n]));
+  const cols = Math.max(...g.nodes.map(n => n.col)) + 1, rows = Math.max(...g.nodes.map(n => n.row)) + 1;
+  const width = pad * 2 + cols * W + (cols - 1) * GX, height = pad * 2 + rows * H + (rows - 1) * GY;
+  const edges = g.edges.filter(([a, b]) => byId[a] && byId[b]).map(([a, b]) => {
+    const from = byId[a], to = byId[b], x1 = x(from) + W, y1 = y(from) + H / 2, x2 = x(to), y2 = y(to) + H / 2, mid = (x1 + x2) / 2;
+    return svg("path", {d: `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`, class: "fg-edge"});
+  });
+  const boxes = g.nodes.map(n => svg("g", {class: "fg-node fg-" + n.state + (n.run_id ? " fg-click" : ""), transform: `translate(${x(n)},${y(n)})`,
+      tabindex: n.run_id ? "0" : null, role: n.run_id ? "button" : null}, svg("rect", {width: W, height: H, rx: 4}),
+    svg("title", null, `${n.label}: ${String(n.state).replace(/_/g, " ")}`), svg("text", {x: 8, y: 13, class: "fg-label"}, n.label.slice(0, 20)), svg("text", {x: 8, y: 25, class: "fg-state"}, String(n.state).replace(/_/g, " "))));
+  g.nodes.forEach((n, i) => {
+    if (!n.run_id) return;
+    boxes[i].addEventListener("click", () => openRun(n.run_id));
+    boxes[i].addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRun(n.run_id); } });
+  });
+  return svg("svg", {viewBox: `0 0 ${width} ${height}`, width, height, class: "flowgraph", role: "group", "aria-label": "Workflow graph"}, ...edges, ...boxes);
+}
+
 function workflowNodes(d) {
   const doc = d.document || {};
   const act2 = (what, body, done) => async () => {
@@ -678,6 +707,7 @@ function workflowNodes(d) {
   const nodes = [el("div", {class: "meta"}, ...[d.project, d.task_ref, d.kind, FLOW_STATE[d.state] || d.state, `${d.revisions}/${d.max_revisions} revisions`,
     d.design_pr ? `PR #${d.design_pr}` : null].filter(Boolean).map(m => el("span", null, m)))];
   for (const problem of doc.problems || []) nodes.push(el("div", {class: "err"}, problem));
+  if (d.graph && d.graph.nodes.length) nodes.push(el("div", {class: "flowwrap"}, flowGraph(d.graph)));
   const buttons = [];
   if (d.state === "awaiting_owner") {
     const text = el("textarea", {rows: 4, placeholder: "What should change (also add comments on the pull request)", maxlength: 20000});
