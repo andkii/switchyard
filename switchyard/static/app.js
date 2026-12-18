@@ -426,7 +426,7 @@ async function refreshRunDetail() {
     if (runDetail === open && seq === drawerSeq) {
       const body = document.getElementById("drawer-body");
       const typed = body.querySelector(".answer textarea") ? body.querySelector(".answer textarea").value : "";
-      body.replaceChildren(...nodes);
+      body.replaceChildren(...nodes.filter(n => n != null && n !== false));
       const box = body.querySelector(".answer textarea");
       if (box && typed) box.value = typed;                  // a half-written answer survives the refresh
     }
@@ -662,7 +662,7 @@ async function refreshWorkflow() {
     if (flowOpen === open && seq === drawerSeq) {
       const body = document.getElementById("drawer-body");
       const typed = body.querySelector(".answer textarea") ? body.querySelector(".answer textarea").value : "";
-      body.replaceChildren(...nodes);
+      body.replaceChildren(...nodes.filter(n => n != null && n !== false));
       const box = body.querySelector(".answer textarea");
       if (box && typed) box.value = typed;
     }
@@ -822,7 +822,7 @@ async function reloadDrawer(fresh) {
   } catch (err) {
     nodes = [el("div", {class: "bad"}, err.message)];
   }
-  if (seq === drawerSeq) body.replaceChildren(...nodes);   // a newer load or a close makes this one stale
+  if (seq === drawerSeq) body.replaceChildren(...nodes.filter(n => n != null && n !== false));   // a null in the list would be shown as the text "null"   // a newer load or a close makes this one stale
 }
 
 function closeDrawer() {

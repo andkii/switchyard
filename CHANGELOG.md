@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The drawers no longer show the text "nullnull" (two empty slots in the Settings list were drawn as text).
 - Flow view: the design drawer draws the workflow as a left-to-right SVG graph (design runs, their reviews, your approval, then one node per child in columns by `depends_on`, each with its state). A node with a run opens that run. The nodes and edges come from the server (`graph` in `GET /api/workflows/<id>`).
 - The page no longer offers Run on a task whose kind has a workflow (the runner refuses it as a single pipeline); it offers Start design.
 - Design workflow from the page: the standard `design` pipeline, the `design` rubric and a `[workflows.feature]` (design phase, then `deliver` per child) come with the setup's standard pipelines. An install that is already set up gets them from Settings, **Add the design workflow** (`POST /api/settings/design_workflow`, page-only, guarded like any change to what agents may run): it adds only what is missing and refuses a kind that has a workflow. A task of that kind needs the tracker's `kind:<kind>` label.
