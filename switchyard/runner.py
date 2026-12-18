@@ -255,7 +255,7 @@ class Runner:
     def gate_pipeline(self, project, task, phase=None):
         if phase is not None:                      # a workflow's design phase names its pipeline (workflow.md 6.2)
             if not task.criteria:
-                raise Refused("criteria", f"{task.key} has no acceptance criteria: nothing to design against")
+                raise Refused("criteria", f"{task.key} has no acceptance criteria: nothing to {'design against' if phase.name == 'design' else 'check the work against'}")
             return self.config.pipelines[phase.pipeline]
         kind = task.kind or project.default_kind
         pipeline = self.config.pipelines.get(kind)
@@ -293,7 +293,8 @@ class Runner:
             run_id = str(uuid.uuid4())
             branch = project.branch.format(key=task.key, run8=run_id[:8])
             worktree = os.path.join(project.repo, project.worktree_dir, f"run-{task.key}-{run_id[:8]}")
-            reuse = workflow["row"]["design_branch"] if workflow and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
+            child = workflow.get("plan_id") if workflow else None          # a child's run is an ordinary run on its own branch
+            reuse = workflow["row"]["design_branch"] if workflow and not child and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
             try:
                 if reuse:          # a revision or a retry goes on the design branch, so the PR keeps one history (workflow.md 6.3)
                     branch = reuse
@@ -310,7 +311,7 @@ class Runner:
                 raise Refused("fetch", f"origin/{project.default_branch} or the design branch cannot be resolved: {err}") from None
             try:
                 self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base, trigger,
-                                     workflow_id=workflow["row"]["id"] if workflow else None)
+                                     workflow_id=workflow["row"]["id"] if workflow else None, plan_id=child)
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author)
@@ -354,7 +355,7 @@ class Runner:
         if not self.set_state(project, run_id, project.state_in_progress, task.ref, "in_progress"):
             return "failed", {"error": "the tracker refused to set the in-progress state; the run stopped"}
         try:
-            wf = self.store.workflow(run["workflow_id"]) if run["workflow_id"] else None
+            wf = self.store.workflow(run["workflow_id"]) if run["workflow_id"] and not run["plan_id"] else None      # the design run's, not a child's
             if wf and os.path.isdir(run["worktree"]):
                 pass                                     # a revision on the design branch finds its worktree where it was
             else:
@@ -525,7 +526,7 @@ class Runner:
 
     def rubric_of(self, run):
         """The rubric the review stages of this run score against: the design phase of its workflow names it (workflow.md 6.4)."""
-        if not run["workflow_id"]:
+        if not run["workflow_id"] or run["plan_id"]:
             return None
         row = self.store.workflow(run["workflow_id"])
         phase = next((p for p in self.config.workflows[row["kind"]].phases if p.name == "design"), None)
@@ -948,7 +949,8 @@ class Runner:
         """The pipeline of a run: a workflow's design run names the design phase's, any other the task's kind (or the project's)."""
         if run["workflow_id"]:
             row = self.store.workflow(run["workflow_id"])
-            phase = next(p for p in self.config.workflows[row["kind"]].phases if p.name == "design")
+            name = "implement" if run["plan_id"] else "design"
+            phase = next(p for p in self.config.workflows[row["kind"]].phases if p.name == name)
             return phase.pipeline
         return task.kind or project.default_kind
 

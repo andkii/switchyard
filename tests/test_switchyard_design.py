@@ -8,12 +8,14 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import web, workflow  # noqa: E402
+from switchyard import tracker, web, workflow  # noqa: E402
+from switchyard.store import StoreError  # noqa: E402
 from test_switchyard_runner import Api, Base, PASS, pipelines, task  # noqa: E402
 
 PLAN = [{"id": "S1", "title": "First", "brief": "Do it.", "criteria": ["a file exists"], "depends_on": []},
@@ -217,8 +219,8 @@ class Design(DesignBase):
         done = self.flows.approve(wid, sha)
         self.assertEqual(done["entries"], ["S1", "S2"])
         w = self.state(wid)
-        self.assertEqual((w["state"], w["approved_sha"]), ("approved", sha))
-        self.assertEqual([t["actor"] for t in self.r.store.transitions_of(wid)][-1], "owner")
+        self.assertEqual((w["state"], w["approved_sha"]), ("implementing", sha))          # the children exist: Switchyard moved on
+        self.assertEqual([(t["to_state"], t["actor"]) for t in self.r.store.transitions_of(wid)][-2:], [("approved", "owner"), ("implementing", "switchyard")])
         with self.assertRaisesRegex(workflow.WorkflowError, "only a design that awaits you"):
             self.flows.approve(wid, sha)
 
@@ -299,6 +301,114 @@ class Design(DesignBase):
         self.assertNotIn("switchyard", [t["actor"] for t in self.r.store.transitions_of(wid) if t["to_state"] in ("revising", "approved")])
 
 
+class Children(DesignBase):
+    def approved(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha)
+        return wid, self.flows.approve(wid, sha)
+
+    def tasks(self):
+        return {t["ref"]: t for t in self.tracker_data()["tasks"]}
+
+    def children_in_tracker(self):
+        return sum(1 for t in self.tasks().values() if t.get("parent_ref") == "1")
+
+    def merged_design(self):
+        with open(os.path.join(self.bin, "view.json")) as f:
+            view = json.load(f)
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            json.dump(dict(view, state="MERGED"), f)
+
+    def test_approval_makes_one_unready_child_per_entry_with_the_marker_and_moves_to_implementing(self):
+        wid, done = self.approved()
+        self.assertIsNone(done["children_error"])
+        kids = self.r.store.children_of(wid)
+        self.assertEqual([(c["plan_id"], c["depends_on"]) for c in kids], [("S1", []), ("S2", ["S1"])])
+        tasks = self.tasks()
+        for kid in kids:
+            made = tasks[kid["task_ref"]]
+            self.assertEqual((made["parent_ref"], made["plan_approved"], made["marker"]), ("1", False, f"switchyard-child {wid}/{kid['plan_id']}"))
+        self.assertIn("It depends on the plan entries S1.", tasks[kids[1]["task_ref"]]["brief"])
+        self.assertEqual(self.state(wid)["state"], "implementing")
+
+    def test_a_failure_on_the_second_entry_leaves_approved_and_a_retry_makes_only_the_missing_one(self):
+        real, calls = tracker.create_child, []
+
+        def flaky(*args, **kw):
+            calls.append(args[3])
+            if len(calls) == 2:
+                raise tracker.TrackerError("tracker is down")
+            return real(*args, **kw)
+        with mock.patch.object(tracker, "create_child", flaky):
+            wid, done = self.approved()
+            self.assertIn("tracker is down", done["children_error"])
+            self.assertEqual((self.state(wid)["state"], self.children_in_tracker()), ("approved", 1))
+            again = self.flows.retry(wid)
+        self.assertIsNone(again["children_error"])
+        self.assertEqual((self.state(wid)["state"], self.children_in_tracker()), ("implementing", 2))
+        self.assertEqual(calls, ["First", "Second", "Second"])         # the retry asked for the missing entry only
+
+    def test_a_crash_between_the_tracker_and_the_store_creates_no_duplicate(self):
+        real, seen = self.r.store.set_child, []
+
+        def crash(*args, **kw):
+            seen.append(args)
+            if len(seen) == 1:
+                raise StoreError("disk")
+            return real(*args, **kw)
+        with mock.patch.object(self.r.store, "set_child", crash):
+            wid, done = self.approved()
+        self.assertIn("disk", done["children_error"])
+        self.assertIsNone(self.r.store.children_of(wid)[0]["task_ref"])
+        self.flows.retry(wid)
+        self.assertEqual(self.children_in_tracker(), 2)                 # S1 was found by its marker, not made again
+        self.assertTrue(all(c["task_ref"] for c in self.r.store.children_of(wid)))
+
+    def test_a_child_is_refused_until_the_design_pr_is_merged_then_runs_the_implement_pipeline(self):
+        wid, _ = self.approved()
+        with self.assertRaisesRegex(workflow.WorkflowError, "design pull request #7 is not merged"):
+            self.flows.run_child(wid, "S1")
+        refused = [e for e in self.r.store.events() if e["kind"] == "dispatch_refused"]
+        self.assertTrue(refused and refused[-1]["data"]["gate"] == "workflow")
+        self.merged_design()
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        run = self.r.store.run(out["run_id"])
+        self.assertEqual((run["workflow_id"], run["plan_id"], run["outcome"]), (wid, "S1", "review_ready"))
+        self.assertNotEqual(run["branch"], self.state(wid)["design_branch"])        # a child is an ordinary run on its own branch
+        self.assertEqual(self.r.store.scores_of(run["id"]), [])                     # the design rubric is not read for it
+        self.assertEqual(self.state(wid)["state"], "implementing")                  # P2e-2 decides what a finished child means
+
+    def test_a_child_waits_for_its_dependencys_merged_pr(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        with self.assertRaisesRegex(workflow.WorkflowError, "S1 .* has no merged pull request yet"):
+            self.flows.run_child(wid, "S2")
+        first = self.flows.run_child(wid, "S1")
+        self.r.join(first["run_id"], 60)
+        with self.assertRaisesRegex(workflow.WorkflowError, "S1 .* has no merged pull request yet"):         # its PR is not merged
+            self.flows.run_child(wid, "S2")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z", "baseRefName": "main"}], f)
+        second = self.flows.run_child(wid, "S2")
+        self.r.join(second["run_id"], 60)
+        self.assertEqual(self.r.store.run(second["run_id"])["plan_id"], "S2")
+
+    def test_only_an_implementing_workflow_runs_children_and_only_known_ones(self):
+        wid, _ = self.approved()
+        with self.assertRaisesRegex(workflow.WorkflowError, "not a child that can run"):
+            self.flows.run_child(wid, "S9")
+        data = self.tracker_data()
+        data["tasks"].append(task("2", "Todo", plan_approved=True, kind="feature", criteria=["a"], brief="b", updated_at="2026-01-01"))
+        self.write_tracker(data["tasks"])
+        other = self.flows.start("ex", "2")
+        self.r.join(other["run_id"], 60)
+        with self.assertRaisesRegex(workflow.WorkflowError, "children run while it is implementing"):
+            self.flows.run_child(other["workflow_id"], "S1")
+
+
 class Routes(DesignBase):
     TOKEN, serve, post = Api.TOKEN, Api.serve, Api.post
 
@@ -328,7 +438,12 @@ class Routes(DesignBase):
         conn.request("GET", f"/api/workflows/{wid}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN})
         detail = json.loads(conn.getresponse().read())
         conn.close()
-        self.assertEqual((detail["state"], detail["approved_sha"], len(detail["transitions"])), ("approved", sha, 3))
+        self.assertEqual((detail["state"], detail["approved_sha"], len(detail["transitions"])), ("implementing", sha, 4))
+        self.assertEqual(self.post(port, f"/api/workflows/{wid}/run_child", {"plan_id": 3})[0], 400)
+        self.assertEqual(self.post(port, f"/api/workflows/{wid}/run_child", {"plan_id": "S1"}, origin="http://evil.example")[0], 403)
+        status, refused = self.post(port, f"/api/workflows/{wid}/run_child", {"plan_id": "S1"})
+        self.assertEqual(status, 409)
+        self.assertIn("not merged", refused["error"])
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)         # one connection, two requests: the first answer is the only one
         for _ in range(2):
             conn.request("POST", f"/api/workflows/{wid}/request_changes", body="{}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN, "Content-Length": "2"})

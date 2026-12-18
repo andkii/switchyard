@@ -690,8 +690,22 @@ function workflowNodes(d) {
         }}, "Approve"));
   }
   if (d.state === "failed") buttons.push(el("button", {type: "button", onclick: act2("retry", {}, "Retrying.")}, "Retry"));
+  if (d.state === "approved") buttons.push(el("button", {type: "button", title: "Some child tasks could not be created: make the missing ones", onclick: act2("retry", {}, "Children created.")}, "Create missing children"));
   if (!d.ended_at) buttons.push(el("button", {type: "button", onclick: () => { if (confirm("Stop this design? Children already created stay in the tracker.")) act2("stop", {}, "Stopped.")(); }}, "Stop"));
   nodes.push(el("div", {class: "answer"}, ...buttons));
+  if (d.children.length) {
+    const byId = Object.fromEntries(d.children.map(c => [c.plan_id, c]));
+    const latest = id => (d.runs || []).filter(r => r.plan_id === id).sort((a, b) => b.started_at - a.started_at)[0];
+    nodes.push(el("h3", null, "Children", el("span", null, d.children.length)), ...d.children.map(c => {
+      const run = latest(c.plan_id);
+      const after = c.depends_on.map(id => (byId[id] || {}).task_key || id);
+      return el("div", {class: "event"}, el("b", null, `${c.plan_id} ${c.task_key || "(not created)"}`), after.length ? ` after ${after.join(", ")}` : "", " ",
+        el("span", {class: "muted"}, c.dropped_at ? "dropped" : run ? (run.ended_at ? run.outcome : "running") : "not run"), " ",
+        d.state === "implementing" && !c.dropped_at && c.task_ref && !(run && !run.ended_at) ? el("button", {type: "button",
+          title: "Run this child with the implement pipeline; refused until the design and its dependencies are merged",
+          onclick: act2("run_child", {plan_id: c.plan_id}, `Run started for ${c.task_key}.`)}, run ? "Run again" : "Run") : null);
+    }));
+  }
   if (d.state === "awaiting_owner" && !doc.plan) nodes.push(el("div", {class: "err"}, "The plan cannot be approved yet: " + (doc.plan_error || "the design could not be read")));
   if (doc.plan) nodes.push(el("h3", null, "Plan", el("span", null, doc.plan.length)), ...doc.plan.map(e => el("div", {class: "event"},
     el("b", null, `${e.id} ${e.title}`), e.depends_on.length ? ` (after ${e.depends_on.join(", ")})` : "", el("div", {class: "muted"}, e.criteria.join("; ")))));
