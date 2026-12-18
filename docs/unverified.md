@@ -4,7 +4,7 @@ What was built but never observed working against the real thing. Each row says 
 
 ## Page (driven in a browser against a scratch server: 2026-12-18)
 
-Checked: the flow graph for one design with two children and a node click, Designs list and drawer, Approve, Request changes refusal, children with Run and its refusal, Start design, Settings "Add the design workflow", the Set up drawer opening, the pilot total line.
+Checked: the flow graph for one design with two children and a node click, Designs list and drawer, Approve, Request changes refusal, children with Run and its refusal, Start design, the Settings drawer with the built-in design entries (no button; Start design's confirm text not driven yet), the Set up drawer opening, the pilot total line.
 
 | Not checked | What settles it |
 |---|---|
@@ -41,5 +41,7 @@ Checked: the flow graph for one design with two children and a node click, Desig
 | `switchyard selftest` after the design workflow is added | Owner runs it |
 
 ## Known gaps, decided not to fix yet
+
+Built-in design entries: an entry the owner defines only in the overlay is merged over the built-in one field by field, not instead of it (stages by name); the page cannot switch a built-in off; a workflow row of kind `feature` in the store has no config if the built-in later switches off (a pipeline named `feature` is added, `deliver` is renamed, the roles go), and the runner indexes the workflow without a guard.
 
 The `## Design change needed` heading is not code-fence aware. A `depends_on` change does not refresh an existing item's brief line. `approve` holds the lock across git and tracker calls. The document is not cached per head sha. Review output is not redacted before it is posted on the public pull request. Inline diff-line review comments are not read.

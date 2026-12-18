@@ -73,31 +73,31 @@ WORKFLOWS = {
 }
 
 
-def design_additions(kind, merged):
-    """The settings that give an already set-up install a design workflow for `kind`: the `design` pipeline and rubric when `merged` (the
-    config as it stands) has none of that name, and `[workflows.<kind>]` pointing at them and at `deliver`. ValueError says what is in the way."""
-    if kind in (merged.get("workflows") or {}):
-        raise ValueError(f"{kind!r} already has a workflow")
+def built_in(file_raw, merged):
+    """What is built in and applies without any setting: the `design` pipeline, the `design` rubric and the workflow of the kind `feature`
+    (a design phase, then `deliver` per child). They are the lowest layer: the file, then the overlay, are merged over them, so the owner can
+    change any part, replace an entry whole, or set it to null in the overlay to switch it off. `file_raw` says which entries the owner's file
+    has (those are not built in); `merged` (the file with the overlay over it) says whether the install can run them: the Claude agent needs
+    the `write` and `read` roles, there must be a `deliver` pipeline and no pipeline named `feature` (a kind with a workflow no longer runs as
+    one pipeline, S§7). Returns the entries to put under the file, in the shape of a config."""
     roles = ((merged.get("agents") or {}).get("claude") or {}).get("roles") or {}
-    if not {"write", "read"} <= set(roles):
-        raise ValueError("the design pipeline uses the Claude agent's `write` and `read` roles, and they are not both there: add the standard roles first")
     pipelines = merged.get("pipelines") or {}
-    if kind in pipelines:          # a kind with a workflow no longer runs as one pipeline (S§7): its plain tasks would be refused
-        raise ValueError(f"{kind!r} is the name of a pipeline: tasks of that kind run as it, and a workflow would refuse them; use another kind")
-    if "deliver" not in pipelines:
-        raise ValueError("the implement phase runs the `deliver` pipeline, and there is none: add the standard pipelines first")
-    out = {"workflows": {kind: copy.deepcopy(WORKFLOWS["feature"])}}
-    if "design" not in pipelines:
+    if not {"write", "read"} <= set(roles) or "deliver" not in pipelines or "feature" in pipelines:
+        return {}
+    mine = lambda table: file_raw.get(table) or {}
+    out = {}
+    if "design" not in mine("pipelines"):
         out["pipelines"] = {"design": copy.deepcopy(PIPELINES["design"])}
-    elif pipelines["design"].get("output") != "design":
-        raise ValueError("a pipeline named `design` exists and is not a design pipeline")
-    if "design" not in (merged.get("rubrics") or {}):
+    if "design" not in mine("rubrics"):
         out["rubrics"] = copy.deepcopy(RUBRICS)
+    design_output = pipelines["design"].get("output", "design") if "design" in pipelines else "design"    # the owner's (file or overlay) over the built-in one
+    if "feature" not in mine("workflows") and design_output == "design":      # a design pipeline of the owner's that is not one gets no built-in workflow
+        out["workflows"] = copy.deepcopy(WORKFLOWS)
     return out
 
 
 def standard():
-    """A copy of the standard additions to the draft: the guard plugin and roles of the Claude agent, the pipelines, the design rubric
-    and the `feature` workflow."""
-    return {"agents": {"claude": {"guard_plugin": GUARD_PLUGIN, "roles": copy.deepcopy(ROLES)}},
-            "pipelines": copy.deepcopy(PIPELINES), "rubrics": copy.deepcopy(RUBRICS), "workflows": copy.deepcopy(WORKFLOWS)}
+    """A copy of the standard additions to the draft: the guard plugin and roles of the Claude agent and the pipelines. The design
+    pipeline, its rubric and the `feature` workflow are built in (`built_in`), not written into the config."""
+    pipelines = {name: copy.deepcopy(p) for name, p in PIPELINES.items() if name != "design"}
+    return {"agents": {"claude": {"guard_plugin": GUARD_PLUGIN, "roles": copy.deepcopy(ROLES)}}, "pipelines": pipelines}

@@ -105,6 +105,13 @@ def merge(file_raw, overlay):
     return merge_value(copy.deepcopy(file_raw), overlay, ())
 
 
+def effective(file_raw, overlay):
+    """The config the server runs: `merge`, with what is built in (`defaults.built_in`) where the owner has set nothing of that name."""
+    from . import defaults
+    base = defaults.built_in(file_raw, merge(file_raw, overlay))
+    return merge_value(merge_value(base, file_raw, ()), overlay, ())
+
+
 def flatten(raw, where=()):
     """Every value of a config as {path: value}: tables go down, keyed lists go down by their key, other lists are one value."""
     out = {}
@@ -157,7 +164,7 @@ def plan(config_path, new_overlay):
     from . import config as config_module
     file_raw, overlay, merged = config_module.load_layers(config_path)
     check(new_overlay)
-    new_merged = merge(file_raw, new_overlay)
+    new_merged = effective(file_raw, new_overlay)
     new_config = config_module.parse(new_merged)
     found = changes(merged, new_merged)
     guarded = [c for c in found if c["guarded"]]
