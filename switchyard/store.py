@@ -136,6 +136,7 @@ EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended"
                "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed")
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
+from .model import WORKFLOW_STATES  # noqa: E402
 WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
 RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
@@ -335,7 +336,12 @@ class Store:
         """Move the workflow and write the transition row in one transaction. `expect`: the state(s) it must be in, else StoreError (a
         double click or a racing outcome). `fields` set columns of the workflow in the same step. Entering `ready`, `stopped` or
         `failed` ends it; leaving `failed` (Retry) clears the end, and a StoreError names a task that has another active workflow."""
+        row = None
         columns = {"design_path", "design_branch", "design_pr", "approved_sha", "revisions"}
+        if to_state not in WORKFLOW_STATES:
+            raise StoreError(f"to_state must be one of {WORKFLOW_STATES}, not {to_state!r}")
+        if expect is None:
+            raise StoreError("a transition names the state it expects: a late outcome must not move a workflow that has moved on")
         if set(fields) - columns:
             raise StoreError(f"cannot set {sorted(set(fields) - columns)} on a workflow")
         if actor not in ("owner", "switchyard"):
@@ -354,8 +360,10 @@ class Store:
                 self.db.execute(f"UPDATE workflows SET {', '.join(sets)} WHERE id = ?", [to_state, ended, *fields.values(), workflow_id])
                 self.db.execute("INSERT INTO transitions (workflow_id, at, from_state, to_state, actor, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
                                 (workflow_id, self.now(), row["state"], to_state, actor, reason, run_id))
-        except sqlite3.IntegrityError:
-            raise StoreError(f"{row['project']}/{row['task_ref']} already has an active workflow") from None
+        except sqlite3.IntegrityError as err:
+            if row is not None and self.active_workflow(row["project"], row["task_ref"]) not in (None, self.workflow(workflow_id)):
+                raise StoreError(f"{row['project']}/{row['task_ref']} already has an active workflow") from None
+            raise StoreError(f"the transition was refused by the store: {err}") from None
         self.changed()
 
     def transitions_of(self, workflow_id):
@@ -363,6 +371,8 @@ class Store:
 
     def add_child(self, workflow_id, plan_id, depends_on, entry_hash):
         """The row that is written before the tracker is asked to create the item (workflow.md 6.5)."""
+        if not isinstance(depends_on, (list, tuple)):
+            raise StoreError("depends_on is a list of plan ids")
         try:
             with self.transaction():
                 self.db.execute("INSERT INTO children (workflow_id, plan_id, depends_on, entry_hash) VALUES (?, ?, ?, ?)",
@@ -375,11 +385,17 @@ class Store:
         allowed = {"task_ref", "task_key", "depends_on", "entry_hash", "dropped_at"}
         if set(fields) - allowed:
             raise StoreError(f"cannot set {sorted(set(fields) - allowed)} on a child")
+        if not fields:
+            raise StoreError("set_child needs a field to set")
         if "depends_on" in fields:
+            if not isinstance(fields["depends_on"], (list, tuple)):
+                raise StoreError("depends_on is a list of plan ids")
             fields["depends_on"] = json.dumps(list(fields["depends_on"]))
         with self.transaction():
-            self.db.execute(f"UPDATE children SET {', '.join(f'{k} = ?' for k in fields)} WHERE workflow_id = ? AND plan_id = ?",
-                            [*fields.values(), workflow_id, plan_id])
+            done = self.db.execute(f"UPDATE children SET {', '.join(f'{k} = ?' for k in fields)} WHERE workflow_id = ? AND plan_id = ?",
+                                   [*fields.values(), workflow_id, plan_id])
+            if done.rowcount != 1:
+                raise StoreError(f"{workflow_id} has no child {plan_id}")
         self.changed()
 
     def children_of(self, workflow_id):
@@ -388,6 +404,9 @@ class Store:
 
     def add_scores(self, run_id, seq, rubric, scores):
         """The scores of one review stage, all or none. `scores`: [(dimension, value, reason)]."""
+        for dimension, value, reason in scores:
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 10 or not isinstance(dimension, str) or not str(reason).strip():
+                raise StoreError(f"not a score: {(dimension, value, reason)!r}")
         with self.transaction():
             for dimension, value, reason in scores:
                 self.db.execute("INSERT INTO scores (run_id, seq, rubric, dimension, value, reason) VALUES (?, ?, ?, ?, ?, ?)",

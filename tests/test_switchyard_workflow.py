@@ -46,11 +46,19 @@ class Plan(unittest.TestCase):
             "self dependency": block([dict(ENTRY, depends_on=["S1"])]),
             "repeated dependency": block([ENTRY, dict(ENTRY, id="S2", depends_on=["S1", "S1"])]),
             "cycle": block([dict(ENTRY, depends_on=["S2"]), dict(ENTRY, id="S2", depends_on=["S1"])]),
+            "depends_on not a list": block([dict(ENTRY, depends_on="S1")]),
+            "depends_on not strings": block([dict(ENTRY, depends_on=[1])]),
+            "entry not an object": block(["x"]),
+            "criterion not a string": block([dict(ENTRY, criteria=[1])]),
+            "deeply nested": "```switchyard-plan\n" + "[" * 100000 + "\n```\n",
             "too many": block([dict(ENTRY, id=f"S{i}") for i in range(plan.MAX_ENTRIES + 1)]),
         }
         for name, text in bad.items():
             with self.subTest(name), self.assertRaises(plan.PlanError):
                 plan.parse(text)
+
+    def test_a_crlf_document_parses(self):
+        self.assertEqual(len(plan.parse(block([ENTRY]).replace("\n", "\r\n"))), 1)
 
     def test_the_cycle_message_names_the_path(self):
         with self.assertRaisesRegex(plan.PlanError, "S1 -> S2 -> S1"):
@@ -59,9 +67,10 @@ class Plan(unittest.TestCase):
     def test_the_hash_changes_with_what_the_tracker_shows_and_with_nothing_else(self):
         a = plan.parse(block([ENTRY]))[0]
         b = plan.parse(block([dict(ENTRY, depends_on=[])]))[0]
-        c = plan.parse(block([dict(ENTRY, brief="Other.")]))[0]
         self.assertEqual(plan.entry_hash(a), plan.entry_hash(b))
-        self.assertNotEqual(plan.entry_hash(a), plan.entry_hash(c))
+        for change in ({"brief": "Other."}, {"title": "Other"}, {"criteria": ["x"]}):
+            self.assertNotEqual(plan.entry_hash(a), plan.entry_hash(plan.parse(block([dict(ENTRY, **change)]))[0]), change)
+        self.assertEqual(plan.entry_hash(a), plan.entry_hash(plan.parse(block([dict(ENTRY, id="Z9")]))[0]))      # the id is not shown by the tracker
 
 
 class Scores(unittest.TestCase):
@@ -164,13 +173,13 @@ class Tables(unittest.TestCase):
 
     def test_ending_frees_the_claim_and_retry_takes_it_back_unless_another_is_active(self):
         self.st.start_workflow("w1", "ex", "1", "design")
-        self.st.transition("w1", "failed", "switchyard", "failed")
+        self.st.transition("w1", "failed", "switchyard", "failed", expect="designing")
         self.assertIsNotNone(self.st.workflow("w1")["ended_at"])
         self.st.start_workflow("w2", "ex", "1", "design")                              # a new one while the first has ended
         with self.assertRaisesRegex(store.StoreError, "already has an active workflow"):
             self.st.transition("w1", "designing", "owner", "retry", expect="failed")
         self.assertEqual(self.st.workflow("w1")["state"], "failed")                    # nothing changed
-        self.st.transition("w2", "stopped", "owner", "stop")
+        self.st.transition("w2", "stopped", "owner", "stop", expect="designing")
         self.st.transition("w1", "designing", "owner", "retry", expect="failed")
         self.assertIsNone(self.st.workflow("w1")["ended_at"])
 
@@ -182,12 +191,27 @@ class Tables(unittest.TestCase):
 
     def test_an_ended_workflow_other_than_failed_cannot_be_reopened_or_re_ended(self):
         self.st.start_workflow("w1", "ex", "1", "design")
-        self.st.transition("w1", "stopped", "owner", "stop")
+        self.st.transition("w1", "stopped", "owner", "stop", expect="designing")
         ended = self.st.workflow("w1")["ended_at"]
         for to in ("failed", "designing"):
             with self.subTest(to), self.assertRaisesRegex(store.StoreError, "has ended"):
-                self.st.transition("w1", to, "switchyard", "late")
+                self.st.transition("w1", to, "switchyard", "late", expect="stopped")
         self.assertEqual(self.st.workflow("w1")["ended_at"], ended)
+
+    def test_set_child_and_transition_refuse_what_is_not_there(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        with self.assertRaisesRegex(store.StoreError, "no child"):
+            self.st.set_child("w1", "S9", task_ref="1")
+        with self.assertRaises(store.StoreError):
+            self.st.set_child("w1", "S9")
+        with self.assertRaises(store.StoreError):
+            self.st.add_child("w1", "S1", "S0", "h")
+        with self.assertRaises(store.StoreError):
+            self.st.transition("w1", "approvd", "owner", "x", expect="designing")
+        with self.assertRaises(store.StoreError):
+            self.st.transition("nope", "approved", "owner", "x", expect="designing")
+        with self.assertRaisesRegex(store.StoreError, "names the state it expects"):
+            self.st.transition("w1", "approved", "owner", "x")
 
     def test_a_child_written_twice_is_a_store_error(self):
         self.st.start_workflow("w1", "ex", "1", "design")
@@ -198,9 +222,9 @@ class Tables(unittest.TestCase):
     def test_bad_actor_and_bad_fields_are_refused(self):
         self.st.start_workflow("w1", "ex", "1", "design")
         with self.assertRaises(store.StoreError):
-            self.st.transition("w1", "approved", "model", "x")
+            self.st.transition("w1", "approved", "model", "x", expect="designing")
         with self.assertRaises(store.StoreError):
-            self.st.transition("w1", "approved", "owner", "x", state="ready")
+            self.st.transition("w1", "approved", "owner", "x", expect="designing", state="ready")
 
     def test_children_scores_and_the_run_columns(self):
         self.st.start_workflow("w1", "ex", "1", "design")
@@ -216,8 +240,9 @@ class Tables(unittest.TestCase):
         self.st.add_stage("r1", 1, "review", "claude")
         self.st.add_scores("r1", 1, "design", [("fit", 9, "ok"), ("scope", 7, "wide")])
         self.assertEqual([(s["dimension"], s["value"]) for s in self.st.scores_of("r1")], [("fit", 9), ("scope", 7)])
-        with self.assertRaises(Exception):
-            self.st.add_scores("r1", 1, "design", [("fit", 11, "too high")])
+        for bad in ([("fit", 9.5, "float")], [("fit", 9, "ok"), ("scope", 11, "x")], [("fit", 9, " ")]):
+            with self.subTest(bad=bad), self.assertRaises(store.StoreError):
+                self.st.add_scores("r1", 1, "design", bad)
         self.assertEqual(len(self.st.scores_of("r1")), 2)
 
     def test_an_older_store_gains_the_run_columns(self):

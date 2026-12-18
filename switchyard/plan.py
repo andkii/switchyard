@@ -6,6 +6,7 @@ import re
 from .model import PlanEntry
 
 BLOCK = re.compile(r"^```switchyard-plan[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
+MAX_BYTES = 200_000
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 KEYS = {"id", "title", "brief", "criteria", "depends_on"}
 MAX_ENTRIES = 40
@@ -19,12 +20,14 @@ def parse(text):
     """The plan of a design document as a tuple of PlanEntry. PlanError says what is wrong: no block or more than one, not JSON,
     an unknown key, a duplicate or badly formed id, an entry with no title or no checkable criterion, a dependency that is not an
     entry, or a cycle."""
-    blocks = BLOCK.findall(text)
+    blocks = BLOCK.findall(text.replace("\r\n", "\n"))
     if len(blocks) != 1:
         raise PlanError(f"the design must hold exactly one switchyard-plan block, it holds {len(blocks)}")
+    if len(blocks[0]) > MAX_BYTES:
+        raise PlanError(f"the switchyard-plan block is over {MAX_BYTES} characters")
     try:
         raw = json.loads(blocks[0])
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:
         raise PlanError(f"the switchyard-plan block is not JSON: {err}") from None
     if not isinstance(raw, list) or not raw:
         raise PlanError("the switchyard-plan block must be a non-empty JSON list")
