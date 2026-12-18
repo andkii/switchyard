@@ -26,7 +26,7 @@ from .model import Task
 from .store import ActiveRun, Store, StoreError
 
 PROMPT_DIR = os.path.join(os.path.dirname(__file__), "prompts")
-PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir")
+PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note")
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 
 
@@ -491,6 +491,9 @@ class Runner:
         if "{owner_comments}" in template or "{design_dir}" in template:
             values["owner_comments"] = self.workflows.owner_comment_text(run)
             values["design_dir"] = self.workflows.design_dir(run)
+        if "{design_change_note}" in template:
+            values["design_change_note"] = ("If the design this task belongs to is wrong, or cannot be built as it is written, stop and write what must change "
+                                            "under the heading `## Design change needed`: do not work around it." if run["plan_id"] else "")
         if "{findings}" in template:
             found = []
             for r, sp in rows:
@@ -734,7 +737,14 @@ class Runner:
             dirty = os.path.isdir(run["worktree"]) and githost.is_dirty(run["worktree"])
         except githost.GitHostError:
             dirty = False
-        design = {}
+        design, change = {}, ""
+        if run["plan_id"] and outcome in ("review_ready", "checks_failed"):        # a child's author found the design wrong (workflow.md 6.3)
+            for stage in reversed(stages):
+                change = verdict.design_change(stage["output"] or "") if stage["status"] == "succeeded" else ""
+                if change:
+                    outcome = "design_change"
+                    notes.append("A design change is needed:\n" + change)
+                    break
         if pipeline.output == "design":
             outcome, pr_url, design, more = self.finish_design(run, project, task, pipeline, outcome, stages, dirty, commits)
             notes += more
@@ -765,6 +775,11 @@ class Runner:
         self.set_state(project, run_id, project.state_in_review, task.ref, "in_review")
         self.audit(run, project, task)
         self.store.end_run(run_id, outcome)
+        if run["workflow_id"] and run["plan_id"]:
+            try:
+                self.workflows.on_child_end(run, outcome, change)
+            except Exception as err:
+                self.event("run_error", {"error": f"workflow: {type(err).__name__}: {err}"}, run_id)
         if run["workflow_id"] and not run["plan_id"]:
             try:
                 self.workflows.on_design_end(run, outcome, design)

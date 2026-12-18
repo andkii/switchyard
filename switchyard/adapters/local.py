@@ -101,6 +101,22 @@ def create_child(req, data, path):
     return {"ref": task["ref"], "key": task["key"], "url": ""}
 
 
+def update_child(req, data, path):
+    """New title, brief and criteria for a task made by `create_child`; its marker and the rest are kept (workflow.md 6.5)."""
+    task = find(data, req.get("ref"))
+    title, brief, criteria = (req.get(k) for k in ("title", "brief", "criteria"))
+    if not task.get("marker"):
+        raise Refused("update_child: that task was not made by Switchyard")
+    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
+        raise Refused("update_child: title and brief must be strings, and the title not empty")
+    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
+        raise Refused("update_child: criteria must be a list of strings")
+    scrub = lambda text: "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))     # noqa: E731
+    task.update(title=" ".join(title.split()), brief=scrub(brief), criteria=[scrub(c).strip() for c in criteria if scrub(c).strip()])
+    save(path, data)
+    return {}
+
+
 def handle(req, path):
     if not isinstance(req, dict):
         raise Refused("request must be a JSON object")
@@ -135,6 +151,8 @@ def handle(req, path):
         return {}
     if op == "create_child":
         return create_child(req, data, path)
+    if op == "update_child":
+        return update_child(req, data, path)
     if op == "mark_ready":
         task = find(data, req.get("ref"))
         if not isinstance(req.get("ready"), bool):

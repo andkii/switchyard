@@ -176,8 +176,8 @@ function renderNeeds(st) {
 
 // --- runs: the Running panel, pending actions, the run detail (design workflow.md P2c-4, S§8, S§9.5) ------------
 
-const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed"]);
-const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped"};
+const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed", "design_change"]);
+const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
 let runDetail = null;              // {id} while the drawer shows a run
 let noticeTimer = null;
 
@@ -692,10 +692,21 @@ function workflowNodes(d) {
           act2("approve", {head_sha: doc.head_sha}, "Approved.")().then(() => { e.target.disabled = false; });
         }}, "Approve"));
   }
+  if (d.state === "rework") {
+    const why = el("textarea", {rows: 3, placeholder: "Why the design stands (needed to dismiss)", maxlength: 20000});
+    buttons.push(why,
+      el("button", {type: "button", title: "Run a revision with these design changes as its comments, on a new branch and pull request", disabled: d.revisions >= d.max_revisions,
+        onclick: act2("send_back", {}, "Sent back to design.")}, "Send back to design"),
+      el("button", {type: "button", title: "Keep the design as it is and go on", onclick: () => act2("dismiss", {reason: why.value}, "Dismissed.")()}, "Dismiss"));
+  }
   if (d.state === "failed") buttons.push(el("button", {type: "button", onclick: act2("retry", {}, "Retrying.")}, "Retry"));
   if (d.state === "approved") buttons.push(el("button", {type: "button", title: "Some child tasks could not be created: make the missing ones", onclick: act2("retry", {}, "Children created.")}, "Create missing children"));
   if (!d.ended_at) buttons.push(el("button", {type: "button", onclick: () => { if (confirm("Stop this design? Children already created stay in the tracker.")) act2("stop", {}, "Stopped.")(); }}, "Stop"));
   nodes.push(el("div", {class: "answer"}, ...buttons));
+  if (d.state === "rework") {
+    const changes = d.design_changes || [];
+    nodes.push(el("h3", null, "Design changes needed", el("span", null, changes.length)), ...changes.map(c => el("div", {class: "event"}, c.slice(0, 2000))));
+  }
   if (d.children.length) {
     const byId = Object.fromEntries(d.children.map(c => [c.plan_id, c]));
     const latest = id => (d.runs || []).filter(r => r.plan_id === id).sort((a, b) => b.started_at - a.started_at)[0];

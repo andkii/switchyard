@@ -53,6 +53,14 @@ def parse(text):
     return Verdict(lines, section(text, FINDINGS_HEADING))
 
 
+DESIGN_CHANGE_HEADING = "## Design change needed"
+
+
+def design_change(text):
+    """What an implement stage says must change in the design (workflow.md 6.3): the lines under its heading, or "" when it has none."""
+    return "\n".join(section(text, DESIGN_CHANGE_HEADING))
+
+
 def asks_questions(text):
     """The stage wrote the questions heading with at least one line under it."""
     return bool(section(text, QUESTIONS_HEADING))

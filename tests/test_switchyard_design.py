@@ -14,7 +14,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import tracker, web, workflow  # noqa: E402
+from switchyard import tracker, verdict, web, workflow  # noqa: E402
 from switchyard.store import StoreError  # noqa: E402
 from test_switchyard_runner import Api, Base, PASS, pipelines, task  # noqa: E402
 
@@ -490,6 +490,157 @@ class Children(DesignBase):
         self.r.join(other["run_id"], 60)
         with self.assertRaisesRegex(workflow.WorkflowError, "children run while it is implementing"):
             self.flows.run_child(other["workflow_id"], "S1")
+
+
+CHANGE = "Some text.\n## Design change needed\nS1 cannot be built: the table it extends is gone.\n"
+
+
+class Rework(DesignBase):
+    approved, tasks, children_in_tracker, merged_design = Children.approved, Children.tasks, Children.children_in_tracker, Children.merged_design
+
+    def publish_design(self, wid):
+        """The design PR is merged: its file is on the default branch of the remote."""
+        subprocess.run(["git", "-C", self.repo, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", f"{self.state(wid)['design_branch']}:main"], check=True)
+        self.merged_design()
+        self.behavior({"author": {"touch": ["child.txt"]}, "review": {"text": PASS}})            # a child changes code, not the design file
+
+    def run_change(self, wid, plan_id="S1"):
+        self.behavior({"author": {"commit": False, "text": CHANGE}, "review": {"text": PASS}})
+        out = self.flows.run_child(wid, plan_id)
+        self.r.join(out["run_id"], 60)
+        return out
+
+    def test_the_heading_is_read_from_the_authors_text(self):
+        self.assertEqual(verdict.design_change(CHANGE), "S1 cannot be built: the table it extends is gone.")
+        self.assertEqual(verdict.design_change("All done.\n## Findings\nnone\n"), "")
+
+    def test_a_child_ending_with_a_design_change_moves_the_workflow_to_rework_and_says_so(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        out = self.run_change(wid)
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "design_change")
+        self.assertEqual(self.state(wid)["state"], "rework")
+        last = self.r.store.transitions_of(wid)[-1]
+        self.assertEqual((last["to_state"], last["actor"], last["run_id"]), ("rework", "switchyard", out["run_id"]))
+        self.assertIn("the table it extends is gone", last["reason"])
+        said = [c["argv"][-1] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
+        self.assertTrue(any("needs a design change" in body for body in said))
+        with self.assertRaisesRegex(workflow.WorkflowError, "children run while it is implementing"):
+            self.flows.run_child(wid, "S2")
+        self.assertIn("## Design change needed", [r for r in self.records("author")][-1]["prompt"])      # the child's prompt offers it
+
+    def test_a_failed_child_with_the_heading_stays_failed(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        self.behavior({"author": {"commit": False, "text": CHANGE, "exit": 1}, "review": {"text": PASS}})
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
+        self.assertEqual(self.state(wid)["state"], "implementing")
+
+    def test_a_second_design_change_adds_its_text(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        out = self.run_change(wid)
+        self.flows.on_child_end(self.r.store.run(out["run_id"]), "design_change", "S2 also needs it")
+        changes = self.flows.design_changes(self.state(wid))
+        self.assertEqual(len(changes), 2)
+        self.assertIn("the table it extends is gone", changes[0])
+        self.assertTrue(changes[1].endswith("S2 also needs it"))
+
+    def test_send_back_runs_a_revision_on_a_new_branch_with_a_new_pr_and_the_changes_as_comments(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        old_branch = self.state(wid)["design_branch"]
+        self.run_change(wid)
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC + "\nReworked.\n"}}, "review": {"text": PASS + SCORES}})
+        again = self.flows.send_back(wid)
+        self.r.join(again["run_id"], 60)
+        w = self.state(wid)
+        self.assertEqual((w["state"], w["revisions"]), ("awaiting_owner", 1))
+        self.assertNotEqual(w["design_branch"], old_branch)
+        creates = [c for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "create"]]
+        self.assertEqual(len(creates), 2)                                                # a new draft PR
+        revising = next(t for t in self.r.store.transitions_of(wid) if t["to_state"] == "revising")
+        self.assertEqual(revising["actor"], "owner")
+        self.assertIn("replaces pull request #7", revising["reason"])
+        prompt = [r for r in self.records("author") if "Reworked" not in r["prompt"]][-1]["prompt"]
+        self.assertIn("the table it extends is gone", prompt)
+
+    def test_send_back_and_dismiss_are_for_rework_only_dismiss_needs_a_reason_and_max_revisions_holds(self):
+        wid, _ = self.approved()
+        with self.assertRaisesRegex(workflow.WorkflowError, "only one that needs rework"):
+            self.flows.send_back(wid)
+        with self.assertRaisesRegex(workflow.WorkflowError, "only one that needs rework"):
+            self.flows.dismiss(wid, "x")
+        self.publish_design(wid)
+        self.run_change(wid)
+        with self.assertRaisesRegex(workflow.WorkflowError, "Dismiss needs a reason"):
+            self.flows.dismiss(wid, "  ")
+        self.r.store.transition(wid, "rework", "switchyard", "x", expect="rework", revisions=2)       # the cap is reached
+        with self.assertRaisesRegex(workflow.WorkflowError, "most this workflow allows"):
+            self.flows.send_back(wid)
+        self.flows.dismiss(wid, "the table is back")
+        last = self.r.store.transitions_of(wid)[-1]
+        self.assertEqual((last["to_state"], last["actor"], last["reason"]), ("implementing", "owner", "the table is back"))
+
+    def test_every_child_ready_ends_the_workflow_ready(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        first = self.flows.run_child(wid, "S1")
+        self.r.join(first["run_id"], 60)
+        self.assertEqual(self.state(wid)["state"], "implementing")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}], f)
+        second = self.flows.run_child(wid, "S2")
+        self.r.join(second["run_id"], 60)
+        w = self.state(wid)
+        self.assertEqual((w["state"], w["ended_at"] is not None), ("ready", True))
+        self.assertEqual(self.r.store.transitions_of(wid)[-1]["actor"], "switchyard")
+
+    def reapprove(self, wid, plan_entries):
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: "# D\n\n```switchyard-plan\n" + json.dumps(plan_entries) + "\n```\n"}}, "review": {"text": PASS + SCORES}})
+        again = self.flows.send_back(wid)
+        self.r.join(again["run_id"], 60)
+        sha = self.head(wid)
+        self.view(sha=sha)
+        return sha
+
+    def test_a_reapproval_updates_adds_and_drops_children_and_refuses_a_change_to_one_that_ran(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        self.run_change(wid)                                   # S1 has a run; S2 has none
+        kids = {c["plan_id"]: c for c in self.r.store.children_of(wid)}
+        same_s1 = dict(PLAN[0])
+        changed_s1 = dict(PLAN[0], brief="Do it differently.")
+        new_s2 = dict(PLAN[1], brief="Then something else.")
+        s3 = {"id": "S3", "title": "Third", "brief": "Also.", "criteria": ["c"], "depends_on": []}
+        sha = self.reapprove(wid, [changed_s1, new_s2])
+        with self.assertRaisesRegex(workflow.WorkflowError, "S1 was changed, but its child .* already has a run"):
+            self.flows.approve(wid, sha)
+        self.assertEqual(self.state(wid)["state"], "awaiting_owner")
+        # a change to S2 only (no run), S3 added: S2 is updated, S3 is made
+        data = [same_s1, new_s2, s3]
+        self.r.store.transition(wid, "revising", "owner", "again", expect="awaiting_owner", revisions=1)
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: "# D\n\n```switchyard-plan\n" + json.dumps(data) + "\n```\n"}}, "review": {"text": PASS + SCORES}})
+        again = self.flows.launch(wid, skip_approval=True)
+        self.r.join(again["run_id"], 60)
+        sha = self.head(wid)
+        self.view(sha=sha)
+        done = self.flows.approve(wid, sha)
+        self.assertIsNone(done["children_error"])
+        tasks = self.tasks()
+        self.assertEqual(tasks[kids["S2"]["task_ref"]]["brief"].split("\n")[0], "Then something else.")
+        self.assertEqual([c["plan_id"] for c in self.r.store.children_of(wid)], ["S1", "S2", "S3"])
+        self.assertEqual(self.state(wid)["state"], "implementing")
+        # S2 removed: dropped, its ticket told, the item itself untouched
+        self.r.store.transition(wid, "rework", "switchyard", "x", expect="implementing")
+        sha = self.reapprove(wid, [same_s1, s3])
+        self.flows.approve(wid, sha)
+        kids = {c["plan_id"]: c for c in self.r.store.children_of(wid)}
+        self.assertIsNotNone(kids["S2"]["dropped_at"])
+        self.assertIsNone(kids["S1"]["dropped_at"])
+        self.assertIn(kids["S2"]["task_ref"], self.tasks())
 
 
 class Routes(DesignBase):

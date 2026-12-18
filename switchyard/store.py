@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS scores (
   FOREIGN KEY (run_id, seq) REFERENCES stages(run_id, seq)
 );
 """
-OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped")
+OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped", "design_change")
 APPROVAL_STATES = ("approved", "withdrawn")
 APPROVAL_BY = ("owner", "policy")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
