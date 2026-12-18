@@ -569,8 +569,13 @@ class OneConfig(Fixture):
         self.assertIn("ceiling_pct", str(raised.exception))
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class BuiltInPlan(Fixture):
+    def test_saving_nothing_on_a_server_with_the_built_ins_changes_and_confirms_nothing(self):
+        merged = config.load_layers(self.path)[2]
+        self.assertIn("feature", merged.get("workflows", {}))                          # the fixture has the roles and a deliver pipeline
+        plan = settings.plan(self.path, {})
+        self.assertEqual((plan["changes"], plan["guarded"], plan["new_merged"] == merged), ([], [], True))
 
 
 class BuiltIn(unittest.TestCase):
@@ -617,6 +622,21 @@ class BuiltIn(unittest.TestCase):
         keep = dict(roles, pipelines={"deliver": {}, "design": {"output": "design"}}, rubrics={"design": {"dimensions": []}})
         self.assertEqual(sorted(built(keep)), ["workflows"])                                                 # their pipeline and rubric stay
 
+    def test_an_overlay_can_replace_the_phases_and_a_changed_design_pipeline_output_drops_the_built_in_workflow_without_breaking_the_config(self):
+        file_raw = self.file()
+        only = config.parse(settings.effective(file_raw, {"workflows": {"feature": {"phases": [{"name": "implement", "pipeline": "deliver"}]}}}))
+        self.assertEqual([p.name for p in only.workflows["feature"].phases], ["implement"])                  # replaced whole: phases is not a keyed list
+        odd = config.parse(settings.effective(file_raw, {"pipelines": {"design": {"output": "pr"}}}))
+        self.assertEqual(odd.workflows, {})                                                                   # parses: no workflow points at a pipeline that is not a design one
+
+    def test_a_built_in_only_install_saves_an_empty_overlay_with_no_change_and_no_guarded_review(self):
+        file_raw = self.file()
+        merged = settings.effective(file_raw, {})
+        self.assertEqual([c for c in settings.changes(merged, settings.effective(file_raw, {})) if c["guarded"]], [])
+        self.assertNotIn("design", merged.get("workflows", {}))
+        self.assertIn("feature", merged["workflows"])                                                          # in the config the server runs and the page shows
+        self.assertNotIn("workflows", file_raw)                                                                # and not in the file; the overlay a save writes starts from the overlay
+
     def test_the_effective_config_is_what_the_settings_plan_and_the_selftest_see(self):
         file_raw = self.file()
         merged = settings.effective(file_raw, {})
@@ -624,3 +644,7 @@ class BuiltIn(unittest.TestCase):
         base = config.parse(merged)
         without = config.parse(settings.merge(file_raw, {}))
         self.assertEqual(selftest.marker_material(base), selftest.marker_material(without))                # the selftest marker is not made stale by it
+
+
+if __name__ == "__main__":
+    unittest.main()

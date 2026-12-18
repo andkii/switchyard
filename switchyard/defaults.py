@@ -90,8 +90,8 @@ def built_in(file_raw, merged):
         out["pipelines"] = {"design": copy.deepcopy(PIPELINES["design"])}
     if "design" not in mine("rubrics"):
         out["rubrics"] = copy.deepcopy(RUBRICS)
-    design = out.get("pipelines", {}).get("design") or pipelines.get("design") or {}
-    if "feature" not in mine("workflows") and design.get("output") == "design":      # not a pipeline of the owner's that has the name but is not one
+    design_output = pipelines["design"].get("output", "design") if "design" in pipelines else "design"    # the owner's (file or overlay) over the built-in one
+    if "feature" not in mine("workflows") and design_output == "design":      # a design pipeline of the owner's that is not one gets no built-in workflow
         out["workflows"] = copy.deepcopy(WORKFLOWS)
     return out
 
