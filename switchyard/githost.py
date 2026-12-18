@@ -177,9 +177,9 @@ SWITCHYARD_MARK = "<!-- switchyard -->"
 
 
 def pr_view(repo, number, command="gh"):
-    """{headRefOid, state, comments, reviews} of one PR (gh pr view --json)."""
+    """{headRefOid, state, comments, reviews, headRefName, isDraft, baseRefName} of one PR (gh pr view --json)."""
     try:
-        proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", "headRefOid,state,comments,reviews,headRefName,isDraft"],
+        proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", "headRefOid,state,comments,reviews,headRefName,isDraft,baseRefName"],
                               cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise GitHostError(f"gh pr view: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")

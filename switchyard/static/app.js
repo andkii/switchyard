@@ -669,7 +669,10 @@ async function refreshWorkflow() {
 
 function workflowNodes(d) {
   const doc = d.document || {};
-  const act2 = (what, body, done) => async () => { if (await act(`/api/workflows/${encodeURIComponent(d.id)}/${what}`, body, done)) openWorkflow(d.id); };
+  const act2 = (what, body, done) => async () => {
+    const out = await act(`/api/workflows/${encodeURIComponent(d.id)}/${what}`, body, done);
+    if (out) { openWorkflow(d.id); if (out.children_error) notice(out.children_error, true); }     // approved, but some children are missing: say why
+  };
   const nodes = [el("div", {class: "meta"}, ...[d.project, d.task_ref, d.kind, FLOW_STATE[d.state] || d.state, `${d.revisions}/${d.max_revisions} revisions`,
     d.design_pr ? `PR #${d.design_pr}` : null].filter(Boolean).map(m => el("span", null, m)))];
   for (const problem of doc.problems || []) nodes.push(el("div", {class: "err"}, problem));

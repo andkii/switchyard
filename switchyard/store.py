@@ -271,6 +271,9 @@ class Store:
         where = " WHERE ended_at IS NULL" if active_only else ""
         return [dict(r) for r in self.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at, id")]
 
+    def runs_of_workflow(self, workflow_id):
+        return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE workflow_id = ? ORDER BY started_at, id", (workflow_id,))]
+
     def runs_of(self, project, task_ref):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? ORDER BY started_at DESC, id DESC", (project, task_ref))]
 
@@ -318,6 +321,12 @@ class Store:
 
     def workflow(self, workflow_id):
         row = self.db.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+        return dict(row) if row else None
+
+    def child_by_task(self, project, task_ref):
+        """The child row whose tracker item is `task_ref` of `project`, or None: a task that belongs to a workflow's plan."""
+        row = self.db.execute("SELECT c.* FROM children c JOIN workflows w ON w.id = c.workflow_id WHERE w.project = ? AND c.task_ref = ?",
+                              (project, task_ref)).fetchone()
         return dict(row) if row else None
 
     def active_workflow(self, project, task_ref):

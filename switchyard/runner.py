@@ -211,7 +211,8 @@ class Runner:
         if project is None:
             return self.refuse(project_id, task_ref, "project", f"{project_id!r} is not a project of the config", quiet)
         try:
-            task = self.gate_task(project, task_ref, ready=workflow is None or not workflow.get("skip_approval"))
+            task = self.gate_task(project, task_ref, ready=workflow is None or not workflow.get("skip_approval"),
+                                  unstarted=bool(workflow and workflow.get("plan_id")))
             pipeline = self.gate_pipeline(project, task, workflow["phase"] if workflow else None)
             run = self.gate_start(project, task, pipeline, trigger, workflow)
         except Refused as r:
@@ -230,7 +231,7 @@ class Runner:
             thread.join()
         return {"run_id": run["id"]}
 
-    def gate_task(self, project, task_ref, ready=True):
+    def gate_task(self, project, task_ref, ready=True, unstarted=False):
         """`ready` False: a design revision or retry of a task that is already in the owner's hands, so approval is not asked again."""
         try:
             task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
@@ -238,6 +239,8 @@ class Runner:
             raise Refused("is_ready", f"the task could not be read from the tracker: {err}") from None
         if not ready and task.category in ("completed", "cancelled"):
             raise Refused("is_ready", f"{task.key} is in a {task.category} state: its design cannot go on")
+        if unstarted and task.category not in ("backlog", "unstarted"):         # a child: the owner's Approve is its approval, the tracker's state says whether it was taken
+            raise Refused("is_ready", f"{task.key} is in state {task.state!r} (category {task.category}): only a child in a backlog or unstarted state runs")
         if ready and not tracker.is_ready(task, self.approvals.row(project.id, task.ref)):
             why = (f"is in state {task.state!r} (category {task.category})" if task.category not in ("backlog", "unstarted")
                    else "is not approved (approve it on the page, or mark it ready in the tracker)")
@@ -257,6 +260,8 @@ class Runner:
             if not task.criteria:
                 raise Refused("criteria", f"{task.key} has no acceptance criteria: nothing to {'design against' if phase.name == 'design' else 'check the work against'}")
             return self.config.pipelines[phase.pipeline]
+        if self.store.child_by_task(project.id, task.ref):
+            raise Refused("pipeline", f"{task.key} is a child of a design workflow: it runs from the design page, after the design and its dependencies are merged")
         kind = task.kind or project.default_kind
         pipeline = self.config.pipelines.get(kind)
         if kind in self.config.workflows:

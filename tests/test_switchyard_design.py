@@ -396,6 +396,89 @@ class Children(DesignBase):
         self.r.join(second["run_id"], 60)
         self.assertEqual(self.r.store.run(second["run_id"])["plan_id"], "S2")
 
+    def test_a_child_whose_own_pr_is_merged_does_not_run_again(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        first = self.flows.run_child(wid, "S1")
+        self.r.join(first["run_id"], 60)
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z", "baseRefName": "main"}], f)
+        with self.assertRaisesRegex(workflow.WorkflowError, "its own pull request is already merged"):
+            self.flows.run_child(wid, "S1")
+
+    def test_an_unexpected_error_while_making_children_is_reported_not_raised(self):
+        with mock.patch.object(tracker, "create_child", side_effect=KeyError("ref")):
+            wid, done = self.approved()
+        self.assertIn("KeyError", done["children_error"])
+        self.assertEqual(self.state(wid)["state"], "approved")
+
+    def test_a_childs_prompt_has_no_design_comments_or_directory(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(self.r.workflows.owner_comment_text(self.r.store.run(out["run_id"])), "")
+        self.assertEqual(self.r.workflows.design_dir(self.r.store.run(out["run_id"])), "")
+
+    def test_a_child_that_was_taken_is_not_run_and_is_never_a_plain_run(self):
+        wid, _ = self.approved()
+        kid = self.r.store.children_of(wid)[0]
+        self.r.approvals.approve("ex", kid["task_ref"])                   # the owner approves the child on the page as if it were a task
+        out = self.r.dispatch("ex", kid["task_ref"])
+        self.assertEqual(out["refused"], "pipeline")
+        self.assertIn("child of a design workflow", out["message"])
+        self.merged_design()
+        data = self.tracker_data()
+        for t in data["tasks"]:
+            if t["ref"] == kid["task_ref"]:
+                t["state"] = "Review"
+        self.write_tracker(data["tasks"])
+        with self.assertRaisesRegex(workflow.WorkflowError, "only a child in a backlog or unstarted state runs"):
+            self.flows.run_child(wid, "S1")
+
+    def test_a_checks_failed_pr_that_was_merged_counts_and_the_merge_must_be_into_the_default_branch(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        first = self.flows.run_child(wid, "S1")
+        self.r.join(first["run_id"], 60)
+        self.r.store.db.execute("UPDATE runs SET outcome = 'checks_failed' WHERE id = ?", (first["run_id"],))
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "elsewhere"}], f)
+        with self.assertRaisesRegex(workflow.WorkflowError, "has no merged pull request yet"):
+            self.flows.run_child(wid, "S2")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}], f)
+        out = self.flows.run_child(wid, "S2")
+        self.r.join(out["run_id"], 60)
+
+    def test_a_design_pr_merged_into_another_branch_does_not_count(self):
+        wid, _ = self.approved()
+        with open(os.path.join(self.bin, "view.json")) as f:
+            view = json.load(f)
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            json.dump(dict(view, state="MERGED", baseRefName="elsewhere"), f)
+        with self.assertRaisesRegex(workflow.WorkflowError, "is not merged"):
+            self.flows.run_child(wid, "S1")
+
+    def test_a_dropped_child_or_a_stopped_workflow_does_not_run(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        self.r.store.set_child(wid, "S1", dropped_at=1)
+        with self.assertRaisesRegex(workflow.WorkflowError, "not a child that can run"):
+            self.flows.run_child(wid, "S1")
+        self.flows.stop(wid)
+        with self.assertRaisesRegex(workflow.WorkflowError, "children run while it is implementing"):
+            self.flows.run_child(wid, "S2")
+
+    def test_the_listing_changes_when_a_child_run_starts_and_ends(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        before = self.flows.listing()[0]
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        after = self.flows.listing()[0]
+        self.assertNotEqual((before["runs"], before["active_runs"]), (after["runs"], after["active_runs"]))
+
     def test_only_an_implementing_workflow_runs_children_and_only_known_ones(self):
         wid, _ = self.approved()
         with self.assertRaisesRegex(workflow.WorkflowError, "not a child that can run"):

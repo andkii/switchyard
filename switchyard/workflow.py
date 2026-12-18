@@ -46,7 +46,7 @@ class Workflows:
         return next(p for p in self.definition(row).phases if p.name == "design")
 
     def design_dir(self, run):
-        return self.definition(self.get(run["workflow_id"])).design_dir if run["workflow_id"] else ""
+        return self.definition(self.get(run["workflow_id"])).design_dir if run["workflow_id"] and not run["plan_id"] else ""
 
     def project_of(self, row):
         return self.runner.projects[row["project"]]
@@ -94,7 +94,7 @@ class Workflows:
 
     def owner_comment_text(self, run):
         """`{owner_comments}` of a revision prompt: the comments since the last revision, then the owner's request text."""
-        if not run["workflow_id"]:
+        if not run["workflow_id"] or run["plan_id"]:           # a child's run is not a revision of the design
             return ""
         row = self.get(run["workflow_id"])
         asked = [t["reason"] for t in self.store.transitions_of(row["id"]) if t["to_state"] == "revising"][-1:]
@@ -263,8 +263,8 @@ class Workflows:
                     made = tracker.create_child(command, tracker_project, row["task_ref"], entry.title, brief, list(entry.criteria), None, marker)
                     ref, key = made["ref"], made["key"]
                 self.store.set_child(row["id"], entry.id, task_ref=ref, task_key=key)
-        except (tracker.TrackerError, StoreError) as err:
-            message = f"the children could not all be created: {err}"
+        except Exception as err:         # whatever it is, the workflow stays `approved` and the owner is told, not left with a 500
+            message = f"the children could not all be created: {type(err).__name__}: {err}"
             self.runner.event("tracker_error", {"what": "children of a design", "workflow": row["id"], "error": message})
             return message
         try:
@@ -277,17 +277,20 @@ class Workflows:
     def design_merged(self, row, project):
         """Whether the design pull request is merged (6.3, Children): the child's worktree is branched from the default branch, which then holds the design."""
         try:
-            return githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh).get("state") == "MERGED"
+            view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
+            return view.get("state") == "MERGED" and view.get("baseRefName", project.default_branch) == project.default_branch
         except githost.GitHostError as err:
             raise WorkflowError(f"the design pull request could not be read: {err}", 502) from None
 
     def child_merged(self, project, child):
-        """Whether the newest run of a child that ended `review_ready` has a merged pull request into the default branch."""
+        """Whether a run of this child (a `review_ready` or `checks_failed` one: both push a pull request) has a pull request merged into the
+        default branch."""
         for run in self.store.runs_of(project.id, child["task_ref"]):
-            if run["workflow_id"] and run["outcome"] == "review_ready":
+            if run["plan_id"] == child["plan_id"] and run["workflow_id"] == child["workflow_id"] and run["outcome"] in ("review_ready", "checks_failed"):
                 try:
-                    return any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
-                               for p in githost.prs_of_branch(project.repo, run["branch"], self.runner.gh))
+                    if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
+                           for p in githost.prs_of_branch(project.repo, run["branch"], self.runner.gh)):
+                        return True
                 except githost.GitHostError as err:
                     raise WorkflowError(f"the pull request of {child['task_key']} could not be read: {err}", 502) from None
         return False
@@ -295,7 +298,7 @@ class Workflows:
     def run_child(self, workflow_id, plan_id):
         """Run one child with the workflow's implement pipeline (6.3): refused, naming the cause, while the design PR or a dependency's is not
         merged. {workflow_id, plan_id, run_id}."""
-        with self.lock:
+        def look():
             row = self.get(workflow_id)
             if row["state"] != "implementing":
                 raise WorkflowError(f"the workflow is {row['state']}: children run while it is implementing")
@@ -303,18 +306,24 @@ class Workflows:
             child = children.get(plan_id)
             if child is None or child["dropped_at"] or not child["task_ref"]:
                 raise WorkflowError(f"{plan_id!r} is not a child that can run", 404 if child is None else 409)
-            project = self.project_of(row)
-            cause = None
-            if not self.design_merged(row, project):
-                cause = f"the design pull request #{row['design_pr']} is not merged"
-            else:
-                for dep in child["depends_on"]:
-                    if dep in children and not children[dep]["dropped_at"] and not self.child_merged(project, children[dep]):
-                        cause = f"{dep} ({children[dep]['task_key']}) has no merged pull request yet"
-                        break
-            if cause:
-                self.runner.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause})
-                raise WorkflowError(f"{child['task_key']} cannot run: {cause}")
+            return row, children, child
+        row, children, child = look()
+        project = self.project_of(row)
+        cause = None            # the `gh` reads are made outside the lock, so a slow one does not hold Stop; the state is read again under it
+        if not self.design_merged(row, project):
+            cause = f"the design pull request #{row['design_pr']} is not merged"
+        elif self.child_merged(project, child):
+            cause = "its own pull request is already merged"
+        else:
+            for dep in child["depends_on"]:
+                if dep in children and not children[dep]["dropped_at"] and not self.child_merged(project, children[dep]):
+                    cause = f"{dep} ({children[dep]['task_key']}) has no merged pull request yet"
+                    break
+        if cause:
+            self.runner.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause})
+            raise WorkflowError(f"{child['task_key']} cannot run: {cause}")
+        with self.lock:
+            row, children, child = look()
             out = self.runner.dispatch(project.id, child["task_ref"], workflow={"row": row, "phase": self.phase_named(row, "implement"),
                                                                                 "plan_id": plan_id, "skip_approval": True})
             if "run_id" not in out:
@@ -366,8 +375,9 @@ class Workflows:
         return [self.view(r) for r in [*live, *ended]]
 
     def view(self, row):
+        runs = self.store.runs_of_workflow(row["id"])
         return {k: row[k] for k in ("id", "project", "task_ref", "kind", "state", "design_path", "design_pr", "approved_sha", "revisions",
-                                    "created_at", "ended_at")}
+                                    "created_at", "ended_at")} | {"runs": len(runs), "active_runs": sum(1 for r in runs if not r["ended_at"])}      # the drawer reloads when a child run starts or ends
 
     def document(self, row):
         """The design as the page shows it: {head_sha, text, plan, plan_error, comments}. Each part that cannot be read is null, with its reason
@@ -411,7 +421,7 @@ class Workflows:
 
     def detail(self, workflow_id):
         row = self.get(workflow_id)
-        runs = [r for r in self.store.runs() if r["workflow_id"] == workflow_id]
+        runs = self.store.runs_of_workflow(workflow_id)
         scores = {r["id"]: self.store.scores_of(r["id"]) for r in runs}
         return dict(self.view(row), design_branch=row["design_branch"], transitions=self.store.transitions_of(workflow_id),
                     runs=[{"id": r["id"], "outcome": r["outcome"], "started_at": r["started_at"], "ended_at": r["ended_at"], "plan_id": r["plan_id"]}
