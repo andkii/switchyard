@@ -35,6 +35,7 @@ from .pending import Pending, TooMany
 from .proposals import ProposalError
 from .runner import Runner
 from .scheduler import Scheduler
+from .workflow import WorkflowError
 from .store import Store
 
 CLOSED_LIMIT = 50                  # workflow.md 5B.4
@@ -147,6 +148,11 @@ class Handler(BaseHTTPRequestHandler):
             if not self.origin_ok():
                 return self.send_json(403, {"error": "Origin not allowed"})
             return self.ask()
+        if path == "/api/workflows" or (path.startswith("/api/workflows/") and len(parts) == 2
+                                        and parts[1] in ("request_changes", "approve", "stop", "retry")):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "starting, approving and stopping a design are for the page only"})
+            return self.workflow_action(path, parts)
         if path.startswith("/api/pending/") and len(parts) == 2 and parts[1] in ("confirm", "cancel"):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "a pending action is confirmed on the page only"})
@@ -363,6 +369,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, state)
         if path == "/api/events":
             return self.stream_events()
+        if path.startswith("/api/workflows/") and len(parts) == 1:
+            if self.server.runner is None:
+                return self.send_json(*self.no_runner())
+            try:
+                return self.send_json(200, self.server.runner.workflows.detail(parts[0]))
+            except WorkflowError as err:
+                return self.send_json(err.code, {"error": err.message})
         if path.startswith("/api/runs/") and len(parts) == 1:
             detail = self.server.runner.run_detail(parts[0]) if self.server.runner is not None else None
             return self.send_json(200, detail) if detail else self.send_json(404, {"error": f"no run {parts[0]!r}"})
@@ -742,6 +755,43 @@ class Handler(BaseHTTPRequestHandler):
         tasks = self.server.collector.snapshot()[1]["tasks"].get(project)
         return next((t for t in tasks if t["ref"] == ref), None) if isinstance(tasks, list) else None
 
+    def workflow_action(self, path, parts):
+        """POST /api/workflows {project, task_ref} and /api/workflows/<id>/(request_changes {text}|approve {head_sha}|stop {reason}|retry)
+        (workflow.md 6.3). The owner's own: no MCP tool maps to them, so a model never starts, approves or stops a design."""
+        runner = self.server.runner
+        if runner is None:
+            return self.send_json(*self.no_runner())
+        if self.server.restarting:
+            return self.send_json(409, {"error": "the server is restarting to apply settings"})
+        body, problem = self.read_json_body()
+        if problem:
+            return self.send_json(problem[0], {"error": problem[1]})
+        if not isinstance(body, dict):
+            return self.send_json(400, {"error": "body must be a JSON object"})
+        flows = runner.workflows
+        try:
+            if path == "/api/workflows":
+                project, ref = body.get("project"), body.get("task_ref")
+                if not all(isinstance(v, str) and v and len(v) <= self.MAX_FIELD for v in (project, ref)):
+                    return self.send_json(400, {"error": "project and task_ref are short strings"})
+                out = flows.start(project, ref)
+            else:
+                workflow_id, action = parts
+                for key in ("text", "head_sha", "reason"):
+                    if key in body and not isinstance(body[key], str):
+                        return self.send_json(400, {"error": f"{key} must be a string"})
+                text = body.get("text", "")
+                if len(text) > 20000:
+                    return self.send_json(400, {"error": "text is at most 20000 characters"})
+                out = {"request_changes": lambda: flows.request_changes(workflow_id, text),
+                       "approve": lambda: flows.approve(workflow_id, body.get("head_sha")),
+                       "stop": lambda: flows.stop(workflow_id, body.get("reason", "")),
+                       "retry": lambda: flows.retry(workflow_id)}[action]()
+        except WorkflowError as err:
+            return self.send_json(err.code, {"error": err.message})
+        self.log_message("workflow %s", path.rsplit("/", 1)[-1])
+        return self.send_json(200, out)
+
     def no_runner(self):
         return 404, {"error": "runs are not configured (no [pipelines] or no [agents.claude])"}
 
@@ -994,6 +1044,7 @@ class Server(ThreadingHTTPServer):
         collector.extras["proposals"] = runner.proposals.listing if runner is not None else (lambda: [])
         collector.extras["kinds"] = (lambda: sorted(runner.config.pipelines)) if runner is not None else (lambda: [])
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
+        collector.extras["workflows"] = runner.workflows.listing if runner is not None else (lambda: [])
         collector.extras["merged"] = runner.merged_tasks if runner is not None else (lambda: {})
         collector.extras["pilot"] = runner.pilot_totals if runner is not None else (lambda: None)
         collector.extras["pending"] = self.pending.listing
