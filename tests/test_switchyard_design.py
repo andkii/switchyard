@@ -337,7 +337,7 @@ class Children(DesignBase):
         wid, _ = self.approved()
         g = self.flows.detail(wid)["graph"]
         by_id = {n["id"]: n for n in g["nodes"]}
-        self.assertEqual([(n["label"], n["col"]) for n in g["nodes"] if n["id"].startswith("design:")], [("Design", 0)])
+        self.assertEqual([(n["label"], n["col"]) for n in g["nodes"] if n["id"].startswith("design:")], [("Design 1", 0)])
         self.assertEqual((by_id["gate"]["state"], by_id["gate"]["col"]), ("approved", 2))
         s1, s2 = by_id["child:S1"], by_id["child:S2"]
         self.assertEqual((s1["col"], s1["state"]), (3, "not_run"))
@@ -357,6 +357,9 @@ class Children(DesignBase):
         by_id = {n["id"]: n for n in g["nodes"]}
         self.assertEqual([by_id[i]["state"] for i in ("design:d1", "design:d2")], ["review_ready", "running"])
         self.assertEqual((by_id["review:d1"]["label"], by_id["review:d1"]["col"]), ("Review x1", 1))
+        self.assertEqual([by_id[i]["label"] for i in ("design:d1", "design:d2")], ["Design 1", "Design 2"])
+        killed = workflow.graph("designing", [run("k", None, None)], [], [])           # an ended run with no outcome (recovered) still has a state
+        self.assertEqual([n["state"] for n in killed["nodes"] if n["id"] == "design:k"], ["ended"])
         self.assertNotIn("review:d2", by_id)                                # no scored review for the second design yet
         self.assertEqual({k: (by_id["child:" + k]["col"], by_id["child:" + k]["state"]) for k in "ABCDE"},
                          {"A": (3, "review_ready"), "B": (4, "running"), "C": (5, "blocked"), "D": (3, "dropped"), "E": (3, "not_run")})

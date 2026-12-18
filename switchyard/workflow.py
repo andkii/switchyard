@@ -29,7 +29,7 @@ def graph(state, runs, reviews, children):
     last = previous = None
     for row, run in enumerate(designs):
         n = len({r["seq"] for r in reviews if r["run_id"] == run["id"]})
-        nodes.append({"id": "design:" + run["id"], "label": "Design", "state": run["outcome"] if run["ended_at"] else "running", "col": 0, "row": row, "run_id": run["id"]})
+        nodes.append({"id": "design:" + run["id"], "label": f"Design {row + 1}", "state": (run["outcome"] or "ended") if run["ended_at"] else "running", "col": 0, "row": row, "run_id": run["id"]})
         last = "design:" + run["id"]
         if n:
             nodes.append({"id": "review:" + run["id"], "label": f"Review x{n}", "state": "done", "col": 1, "row": row, "run_id": run["id"]})
@@ -57,7 +57,7 @@ def graph(state, runs, reviews, children):
         if child["dropped_at"]:
             state_of = "dropped"
         elif runs_of:
-            state_of = runs_of[-1]["outcome"] if runs_of[-1]["ended_at"] else "running"
+            state_of = (runs_of[-1]["outcome"] or "ended") if runs_of[-1]["ended_at"] else "running"
         else:
             ready = lambda d: any(r["plan_id"] == d and r["outcome"] == "review_ready" for r in runs)
             # "not_run": nothing it waits for has no review_ready run; whether the design and dependency pull requests are merged is not known here
