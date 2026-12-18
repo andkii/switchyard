@@ -340,7 +340,7 @@ class Children(DesignBase):
         self.assertEqual([(n["label"], n["col"]) for n in g["nodes"] if n["id"].startswith("design:")], [("Design", 0)])
         self.assertEqual((by_id["gate"]["state"], by_id["gate"]["col"]), ("approved", 2))
         s1, s2 = by_id["child:S1"], by_id["child:S2"]
-        self.assertEqual((s1["col"], s1["state"]), (3, "queued"))
+        self.assertEqual((s1["col"], s1["state"]), (3, "not_run"))
         self.assertEqual((s2["col"], s2["state"]), (4, "blocked"))          # S1 has no review_ready run yet
         self.assertIn(["gate", "child:S1"], g["edges"])
         self.assertIn(["child:S1", "child:S2"], g["edges"])
@@ -359,9 +359,15 @@ class Children(DesignBase):
         self.assertEqual((by_id["review:d1"]["label"], by_id["review:d1"]["col"]), ("Review x1", 1))
         self.assertNotIn("review:d2", by_id)                                # no scored review for the second design yet
         self.assertEqual({k: (by_id["child:" + k]["col"], by_id["child:" + k]["state"]) for k in "ABCDE"},
-                         {"A": (3, "review_ready"), "B": (4, "running"), "C": (5, "blocked"), "D": (3, "dropped"), "E": (3, "queued")})
+                         {"A": (3, "review_ready"), "B": (4, "running"), "C": (5, "blocked"), "D": (3, "dropped"), "E": (3, "not_run")})
         self.assertEqual(sorted(by_id["child:" + k]["row"] for k in "ADE"), [0, 1, 2])   # three children in one column: three rows
         self.assertIn(["gate", "child:E"], g["edges"])                       # an unknown dependency is ignored, as no dependency
+        self.assertIn(["review:d1", "design:d2"], g["edges"])                  # a revision follows the review before it
+        self.assertEqual([e for e in g["edges"] if e[1] == "gate"], [["design:d2", "gate"]])   # only the last design leads to the gate
+        dropped = workflow.graph("implementing", [], [], [kid("A", dropped=1), kid("B", ["A"])])
+        self.assertEqual({n["id"]: n["state"] for n in dropped["nodes"]}["child:B"], "not_run")   # a dropped dependency is not waited for
+        self.assertNotIn(["child:A", "child:B"], dropped["edges"])
+        self.assertEqual({n["id"]: n["state"] for n in workflow.graph("rework", [], [], [])["nodes"]}["gate"], "changes")
         self.assertEqual(workflow.graph("stopped", [], [], [])["nodes"], [{"id": "gate", "label": "Your approval", "state": "stopped", "col": 2, "row": 0, "run_id": None}])
 
     def test_a_failure_on_the_second_entry_leaves_approved_and_a_retry_makes_only_the_missing_one(self):

@@ -689,11 +689,11 @@ function flowGraph(g) {
   });
   const boxes = g.nodes.map(n => svg("g", {class: "fg-node fg-" + n.state + (n.run_id ? " fg-click" : ""), transform: `translate(${x(n)},${y(n)})`,
       tabindex: n.run_id ? "0" : null, role: n.run_id ? "button" : null}, svg("rect", {width: W, height: H, rx: 4}),
-    svg("text", {x: 8, y: 13, class: "fg-label"}, n.label.slice(0, 20)), svg("text", {x: 8, y: 25, class: "fg-state"}, n.state.replace(/_/g, " "))));
+    svg("title", null, `${n.label}: ${n.state.replace(/_/g, " ")}`), svg("text", {x: 8, y: 13, class: "fg-label"}, n.label.slice(0, 20)), svg("text", {x: 8, y: 25, class: "fg-state"}, n.state.replace(/_/g, " "))));
   g.nodes.forEach((n, i) => {
     if (!n.run_id) return;
     boxes[i].addEventListener("click", () => openRun(n.run_id));
-    boxes[i].addEventListener("keydown", e => { if (e.key === "Enter") openRun(n.run_id); });
+    boxes[i].addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRun(n.run_id); } });
   });
   return svg("svg", {viewBox: `0 0 ${width} ${height}`, width, height, class: "flowgraph", role: "img", "aria-label": "Workflow graph"}, ...edges, ...boxes);
 }

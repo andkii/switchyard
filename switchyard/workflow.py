@@ -17,7 +17,8 @@ class WorkflowError(Exception):
         self.message, self.code = message, code
 
 
-GATE_STATES = {"designing": "queued", "awaiting_owner": "waiting", "revising": "changes", "stopped": "stopped", "failed": "failed"}
+GATE_STATES = {"designing": "not_run", "awaiting_owner": "waiting", "revising": "changes", "rework": "changes", "stopped": "stopped", "failed": "failed",
+               "approved": "approved", "implementing": "approved", "ready": "approved"}
 
 
 def graph(state, runs, reviews, children):
@@ -25,7 +26,7 @@ def graph(state, runs, reviews, children):
     One design node per design run with its review node, the owner gate, then one node per child in a column by its depth in `depends_on`."""
     nodes, edges = [], []
     designs = sorted((r for r in runs if r["plan_id"] is None), key=lambda r: r["started_at"])
-    last = None
+    last = previous = None
     for row, run in enumerate(designs):
         n = len({r["seq"] for r in reviews if r["run_id"] == run["id"]})
         nodes.append({"id": "design:" + run["id"], "label": "Design", "state": run["outcome"] if run["ended_at"] else "running", "col": 0, "row": row, "run_id": run["id"]})
@@ -34,12 +35,14 @@ def graph(state, runs, reviews, children):
             nodes.append({"id": "review:" + run["id"], "label": f"Review x{n}", "state": "done", "col": 1, "row": row, "run_id": run["id"]})
             edges.append([last, "review:" + run["id"]])
             last = "review:" + run["id"]
-        if last and row < len(designs) - 1:
-            edges.append([last, "gate"])           # a revision's gate is the same node: every earlier design leads to it
+        if previous:
+            edges.append([previous, "design:" + run["id"]])        # a revision follows the review that asked for it; only the last one leads to the gate
+        previous = last
     nodes.append({"id": "gate", "label": "Your approval", "state": GATE_STATES.get(state, "approved"), "col": 2, "row": 0, "run_id": None})
     if last:
         edges.append([last, "gate"])
     by_id = {c["plan_id"]: c for c in children}
+    live = {c["plan_id"] for c in children if not c["dropped_at"]}         # a dropped child is not waited for and has no edge
     depth = {}
 
     def level(plan_id, seen=()):
@@ -56,12 +59,13 @@ def graph(state, runs, reviews, children):
         elif runs_of:
             state_of = runs_of[-1]["outcome"] if runs_of[-1]["ended_at"] else "running"
         else:
-            ready = lambda d: d in by_id and any(r["plan_id"] == d and r["outcome"] == "review_ready" for r in runs)
-            state_of = "queued" if all(ready(d) for d in child["depends_on"] if d in by_id) else "blocked"
+            ready = lambda d: any(r["plan_id"] == d and r["outcome"] == "review_ready" for r in runs)
+            # "not_run": nothing it waits for has no review_ready run; whether the design and dependency pull requests are merged is not known here
+            state_of = "not_run" if all(ready(d) for d in child["depends_on"] if d in live) else "blocked"
         rows[col] = rows.get(col, -1) + 1
         nodes.append({"id": "child:" + child["plan_id"], "label": f"{child['plan_id']} {child['task_key'] or ''}".strip(), "state": state_of,
                       "col": col, "row": rows[col], "run_id": runs_of[-1]["id"] if runs_of else None})
-        deps = [d for d in child["depends_on"] if d in by_id]
+        deps = [d for d in child["depends_on"] if d in live]
         edges.extend(["child:" + d, "child:" + child["plan_id"]] for d in deps)
         if not deps:
             edges.append(["gate", "child:" + child["plan_id"]])
