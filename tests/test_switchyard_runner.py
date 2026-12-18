@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -773,6 +774,97 @@ class Worktrees(Base):
         self.assertEqual(r.store.run("dead")["outcome"], "failed")
         self.assertIsNone(r.store.run(waiting)["outcome"])
         self.assertIn("the server stopped", self.comments("2")[-1])
+
+
+class Resume(Base):
+    """The start-up recovery goes on with a run the last server lost between two stages instead of failing it (SWYD-37)."""
+
+    def lost(self, r, forge, marker=True, join=True):
+        """A finished run of `r`, forged into the state a server that died would leave, then recovered by a second runner on the same
+        store. `forge(run_id)` edits the store. Returns (the second runner, the run id)."""
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        for kind in ("run_ended", "run_summary", "run_audit", "pr_created"):
+            r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind = ?", (run_id, kind))
+        r.store.db.execute("UPDATE runs SET ended_at = NULL, outcome = NULL WHERE id = ?", (run_id,))
+        r.store.db.execute("DELETE FROM scores WHERE run_id = ?", (run_id,))
+        r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))
+        forge(run_id)
+        r2 = runner.Runner(config.parse(copy.deepcopy(self.raw)), store.Store(os.path.join(self.dir, f"s{self.runners.index(r)}.db")),
+                           gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02)
+        self.runners.append(r2)
+        r2.recover()
+        if join:
+            r2.join(run_id, 30)
+        return r2, run_id
+
+    def setUp(self):
+        super().setUp()
+        self.behavior({"review": {"text": PASS}})
+
+    def test_a_run_lost_before_its_next_stage_started_goes_on_without_running_the_earlier_stages_again(self):
+        r = self.make()
+        r2, run_id = self.lost(r, lambda run_id: r.store.add_stage(run_id, 2, "review", "claude", "queued", str(uuid.uuid4())))
+        self.assertEqual([(s["seq"], s["name"], s["status"]) for s in r2.store.stages(run_id)], [(1, "author", "succeeded"), (2, "review", "succeeded")])
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(len(self.records("author")), 1)                       # the author ran once, in the first server
+        self.assertEqual(len(self.records("review")), 2)                       # the review ran in the first server and again after the restart
+        self.assertEqual([e["data"]["stage"] for e in r2.store.events(run_id, "run_resumed")], ["review"])
+
+    def test_a_run_whose_last_stage_succeeded_goes_on_with_the_next_one(self):
+        r = self.make()
+        r2, run_id = self.lost(r, lambda run_id: None)
+        self.assertEqual([s["name"] for s in r2.store.stages(run_id)], ["author", "review"])
+        self.assertEqual(len(self.records("author")), 1)
+        self.assertEqual([e["data"]["stage"] for e in r2.store.events(run_id, "run_resumed")], ["review"])
+
+    def test_a_resumed_run_ends_the_way_a_run_ends(self):
+        r = self.make()
+        r2, run_id = self.lost(r, lambda run_id: None)
+        self.assertIsNotNone(r2.store.run(run_id)["ended_at"])
+        self.assertNotIn(run_id, r2.active)
+        self.assertEqual(self.task_state("1"), "Review")
+
+    def still_fails(self, forge, **kw):
+        r = self.make()
+        r2, run_id = self.lost(r, lambda run_id: forge(r, run_id), **kw)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
+        self.assertEqual(r2.store.events(run_id, "run_resumed"), [])
+        self.assertEqual(len(self.records("review")), 1)                       # only the first server's review ran
+
+    def test_a_stage_that_was_running_still_fails_the_run(self):
+        def running(r, run_id):
+            r.store.add_stage(run_id, 2, "review", "claude", "queued", str(uuid.uuid4()))
+            r.store.update_stage(run_id, 2, status="running", started_at=r.store.now())
+        self.still_fails(running)
+
+    def test_a_run_whose_end_had_begun_still_fails(self):
+        self.still_fails(lambda r, run_id: r.store.event("pr_created", {"url": "x"}, run_id))
+
+    def test_a_stale_selftest_marker_still_fails_the_run(self):
+        self.still_fails(lambda r, run_id: None, marker=False)
+
+    def test_a_gone_worktree_still_fails_the_run(self):
+        self.still_fails(lambda r, run_id: subprocess.run(["git", "-C", self.repo, "worktree", "remove", "--force", r.store.run(run_id)["worktree"]],
+                                                           check=True, capture_output=True))
+
+    def test_a_resumed_run_obeys_the_owners_stop(self):
+        r = self.make()
+        self.behavior({"review": {"text": PASS, "sleep": 30}})
+        r2, run_id = self.lost(r, lambda run_id: None, join=False)
+        for _ in range(100):
+            if any(s["status"] == "running" for s in r2.store.stages(run_id)):
+                break
+            time.sleep(0.05)
+        r2.stop(run_id)
+        r2.join(run_id, 30)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "stopped")
+
+    def test_only_a_stage_that_never_started_is_dropped(self):
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertFalse(r.store.drop_unstarted_stage(run_id, 1))               # it ran
+        r.store.add_stage(run_id, 9, "review", "claude", "queued", str(uuid.uuid4()))
+        self.assertTrue(r.store.drop_unstarted_stage(run_id, 9))
 
 
 class Audit(Base):

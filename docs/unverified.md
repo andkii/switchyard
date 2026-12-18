@@ -42,6 +42,8 @@ Checked: the flow graph for one design with two children and a node click, Desig
 
 ## Known gaps, decided not to fix yet
 
+Recovery after a restart (SWYD-37) resumes a run only between stages. A stage that was `running` when the server died still fails the run, and Retry reruns the pipeline: its agent session is partial and whether `--resume` of it is safe is not decided. A usage ceiling saved from the page still needs a restart to apply, and the page refuses a restart while a run is active (the other half of SWYD-37).
+
 A design run whose `fix` or `final_check` fails, is capped or leaves uncommitted changes fails as a whole and the design that passed its first review is not pushed (workflow.md 6.4); Retry reruns it.
 
 Built-in design entries: an entry the owner defines only in the overlay is merged over the built-in one field by field, not instead of it (stages by name); the page cannot switch a built-in off; a workflow row of kind `feature` in the store has no config if the built-in later switches off (a pipeline named `feature` is added, `deliver` is renamed, the roles go), and the runner indexes the workflow without a guard.

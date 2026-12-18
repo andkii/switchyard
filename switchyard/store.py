@@ -133,7 +133,7 @@ STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed",
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
                "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
-               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed")
+               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed", "run_resumed")
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from .model import WORKFLOW_STATES  # noqa: E402
@@ -287,6 +287,13 @@ class Store:
         self.db.execute("INSERT INTO stages (run_id, seq, name, agent, session_id, status, model, effort, model_reason, plugins) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (run_id, seq, name, agent, session_id, status, model, effort, model_reason, None if plugins is None else json.dumps(plugins, sort_keys=True)))
         self.changed()
+
+    def drop_unstarted_stage(self, run_id, seq):
+        """Remove a stage row that never started (`queued`, no start time): the run's stage list then shows only stages that ran.
+        True when a row was removed."""
+        cur = self.db.execute("DELETE FROM stages WHERE run_id = ? AND seq = ? AND status = 'queued' AND started_at IS NULL", (run_id, seq))
+        self.changed()
+        return cur.rowcount == 1
 
     def update_stage(self, run_id, seq, **fields):
         allowed = {"status", "session_id", "started_at", "ended_at", "turns", "exit_code", "output", "cli_version", "model_seen"}
