@@ -827,19 +827,23 @@ class Runner:
                         raise githost.GitHostError(f"gh pr create printed no pull request URL ({url!r}) and none was found for the branch")
                     known["pr"] = found[0]["number"]
                 self.event("pr_created", {"url": url}, run["id"])
-            self.post_reviews(project, known["pr"], stages, run["id"])
+            self.post_reviews(project, known["pr"], stages, run["id"], pipeline)
         except githost.GitHostError as err:
             self.event("tracker_error", {"what": "push or design pr", "error": str(err)}, run["id"])
             return "failed", None, known, [f"push or pull request failed: {err}"]
         return outcome, url, known, notes
 
-    def post_reviews(self, project, number, stages, run_id=None):
+    def post_reviews(self, project, number, stages, run_id=None, pipeline=None):
         """The verdict, findings and scores of each review stage as one comment of the PR (workflow.md 6.4). A failure to comment is a note."""
         for stage in stages:
-            if stage["status"] != "succeeded" or not stage["output"] or not self.was_scored(stage):
+            if stage["status"] != "succeeded" or not stage["output"]:
+                continue
+            # the author's answer to the findings (a stage run `on_findings`) is posted with the reviews: what was left open is said there
+            fix = pipeline is not None and stage["name"] in {s.name for s in pipeline.stages if s.when == "on_findings"}
+            if not fix and not self.was_scored(stage):
                 continue
             try:
-                githost.pr_comment(project.repo, number, f"review `{stage['name']}` ({stage['agent']})\n\n{stage['output']}", command=self.gh)
+                githost.pr_comment(project.repo, number, f"{'author reply' if fix else 'review'} `{stage['name']}` ({stage['agent']})\n\n{stage['output']}", command=self.gh)
             except githost.GitHostError as err:
                 self.event("tracker_error", {"what": "review comment", "error": str(err)}, run_id)
 

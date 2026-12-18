@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -p "test_switchyard_design.py"
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -89,6 +90,7 @@ class FixRound(DesignBase):
         self.assertEqual(sorted({s["seq"] for s in self.r.store.scores_of(out["run_id"])}), [2, 4])   # both reviews are scored
         posted = [c["argv"][-1] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
         self.assertTrue(any("review `review`" in c for c in posted) and any("review `final_check`" in c for c in posted))
+        self.assertTrue(any("author reply `fix`" in c for c in posted))              # what the author left open is on the pull request
 
     def test_no_findings_no_fix_round(self):
         self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS + SCORES}})
@@ -104,6 +106,14 @@ class FixRound(DesignBase):
         self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["turns"], sum(s["caps"]["turns"] for s in stages))
         self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["seconds"], sum(s["caps"]["seconds"] for s in stages))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "switchyard", "prompts", "design-fix.md")))
+        # room for an answered question in each asking stage as well (an answer runs the asking stage's caps again)
+        asking = sum(s["caps"]["turns"] for s in stages if s.get("asks"))
+        self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["turns"], sum(s["caps"]["turns"] for s in stages) + asking)
+
+    def test_the_fix_prompt_uses_only_placeholders_the_runner_fills(self):
+        from switchyard import runner
+        text = open(os.path.join(ROOT, "switchyard", "prompts", "design-fix.md")).read()
+        self.assertLessEqual(set(re.findall(r"{([a-z_.]+)}", text)), set(runner.PLACEHOLDERS))
 
 
 class Design(DesignBase):

@@ -48,7 +48,7 @@ PIPELINES = {
 # scores the result: the findings do not wait for the owner unanswered (workflow.md 6.4).
 PIPELINES["design"] = {
     "output": "design",
-    "run_caps": {"turns": 170, "seconds": 7200},
+    "run_caps": {"turns": 280, "seconds": 10800},
     "stages": [
         {"name": "design", "role": "write", "agent": "author", "prompt": "prompts/design.md",
          "caps": {"turns": 50, "seconds": 2700}, "asks": True},

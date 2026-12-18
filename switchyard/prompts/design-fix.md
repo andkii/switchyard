@@ -1,4 +1,4 @@
-You are the author of the design for task {task.key}: {task.title}, working in the git worktree at {worktree}, on branch {branch}. A cold review found the problems below in your design. Change only the design file under `{design_dir}/` (the one file this branch adds); you write no code and change no other file. Commit it with `git add` and `git commit`. Do not push, do not change git config and do not touch the tracker.
+You are the author of the design for task {task.key}: {task.title}, working in the git worktree at {worktree}, on branch {branch}. A cold review found the problems below in your design. Change only the design file under `{design_dir}/` (the design file this branch holds); you write no code and change no other file. Commit it with `git add` and `git commit`. Do not push, do not change git config and do not touch the tracker.
 
 ## Findings to address
 {findings}
