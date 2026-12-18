@@ -42,7 +42,7 @@ Checked: the flow graph for one design with two children and a node click, Desig
 
 ## Known gaps, decided not to fix yet
 
-Recovery after a restart (SWYD-37) resumes a run only between stages. A stage that was `running` when the server died still fails the run, and Retry reruns the pipeline: its agent session is partial and whether `--resume` of it is safe is not decided. A usage ceiling saved from the page still needs a restart to apply, and the page refuses a restart while a run is active (the other half of SWYD-37).
+Recovery after a restart (SWYD-37) resumes a run only between stages. A stage that was `running` when the server died still fails the run, and Retry reruns the pipeline: its agent session is partial and whether `--resume` of it is safe is not decided. Resume refuses a worktree that a process is using only on Linux (`/proc`), and a death inside `finish` between the push or pull request and its event can still repeat the push and the comments on a resumed run (a second `gh pr create` then fails and the run ends failed, as before). The orphan stage of a server that was killed without SIGTERM is found only by that working-directory check. A usage ceiling saved from the page still needs a restart to apply, and the page refuses a restart while a run is active (the other half of SWYD-37).
 
 A design run whose `fix` or `final_check` fails, is capped or leaves uncommitted changes fails as a whole and the design that passed its first review is not pushed (workflow.md 6.4); Retry reruns it.
 

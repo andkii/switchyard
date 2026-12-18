@@ -3,6 +3,7 @@ with a bare remote; no real agent runs.
 Run: python3 -m unittest discover -s tests -v
 """
 import copy
+import dataclasses
 import http.client
 import json
 import os
@@ -779,15 +780,16 @@ class Worktrees(Base):
 class Resume(Base):
     """The start-up recovery goes on with a run the last server lost between two stages instead of failing it (SWYD-37)."""
 
-    def lost(self, r, forge, marker=True, join=True):
+    def lost(self, r, forge, marker=True, join=True, keep=1):
         """A finished run of `r`, forged into the state a server that died would leave, then recovered by a second runner on the same
         store. `forge(run_id)` edits the store. Returns (the second runner, the run id)."""
         run_id = r.dispatch("ex", "1", wait=True)["run_id"]
         for kind in ("run_ended", "run_summary", "run_audit", "pr_created"):
             r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind = ?", (run_id, kind))
         r.store.db.execute("UPDATE runs SET ended_at = NULL, outcome = NULL WHERE id = ?", (run_id,))
-        r.store.db.execute("DELETE FROM scores WHERE run_id = ?", (run_id,))
-        r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))
+        if keep < 2:                                                            # the review's row and scores go with the lost stage
+            r.store.db.execute("DELETE FROM scores WHERE run_id = ?", (run_id,))
+            r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))
         forge(run_id)
         r2 = runner.Runner(config.parse(copy.deepcopy(self.raw)), store.Store(os.path.join(self.dir, f"s{self.runners.index(r)}.db")),
                            gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02)
@@ -816,6 +818,57 @@ class Resume(Base):
         self.assertEqual([s["name"] for s in r2.store.stages(run_id)], ["author", "review"])
         self.assertEqual(len(self.records("author")), 1)
         self.assertEqual([e["data"]["stage"] for e in r2.store.events(run_id, "run_resumed")], ["review"])
+
+    def test_a_run_whose_last_stage_succeeded_with_none_after_it_goes_to_its_end(self):
+        r = self.make()
+        r2, run_id = self.lost(r, lambda run_id: None, keep=2)
+        self.assertEqual([s["name"] for s in r2.store.stages(run_id)], ["author", "review"])
+        self.assertEqual(len(self.records("review")), 1)                       # nothing ran again
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual([e["data"]["stage"] for e in r2.store.events(run_id, "run_resumed")], ["fix"])
+        self.assertEqual(self.task_state("1"), "Review")
+
+    def test_a_lost_answer_is_not_started_again_from_scratch(self):
+        def answering(r, run_id):
+            r.store.update_stage(run_id, 1, status="needs_input")
+            r.store.add_stage(run_id, 2, "answer:author", "claude", "queued", str(uuid.uuid4()))
+        self.still_fails(answering)
+
+    def test_a_process_still_in_the_worktree_fails_the_run_instead_of_a_second_stage_beside_it(self):
+        r = self.make()
+        holder = []
+
+        def orphan(run_id):
+            holder.append(subprocess.Popen(["sleep", "60"], cwd=r.store.run(run_id)["worktree"]))
+        try:
+            r2, run_id = self.lost(r, orphan)
+            self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
+            self.assertEqual(r2.store.events(run_id, "run_resumed"), [])
+        finally:
+            for p in holder:
+                p.kill()
+                p.wait()
+
+    def test_a_pipeline_that_changed_meanwhile_is_not_resumed_into(self):
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind IN ('pr_created', 'run_summary', 'run_audit')", (run_id,))
+        r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))
+        pipeline = r.config.pipelines["deliver"]
+        author, review = pipeline.stages[0], pipeline.stages[1]
+
+        def point(*stages):
+            return r.resume_point(r.store.run(run_id), dataclasses.replace(pipeline, stages=tuple(stages)))
+        self.assertEqual(point(author, review), 1)
+        self.assertIsNone(point(review, author))                                          # a stage added before the one that ran never ran
+        self.assertIsNone(point(dataclasses.replace(author, name="setup"), review))       # the stage that ran is gone from the pipeline
+
+    def test_a_failure_inside_the_resume_never_stops_the_server_from_starting(self):
+        r = self.make()
+        with mock.patch.object(runner.Runner, "worktree_busy", side_effect=RuntimeError("boom")):
+            r2, run_id = self.lost(r, lambda run_id: None)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
+        self.assertNotIn(run_id, r2.active)
 
     def test_a_resumed_run_ends_the_way_a_run_ends(self):
         r = self.make()
