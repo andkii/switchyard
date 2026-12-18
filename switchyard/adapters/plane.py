@@ -328,7 +328,7 @@ def handle(req):
     elif op not in ("list", "states"):
         require_uuid(req, "ref")
     if op == "update_child":
-        check_child(dict(req, kind=None, marker="switchyard-child x"))
+        check_update(req)
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
     if op == "mark_ready" and not isinstance(req.get("ready"), bool):
@@ -374,6 +374,14 @@ def check_child(req):
         raise Refused("create_child: kind must be a string or null")
     if not isinstance(marker, str) or not MARKER.fullmatch(marker):
         raise Refused("create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`")
+
+
+def check_update(req):
+    title, brief, criteria = (req.get(k) for k in ("title", "brief", "criteria"))
+    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
+        raise Refused("update_child: title and brief must be strings, and the title not empty")
+    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
+        raise Refused("update_child: criteria must be a list of strings")
 
 
 def scrub(text):

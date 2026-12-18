@@ -132,13 +132,17 @@ class Workflows:
     def launch(self, workflow_id, **flags):
         """Dispatch the design run of a workflow in `designing` or `revising`. A refusal ends the workflow `failed` (Retry is the owner's)."""
         row = self.get(workflow_id)
+        back = flags.pop("back_to", None)         # a send-back that is refused returns to `rework` with the links it replaced, not to `failed`
         out = self.runner.dispatch(row["project"], row["task_ref"], workflow={"row": row, "phase": self.phase(row), **flags})
         if "run_id" in out:
             return {"workflow_id": workflow_id, "run_id": out["run_id"]}
         try:         # a refusal costs the owner no revision
             refund = {"revisions": max(0, row["revisions"] - 1)} if row["state"] == "revising" else {}
-            self.store.transition(workflow_id, "failed", "switchyard", f"the design run was refused at {out['refused']}: {out['message']}",
-                                  expect=("designing", "revising"), **refund)
+            why = f"the design run was refused at {out['refused']}: {out['message']}"
+            if back:
+                self.store.transition(workflow_id, "rework", "switchyard", why, expect="revising", **refund, **back)
+            else:
+                self.store.transition(workflow_id, "failed", "switchyard", why, expect=("designing", "revising"), **refund)
         except StoreError:
             pass
         raise WorkflowError(f"the design run was refused at {out['refused']}: {out['message']}")
@@ -241,8 +245,9 @@ class Workflows:
                 + (f" It depends on the plan entries {', '.join(entry.depends_on)}." if entry.depends_on else ""))
 
     def child_has_run(self, row, child):
-        return bool(child["task_ref"]) and any(r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"]
-                                               for r in self.store.runs_of(row["project"], child["task_ref"]))
+        """The child has a run that is not the design change that sent the workflow back: its entry is what the revision may rewrite."""
+        runs = [r for r in self.store.runs_of(row["project"], child["task_ref"] or "") if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"]]
+        return bool(runs) and runs[0]["outcome"] != "design_change"
 
     def check_plan_against_children(self, row, entries):
         """A re-approval may not change an entry whose child has a run (6.3); WorkflowError naming it."""
@@ -287,14 +292,14 @@ class Workflows:
                     made = tracker.create_child(command, tracker_project, row["task_ref"], entry.title, self.child_brief(row, entry),
                                                 list(entry.criteria), None, marker)
                     ref, key = made["ref"], made["key"]
-                self.store.set_child(row["id"], entry.id, task_ref=ref, task_key=key)
+                self.store.set_child(row["id"], entry.id, task_ref=ref, task_key=key, entry_hash=plan.entry_hash(entry))
             wanted = {e.id for e in entries}
             for child in self.store.children_of(row["id"]):
                 if child["plan_id"] not in wanted and not child["dropped_at"]:
+                    if child["task_ref"] and not self.runner.tracker_step(project, None, "child dropped", tracker.comment, child["task_ref"],
+                                                                          "Switchyard: this entry was removed from the design; close this item if it is not needed."):
+                        raise tracker.TrackerError(f"the ticket of {child['task_key']} could not be told that its entry was removed")
                     self.store.set_child(row["id"], child["plan_id"], dropped_at=self.store.now())
-                    if child["task_ref"]:
-                        self.runner.tracker_step(project, None, "child dropped", tracker.comment, child["task_ref"],
-                                                 "Switchyard: this entry was removed from the design; close this item if it is not needed.")
         except Exception as err:         # whatever it is, the workflow stays `approved` and the owner is told, not left with a 500
             message = f"the children could not all be made to match the plan: {type(err).__name__}: {err}"
             self.runner.event("tracker_error", {"what": "children of a design", "workflow": row["id"], "error": message})
@@ -304,6 +309,7 @@ class Workflows:
         except StoreError as err:
             return str(err)
         self.record(self.get(row["id"]), f"{len(entries)} child tasks match the plan; run them from the design page once the design is merged")
+        self.check_ready(self.get(row["id"]))          # every child that is left may already be ready
         return None
 
     def design_merged(self, row, project):
@@ -371,11 +377,14 @@ class Workflows:
         if row is None or row["ended_at"]:
             return
         child = next((c for c in self.store.children_of(row["id"]) if c["plan_id"] == run["plan_id"]), None)
+        if child is not None and child["dropped_at"]:        # its entry is gone: what it found no longer concerns the design
+            return
         key = child["task_key"] if child else run["plan_id"]
         if outcome == "design_change":
             try:
                 self.store.transition(row["id"], "rework", "switchyard", f"{key}: {change}", run["id"], expect=("implementing", "rework"))
-            except StoreError:
+            except StoreError:           # the workflow has moved on (sent back, stopped): the change is still said, where the owner reads it
+                self.record(self.get(row["id"]), f"{key} needs a design change (the workflow was already {self.get(row['id'])['state']}):\n{change}", run["id"])
                 return
             self.record(self.get(row["id"]), f"{key} needs a design change:\n{change}", run["id"])
         elif outcome == "review_ready":
@@ -414,6 +423,8 @@ class Workflows:
                 raise WorkflowError(f"the workflow is {row['state']}: only one that needs rework can be sent back")
             if row["revisions"] >= self.definition(row).max_revisions:
                 raise WorkflowError(f"{row['revisions']} revisions are the most this workflow allows (max_revisions)")
+            if any(r["workflow_id"] == workflow_id and r["plan_id"] for r in self.store.runs(active_only=True)):
+                raise WorkflowError("a child run is still going against the design that would be replaced: stop it first")
             reason = "\n\n".join(self.design_changes(row)) or "a design change was needed"
             old = row["design_pr"]
             try:
@@ -422,7 +433,7 @@ class Workflows:
             except StoreError as err:
                 raise WorkflowError(str(err)) from None
             self.record(row, f"sent back to design (revision {row['revisions'] + 1}); a new pull request replaces #{old}:\n{reason}")
-            return self.launch(workflow_id, skip_approval=True)
+            return self.launch(workflow_id, skip_approval=True, back_to={"design_branch": row["design_branch"], "design_pr": old})
 
     def dismiss(self, workflow_id, reason):
         """Dismiss the design changes (6.3): back to `implementing` with the owner's reason."""
@@ -433,11 +444,12 @@ class Workflows:
             if not (reason or "").strip():
                 raise WorkflowError("Dismiss needs a reason")
             try:
-                self.store.transition(workflow_id, "implementing", "owner", reason.strip(), expect="rework")
+                self.store.transition(workflow_id, "implementing", "owner", reason.strip()[:2000], expect="rework")
             except StoreError as err:
                 raise WorkflowError(str(err)) from None
             self.record(row, f"design changes dismissed: {reason.strip()}")
-        return {"workflow_id": workflow_id, "state": "implementing"}
+            self.check_ready(self.get(workflow_id))
+        return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}
 
     def stop(self, workflow_id, reason=""):
         """Stop: a design run in progress is stopped first; children already created stay in the tracker (6.3)."""

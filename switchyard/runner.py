@@ -739,12 +739,11 @@ class Runner:
             dirty = False
         design, change = {}, ""
         if run["plan_id"] and outcome in ("review_ready", "checks_failed"):        # a child's author found the design wrong (workflow.md 6.3)
-            for stage in reversed(stages):
-                change = verdict.design_change(stage["output"] or "") if stage["status"] == "succeeded" else ""
-                if change:
-                    outcome = "design_change"
-                    notes.append("A design change is needed:\n" + change)
-                    break
+            last = next((s for s in reversed(stages) if s["status"] == "succeeded" and self.spec_of(pipeline, s).role == "write"), None)
+            change = verdict.design_change(last["output"] or "") if last else ""        # the last author stage only: a reviewer quoting it, or a note a later fix settled, is not it
+            if change:
+                outcome = "design_change"
+                notes.append("A design change is needed:\n" + change)
         if pipeline.output == "design":
             outcome, pr_url, design, more = self.finish_design(run, project, task, pipeline, outcome, stages, dirty, commits)
             notes += more
@@ -772,7 +771,8 @@ class Runner:
         body = self.summary_comment(run, project, task, pipeline, stages, outcome, pr_url, notes, summary)
         self.event("run_summary", {"body": body}, run_id)
         self.tracker_step(project, run_id, "comment summary", tracker.comment, task.ref, body)
-        self.set_state(project, run_id, project.state_in_review, task.ref, "in_review")
+        if outcome != "design_change":               # nothing is up for review: the ticket stays in progress until the design is settled
+            self.set_state(project, run_id, project.state_in_review, task.ref, "in_review")
         self.audit(run, project, task)
         self.store.end_run(run_id, outcome)
         if run["workflow_id"] and run["plan_id"]:

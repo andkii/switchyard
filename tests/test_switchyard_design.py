@@ -598,6 +598,86 @@ class Rework(DesignBase):
         self.assertEqual((w["state"], w["ended_at"] is not None), ("ready", True))
         self.assertEqual(self.r.store.transitions_of(wid)[-1]["actor"], "switchyard")
 
+    def test_only_the_authors_last_stage_makes_a_design_change_and_the_ticket_stays_in_progress(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        self.behavior({"author": {"touch": ["child.txt"], "text": "All good."}, "review": {"text": PASS + "## Design change needed\nquoted by a reviewer\n"}})
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "review_ready")
+        self.assertEqual(self.state(wid)["state"], "implementing")
+
+    def test_a_design_change_leaves_the_ticket_in_progress(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        self.run_change(wid)
+        ref = self.r.store.children_of(wid)[0]["task_ref"]
+        self.assertEqual(self.task_state(ref), "Doing")
+
+    def test_a_design_change_that_arrives_after_the_workflow_moved_on_is_still_said(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        out = self.run_change(wid)
+        self.r.store.transition(wid, "revising", "owner", "x", expect="rework")
+        self.flows.on_child_end(self.r.store.run(out["run_id"]), "design_change", "S2 too")
+        self.assertEqual(self.state(wid)["state"], "revising")
+        said = [c["argv"][-1] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
+        self.assertTrue(any("S2 too" in body and "already revising" in body for body in said))
+
+    def test_a_refused_send_back_returns_to_rework_with_the_old_links_and_no_revision_used(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        self.run_change(wid)
+        before = self.state(wid)
+        with mock.patch.object(self.r, "dispatch", return_value={"refused": "concurrency", "message": "busy"}):
+            with self.assertRaisesRegex(workflow.WorkflowError, "refused at concurrency"):
+                self.flows.send_back(wid)
+        after = self.state(wid)
+        self.assertEqual((after["state"], after["design_pr"], after["design_branch"], after["revisions"]),
+                         ("rework", before["design_pr"], before["design_branch"], before["revisions"]))
+
+    def test_the_heading_text_is_capped_a_dropped_childs_end_is_ignored_and_a_drop_needs_its_ticket_told(self):
+        self.assertEqual(len(verdict.design_change("## Design change needed\n" + "x" * 5000)), verdict.MAX_DESIGN_CHANGE)
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        out = self.run_change(wid)
+        self.r.store.set_child(wid, "S1", dropped_at=1)
+        self.r.store.transition(wid, "implementing", "owner", "back", expect="rework")
+        self.flows.on_child_end(self.r.store.run(out["run_id"]), "design_change", "late")
+        self.assertEqual(self.state(wid)["state"], "implementing")                    # S1 is dropped: its change does not matter
+        self.r.store.set_child(wid, "S1", dropped_at=None)
+        self.r.store.transition(wid, "rework", "switchyard", "x", expect="implementing")
+        sha = self.reapprove(wid, [dict(PLAN[1], depends_on=[])])                     # S1 removed, but its ticket cannot be told
+        with mock.patch.object(self.r, "tracker_step", return_value=False):
+            done = self.flows.approve(wid, sha)
+        self.assertIn("could not be told", done["children_error"])
+        self.assertIsNone({c["plan_id"]: c for c in self.r.store.children_of(wid)}["S1"]["dropped_at"])
+        self.flows.retry(wid)                                                         # the retry tells it, then drops
+        self.assertIsNotNone({c["plan_id"]: c for c in self.r.store.children_of(wid)}["S1"]["dropped_at"])
+
+    def test_send_back_waits_for_a_running_child(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        self.run_change(wid)
+        self.r.store.start_run("busy", "ex", "c3", {"ref": "c3"}, "claude", "/x", "b", "0", "owner", workflow_id=wid, plan_id="S2")
+        with self.assertRaisesRegex(workflow.WorkflowError, "stop it first"):
+            self.flows.send_back(wid)
+
+    def test_dropping_the_last_unready_child_makes_the_workflow_ready(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        first = self.flows.run_child(wid, "S1")
+        self.r.join(first["run_id"], 60)
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}], f)
+        self.run_change(wid, "S2")
+        os.remove(os.path.join(self.bin, "prs.json"))
+        self.assertEqual(self.state(wid)["state"], "rework")
+        sha = self.reapprove(wid, [dict(PLAN[0])])                       # S2 is removed
+        self.flows.approve(wid, sha)
+        w = self.state(wid)
+        self.assertEqual((w["state"], w["ended_at"] is not None), ("ready", True))
+
     def reapprove(self, wid, plan_entries):
         self.behavior({"author": {"touch": [PATH], "content": {PATH: "# D\n\n```switchyard-plan\n" + json.dumps(plan_entries) + "\n```\n"}}, "review": {"text": PASS + SCORES}})
         again = self.flows.send_back(wid)
@@ -616,9 +696,11 @@ class Rework(DesignBase):
         new_s2 = dict(PLAN[1], brief="Then something else.")
         s3 = {"id": "S3", "title": "Third", "brief": "Also.", "criteria": ["c"], "depends_on": []}
         sha = self.reapprove(wid, [changed_s1, new_s2])
+        self.r.store.db.execute("UPDATE runs SET outcome = 'review_ready' WHERE plan_id = 'S1'")          # a child that was built may not be rewritten
         with self.assertRaisesRegex(workflow.WorkflowError, "S1 was changed, but its child .* already has a run"):
             self.flows.approve(wid, sha)
         self.assertEqual(self.state(wid)["state"], "awaiting_owner")
+        self.r.store.db.execute("UPDATE runs SET outcome = 'design_change' WHERE plan_id = 'S1'")        # the one that caused the rework may
         # a change to S2 only (no run), S3 added: S2 is updated, S3 is made
         data = [same_s1, new_s2, s3]
         self.r.store.transition(wid, "revising", "owner", "again", expect="awaiting_owner", revisions=1)
@@ -678,6 +760,11 @@ class Routes(DesignBase):
         status, refused = self.post(port, f"/api/workflows/{wid}/run_child", {"plan_id": "S1"})
         self.assertEqual(status, 409)
         self.assertIn("not merged", refused["error"])
+        for action in ("send_back", "dismiss"):
+            self.assertEqual(self.post(port, f"/api/workflows/{wid}/{action}", {"reason": "x"}, origin="http://evil.example")[0], 403)
+            self.assertEqual(self.post(port, f"/api/workflows/{wid}/{action}", {"reason": "x"}, token="")[0], 401)
+            self.assertEqual(self.post(port, f"/api/workflows/{wid}/{action}", {"reason": 3})[0], 400)
+            self.assertEqual(self.post(port, f"/api/workflows/{wid}/{action}", {"reason": "x"})[0], 409)          # it is implementing, not in rework
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)         # one connection, two requests: the first answer is the only one
         for _ in range(2):
             conn.request("POST", f"/api/workflows/{wid}/request_changes", body="{}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN, "Content-Length": "2"})

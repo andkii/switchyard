@@ -54,11 +54,12 @@ def parse(text):
 
 
 DESIGN_CHANGE_HEADING = "## Design change needed"
+MAX_DESIGN_CHANGE = 2000          # what the page shows the owner is all that can reach the design author as a revision comment
 
 
 def design_change(text):
     """What an implement stage says must change in the design (workflow.md 6.3): the lines under its heading, or "" when it has none."""
-    return "\n".join(section(text, DESIGN_CHANGE_HEADING))
+    return "\n".join(section(text, DESIGN_CHANGE_HEADING))[:MAX_DESIGN_CHANGE]
 
 
 def asks_questions(text):
