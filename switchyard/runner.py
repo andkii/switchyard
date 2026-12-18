@@ -329,11 +329,11 @@ class Runner:
         name = row["name"].split(":", 1)[1] if row["name"].startswith("answer:") else row["name"]
         return next(s for s in pipeline.stages if s.name == name)
 
-    def execute(self, run, project, task, pipeline, answer=None):
+    def execute(self, run, project, task, pipeline, answer=None, resume_at=None):
         run_id = run["id"]
         outcome, summary = "failed", {}
         try:
-            outcome, summary = self.run_pipeline(run, project, task, pipeline, answer)
+            outcome, summary = self.run_pipeline(run, project, task, pipeline, answer, resume_at)
         except Exception as err:               # a bug in the runner must still end the run and tell the owner
             summary = {"error": f"{type(err).__name__}: {err}"}
             self.event("run_error", summary, run_id)
@@ -348,12 +348,15 @@ class Runner:
                 with self.lock:
                     self.active.pop(run_id, None)
 
-    def run_pipeline(self, run, project, task, pipeline, answer=None):
+    def run_pipeline(self, run, project, task, pipeline, answer=None, resume_at=None):
         """(outcome, summary) for the run, or ("needs_input", summary) when a stage asked. The tracker's end-of-run update is
-        `finish`'s."""
+        `finish`'s. `resume_at` is the index of the stage a recovered run goes on with: its start-up work was done by the server
+        that died."""
         run_id, active = run["id"], self.active[run["id"]]
         if answer is not None:
             return self.run_answer(run, project, task, pipeline, active, answer)
+        if resume_at is not None:
+            return self.run_stages(run, project, task, pipeline, active, start_index=resume_at)
         if not self.tracker_step(project, run_id, "comment run started", tracker.comment, task.ref,
                                  f"Switchyard: run {run_id[:8]} started on branch {run['branch']}"):
             return "failed", {"error": "the tracker refused the start comment; the run stopped"}
@@ -1223,6 +1226,8 @@ class Runner:
         for run in self.store.runs(active_only=True):
             if self.waiting_run(run["id"]) is not None:
                 continue
+            if self.resume(run):
+                continue
             self.event("run_error", {"error": "the server stopped while this run was active"}, run["id"])
             for stage in self.store.stages(run["id"]):         # a stage row left `running` lost its process too
                 if stage["status"] in ("queued", "running"):
@@ -1234,6 +1239,99 @@ class Runner:
                 self.event("run_error", {"error": f"recover: {type(err).__name__}: {err}"}, run["id"])
                 if not self.store.run(run["id"])["ended_at"]:
                     self.store.end_run(run["id"], "failed")
+
+    END_WORK_EVENTS = ("pr_created", "run_summary", "run_audit")       # written by `finish`: once one exists the end of the run had begun
+
+    def resume_point(self, run, pipeline):
+        """The index of the stage a run goes on with after the server that ran it died, or None when it cannot be told safely: the
+        stages that ran are all stored and finished, and the next one never started (the last row is `queued` with no start time, or the
+        last stage succeeded and a later one remains). A stage that was `running` left a partial session, and once `finish` has begun
+        (a pull request, summary or audit event) its push and comments would be done twice: those runs are ended as failed."""
+        stages = self.store.stages(run["id"])
+        if not stages or any(self.store.events(run["id"], kind) for kind in self.END_WORK_EVENTS):
+            return None
+        *done, last = stages
+        if any(s["status"] not in ("succeeded", "needs_input") for s in done):      # a `needs_input` row is the one an answer stage followed
+            return None
+        if last["name"].startswith("answer:") and last["status"] != "succeeded":
+            return None           # the owner's answer was on its way to the asking stage's session: a fresh stage would lose it
+        try:
+            index = pipeline.stages.index(self.spec_of(pipeline, last))
+        except (StopIteration, ValueError):
+            return None
+        if last["status"] == "queued" and last["started_at"] is None:
+            resume_index = index
+        elif last["status"] == "succeeded":
+            resume_index = index + 1      # the length of the pipeline when it was the last stage: the run goes straight to its end
+        else:
+            return None
+        names = iter(s.name for s in pipeline.stages[:resume_index])            # the stages that ran are, in order, stages the pipeline has before it:
+        ran = [s["name"].split(":", 1)[-1] for s in done]                       # a pipeline the owner changed meanwhile is not resumed into
+        if last["status"] == "succeeded":
+            ran.append(last["name"].split(":", 1)[-1])
+        if not all(any(n == want for n in names) for want in ran):
+            return None
+        if any(s.when == "always" and s.name not in ran for s in pipeline.stages[:resume_index]):          # a stage added before the point never ran
+            return None
+        return resume_index
+
+    @staticmethod
+    def worktree_busy(path):
+        """True when a process of ours or anyone's has its working directory in `path` (Linux): a stage the dead server had just started
+        may be running on still, and a second stage in the same worktree would write over it. Without /proc nothing can be told: False."""
+        root = os.path.realpath(path)
+        try:
+            pids = [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
+        except OSError:
+            return False
+        for pid in pids:
+            try:
+                cwd = os.readlink(f"/proc/{pid}/cwd")
+            except OSError:
+                continue
+            if cwd == root or cwd.startswith(root + os.sep):
+                return True
+        return False
+
+    def resume(self, run):
+        """Go on with a run the last server lost between two stages (S§7.2): no earlier stage runs again. False, and nothing changes,
+        when the run cannot be resumed; `recover` then ends it as failed."""
+        run_id = run["id"]
+        try:
+            return self.try_resume(run)
+        except Exception as err:                  # recovery must never stop the server from starting: the run is ended as failed instead
+            self.event("run_error", {"error": f"resume: {type(err).__name__}: {err}"}, run_id)
+            with self.lock:
+                self.active.pop(run_id, None)
+                self.threads.pop(run_id, None)
+            return False
+
+    def try_resume(self, run):
+        run_id = run["id"]
+        try:
+            project, task, pipeline = self.context(run)
+            index = self.resume_point(run, pipeline)
+        except (KeyError, ValueError, TypeError, StopIteration):
+            return False
+        if index is None or not os.path.isdir(run["worktree"]) or not self.marker_current() or self.worktree_busy(run["worktree"]):
+            return False
+        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, None, index), daemon=True, name=f"resume-{run_id[:8]}")
+        stages = self.store.stages(run_id)
+        if stages[-1]["status"] == "queued":
+            self.store.drop_unstarted_stage(run_id, stages[-1]["seq"])
+        with self.lock:
+            self.active[run_id] = Active(project.author)
+            self.threads[run_id] = thread
+        try:
+            thread.start()
+        except RuntimeError:                      # no thread to be had: the run is ended as failed like any lost one
+            with self.lock:
+                self.active.pop(run_id, None)
+                self.threads.pop(run_id, None)
+            return False
+        self.event("run_resumed", {"stage": pipeline.stages[index].name if index < len(pipeline.stages) else None,
+                                   "stages_kept": len(self.store.stages(run_id))}, run_id)
+        return True
 
     def begin_restart(self):
         """True and no run may start from now on, when no run is active or setting up; else False and nothing changes.
