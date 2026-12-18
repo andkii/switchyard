@@ -75,8 +75,12 @@ def rev(repo, ref):
     return git(repo, "rev-parse", "--verify", "-q", ref).stdout.strip()
 
 
-def add_worktree(repo, path, branch, start):
-    git(repo, "worktree", "add", "-q", path, "-b", branch, start)
+def add_worktree(repo, path, branch, start, existing=False):
+    """A worktree on a new branch from `start`, or on `branch` as it is when `existing` (a design revision, workflow.md 6.3)."""
+    if existing:
+        git(repo, "worktree", "add", "-q", path, branch)
+    else:
+        git(repo, "worktree", "add", "-q", path, "-b", branch, start)
 
 
 def remove_worktree(repo, path):
@@ -125,10 +129,11 @@ def push_branch(repo, branch, default_branch):
     git(repo, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300)
 
 
-def create_pr(repo, branch, base, title, body, command="gh"):
+def create_pr(repo, branch, base, title, body, command="gh", draft=False):
     """`gh pr create`; the PR's URL (the last line it prints)."""
     try:
-        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body],
+        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body,
+                               *(["--draft"] if draft else [])],
                               cwd=repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"gh pr create: {err}") from None
@@ -151,3 +156,41 @@ def prs_of_branch(repo, branch, command="gh"):
     if not isinstance(data, list):
         raise GitHostError("gh pr list: not a list")
     return data
+
+
+SWITCHYARD_MARK = "<!-- switchyard -->"
+
+
+def pr_view(repo, number, command="gh"):
+    """{headRefOid, state, comments, reviews} of one PR (gh pr view --json)."""
+    try:
+        proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", "headRefOid,state,comments,reviews,headRefName,isDraft"],
+                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            raise GitHostError(f"gh pr view: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        data = json.loads(proc.stdout)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        return data
+    except (OSError, subprocess.TimeoutExpired, ValueError) as err:
+        raise GitHostError(f"gh pr view: {err}") from None
+
+
+def pr_comment(repo, number, body, command="gh", mark=True):
+    """`gh pr comment`. Switchyard's own comments begin with the line `<!-- switchyard -->` and the prefix `Switchyard:` so that
+    they never count as the owner's (workflow.md 6.3)."""
+    text = f"{SWITCHYARD_MARK}\nSwitchyard: {body}" if mark else body
+    try:
+        proc = subprocess.run([command, "pr", "comment", str(int(number)), "--body", text],
+                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh pr comment: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr comment: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+
+
+def owner_comments(view):
+    """The bodies of a PR's comments and reviews that are not Switchyard's own, oldest first, each as (at, body)."""
+    items = [(c.get("createdAt") or "", c.get("body") or "") for c in view.get("comments") or []]
+    items += [(r.get("submittedAt") or "", r.get("body") or "") for r in view.get("reviews") or []]
+    return [(at, body) for at, body in sorted(items) if body.strip() and not body.lstrip().startswith(SWITCHYARD_MARK)]

@@ -8,6 +8,7 @@ import dataclasses
 import datetime
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -19,12 +20,13 @@ from dataclasses import asdict
 from . import enforce, githost, selftest, tracker, verdict
 from .approvals import Approvals
 from .proposals import Proposals
+from .workflow import Workflows
 from .drivers import claude
 from .model import Task
-from .store import ActiveRun, Store
+from .store import ActiveRun, Store, StoreError
 
 PROMPT_DIR = os.path.join(os.path.dirname(__file__), "prompts")
-PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds")
+PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir")
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 
 
@@ -98,6 +100,7 @@ class Runner:
         self.restarting = False               # set once the server is about to re-exec itself: no run may start
         self.runs_cache = None                # (store.changes, time, views) of runs_state
         self.approvals = Approvals(config, store, clock)
+        self.workflows = Workflows(self)
         self.proposals = Proposals(config, store, self.approvals, dispatch=lambda project, ref: self.dispatch(project, ref))
 
     # --- small helpers ----------------------------------------------------------------------------------------
@@ -202,15 +205,15 @@ class Runner:
         with self.lock:
             return len([r for r in self.store.runs(active_only=True) if r["id"] in self.active])
 
-    def dispatch(self, project_id, task_ref, wait=False, trigger="owner", quiet=False):
+    def dispatch(self, project_id, task_ref, wait=False, trigger="owner", quiet=False, workflow=None):
         """Gates in order (workflow.md P2c adjustments), then a run in its own thread. {"run_id"} or {"refused", "message"}."""
         project = self.projects.get(project_id)
         if project is None:
             return self.refuse(project_id, task_ref, "project", f"{project_id!r} is not a project of the config", quiet)
         try:
-            task = self.gate_task(project, task_ref)
-            pipeline = self.gate_pipeline(project, task)
-            run = self.gate_start(project, task, pipeline, trigger)
+            task = self.gate_task(project, task_ref, ready=workflow is None or workflow["row"]["state"] == "designing" and not workflow.get("retry"))
+            pipeline = self.gate_pipeline(project, task, workflow["phase"] if workflow else None)
+            run = self.gate_start(project, task, pipeline, trigger, workflow)
         except Refused as r:
             return self.refuse(project_id, task_ref, r.gate, r.message, quiet)
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), name=f"run-{run['id'][:8]}", daemon=True)
@@ -227,12 +230,13 @@ class Runner:
             thread.join()
         return {"run_id": run["id"]}
 
-    def gate_task(self, project, task_ref):
+    def gate_task(self, project, task_ref, ready=True):
+        """`ready` False: a design revision or retry of a task that is already in the owner's hands, so approval is not asked again."""
         try:
             task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
         except tracker.TrackerError as err:
             raise Refused("is_ready", f"the task could not be read from the tracker: {err}") from None
-        if not tracker.is_ready(task, self.approvals.row(project.id, task.ref)):
+        if ready and not tracker.is_ready(task, self.approvals.row(project.id, task.ref)):
             why = (f"is in state {task.state!r} (category {task.category})" if task.category not in ("backlog", "unstarted")
                    else "is not approved (approve it on the page, or mark it ready in the tracker)")
             raise Refused("is_ready", f"{task.key} {why}: only an approved task in a backlog or unstarted state can run")
@@ -246,16 +250,22 @@ class Runner:
             raise Refused("hooks_path", f"core.hooksPath is unset in {project.repo}: the project's hooks are what refuse a default-branch push")
         return task
 
-    def gate_pipeline(self, project, task):
+    def gate_pipeline(self, project, task, phase=None):
+        if phase is not None:                      # a workflow's design phase names its pipeline (workflow.md 6.2)
+            if not task.criteria:
+                raise Refused("criteria", f"{task.key} has no acceptance criteria: nothing to design against")
+            return self.config.pipelines[phase.pipeline]
         kind = task.kind or project.default_kind
         pipeline = self.config.pipelines.get(kind)
+        if pipeline is not None and pipeline.output == "design":
+            raise Refused("pipeline", f"{kind!r} is a design pipeline: it runs only as the design phase of a workflow (Start a design from the page)")
         if pipeline is None:
             raise Refused("pipeline", f"the task's kind {kind!r} names no pipeline (configured: {', '.join(sorted(self.config.pipelines)) or 'none'})")
         if not task.criteria:
             raise Refused("criteria", f"{task.key} has no acceptance criteria: nothing to check the work against")
         return pipeline
 
-    def gate_start(self, project, task, pipeline, trigger="owner"):
+    def gate_start(self, project, task, pipeline, trigger="owner", workflow=None):
         try:
             githost.fetch_origin(project.repo)
         except githost.GitHostError as err:
@@ -279,12 +289,20 @@ class Runner:
             run_id = str(uuid.uuid4())
             branch = project.branch.format(key=task.key, run8=run_id[:8])
             worktree = os.path.join(project.repo, project.worktree_dir, f"run-{task.key}-{run_id[:8]}")
+            reuse = workflow["row"]["design_branch"] if workflow and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
             try:
-                base = githost.rev(project.repo, f"origin/{project.default_branch}")
+                if reuse:          # a revision or a retry goes on the design branch, so the PR keeps one history (workflow.md 6.3)
+                    branch, base = reuse, githost.rev(project.repo, f"refs/heads/{reuse}")
+                    last = self.store.runs_of(project.id, task.ref)
+                    prior = next((r["worktree"] for r in last if r["workflow_id"] == workflow["row"]["id"] and os.path.isdir(r["worktree"])), None)
+                    worktree = prior or worktree
+                else:
+                    base = githost.rev(project.repo, f"origin/{project.default_branch}")
             except githost.GitHostError as err:
-                raise Refused("fetch", f"origin/{project.default_branch} cannot be resolved: {err}") from None
+                raise Refused("fetch", f"origin/{project.default_branch} or the design branch cannot be resolved: {err}") from None
             try:
-                self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base, trigger)
+                self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base, trigger,
+                                     workflow_id=workflow["row"]["id"] if workflow else None)
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author)
@@ -328,7 +346,11 @@ class Runner:
         if not self.set_state(project, run_id, project.state_in_progress, task.ref, "in_progress"):
             return "failed", {"error": "the tracker refused to set the in-progress state; the run stopped"}
         try:
-            githost.add_worktree(project.repo, run["worktree"], run["branch"], run["base_commit"])
+            wf = self.store.workflow(run["workflow_id"]) if run["workflow_id"] else None
+            if wf and os.path.isdir(run["worktree"]):
+                pass                                     # a revision on the design branch finds its worktree where it was
+            else:
+                githost.add_worktree(project.repo, run["worktree"], run["branch"], run["base_commit"], existing=bool(wf and wf["design_branch"]))
         except githost.GitHostError as err:
             return "failed", {"error": f"worktree: {err}"}
         for command in project.worktree_setup:
@@ -447,6 +469,12 @@ class Runner:
                 if len(text.encode()) > limit:
                     raise ValueError(f"the diff is {len(text.encode())} bytes, over max_diff_bytes {limit}: a smaller task is needed")
                 values["diff"] = text
+        if "{rubric}" in template:
+            rubric = self.rubric_of(run)
+            values["rubric"] = "\n".join(f"- {d.id}: {d.question} A 10 means: {d.high_means}." for d in rubric.dimensions) if rubric else "(no rubric)"
+        if "{owner_comments}" in template or "{design_dir}" in template:
+            values["owner_comments"] = self.workflows.owner_comment_text(run)
+            values["design_dir"] = self.workflows.design_dir(run)
         if "{findings}" in template:
             found = []
             for r, sp in rows:
@@ -484,6 +512,27 @@ class Runner:
     def open_private(self, path):
         """A log file only the owner can read (it holds agent output)."""
         return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
+
+    def rubric_of(self, run):
+        """The rubric the review stages of this run score against: the design phase of its workflow names it (workflow.md 6.4)."""
+        if not run["workflow_id"]:
+            return None
+        row = self.store.workflow(run["workflow_id"])
+        phase = next((p for p in self.config.workflows[row["kind"]].phases if p.name == "design"), None)
+        return self.config.rubrics.get(phase.rubric) if phase and phase.rubric else None
+
+    def score_stage(self, run, seq, status, output):
+        """A review stage of a run with a rubric must end with a parseable `## Scores` section; the scores are stored. Without one the
+        stage, and so the run, fails (6.4)."""
+        rubric = self.rubric_of(run)
+        if rubric is None:
+            return status, output
+        try:
+            scores = verdict.scores(output, [d.id for d in rubric.dimensions])
+            self.store.add_scores(run["id"], seq, rubric.name, scores)
+        except (verdict.ScoreError, StoreError) as err:
+            return "failed", f"{output}\n\nSwitchyard: the review's scores were not accepted: {err}"
+        return status, output
 
     def run_stage(self, run, project, task, pipeline, spec, active, resume=None):
         """One stage process; writes the store row and events. Returns {"status", "output"}. `resume` is (session id, text)."""
@@ -556,6 +605,8 @@ class Runner:
             for r in read.readings:
                 self.event("usage", r, run_id)
             status, output = self.stage_status(spec, read, code, active)
+            if status == "succeeded" and spec.role == "read":
+                status, output = self.score_stage(run, seq, status, output)
             self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=code, output=output,
                                     cli_version=read.cli_version, model_seen=read.model,
                                     **({"session_id": read.session_id} if read.session_id else {}))
@@ -667,6 +718,10 @@ class Runner:
             dirty = os.path.isdir(run["worktree"]) and githost.is_dirty(run["worktree"])
         except githost.GitHostError:
             dirty = False
+        design = {}
+        if pipeline.output == "design":
+            outcome, pr_url, design, more = self.finish_design(run, project, task, pipeline, outcome, stages, dirty, commits)
+            notes += more
         if dirty and pipeline.output == "pr":
             notes.append("the worktree has uncommitted changes: they are not in the pushed branch or the pull request")
             if outcome == "review_ready":
@@ -694,6 +749,64 @@ class Runner:
         self.set_state(project, run_id, project.state_in_review, task.ref, "in_review")
         self.audit(run, project, task)
         self.store.end_run(run_id, outcome)
+        if run["workflow_id"] and not run["plan_id"]:
+            try:
+                self.workflows.on_design_end(run, outcome, design)
+            except Exception as err:               # the run has ended; a workflow left behind is shown and can be stopped or retried
+                self.event("run_error", {"error": f"workflow: {type(err).__name__}: {err}"}, run_id)
+
+    def finish_design(self, run, project, task, pipeline, outcome, stages, dirty, commits):
+        """The end of a design run (workflow.md 6.2, 6.3): the one file under `design_dir`, the push, the draft PR on the first run, the
+        reviews as one comment. (outcome, pr url, {path, branch, pr}, notes)."""
+        if outcome not in ("review_ready", "checks_failed"):
+            return outcome, None, {}, []
+        wf = self.store.workflow(run["workflow_id"])
+        design_dir = self.config.workflows[wf["kind"]].design_dir
+        notes = []
+        if dirty:
+            return "failed", None, {}, ["the worktree has uncommitted changes: the design is not in the branch"]
+        try:
+            paths = githost.changed_paths(run["worktree"], run["base_commit"]) if commits else []
+        except githost.GitHostError as err:
+            return "failed", None, {}, [f"the changed files could not be read: {err}"]
+        if wf["design_path"]:
+            ok = bool(paths) and set(paths) <= {wf["design_path"]}
+        else:
+            ok = len(paths) == 1 and paths[0].startswith(design_dir + "/") and paths[0].endswith(".md") and paths[0].count("/") == design_dir.count("/") + 1
+        if not ok:
+            return "failed", None, {}, [f"a design run writes exactly one Markdown file directly under {design_dir}/ (and a revision only that file); it changed: {', '.join(paths) or 'nothing'}"]
+        path = wf["design_path"] or paths[0]
+        try:
+            githost.push_branch(project.repo, run["branch"], project.default_branch)
+            number, url = wf["design_pr"], None
+            if number is None:
+                url = githost.create_pr(project.repo, run["branch"], project.default_branch, f"design: {task.title} [{task.key}]",
+                                        f"Design for {task.key}: {task.title}\n\nThe design is `{path}`; the plan is its `switchyard-plan` block.",
+                                        command=self.gh, draft=True)
+                match = re.search(r"/pull/(\d+)", url)
+                if not match:
+                    raise githost.GitHostError(f"gh pr create printed no pull request URL: {url!r}")
+                number = int(match.group(1))
+                self.event("pr_created", {"url": url}, run["id"])
+            self.post_reviews(project, number, stages)
+        except githost.GitHostError as err:
+            self.event("tracker_error", {"what": "push or design pr", "error": str(err)}, run["id"])
+            return "failed", None, {}, [f"push or pull request failed: {err}"]
+        return outcome, url, {"path": path, "branch": run["branch"], "pr": number}, notes
+
+    def post_reviews(self, project, number, stages):
+        """The verdict, findings and scores of each review stage as one comment of the PR (workflow.md 6.4). A failure to comment is a note."""
+        for stage in stages:
+            if stage["status"] != "succeeded" or not stage["output"] or self.rubric_marker(stage) is None:
+                continue
+            try:
+                githost.pr_comment(project.repo, number, f"review `{stage['name']}` ({stage['agent']})\n\n{stage['output']}", command=self.gh)
+            except githost.GitHostError as err:
+                self.event("tracker_error", {"what": "review comment", "error": str(err)})
+
+    def rubric_marker(self, stage):
+        """A review stage that was scored (its scores are in the store), or None."""
+        return True if self.store.scores_of(stage["run_id"]) and any(s["seq"] == stage["seq"] for s in self.store.scores_of(stage["run_id"])) else None
 
     def post_questions(self, run, project, task, summary):
         self.tracker_step(project, run["id"], "comment questions", tracker.comment, task.ref,
@@ -811,7 +924,15 @@ class Runner:
     def context(self, run):
         project = self.projects[run["project"]]
         task = Task(**json.loads(run["task_snapshot"]) | {"criteria": tuple(json.loads(run["task_snapshot"])["criteria"])})
-        return project, task, self.config.pipelines[task.kind or project.default_kind]
+        return project, task, self.config.pipelines[self.pipeline_name(run, project, task)]
+
+    def pipeline_name(self, run, project, task):
+        """The pipeline of a run: a workflow's design run names the design phase's, any other the task's kind (or the project's)."""
+        if run["workflow_id"]:
+            row = self.store.workflow(run["workflow_id"])
+            phase = next(p for p in self.config.workflows[row["kind"]].phases if p.name == "design")
+            return phase.pipeline
+        return task.kind or project.default_kind
 
     # --- what the page shows ----------------------------------------------------------------------------------
 

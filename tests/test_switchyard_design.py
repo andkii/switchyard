@@ -1,0 +1,237 @@
+"""P2d-2 (docs/designs/workflow.md 6.2 to 6.4): the design phase end to end with a fake `claude` and `gh`, the `local` tracker and a
+scratch repository with a bare remote.
+Run: python3 -m unittest discover -s tests -p "test_switchyard_design.py"
+"""
+import http.client
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard import web, workflow  # noqa: E402
+from test_switchyard_runner import Api, Base, PASS, pipelines, task  # noqa: E402
+
+PLAN = [{"id": "S1", "title": "First", "brief": "Do it.", "criteria": ["a file exists"], "depends_on": []},
+        {"id": "S2", "title": "Second", "brief": "Then this.", "criteria": ["a test exists"], "depends_on": ["S1"]}]
+DOC = "# Design\n\nText.\n\n```switchyard-plan\n" + json.dumps(PLAN) + "\n```\n"
+PATH = "docs/designs/feature.md"
+SCORES = "\n## Scores\nfit: 8 maps to the brief\nscope: 7 a little wide\n"
+RUBRIC = {"dimensions": [{"id": "fit", "question": "Does it fit?", "high_means": "every part maps"},
+                         {"id": "scope", "question": "Is it small?", "high_means": "nothing speculative"}]}
+
+
+class DesignBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.raw["pipelines"] = dict(pipelines(), design={"output": "design", "run_caps": {"turns": 100, "seconds": 3000}, "stages": [
+            {"name": "design", "role": "write", "agent": "author", "prompt": "prompts/design.md", "caps": {"turns": 40, "seconds": 1500}},
+            {"name": "review", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md", "caps": {"turns": 20, "seconds": 600}}]})
+        self.raw["rubrics"] = {"design": RUBRIC}
+        self.raw["workflows"] = {"feature": {"phases": [{"name": "design", "pipeline": "design", "rubric": "design"},
+                                                       {"name": "implement", "pipeline": "deliver"}], "max_revisions": 2}}
+        self.write_tracker([task("1", "Todo", plan_approved=True, kind="feature", criteria=["a design"], brief="Design it.", updated_at="2026-01-01")])
+        self.r = self.make(lambda raw: raw.update(pipelines=self.raw["pipelines"], rubrics=self.raw["rubrics"], workflows=self.raw["workflows"]))
+        self.flows = self.r.workflows
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS + SCORES}})
+
+    def start(self):
+        out = self.flows.start("ex", "1")
+        self.r.join(out["run_id"], 60)
+        return out
+
+    def state(self, wid):
+        return self.r.store.workflow(wid)
+
+    def view(self, sha="", comments=()):
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            json.dump({"headRefOid": sha, "state": "OPEN", "comments": [{"createdAt": "2026-12-17T00:00:00Z", "body": c} for c in comments], "reviews": []}, f)
+
+    def head(self, wid):
+        return subprocess.run(["git", "-C", self.repo, "rev-parse", f"refs/heads/{self.state(wid)['design_branch']}"], capture_output=True, text=True).stdout.strip()
+
+
+class Design(DesignBase):
+    def test_a_design_run_pushes_one_file_opens_a_draft_pr_and_awaits_the_owner(self):
+        out = self.start()
+        w = self.state(out["workflow_id"])
+        self.assertEqual((w["state"], w["design_path"], w["design_pr"]), ("awaiting_owner", PATH, 7))
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "review_ready")
+        create = next(c for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "create"])
+        self.assertIn("--draft", create["argv"])
+        self.assertIn("design: Task 1 [L-1]", create["argv"])
+        scores = self.r.store.scores_of(out["run_id"])
+        self.assertEqual([(s["dimension"], s["value"]) for s in scores], [("fit", 8), ("scope", 7)])
+        comments = [c for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
+        self.assertTrue(comments and "<!-- switchyard -->" in comments[0]["argv"][-1])
+        self.assertEqual([(t["to_state"], t["actor"]) for t in self.r.store.transitions_of(w["id"])], [("designing", "owner"), ("awaiting_owner", "switchyard")])
+
+    def test_the_prompts_carry_the_rubric_and_the_design_directory(self):
+        self.start()
+        prompts = [r["prompt"] for r in self.records()]
+        self.assertTrue(any("fit: Does it fit? A 10 means: every part maps." in p and "docs/designs/" in p for p in prompts))
+
+    def test_a_review_without_scores_fails_the_run_and_the_workflow(self):
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS}})
+        out = self.start()
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
+        self.assertEqual(self.state(out["workflow_id"])["state"], "failed")
+        self.assertEqual(self.r.store.scores_of(out["run_id"]), [])
+
+    def test_more_than_one_file_or_one_outside_the_directory_fails(self):
+        cases = ([PATH, "docs/designs/other.md"], ["src/x.md"], ["docs/designs/sub/x.md"], ["docs/designs/x.txt"])
+        self.write_tracker([task(str(10 + i), "Todo", plan_approved=True, kind="feature", criteria=["a"], brief="b", updated_at="2026-01-01")
+                            for i in range(len(cases))])
+        for i, touch in enumerate(cases):
+            with self.subTest(touch=touch):
+                self.behavior({"author": {"touch": touch, "content": {PATH: DOC}}, "review": {"text": PASS + SCORES}})
+                out = self.flows.start("ex", str(10 + i))
+                self.r.join(out["run_id"], 60)
+                self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
+                self.assertEqual(self.state(out["workflow_id"])["state"], "failed")
+
+    def test_a_kind_without_a_workflow_or_a_second_active_workflow_is_refused(self):
+        self.write_tracker([task("1", "Todo", plan_approved=True, kind="deliver", criteria=["a"], brief="b", updated_at="2026-01-01"),
+                            task("2", "Todo", plan_approved=True, kind="feature", criteria=["a"], brief="b", updated_at="2026-01-01")])
+        with self.assertRaisesRegex(workflow.WorkflowError, "no workflow"):
+            self.flows.start("ex", "1")
+        first = self.flows.start("ex", "2")
+        self.r.join(first["run_id"], 60)
+        with self.assertRaisesRegex(workflow.WorkflowError, "active workflow"):
+            self.flows.start("ex", "2")
+
+    def test_a_design_pipeline_is_never_dispatched_as_a_plain_run(self):
+        self.write_tracker([task("1", "Todo", plan_approved=True, kind="design", criteria=["a"], brief="b", updated_at="2026-01-01")])
+        out = self.r.dispatch("ex", "1")
+        self.assertEqual(out["refused"], "pipeline")
+        self.assertIn("design phase of a workflow", out["message"])
+
+    def test_request_changes_needs_a_comment_and_runs_a_revision_on_the_same_branch_and_pr(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        self.view()
+        with self.assertRaisesRegex(workflow.WorkflowError, "at least one comment"):
+            self.flows.request_changes(wid, "")
+        self.view(comments=["<!-- switchyard -->\nSwitchyard: review"])                 # Switchyard's own comments never count
+        with self.assertRaisesRegex(workflow.WorkflowError, "at least one comment"):
+            self.flows.request_changes(wid, "  ")
+        branch = self.state(wid)["design_branch"]
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC + "\nRevised.\n"}}, "review": {"text": PASS + SCORES}})
+        self.view(comments=["Please cut S2."])
+        again = self.flows.request_changes(wid, "Cut S2.")
+        self.r.join(again["run_id"], 60)
+        w = self.state(wid)
+        self.assertEqual((w["state"], w["revisions"], w["design_branch"], w["design_pr"]), ("awaiting_owner", 1, branch, 7))
+        revision = next(r for r in self.records("author") if "Cut S2." in r["prompt"] and "Please cut S2." in r["prompt"])
+        self.assertIn(branch, revision["prompt"])
+        creates = [c for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "create"]]
+        self.assertEqual(len(creates), 1)                                               # one PR for the whole history
+        self.assertEqual(self.r.store.run(again["run_id"])["branch"], branch)
+
+    def test_max_revisions_refuses_the_next_request(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        for n in range(2):
+            self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC + f"\nR{n}\n"}}, "review": {"text": PASS + SCORES}})
+            again = self.flows.request_changes(wid, f"change {n}")
+            self.r.join(again["run_id"], 60)
+        with self.assertRaisesRegex(workflow.WorkflowError, "most this workflow allows"):
+            self.flows.request_changes(wid, "once more")
+
+    def test_approve_checks_the_head_parses_the_plan_and_records_the_sha(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha="0" * 40)
+        with self.assertRaisesRegex(workflow.WorkflowError, "has moved"):
+            self.flows.approve(wid, sha)
+        self.view(sha=sha)
+        done = self.flows.approve(wid, sha)
+        self.assertEqual(done["entries"], ["S1", "S2"])
+        w = self.state(wid)
+        self.assertEqual((w["state"], w["approved_sha"]), ("approved", sha))
+        self.assertEqual([t["actor"] for t in self.r.store.transitions_of(wid)][-1], "owner")
+        with self.assertRaisesRegex(workflow.WorkflowError, "only a design that awaits you"):
+            self.flows.approve(wid, sha)
+
+    def test_approve_refuses_a_plan_that_does_not_parse(self):
+        bad = DOC.replace('"depends_on": ["S1"]', '"depends_on": ["S9"]')
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: bad}}, "review": {"text": PASS + SCORES}})
+        out = self.start()
+        sha = self.head(out["workflow_id"])
+        self.view(sha=sha)
+        with self.assertRaisesRegex(workflow.WorkflowError, "S9"):
+            self.flows.approve(out["workflow_id"], sha)
+        self.assertEqual(self.state(out["workflow_id"])["state"], "awaiting_owner")
+
+    def test_stop_and_retry(self):
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS}})        # no scores: the run fails
+        out = self.start()
+        wid = out["workflow_id"]
+        self.assertEqual(self.state(wid)["state"], "failed")
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS + SCORES}})
+        again = self.flows.retry(wid)
+        self.r.join(again["run_id"], 60)
+        self.assertEqual((self.state(wid)["state"], self.state(wid)["revisions"]), ("awaiting_owner", 0))
+        self.flows.stop(wid, "not now")
+        w = self.state(wid)
+        self.assertEqual((w["state"], w["ended_at"] is not None), ("stopped", True))
+        with self.assertRaisesRegex(workflow.WorkflowError, "nothing to stop"):
+            self.flows.stop(wid)
+        with self.assertRaisesRegex(workflow.WorkflowError, "only a failed one"):
+            self.flows.retry(wid)
+
+    def test_only_the_owner_makes_the_owner_transitions(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha, comments=["x"])
+        self.flows.request_changes(wid, "x")
+        self.flows.stop(wid)
+        owner_only = {"revising", "approved"}
+        for t in self.r.store.transitions_of(wid):
+            if t["to_state"] in owner_only:
+                self.assertEqual(t["actor"], "owner", t)
+        self.assertNotIn("switchyard", [t["actor"] for t in self.r.store.transitions_of(wid) if t["to_state"] in ("revising", "approved")])
+
+
+class Routes(DesignBase):
+    TOKEN, serve, post = Api.TOKEN, Api.serve, Api.post
+
+    def test_the_routes_are_the_pages_and_start_approve_stop_work(self):
+        port = self.serve(self.r)
+        for path in ("/api/workflows", "/api/workflows/x/approve"):
+            self.assertEqual(self.post(port, path, {}, token="")[0], 401)
+            self.assertEqual(self.post(port, path, {}, host="evil.example")[0], 403)
+            self.assertEqual(self.post(port, path, {}, origin="http://evil.example")[0], 403)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("POST", path, body="{}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN, "X-Switchyard-Origin": "mcp"})
+            self.assertEqual(conn.getresponse().status, 403)
+            conn.close()
+        self.assertEqual(self.post(port, "/api/workflows", {"project": "ex"})[0], 400)
+        self.assertEqual(self.post(port, "/api/workflows", {"project": "ex", "task_ref": "9"})[0], 502)
+        status, out = self.post(port, "/api/workflows", {"project": "ex", "task_ref": "1"})
+        self.assertEqual(status, 200)
+        self.r.join(out["run_id"], 60)
+        wid = out["workflow_id"]
+        self.assertEqual(self.post(port, f"/api/workflows/{wid}/approve", {"head_sha": 5})[0], 400)
+        self.assertEqual(self.post(port, f"/api/workflows/{wid}/request_changes", {"text": ""})[0], 409)
+        self.assertEqual(self.post(port, "/api/workflows/nope/stop", {})[0], 404)
+        sha = self.head(wid)
+        self.view(sha=sha)
+        self.assertEqual(self.post(port, f"/api/workflows/{wid}/approve", {"head_sha": sha})[0], 200)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", f"/api/workflows/{wid}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN})
+        detail = json.loads(conn.getresponse().read())
+        conn.close()
+        self.assertEqual((detail["state"], detail["approved_sha"], len(detail["transitions"])), ("approved", sha, 3))
+        self.assertEqual(self.post(port, f"/api/workflows/{wid}/stop", {"reason": "done here"})[0], 200)
+        self.assertFalse(any("workflows" in t.path for t in __import__("switchyard.mcp", fromlist=["TOOLS"]).TOOLS))
+
+
+if __name__ == "__main__":
+    unittest.main()

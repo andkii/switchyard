@@ -58,7 +58,7 @@ if b.get("bg_child"):
 if kind in ("author", "fix") and b.get("commit", True):
     for path in b.get("touch", [f"{kind}-{count}.txt"]):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        open(path, "w").write(f"{kind} {count}\n")
+        open(path, "w").write(b.get("content", {}).get(path, f"{kind} {count}\n"))
     subprocess.run(["git", "add", "-A"], check=True)
     subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-q", "-m", f"{kind} {count}"], check=True)
 for path in b.get("loose", []):                                # written after the commit: never added
@@ -80,6 +80,9 @@ with open(os.path.join(here, "gh.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
 if sys.argv[1:3] == ["pr", "create"]:
     print("https://github.com/example/repo/pull/7")
+elif sys.argv[1:3] == ["pr", "view"]:
+    path = os.path.join(here, "view.json")
+    print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
 elif sys.argv[1:3] == ["pr", "list"]:
     path = os.path.join(here, "prs.json")
     print(open(path).read() if os.path.exists(path) else "[]")
