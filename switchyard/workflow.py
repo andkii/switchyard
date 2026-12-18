@@ -552,8 +552,11 @@ class Workflows:
 
     def view(self, row):
         runs = self.store.runs_of_workflow(row["id"])
+        design = [r for r in runs if not r["plan_id"]]
+        snap = json.loads(design[-1]["task_snapshot"]) if design else {}          # the task as the latest design run saw it: Needs you names the design by it
         return {k: row[k] for k in ("id", "project", "task_ref", "kind", "state", "design_path", "design_pr", "approved_sha", "revisions",
-                                    "created_at", "ended_at")} | {"runs": len(runs), "active_runs": sum(1 for r in runs if not r["ended_at"])}      # the drawer reloads when a child run starts or ends
+                                    "created_at", "ended_at")} | {"runs": len(runs), "active_runs": sum(1 for r in runs if not r["ended_at"]),      # the drawer reloads when a child run starts or ends
+                                                                  "key": snap.get("key"), "title": snap.get("title")}
 
     def document(self, row):
         """The design as the page shows it: {head_sha, text, plan, plan_error, comments}. Each part that cannot be read is null, with its reason

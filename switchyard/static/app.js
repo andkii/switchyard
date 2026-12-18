@@ -142,11 +142,12 @@ function renderNeeds(st) {
   const pending = (st.pending || []).filter(p => p.expires_at > now());
   const runs = (st.runs || []).filter(r => show(r.project) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome))));
   const finished = (st.runs || []).filter(isFinished).filter(r => show(r.project));
+  const designs = (st.workflows || []).filter(w => show(w.project) && NEEDS_OWNER.has(w.state));      // a failed one has ended, and still waits for Retry
   const proposed = proposalGroups(st);
-  const total = pending.length + runs.length + finished.length + proposed.length + needs.length;
+  const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length;
   document.getElementById("n-needs").textContent = total;
   const box = document.getElementById("needs");
-  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, finished.map(r => [r.id, r.pr_url]), proposed, needs, stale.map(s => s.id)]);
+  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.state, w.revisions, w.design_pr, w.title]), finished.map(r => [r.id, r.pr_url]), proposed, needs, stale.map(s => s.id)]);
   if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
   box.dataset.sig = sig;
   const typed = new Map([...box.querySelectorAll(".answer textarea")].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
@@ -156,6 +157,7 @@ function renderNeeds(st) {
   box.replaceChildren(
     ...pending.map(pendingCard),
     ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r), answerForm(r)) : runRow(r)),
+    ...designs.map(workflowRow),
     ...finished.map(finishedRow),
     ...proposed.map(proposalCard),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
@@ -296,7 +298,18 @@ function proposalForm(p) {
 }
 
 // A run that ended `review_ready` waits for the owner to read it until Reviewed (workflow.md 5F.1).
-const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed;
+// A design run of a workflow is not one: the workflow is what waits for the owner, once, whatever its number of revisions (workflowRow).
+const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !(r.workflow_id && !r.plan_id);
+
+// A design that waits for the owner (to approve or ask for changes), or one that failed or needs rework: one row, whatever its number of runs.
+const NEEDS_OWNER = new Set(["awaiting_owner", "failed", "rework"]);
+function workflowRow(w) {
+  const bad = w.state !== "awaiting_owner";
+  const name = [w.key, w.title].filter(Boolean).join(" ") || w.task_ref;
+  return row(lamp(bad ? "red" : "green", bad ? w.state : "waits for your review"), [w.project + " ", el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, name)],
+             [{awaiting_owner: "design: review", failed: "design failed", rework: "design: rework"}[w.state] || w.state, w.revisions ? `rev ${w.revisions}` : null, w.design_pr ? `PR #${w.design_pr}` : null,
+              el("button", {type: "button", title: "Open the design: its runs, reviews and the buttons to approve or ask for changes", onclick: () => openWorkflow(w.id)}, "Open")]);
+}
 
 function finishedRow(r) {
   return row(lamp("green", "finished"), [r.project + " ", runLabel(r)],

@@ -117,6 +117,13 @@ class FixRound(DesignBase):
 
 
 class Design(DesignBase):
+    def test_the_state_tells_a_design_run_from_a_child_run_and_names_the_design(self):
+        out = self.start()
+        run = next(r for r in self.r.runs_state() if r["id"] == out["run_id"])
+        self.assertEqual((run["workflow_id"], run["plan_id"]), (out["workflow_id"], None))        # the page leaves a design run out of "finished"
+        view = next(w for w in self.flows.listing() if w["id"] == out["workflow_id"])
+        self.assertEqual((view["key"], view["title"]), ("L-1", "Task 1"))                         # and names the design in Needs you
+
     def test_a_design_run_pushes_one_file_opens_a_draft_pr_and_awaits_the_owner(self):
         out = self.start()
         w = self.state(out["workflow_id"])
