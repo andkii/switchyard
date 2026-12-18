@@ -141,3 +141,39 @@ def parse_followups(text, kinds):
         else:
             good.append(proposal)
     return good, problems
+
+
+SCORES_HEADING = "## Scores"
+SCORE_LINE = re.compile(rf"^[ \t>*_`-]*([a-z][a-z0-9_]*){MARK}[ \t]*:[ \t]*{MARK}(\d{{1,2}})(?![\d.]){MARK}(?:[ \t]*/[ \t]*10)?[ \t]*[:-]?[ \t]*(.*)$")
+
+
+class ScoreError(ValueError):
+    pass
+
+
+def scores(text, dimensions):
+    """The `## Scores` section of a review (workflow.md 6.4): one line `<id>: <1-10> <reason>` per dimension of the rubric, in any
+    order. ScoreError when the section is missing, a dimension is missing, repeated or unknown, or a value is outside 1 to 10.
+    Returns [(dimension id, value, reason)] in the rubric's order."""
+    body = section(text, SCORES_HEADING)
+    if not body:
+        raise ScoreError("the review has no ## Scores section")
+    found = {}
+    for line in body:
+        m = SCORE_LINE.match(line)
+        if not m:
+            raise ScoreError(f"cannot read the score line {line[:80]!r}: write <id>: <1-10> <reason>")
+        dim, value, reason = m.group(1), int(m.group(2)), m.group(3).strip()
+        if dim not in dimensions:
+            raise ScoreError(f"{dim!r} is not a dimension of the rubric ({', '.join(dimensions)})")
+        if dim in found:
+            raise ScoreError(f"{dim} is scored twice")
+        if not 1 <= value <= 10:
+            raise ScoreError(f"{dim}: {value} is outside 1 to 10")
+        if not reason:
+            raise ScoreError(f"{dim}: a score needs a reason")
+        found[dim] = (value, reason)
+    missing = [d for d in dimensions if d not in found]
+    if missing:
+        raise ScoreError(f"no score for {', '.join(missing)}")
+    return [(d, *found[d]) for d in dimensions]

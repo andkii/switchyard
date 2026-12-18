@@ -80,6 +80,51 @@ CREATE TABLE IF NOT EXISTS proposals (
   created_at INTEGER NOT NULL,
   UNIQUE (run_id, seq)
 );
+CREATE TABLE IF NOT EXISTS workflows (
+  id            TEXT PRIMARY KEY,
+  project       TEXT NOT NULL,
+  task_ref      TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  state         TEXT NOT NULL,
+  design_path   TEXT,
+  design_branch TEXT,
+  design_pr     INTEGER,
+  approved_sha  TEXT,
+  revisions     INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  ended_at      INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_workflow ON workflows(project, task_ref) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS transitions (
+  id          INTEGER PRIMARY KEY,
+  workflow_id TEXT NOT NULL REFERENCES workflows(id),
+  at          INTEGER NOT NULL,
+  from_state  TEXT,
+  to_state    TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  run_id      TEXT
+);
+CREATE TABLE IF NOT EXISTS children (
+  workflow_id TEXT NOT NULL REFERENCES workflows(id),
+  plan_id     TEXT NOT NULL,
+  task_ref    TEXT,
+  task_key    TEXT,
+  depends_on  TEXT NOT NULL,
+  entry_hash  TEXT NOT NULL,
+  dropped_at  INTEGER,
+  PRIMARY KEY (workflow_id, plan_id)
+);
+CREATE TABLE IF NOT EXISTS scores (
+  run_id    TEXT NOT NULL,
+  seq       INTEGER NOT NULL,
+  rubric    TEXT NOT NULL,
+  dimension TEXT NOT NULL,
+  value     INTEGER NOT NULL CHECK (value BETWEEN 1 AND 10),
+  reason    TEXT NOT NULL,
+  PRIMARY KEY (run_id, seq, dimension),
+  FOREIGN KEY (run_id, seq) REFERENCES stages(run_id, seq)
+);
 """
 OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped")
 APPROVAL_STATES = ("approved", "withdrawn")
@@ -91,6 +136,9 @@ EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended"
                "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed")
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
+from .model import WORKFLOW_STATES  # noqa: E402
+WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
+RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
 
 class StoreError(RuntimeError):
@@ -148,6 +196,10 @@ class Store:
         for column in STAGE_COLUMNS_ADDED:               # a store made before these columns existed gains them (workflow.md 5E.1)
             if column not in have:
                 self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} TEXT")
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
+        for column in RUN_COLUMNS_ADDED:
+            if column not in have:
+                self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
 
     @contextlib.contextmanager
     def transaction(self):
@@ -177,7 +229,8 @@ class Store:
     def close(self):
         self.db.close()
 
-    def start_run(self, run_id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, trigger="owner"):
+    def start_run(self, run_id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, trigger="owner",
+                  workflow_id=None, plan_id=None):
         """Insert the run, which is the claim on the task; ActiveRun when the task already has an active one."""
         try:
             with self.transaction():
@@ -185,6 +238,8 @@ class Store:
                                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (run_id, project, task_ref, json.dumps(task_snapshot, sort_keys=True), author, worktree, branch,
                                  base_commit, self.now()))
+                if workflow_id:
+                    self.db.execute("UPDATE runs SET workflow_id = ?, plan_id = ? WHERE id = ?", (workflow_id, plan_id, run_id))
                 self.event("run_started", {"project": project, "task_ref": task_ref, "branch": branch, "trigger": trigger}, run_id)
         except sqlite3.IntegrityError:
             # the claim, not a reused run id or a missing column: the open run of this task is there to be seen
@@ -244,6 +299,122 @@ class Store:
 
     def stages(self, run_id):
         return [dict(r) for r in self.db.execute("SELECT * FROM stages WHERE run_id = ? ORDER BY seq", (run_id,))]
+
+    # --- workflows (workflow.md 6.3, 6.6) ---------------------------------------------------------------------------
+
+    def start_workflow(self, workflow_id, project, task_ref, kind, state="designing", reason="started"):
+        """Insert the workflow and its first transition; ActiveRun when the task has a workflow that has not ended."""
+        try:
+            with self.transaction():
+                self.db.execute("INSERT INTO workflows (id, project, task_ref, kind, state, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                                (workflow_id, project, task_ref, kind, state, self.now()))
+                self.db.execute("INSERT INTO transitions (workflow_id, at, from_state, to_state, actor, reason) VALUES (?, ?, NULL, ?, 'owner', ?)",
+                                (workflow_id, self.now(), state, reason))
+        except sqlite3.IntegrityError:
+            if self.active_workflow(project, task_ref):
+                raise ActiveRun(f"{project}/{task_ref} already has an active workflow") from None
+            raise
+        self.changed()
+
+    def workflow(self, workflow_id):
+        row = self.db.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+        return dict(row) if row else None
+
+    def active_workflow(self, project, task_ref):
+        row = self.db.execute("SELECT * FROM workflows WHERE project = ? AND task_ref = ? AND ended_at IS NULL", (project, task_ref)).fetchone()
+        return dict(row) if row else None
+
+    def workflows(self, active_only=False):
+        where = " WHERE ended_at IS NULL" if active_only else ""
+        return [dict(r) for r in self.db.execute(f"SELECT * FROM workflows{where} ORDER BY created_at, id")]
+
+    def workflows_of(self, project, task_ref):
+        return [dict(r) for r in self.db.execute("SELECT * FROM workflows WHERE project = ? AND task_ref = ? ORDER BY created_at DESC, id DESC",
+                                                 (project, task_ref))]
+
+    def transition(self, workflow_id, to_state, actor, reason, run_id=None, expect=None, **fields):
+        """Move the workflow and write the transition row in one transaction. `expect`: the state(s) it must be in, else StoreError (a
+        double click or a racing outcome). `fields` set columns of the workflow in the same step. Entering `ready`, `stopped` or
+        `failed` ends it; leaving `failed` (Retry) clears the end, and a StoreError names a task that has another active workflow."""
+        row = None
+        columns = {"design_path", "design_branch", "design_pr", "approved_sha", "revisions"}
+        if to_state not in WORKFLOW_STATES:
+            raise StoreError(f"to_state must be one of {WORKFLOW_STATES}, not {to_state!r}")
+        if expect is None:
+            raise StoreError("a transition names the state it expects: a late outcome must not move a workflow that has moved on")
+        if set(fields) - columns:
+            raise StoreError(f"cannot set {sorted(set(fields) - columns)} on a workflow")
+        if actor not in ("owner", "switchyard"):
+            raise StoreError(f"actor must be owner or switchyard, not {actor!r}")
+        try:
+            with self.transaction():
+                row = self.db.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+                if row is None:
+                    raise StoreError(f"no workflow {workflow_id}")
+                if row["ended_at"] is not None and row["state"] != "failed":
+                    raise StoreError(f"the workflow has ended ({row['state']}); only a failed one can be retried")
+                if expect is not None and row["state"] not in ((expect,) if isinstance(expect, str) else tuple(expect)):
+                    raise StoreError(f"the workflow is {row['state']}, not {expect}")
+                ended = self.now() if to_state in WORKFLOW_ENDED else None
+                sets = ["state = ?", "ended_at = ?"] + [f"{k} = ?" for k in fields]
+                self.db.execute(f"UPDATE workflows SET {', '.join(sets)} WHERE id = ?", [to_state, ended, *fields.values(), workflow_id])
+                self.db.execute("INSERT INTO transitions (workflow_id, at, from_state, to_state, actor, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                (workflow_id, self.now(), row["state"], to_state, actor, reason, run_id))
+        except sqlite3.IntegrityError as err:
+            if row is not None and self.active_workflow(row["project"], row["task_ref"]) not in (None, self.workflow(workflow_id)):
+                raise StoreError(f"{row['project']}/{row['task_ref']} already has an active workflow") from None
+            raise StoreError(f"the transition was refused by the store: {err}") from None
+        self.changed()
+
+    def transitions_of(self, workflow_id):
+        return [dict(r) for r in self.db.execute("SELECT * FROM transitions WHERE workflow_id = ? ORDER BY id", (workflow_id,))]
+
+    def add_child(self, workflow_id, plan_id, depends_on, entry_hash):
+        """The row that is written before the tracker is asked to create the item (workflow.md 6.5)."""
+        if not isinstance(depends_on, (list, tuple)):
+            raise StoreError("depends_on is a list of plan ids")
+        try:
+            with self.transaction():
+                self.db.execute("INSERT INTO children (workflow_id, plan_id, depends_on, entry_hash) VALUES (?, ?, ?, ?)",
+                                (workflow_id, plan_id, json.dumps(list(depends_on)), entry_hash))
+        except sqlite3.IntegrityError:
+            raise StoreError(f"{workflow_id} has a child {plan_id} already") from None
+        self.changed()
+
+    def set_child(self, workflow_id, plan_id, **fields):
+        allowed = {"task_ref", "task_key", "depends_on", "entry_hash", "dropped_at"}
+        if set(fields) - allowed:
+            raise StoreError(f"cannot set {sorted(set(fields) - allowed)} on a child")
+        if not fields:
+            raise StoreError("set_child needs a field to set")
+        if "depends_on" in fields:
+            if not isinstance(fields["depends_on"], (list, tuple)):
+                raise StoreError("depends_on is a list of plan ids")
+            fields["depends_on"] = json.dumps(list(fields["depends_on"]))
+        with self.transaction():
+            done = self.db.execute(f"UPDATE children SET {', '.join(f'{k} = ?' for k in fields)} WHERE workflow_id = ? AND plan_id = ?",
+                                   [*fields.values(), workflow_id, plan_id])
+            if done.rowcount != 1:
+                raise StoreError(f"{workflow_id} has no child {plan_id}")
+        self.changed()
+
+    def children_of(self, workflow_id):
+        return [dict(r, depends_on=json.loads(r["depends_on"])) for r in
+                self.db.execute("SELECT * FROM children WHERE workflow_id = ? ORDER BY rowid", (workflow_id,))]
+
+    def add_scores(self, run_id, seq, rubric, scores):
+        """The scores of one review stage, all or none. `scores`: [(dimension, value, reason)]."""
+        for dimension, value, reason in scores:
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 10 or not isinstance(dimension, str) or not str(reason).strip():
+                raise StoreError(f"not a score: {(dimension, value, reason)!r}")
+        with self.transaction():
+            for dimension, value, reason in scores:
+                self.db.execute("INSERT INTO scores (run_id, seq, rubric, dimension, value, reason) VALUES (?, ?, ?, ?, ?, ?)",
+                                (run_id, seq, rubric, dimension, value, reason))
+        self.changed()
+
+    def scores_of(self, run_id):
+        return [dict(r) for r in self.db.execute("SELECT * FROM scores WHERE run_id = ? ORDER BY seq, rowid", (run_id,))]
 
     def event(self, kind, data, run_id=None):
         """Append to the record of what Switchyard did; nothing updates or deletes a row."""
