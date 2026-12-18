@@ -1010,7 +1010,7 @@ class Runner:
         questions = verdict.questions(stages[-1]["output"] or "") if status == "waiting" and stages else None
         return {"id": run_id, "project": run["project"], "task_ref": run["task_ref"], "key": snap.get("key"), "title": snap.get("title"),
                 "author": run["author"], "branch": run["branch"], "started_at": run["started_at"], "ended_at": run["ended_at"],
-                "outcome": run["outcome"], "status": status,
+                "outcome": run["outcome"], "status": status, "workflow_id": run["workflow_id"], "plan_id": run["plan_id"],
                 "stage": {"seq": current["seq"], "name": current["name"], "agent": current["agent"], "status": current["status"],
                           "started_at": current["started_at"], "turns": current["turns"],
                           "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,

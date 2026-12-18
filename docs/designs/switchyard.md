@@ -405,7 +405,7 @@ A session is live when its entry has `status`: Claude Code gives `status` and `w
 
 One page, four panels, live through SSE:
 
-1. **Needs you**: runs waiting for an answer, runs ended `checks_failed`, `capped` or `failed`, stages refused by a gate for more than the configured wait, hand-started sessions in state `blocked`.
+1. **Needs you**: runs waiting for an answer, runs ended `checks_failed`, `capped` or `failed`, stages refused by a gate for more than the configured wait, hand-started sessions in state `blocked`, and a design (workflow.md 6) that waits for the owner (`awaiting_owner`) or has `failed` or needs `rework`: one row per design, whatever its number of runs, that opens its drawer. The design runs of a workflow are not listed as finished runs of their own; they are in the design's drawer (the flow graph numbers them) and in the Running panel's history.
 2. **Running**: active runs with their current stage, agent, elapsed time and turns against caps; Stop button.
 3. **Ready for review**: runs `review_ready` with PR link, checks state (from `gh`), review outcomes; plus other open PRs per project.
 4. **Usage**: per agent and window, percent used, reset time, source and age.

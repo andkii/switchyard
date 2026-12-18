@@ -547,13 +547,20 @@ class Workflows:
         """For `/api/state`: every workflow that has not ended, and the five that ended last."""
         rows = self.store.workflows()
         live = [r for r in rows if not r["ended_at"]]
-        ended = sorted((r for r in rows if r["ended_at"]), key=lambda r: r["ended_at"], reverse=True)[:5]
-        return [self.view(r) for r in [*live, *ended]]
+        ended = sorted((r for r in rows if r["ended_at"]), key=lambda r: r["ended_at"], reverse=True)
+        failed = [r for r in ended[5:] if r["state"] == "failed"]       # a failed design waits for Retry however long ago it ended: Needs you lists it
+        return [self.view(r) for r in [*live, *ended[:5], *failed]]
 
     def view(self, row):
         runs = self.store.runs_of_workflow(row["id"])
+        design = [r for r in runs if not r["plan_id"]]
+        try:
+            snap = json.loads(design[-1]["task_snapshot"]) if design else {}      # the task as the latest design run saw it: Needs you names the design by it
+        except ValueError:
+            snap = {}
         return {k: row[k] for k in ("id", "project", "task_ref", "kind", "state", "design_path", "design_pr", "approved_sha", "revisions",
-                                    "created_at", "ended_at")} | {"runs": len(runs), "active_runs": sum(1 for r in runs if not r["ended_at"])}      # the drawer reloads when a child run starts or ends
+                                    "created_at", "ended_at")} | {"runs": len(runs), "active_runs": sum(1 for r in runs if not r["ended_at"]),      # the drawer reloads when a child run starts or ends
+                                                                  "key": snap.get("key"), "title": snap.get("title")}
 
     def document(self, row):
         """The design as the page shows it: {head_sha, text, plan, plan_error, comments}. Each part that cannot be read is null, with its reason

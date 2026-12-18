@@ -117,6 +117,22 @@ class FixRound(DesignBase):
 
 
 class Design(DesignBase):
+    def test_a_failed_design_stays_listed_after_five_others_ended(self):
+        out = self.start()
+        self.r.store.transition(out["workflow_id"], "failed", "switchyard", "forced", None, expect=("awaiting_owner",))
+        for n in range(6):
+            wid = f"w{n}"
+            self.r.store.db.execute("INSERT INTO workflows (id, project, task_ref, kind, state, revisions, created_at, ended_at) VALUES (?, 'ex', ?, 'feature', 'stopped', 0, 1, ?)",
+                                    (wid, f"x{n}", 4000000000 + n))
+        self.assertIn(out["workflow_id"], [w["id"] for w in self.flows.listing()])
+
+    def test_the_state_tells_a_design_run_from_a_child_run_and_names_the_design(self):
+        out = self.start()
+        run = next(r for r in self.r.runs_state() if r["id"] == out["run_id"])
+        self.assertEqual((run["workflow_id"], run["plan_id"]), (out["workflow_id"], None))        # the page leaves a design run out of "finished"
+        view = next(w for w in self.flows.listing() if w["id"] == out["workflow_id"])
+        self.assertEqual((view["key"], view["title"]), ("L-1", "Task 1"))                         # and names the design in Needs you
+
     def test_a_design_run_pushes_one_file_opens_a_draft_pr_and_awaits_the_owner(self):
         out = self.start()
         w = self.state(out["workflow_id"])
