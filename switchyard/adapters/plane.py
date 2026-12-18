@@ -305,7 +305,7 @@ def handle(req):
         if os.environ.get(name):
             raise RuntimeError(f"{name} is no longer read: set {key} on the project in switchyard.toml and unset it")
     op = req.get("op")
-    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready", "create_child", "projects"):
+    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready", "create_child", "update_child", "projects"):
         raise Refused(f"unknown op {op!r}")
     if op == "projects":        # the workspace's projects, for the setup page; [U: that the v1 list answers `results` like the others]
         plane = Plane(None)
@@ -327,6 +327,8 @@ def handle(req):
         check_child(req)
     elif op not in ("list", "states"):
         require_uuid(req, "ref")
+    if op == "update_child":
+        check_update(req)
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
     if op == "mark_ready" and not isinstance(req.get("ready"), bool):
@@ -336,6 +338,8 @@ def handle(req):
         return mark_ready(plane, req["ref"], req["ready"])
     if op == "create_child":
         return create_child(plane, req)
+    if op == "update_child":
+        return update_child(plane, req)
     if op == "comment":
         plane.call("POST", f"{plane.root}/work-items/{req['ref']}/comments/", {"comment_html": text_to_html(req["body"])})
         return {}
@@ -372,9 +376,38 @@ def check_child(req):
         raise Refused("create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`")
 
 
+def check_update(req):
+    title, brief, criteria = (req.get(k) for k in ("title", "brief", "criteria"))
+    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
+        raise Refused("update_child: title and brief must be strings, and the title not empty")
+    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
+        raise Refused("update_child: criteria must be a list of strings")
+
+
 def scrub(text):
     """Text without any line shaped like a marker, so that a brief written by a model cannot imitate one."""
     return "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))
+
+
+def child_description(brief, criteria, marker):
+    """The description of a child: the brief, the criteria as a list, and the marker as the last paragraph."""
+    criteria = [c for c in (scrub(c).strip() for c in criteria) if c]
+    description = text_to_html(scrub(brief))
+    if criteria:
+        description += "<h2>Acceptance criteria</h2><ol>" + "".join(f"<li>{html.escape(c)}</li>" for c in criteria) + "</ol>"
+    return description + f"<p>{html.escape(marker)}</p>"
+
+
+def update_child(plane, req):
+    """New name, brief and criteria for an item that carries a marker (one `create_child` made); the marker is kept. [U: that an update accepts
+    `name` and `description_html`.]"""
+    ctx, item = plane.together(plane.context, lambda: plane.call("GET", f"{plane.root}/work-items/{req['ref']}/"))
+    marker = to_task(item, ctx).get("marker")
+    if not marker:
+        raise Refused("update_child: that item was not made by Switchyard")
+    plane.call("PATCH", f"{plane.root}/work-items/{req['ref']}/", {"name": " ".join(req["title"].split()),
+                                                                  "description_html": child_description(req["brief"], req["criteria"], marker)})
+    return {}
 
 
 def create_child(plane, req):
@@ -388,11 +421,7 @@ def create_child(plane, req):
         if len(ids) != 1:       # a task without its kind's label would run as the default kind: not created
             raise Refused(f"create_child: expected one label named {name!r} in this project, found {len(ids)}: create it in Plane, then approve again")
         labels = ids
-    criteria = [c for c in (scrub(c).strip() for c in req["criteria"]) if c]
-    description = text_to_html(scrub(req["brief"]))
-    if criteria:
-        description += "<h2>Acceptance criteria</h2><ol>" + "".join(f"<li>{html.escape(c)}</li>" for c in criteria) + "</ol>"
-    description += f"<p>{html.escape(req['marker'])}</p>"
+    description = child_description(req["brief"], req["criteria"], req["marker"])
     item = plane.call("POST", f"{plane.root}/work-items/", {"name": " ".join(req["title"].split()), "description_html": description,
                                                             "parent": req["parent_ref"], "labels": labels})
     key = f"{ctx['identifier']}-{item['sequence_id']}"

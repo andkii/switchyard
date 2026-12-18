@@ -132,13 +132,17 @@ class Workflows:
     def launch(self, workflow_id, **flags):
         """Dispatch the design run of a workflow in `designing` or `revising`. A refusal ends the workflow `failed` (Retry is the owner's)."""
         row = self.get(workflow_id)
+        back = flags.pop("back_to", None)         # a send-back that is refused returns to `rework` with the links it replaced, not to `failed`
         out = self.runner.dispatch(row["project"], row["task_ref"], workflow={"row": row, "phase": self.phase(row), **flags})
         if "run_id" in out:
             return {"workflow_id": workflow_id, "run_id": out["run_id"]}
         try:         # a refusal costs the owner no revision
             refund = {"revisions": max(0, row["revisions"] - 1)} if row["state"] == "revising" else {}
-            self.store.transition(workflow_id, "failed", "switchyard", f"the design run was refused at {out['refused']}: {out['message']}",
-                                  expect=("designing", "revising"), **refund)
+            why = f"the design run was refused at {out['refused']}: {out['message']}"
+            if back:
+                self.store.transition(workflow_id, "rework", "switchyard", why, expect="revising", **refund, **back)
+            else:
+                self.store.transition(workflow_id, "failed", "switchyard", why, expect=("designing", "revising"), **refund)
         except StoreError:
             pass
         raise WorkflowError(f"the design run was refused at {out['refused']}: {out['message']}")
@@ -206,6 +210,7 @@ class Workflows:
             if view.get("headRefOid") != head_sha:
                 raise WorkflowError("the pull request has moved since you looked: reload the design and approve what you read")
             entries = self.plan_at(project, row, head_sha)
+            self.check_plan_against_children(row, entries)
             if self.phase_named(row, "implement") is None:
                 raise WorkflowError(f"the workflow of {row['kind']!r} has no implement phase: its children would have no pipeline")
             try:
@@ -235,13 +240,32 @@ class Workflows:
 
     # --- children (6.3, 6.5) ------------------------------------------------------------------------------------
 
+    def child_brief(self, row, entry):
+        return (f"{entry.brief}\n\nPart of the design `{row['design_path']}` (pull request #{row['design_pr']})."
+                + (f" It depends on the plan entries {', '.join(entry.depends_on)}." if entry.depends_on else ""))
+
+    def child_has_run(self, row, child):
+        """The child has a run that is not the design change that sent the workflow back: its entry is what the revision may rewrite."""
+        runs = [r for r in self.store.runs_of(row["project"], child["task_ref"] or "") if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"]]
+        return bool(runs) and runs[0]["outcome"] != "design_change"
+
+    def check_plan_against_children(self, row, entries):
+        """A re-approval may not change an entry whose child has a run (6.3); WorkflowError naming it."""
+        have = {c["plan_id"]: c for c in self.store.children_of(row["id"])}
+        for entry in entries:
+            child = have.get(entry.id)
+            if child and child["task_ref"] and child["entry_hash"] != plan.entry_hash(entry) and self.child_has_run(row, child):
+                raise WorkflowError(f"{entry.id} was changed, but its child {child['task_key']} already has a run: put the entry back as it was, "
+                                    f"or remove it and add a new one")
+
     def create_children(self, row, entries):
-        """One tracker item per plan entry that has none, each with the marker `switchyard-child <workflow>/<entry>` and no ready label. The row
-        is written before the tracker is asked, and a row without a `task_ref` first looks the marker up, so a crash between the two creates no
-        duplicate. When every entry has its item the workflow moves to `implementing`. None, or the text of the failure (it stays `approved`)."""
+        """The children match the plan (6.3, 6.5). An entry with no child gets a tracker item with the marker `switchyard-child <workflow>/<entry>`
+        and no ready label (the row is written before the tracker is asked, and a row without a `task_ref` first looks the marker up, so a crash
+        between the two creates no duplicate). An entry whose text changed and whose child has no run updates its item. A child whose entry is gone
+        is marked dropped and its ticket says so; one whose entry came back is not dropped. When all match the workflow moves to `implementing`.
+        None, or the text of the failure (the workflow stays `approved`)."""
         project = self.project_of(row)
         command, tracker_project = self.runner.tracker_command(project), project.tracker_project
-        path, pr = row["design_path"], row["design_pr"]
         try:
             listed = None
             for entry in entries:
@@ -250,6 +274,13 @@ class Workflows:
                 if child is None:
                     self.store.add_child(row["id"], entry.id, entry.depends_on, plan.entry_hash(entry))
                 elif child["task_ref"]:
+                    if child["entry_hash"] != plan.entry_hash(entry):          # no run (checked at Approve): its item takes the new text
+                        tracker.update_child(command, tracker_project, child["task_ref"], entry.title, self.child_brief(row, entry), list(entry.criteria))
+                        self.store.set_child(row["id"], entry.id, entry_hash=plan.entry_hash(entry))
+                    if child["depends_on"] != list(entry.depends_on):
+                        self.store.set_child(row["id"], entry.id, depends_on=list(entry.depends_on))
+                    if child["dropped_at"]:
+                        self.store.set_child(row["id"], entry.id, dropped_at=None)
                     continue
                 marker = f"switchyard-child {row['id']}/{entry.id}"
                 if listed is None:
@@ -258,20 +289,27 @@ class Workflows:
                 if found:
                     ref, key = found.ref, found.key
                 else:
-                    brief = f"{entry.brief}\n\nPart of the design `{path}` (pull request #{pr})." + (
-                        f" It depends on the plan entries {', '.join(entry.depends_on)}." if entry.depends_on else "")
-                    made = tracker.create_child(command, tracker_project, row["task_ref"], entry.title, brief, list(entry.criteria), None, marker)
+                    made = tracker.create_child(command, tracker_project, row["task_ref"], entry.title, self.child_brief(row, entry),
+                                                list(entry.criteria), None, marker)
                     ref, key = made["ref"], made["key"]
-                self.store.set_child(row["id"], entry.id, task_ref=ref, task_key=key)
+                self.store.set_child(row["id"], entry.id, task_ref=ref, task_key=key, entry_hash=plan.entry_hash(entry))
+            wanted = {e.id for e in entries}
+            for child in self.store.children_of(row["id"]):
+                if child["plan_id"] not in wanted and not child["dropped_at"]:
+                    if child["task_ref"] and not self.runner.tracker_step(project, None, "child dropped", tracker.comment, child["task_ref"],
+                                                                          "Switchyard: this entry was removed from the design; close this item if it is not needed."):
+                        raise tracker.TrackerError(f"the ticket of {child['task_key']} could not be told that its entry was removed")
+                    self.store.set_child(row["id"], child["plan_id"], dropped_at=self.store.now())
         except Exception as err:         # whatever it is, the workflow stays `approved` and the owner is told, not left with a 500
-            message = f"the children could not all be created: {type(err).__name__}: {err}"
+            message = f"the children could not all be made to match the plan: {type(err).__name__}: {err}"
             self.runner.event("tracker_error", {"what": "children of a design", "workflow": row["id"], "error": message})
             return message
         try:
-            self.store.transition(row["id"], "implementing", "switchyard", f"{len(entries)} children created", expect="approved")
+            self.store.transition(row["id"], "implementing", "switchyard", f"{len(entries)} plan entries have their children", expect="approved")
         except StoreError as err:
             return str(err)
-        self.record(self.get(row["id"]), f"{len(entries)} child tasks created; run them from the design page once the design is merged")
+        self.record(self.get(row["id"]), f"{len(entries)} child tasks match the plan; run them from the design page once the design is merged")
+        self.check_ready(self.get(row["id"]))          # every child that is left may already be ready
         return None
 
     def design_merged(self, row, project):
@@ -329,6 +367,89 @@ class Workflows:
             if "run_id" not in out:
                 raise WorkflowError(f"the child run was refused at {out['refused']}: {out['message']}")
             return {"workflow_id": workflow_id, "plan_id": plan_id, "run_id": out["run_id"]}
+
+    # --- what a child run's end means (6.3) ---------------------------------------------------------------------
+
+    def on_child_end(self, run, outcome, change):
+        """`design_change` moves the workflow to `rework` (or adds to it) and says so on the ticket and the design PR; a `review_ready` may make
+        every child ready. Anything else leaves the workflow in `implementing`: the child shows in Needs you and the owner re-runs it or stops."""
+        row = self.store.workflow(run["workflow_id"])
+        if row is None or row["ended_at"]:
+            return
+        child = next((c for c in self.store.children_of(row["id"]) if c["plan_id"] == run["plan_id"]), None)
+        if child is not None and child["dropped_at"]:        # its entry is gone: what it found no longer concerns the design
+            return
+        key = child["task_key"] if child else run["plan_id"]
+        if outcome == "design_change":
+            try:
+                self.store.transition(row["id"], "rework", "switchyard", f"{key}: {change}", run["id"], expect=("implementing", "rework"))
+            except StoreError:           # the workflow has moved on (sent back, stopped): the change is still said, where the owner reads it
+                self.record(self.get(row["id"]), f"{key} needs a design change (the workflow was already {self.get(row['id'])['state']}):\n{change}", run["id"])
+                return
+            self.record(self.get(row["id"]), f"{key} needs a design change:\n{change}", run["id"])
+        elif outcome == "review_ready":
+            self.check_ready(row, run["id"])
+
+    def check_ready(self, row, run_id=None):
+        """`implementing` to `ready` when every child that is not dropped has a newest run that ended `review_ready` (6.3)."""
+        if self.get(row["id"])["state"] != "implementing":
+            return
+        children = [c for c in self.store.children_of(row["id"]) if not c["dropped_at"]]
+        for child in children:
+            latest = next((r for r in self.store.runs_of(row["project"], child["task_ref"] or "")
+                           if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"]), None)
+            if latest is None or latest["outcome"] != "review_ready":
+                return
+        if not children:
+            return
+        try:
+            self.store.transition(row["id"], "ready", "switchyard", f"all {len(children)} children are ready for review", run_id, expect="implementing")
+        except StoreError:
+            return
+        self.record(self.get(row["id"]), f"every child is ready for review ({', '.join(c['task_key'] for c in children)})", run_id)
+
+    def design_changes(self, row):
+        """The texts of the `design_change` outcomes since the workflow entered `rework`, oldest first."""
+        moves = self.store.transitions_of(row["id"])
+        first = max((i for i, t in enumerate(moves) if t["to_state"] != "rework"), default=-1) + 1
+        return [t["reason"] for t in moves[first:] if t["to_state"] == "rework"]
+
+    def send_back(self, workflow_id):
+        """Send back to design (6.3): a revision with the design changes as its first comments. The design PR is merged by now, so it runs on a
+        new branch from the default branch and opens a new draft PR."""
+        with self.lock:
+            row = self.get(workflow_id)
+            if row["state"] != "rework":
+                raise WorkflowError(f"the workflow is {row['state']}: only one that needs rework can be sent back")
+            if row["revisions"] >= self.definition(row).max_revisions:
+                raise WorkflowError(f"{row['revisions']} revisions are the most this workflow allows (max_revisions)")
+            if any(r["workflow_id"] == workflow_id and r["plan_id"] for r in self.store.runs(active_only=True)):
+                raise WorkflowError("a child run is still going against the design that would be replaced: stop it first")
+            reason = "\n\n".join(self.design_changes(row)) or "a design change was needed"
+            old = row["design_pr"]
+            try:
+                self.store.transition(workflow_id, "revising", "owner", f"sent back to design (replaces pull request #{old}): {reason}", expect="rework",
+                                      revisions=row["revisions"] + 1, design_branch=None, design_pr=None)
+            except StoreError as err:
+                raise WorkflowError(str(err)) from None
+            self.record(row, f"sent back to design (revision {row['revisions'] + 1}); a new pull request replaces #{old}:\n{reason}")
+            return self.launch(workflow_id, skip_approval=True, back_to={"design_branch": row["design_branch"], "design_pr": old})
+
+    def dismiss(self, workflow_id, reason):
+        """Dismiss the design changes (6.3): back to `implementing` with the owner's reason."""
+        with self.lock:
+            row = self.get(workflow_id)
+            if row["state"] != "rework":
+                raise WorkflowError(f"the workflow is {row['state']}: only one that needs rework can be dismissed")
+            if not (reason or "").strip():
+                raise WorkflowError("Dismiss needs a reason")
+            try:
+                self.store.transition(workflow_id, "implementing", "owner", reason.strip()[:2000], expect="rework")
+            except StoreError as err:
+                raise WorkflowError(str(err)) from None
+            self.record(row, f"design changes dismissed: {reason.strip()}")
+            self.check_ready(self.get(workflow_id))
+        return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}
 
     def stop(self, workflow_id, reason=""):
         """Stop: a design run in progress is stopped first; children already created stay in the tracker (6.3)."""
@@ -427,7 +548,7 @@ class Workflows:
                     runs=[{"id": r["id"], "outcome": r["outcome"], "started_at": r["started_at"], "ended_at": r["ended_at"], "plan_id": r["plan_id"]}
                           for r in runs],
                     scores=scores, max_revisions=self.definition(row).max_revisions,
-                    children=self.store.children_of(workflow_id),
+                    children=self.store.children_of(workflow_id), design_changes=self.design_changes(row) if row["state"] == "rework" else [],
                     reviews=[{"run_id": r["id"], "stage": s["name"], "seq": s["seq"], "output": s["output"]}
                      for r in runs for s in self.store.stages(r["id"]) if any(x["seq"] == s["seq"] for x in scores[r["id"]])],
                     document=self.document(row))

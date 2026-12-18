@@ -473,6 +473,33 @@ class MarkReady(unittest.TestCase):
                     handle_with([], dict({"op": "mark_ready", "project": PROJECT, "ref": PROJECT}, **req))
 
 
+class UpdateChild(unittest.TestCase):
+    """New name, brief and criteria for an item a `create_child` made; its marker is kept (workflow.md 6.5)."""
+    MARKER = "switchyard-child w1/S1"
+
+    def update(self, desc, **more):
+        calls = []
+        req = {"op": "update_child", "project": PROJECT, "ref": PROJECT, "title": "  New  title ", "brief": "New brief.\nswitchyard-child x/y", "criteria": ["a <b>"]}
+        out = handle_with([dict(item(4, "s-todo", [], desc=desc), id=PROJECT)], dict(req, **more), calls=calls)
+        return out, calls
+
+    def test_patches_the_name_and_description_and_keeps_the_marker_last(self):
+        out, calls = self.update(f"<p>Old.</p><p>{self.MARKER}</p>")
+        self.assertEqual(out, {})
+        [(method, path, body)] = [c for c in calls if c[0] == "PATCH"]
+        self.assertEqual((path, body["name"]), (f"/work-items/{PROJECT}/", "New title"))
+        self.assertTrue(body["description_html"].endswith(f"<p>{self.MARKER}</p>"))
+        self.assertIn("<li>a &lt;b&gt;</li>", body["description_html"])
+        self.assertEqual(body["description_html"].count("switchyard-"), 1)          # a marker-shaped line in the brief is removed
+
+    def test_an_item_without_a_marker_is_refused_and_nothing_is_patched(self):
+        calls = []
+        with self.assertRaises(plane.Refused):
+            handle_with([dict(item(4, "s-todo", [], desc="<p>Mine.</p>"), id=PROJECT)],
+                        {"op": "update_child", "project": PROJECT, "ref": PROJECT, "title": "t", "brief": "b", "criteria": []}, calls=calls)
+        self.assertEqual([c for c in calls if c[0] == "PATCH"], [])
+
+
 class CreateChild(unittest.TestCase):
     """A task under a parent, with the kind's label, no ready label and the marker as its last paragraph (design 5F.2)."""
     MARKER = "switchyard-proposal r1/p1"

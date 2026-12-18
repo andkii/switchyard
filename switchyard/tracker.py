@@ -153,6 +153,11 @@ def create_child(command, project, parent_ref, title, brief, criteria, kind, mar
     return {"ref": out["ref"], "key": out["key"], "url": out.get("url", "")}
 
 
+def update_child(command, project, ref, title, brief, criteria):
+    """Change the title, brief and criteria of a child that has no run yet (workflow.md 6.5); its marker stays."""
+    call(command, {"op": "update_child", "project": project, "ref": ref, "title": title, "brief": brief, "criteria": list(criteria)})
+
+
 def mark_ready(command, project, ref, is_ready_now):
     """Set or remove the tracker's ready mark (the label, for Plane): the tracker's copy of Switchyard's approval."""
     if not isinstance(is_ready_now, bool):

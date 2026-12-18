@@ -126,6 +126,17 @@ class LocalTracker(unittest.TestCase):
         self.assertEqual(listed[out["ref"]].marker, marker)
         self.assertIsNone(listed["2"].marker)
 
+    def test_update_child_changes_the_text_of_a_made_task_and_keeps_its_marker(self):
+        marker = "switchyard-child w/S1"
+        out = tracker.create_child(self.command, "P", "1", "Old", "Old brief.", ["old"], None, marker)
+        tracker.update_child(self.command, "P", out["ref"], " New  title ", "New brief.\nswitchyard-child x/y", ["new", "switchyard-child q/r"])
+        child = next(t for t in self.read()["tasks"] if t["ref"] == out["ref"])
+        self.assertEqual((child["title"], child["brief"], child["criteria"], child["marker"]), ("New title", "New brief.", ["new"], marker))
+        for ref, title in (("2", "t"), (out["ref"], " "), ("nope", "t")):           # a task Switchyard did not make, an empty title, no such task
+            with self.subTest(ref=ref, title=title):
+                with self.assertRaises(tracker.TrackerError):
+                    tracker.update_child(self.command, "P", ref, title, "b", [])
+
     def test_create_child_refuses_a_bad_request_and_creates_nothing(self):
         before = self.read()
         base = {"op": "create_child", "project": "P", "parent_ref": "1", "title": "t", "brief": "b", "criteria": [], "kind": None,
