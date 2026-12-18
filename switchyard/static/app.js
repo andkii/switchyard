@@ -1172,10 +1172,24 @@ function configNodes(data) {
     }
   }
 
-  function showReview(body) {
+  // The standard design pipeline, rubric and workflow for a kind of work (workflow.md 6.4), for an install that is already set up.
+  async function addDesign(kind, confirm) {
+    review.hidden = true;
+    try {
+      const r = await api("/api/settings/design_workflow", "POST", confirm ? {kind, confirm} : {kind});
+      settingsNote = `Added the design workflow for ${kind}.` + (r.restart_pending ? " Restart to apply." : "") +
+          (r.selftest_needed ? " Run `switchyard selftest` before the next run." : "");
+      if (!restarting) await reloadDrawer();
+    } catch (err) {
+      if (err.status === 409 && err.body && err.body.guarded) showReview(err.body, digest => addDesign(kind, digest));
+      else say(err.message, true);
+    }
+  }
+
+  function showReview(body, again) {
     review.replaceChildren(el("div", null, "These settings are guarded. Check them, then confirm:"),
       ...body.guarded.map(c => el("div", {class: "event"}, c.path.join("."), ": ", JSON.stringify(c.old), " → ", JSON.stringify(c.new))),
-      el("button", {type: "button", onclick: () => save(body.digest)}, "Confirm and save"),
+      el("button", {type: "button", onclick: () => (again || save)(body.digest)}, "Confirm and save"),
       el("button", {type: "button", onclick: () => { review.hidden = true; say("Not saved."); }}, "Cancel"));
     review.hidden = false;
   }
@@ -1194,6 +1208,13 @@ function configNodes(data) {
     } catch (err) { say(err.message, true); }
   }
 
+  function designBlock() {
+    const kind = el("input", {type: "text", value: "feature", size: 14, "aria-label": "Kind of work"});
+    return el("div", {class: "cred"}, el("div", {class: "cred-name"}, "Design workflow"),
+      el("div", {class: "muted"}, "A task of this kind gets Start design: a design and plan reviewed by you first, then one child task per plan entry. Tasks need the kind's label in your tracker (kind:" + "<kind>)."),
+      el("div", {class: "cred-edit"}, kind, el("button", {type: "button", onclick: () => addDesign(kind.value.trim(), null)}, "Add the design workflow")));
+  }
+
   restartBtn = el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: restart}, "Restart now");
   actions.append(el("button", {type: "button", onclick: () => save()}, "Save"),
                  el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: async () => {
@@ -1205,6 +1226,7 @@ function configNodes(data) {
           data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
           data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
           ...parts,
+          Object.keys(data.merged.workflows || {}).length ? null : designBlock(),
           el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", ")),
           review, actions, status];
 }

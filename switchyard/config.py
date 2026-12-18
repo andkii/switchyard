@@ -619,9 +619,11 @@ def parse_partial(raw):
     trackers = parse_trackers(raw.get("trackers", {}), server.state_dir)
     projects = parse_projects(raw["projects"], agents, trackers) if raw.get("projects") not in (None, []) else ()
     pipelines = parse_pipelines(raw.get("pipelines", {}), agents)
+    rubrics = parse_rubrics(raw.get("rubrics", {}))
     return Config(server=server, usage=parse_usage(raw.get("usage", USAGE_DEFAULTS)), agents=agents, trackers=trackers,
                   projects=projects, ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
-                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})))
+                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})),
+                  rubrics=rubrics, workflows=parse_workflows(raw.get("workflows", {}), pipelines, rubrics))
 
 
 def load_layers(path):
