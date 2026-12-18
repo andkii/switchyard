@@ -503,6 +503,8 @@ def check_pipelines_against_projects(projects, pipelines, agents):
     """What needs both: `author` stages resolve per project to an agent that can run them, and a project's
     default_kind names a pipeline once pipelines are configured."""
     for project in projects:
+        if project.default_kind in pipelines and pipelines[project.default_kind].output == "design":
+            raise ConfigError(f"[[projects]] {project.id!r}.default_kind {project.default_kind!r} is a design pipeline: it runs only as the design phase of a workflow")
         if pipelines and project.default_kind not in pipelines:
             raise ConfigError(f"[[projects]] {project.id!r}.default_kind {project.default_kind!r} is not a pipeline in [pipelines]")
         for kind, pipeline in pipelines.items():
@@ -602,8 +604,8 @@ def parse_workflows(raw, pipelines, rubrics):
         if not phases or len(set(names)) != len(names) or ("design" in names and names[0] != "design"):
             raise ConfigError(f"{where}.phases must list each of design and implement at most once, design first")
         design_dir = need(where, table, "design_dir", str) if "design_dir" in table else "docs/designs"
-        if not design_dir or os.path.isabs(design_dir) or ".." in design_dir.split("/") or design_dir.startswith("."):
-            raise ConfigError(f"{where}.design_dir must be a relative path inside the repository, not starting with a dot")
+        if not design_dir or "\\" in design_dir or os.path.isabs(design_dir) or any(not seg or seg.startswith(".") for seg in design_dir.split("/")):
+            raise ConfigError(f"{where}.design_dir must be a relative path of plain segments inside the repository (no empty, dotted or backslash parts)")
         revisions = positive(where, table, "max_revisions") if "max_revisions" in table else 3
         out[kind] = Workflow(kind=kind, phases=tuple(phases), design_dir=design_dir, max_revisions=revisions)
     return out

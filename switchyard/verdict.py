@@ -144,7 +144,7 @@ def parse_followups(text, kinds):
 
 
 SCORES_HEADING = "## Scores"
-SCORE_LINE = re.compile(rf"^[ \t>*_`-]*([a-z][a-z0-9_]*){MARK}[ \t]*:[ \t]*{MARK}(\d{{1,2}}){MARK}(?:[ \t]*/[ \t]*10)?[ \t]*[:-]?[ \t]*(.*)$")
+SCORE_LINE = re.compile(rf"^[ \t>*_`-]*([a-z][a-z0-9_]*){MARK}[ \t]*:[ \t]*{MARK}(\d{{1,2}})(?![\d.]){MARK}(?:[ \t]*/[ \t]*10)?[ \t]*[:-]?[ \t]*(.*)$")
 
 
 class ScoreError(ValueError):

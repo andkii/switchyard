@@ -74,7 +74,8 @@ class Scores(unittest.TestCase):
     def test_a_missing_or_unreadable_section_or_line_fails(self):
         bad = ["no section", "## Scores\nfit: 9 ok\n", "## Scores\nfit: 9 ok\nscope: 11 ok\n", "## Scores\nfit: 0 ok\nscope: 5 ok\n",
                "## Scores\nfit: 9 ok\nscope: 5 ok\nfit: 5 again\n", "## Scores\nfit: 9 ok\nscope: 5 ok\nextra: 5 no\n",
-               "## Scores\nfit: 9\nscope: 5 ok\n", "## Scores\nfit nine\nscope: 5 ok\n"]
+               "## Scores\nfit: 9\nscope: 5 ok\n", "## Scores\nfit nine\nscope: 5 ok\n",
+               "## Scores\nfit: 100 ok\nscope: 5 ok\n", "## Scores\nfit: 9.5 ok\nscope: 5 ok\n"]
         for text in bad:
             with self.subTest(text=text), self.assertRaises(verdict.ScoreError):
                 verdict.scores(text, self.DIMS)
@@ -118,6 +119,11 @@ class Parsing(unittest.TestCase):
             "design_dir absolute": lambda r: r["workflows"]["design"].update(design_dir="/etc"),
             "design_dir up": lambda r: r["workflows"]["design"].update(design_dir="docs/../.."),
             "design_dir hidden": lambda r: r["workflows"]["design"].update(design_dir=".github/x"),
+            "design_dir hidden inside": lambda r: r["workflows"]["design"].update(design_dir="docs/.github/workflows"),
+            "design_dir empty segment": lambda r: r["workflows"]["design"].update(design_dir="docs//x"),
+            "design_dir dot segment": lambda r: r["workflows"]["design"].update(design_dir="docs/./x"),
+            "design_dir backslash": lambda r: r["workflows"]["design"].update(design_dir="docs\\x"),
+            "a design pipeline as default_kind": lambda r: r["projects"][0].update(default_kind="design"),
             "max_revisions zero": lambda r: r["workflows"]["design"].update(max_revisions=0),
             "empty rubric": lambda r: r["rubrics"]["design"].update(dimensions=[]),
             "duplicate dimension": lambda r: r["rubrics"]["design"]["dimensions"].append(r["rubrics"]["design"]["dimensions"][0]),
@@ -173,6 +179,21 @@ class Tables(unittest.TestCase):
         with self.assertRaisesRegex(store.StoreError, "not awaiting_owner"):
             self.st.transition("w1", "approved", "owner", "x", expect="awaiting_owner")
         self.assertEqual(len(self.st.transitions_of("w1")), 1)
+
+    def test_an_ended_workflow_other_than_failed_cannot_be_reopened_or_re_ended(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        self.st.transition("w1", "stopped", "owner", "stop")
+        ended = self.st.workflow("w1")["ended_at"]
+        for to in ("failed", "designing"):
+            with self.subTest(to), self.assertRaisesRegex(store.StoreError, "has ended"):
+                self.st.transition("w1", to, "switchyard", "late")
+        self.assertEqual(self.st.workflow("w1")["ended_at"], ended)
+
+    def test_a_child_written_twice_is_a_store_error(self):
+        self.st.start_workflow("w1", "ex", "1", "design")
+        self.st.add_child("w1", "S1", [], "h")
+        with self.assertRaises(store.StoreError):
+            self.st.add_child("w1", "S1", [], "h")
 
     def test_bad_actor_and_bad_fields_are_refused(self):
         self.st.start_workflow("w1", "ex", "1", "design")

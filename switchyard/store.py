@@ -345,6 +345,8 @@ class Store:
                 row = self.db.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
                 if row is None:
                     raise StoreError(f"no workflow {workflow_id}")
+                if row["ended_at"] is not None and row["state"] != "failed":
+                    raise StoreError(f"the workflow has ended ({row['state']}); only a failed one can be retried")
                 if expect is not None and row["state"] not in ((expect,) if isinstance(expect, str) else tuple(expect)):
                     raise StoreError(f"the workflow is {row['state']}, not {expect}")
                 ended = self.now() if to_state in WORKFLOW_ENDED else None
@@ -361,8 +363,12 @@ class Store:
 
     def add_child(self, workflow_id, plan_id, depends_on, entry_hash):
         """The row that is written before the tracker is asked to create the item (workflow.md 6.5)."""
-        self.db.execute("INSERT INTO children (workflow_id, plan_id, depends_on, entry_hash) VALUES (?, ?, ?, ?)",
-                        (workflow_id, plan_id, json.dumps(list(depends_on)), entry_hash))
+        try:
+            with self.transaction():
+                self.db.execute("INSERT INTO children (workflow_id, plan_id, depends_on, entry_hash) VALUES (?, ?, ?, ?)",
+                                (workflow_id, plan_id, json.dumps(list(depends_on)), entry_hash))
+        except sqlite3.IntegrityError:
+            raise StoreError(f"{workflow_id} has a child {plan_id} already") from None
         self.changed()
 
     def set_child(self, workflow_id, plan_id, **fields):
@@ -371,8 +377,9 @@ class Store:
             raise StoreError(f"cannot set {sorted(set(fields) - allowed)} on a child")
         if "depends_on" in fields:
             fields["depends_on"] = json.dumps(list(fields["depends_on"]))
-        self.db.execute(f"UPDATE children SET {', '.join(f'{k} = ?' for k in fields)} WHERE workflow_id = ? AND plan_id = ?",
-                        [*fields.values(), workflow_id, plan_id])
+        with self.transaction():
+            self.db.execute(f"UPDATE children SET {', '.join(f'{k} = ?' for k in fields)} WHERE workflow_id = ? AND plan_id = ?",
+                            [*fields.values(), workflow_id, plan_id])
         self.changed()
 
     def children_of(self, workflow_id):
