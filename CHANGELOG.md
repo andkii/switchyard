@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed a deadlock that froze the page and left a finished run never marked ended: a store write holds the store's lock and tells the collector (`poke`, which takes the collector's lock), while the page's state read held the collector's lock and read the approvals from the store. The state read now copies the sources' values under the collector's lock and reads the approvals after releasing it.
 - The drawers no longer show the text "nullnull" (two empty slots in the Settings list were drawn as text).
 - Flow view: the design drawer draws the workflow as a left-to-right SVG graph (design runs, their reviews, your approval, then one node per child in columns by `depends_on`, each with its state). A node with a run opens that run. The nodes and edges come from the server (`graph` in `GET /api/workflows/<id>`).
 - The page no longer offers Run on a task whose kind has a workflow (the runner refuses it as a single pipeline); it offers Start design.

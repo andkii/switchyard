@@ -50,6 +50,40 @@ def make_config(repo, tracker_command, **usage):
     })
 
 
+class LockOrder(unittest.TestCase):
+    def test_reading_the_state_while_a_store_write_pokes_does_not_deadlock(self):
+        # A store write holds the store's lock and calls `poke` (needs `cond`); the state read must not hold `cond` while it reads the
+        # approvals from the store (needs the store's lock): the two in the other order wedged the page and a run that was ending.
+        with tempfile.TemporaryDirectory() as tmp:
+            c = collector.Collector(make_config(tmp, ["true"]), sources={})
+            c.values["tasks"] = {"ex": {"tasks": [{"ref": "1", "plan_approved": False, "category": "backlog"}], "states": []}}
+            store_lock, reading, release = threading.RLock(), threading.Event(), threading.Event()
+
+            def approvals(project_id):           # what the store's read does: it needs the store's lock
+                reading.set()
+                release.wait(5)
+                with store_lock:
+                    return {}
+            c.approvals = approvals
+            done = []
+
+            def reader():
+                done.append(c.state())
+
+            def writer():
+                with store_lock:                 # a write in a transaction
+                    reading.wait(5)              # the reader is inside its state read
+                    c.poke()                     # the write tells the page
+                    release.set()
+            threads = [threading.Thread(target=reader, daemon=True), threading.Thread(target=writer, daemon=True)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+            self.assertEqual([t.is_alive() for t in threads], [False, False])
+            self.assertEqual(len(done), 1)
+
+
 class Bookkeeping(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
