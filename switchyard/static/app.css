@@ -244,6 +244,30 @@ body.dragging iframe { pointer-events: none; }
 .cred-check { display: flex; gap: .5rem; align-items: center; margin-top: .8rem; flex-wrap: wrap; }
 .src { font-weight: 400; font-size: .85em; }
 .src.unset { color: var(--red); }
+.src.stored { color: var(--green); }
+.src.file { color: var(--muted); }
+/* Settings drawer: one line per setting, and the bar with Save stays in view while the list scrolls. */
+.settings-bar { position: sticky; top: -.5rem; z-index: 1; display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; background: var(--panel);
+  border-bottom: 1px solid var(--line); margin: -.5rem -.7rem .4rem; padding: .4rem .7rem; }
+.settings-bar .unsaved { color: var(--muted); }
+.settings-bar .unsaved.dirty { color: var(--text); font-weight: 600; }
+.settings-bar .note { flex: 1; min-width: 8rem; }
+.settings-bar .guarded { flex-basis: 100%; margin: .2rem 0 0; }
+.settings-bar button { cursor: pointer; }
+.setting { display: grid; grid-template-columns: minmax(9rem, 14rem) minmax(0, 1fr) auto; gap: .1rem .6rem; align-items: center; padding: .12rem 0;
+  border-bottom: 1px solid var(--line); }
+.setting-name { overflow-wrap: anywhere; }
+.setting-name .hint { color: var(--muted); cursor: help; }
+.setting-edit input[type="text"], .setting-edit input[type="number"] { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 3px; padding: .15rem .35rem; }
+.setting-edit input:focus { outline: 2px solid var(--rail); outline-offset: -1px; }
+.setting-marks { display: flex; gap: .45rem; align-items: baseline; font-size: .85em; justify-content: flex-end; min-width: 5.5rem; }
+.setting-marks .guard { color: var(--warn, #b8860b); }
+.setting-marks .back { font-size: inherit; cursor: pointer; padding: 0 .3rem; }
+@media (max-width: 640px) {
+  .setting { grid-template-columns: minmax(0, 1fr) auto; }
+  .setting-edit { grid-column: 1 / -1; grid-row: 2; }
+}
 .note { font-size: .85em; }
 .note.good { color: var(--green); }
 .muted { color: var(--muted); font-weight: 400; }
