@@ -139,6 +139,37 @@ class Kinds(unittest.TestCase):
                     self.assertEqual(self.types[path], "string")
 
 
+class Problems(unittest.TestCase):
+    """A save that fails names each wrong setting (`ConfigError.problems`), by the path the page draws it at."""
+
+    def problems(self, parse, raw, *args):
+        with self.assertRaises(config.ConfigError) as caught:
+            parse(raw, *args)
+        return caught.exception.problems
+
+    def test_a_stage_is_named_by_its_name_and_a_phase_by_its_place(self):
+        caps = {"turns": 5, "seconds": 60}
+        raw = {"deliver": {"output": "pr", "run_caps": caps, "stages": [
+            {"name": "author", "role": "write", "agent": "author", "prompt": "p", "caps": caps},
+            {"name": "review", "role": "read", "agent": "author", "prompt": "p", "caps": caps, "when": "never"}]}}
+        self.assertEqual(self.problems(config.parse_pipelines, raw, {}),
+                         [{"path": ["pipelines", "deliver", "stages", "review", "when"], "message": "Input should be 'always', 'on_findings' or 'after_fix'"}])
+        phases = {"feature": {"phases": [{"name": "design", "pipeline": "d"}, {"name": "review", "pipeline": "d"}]}}
+        self.assertEqual(self.problems(config.parse_workflows, phases, {"d": object()}, {}),
+                         [{"path": ["workflows", "feature", "phases", 1, "name"], "message": "Input should be 'design' or 'implement'"}])
+
+    def test_every_wrong_setting_of_a_table_is_listed_and_a_missing_or_unknown_key_marks_its_table(self):
+        found = self.problems(config.parse_limits, {"max_parallel": 0, "bogus": 1})
+        self.assertEqual({tuple(p["path"]): p["message"] for p in found},
+                         {("limits",): "unknown key bogus", ("limits", "max_parallel"): "Input should be greater than 0"})
+        self.assertEqual(self.problems(config.parse_limits, {"max_parallel": "x"})[0]["path"], ["limits", "max_parallel"])
+
+    def test_a_rule_that_spans_tables_has_no_problems_and_keeps_its_text(self):
+        with self.assertRaisesRegex(config.ConfigError, "is not a pipeline in") as caught:
+            config.parse_workflows({"feature": {"phases": [{"name": "design", "pipeline": "nope"}]}}, {}, {})
+        self.assertEqual(caught.exception.problems, [])
+
+
 class KeyedLists(unittest.TestCase):
     """The overlay merges a list of tables by its key (settings.KEYED) so one entry can be changed, added or removed; the key is the entry's identity field. A list that
     is not keyed is replaced whole by the overlay (a workflow's phases: an overlay may drop the built-in design phase), and the page edits it as cards."""

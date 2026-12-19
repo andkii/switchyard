@@ -35,7 +35,11 @@ PIPELINE_NAME = re.compile(schema.NAME_PATTERN)
 
 
 class ConfigError(ValueError):
-    pass
+    """A config that does not parse. `problems` is the list `[{path, message}]` of the settings that are wrong when the error names them (the page marks
+    each one); it is empty for a rule that spans tables, whose message is the whole text."""
+    def __init__(self, message="", problems=()):
+        super().__init__(message)
+        self.problems = list(problems)
 
 
 class Incomplete(ConfigError):
@@ -101,18 +105,46 @@ def describe(err, where):
     return f"{at(first['loc'])}: {message}"
 
 
-def validate(model, raw, where):
-    """A table of the config as its model in `schema.py`; a ConfigError that names the field when it does not fit."""
+def problems_of(err, raw, path):
+    """The settings a pydantic error names, as `{path, message}` for the page: `path` is where the table sits in the config, and an entry of a list that
+    the overlay merges by a key (a pipeline's stages) is named by that key, as the page names it. A missing or unknown key marks the table it is in."""
+    from . import settings                     # settings imports this module at load, so not at the top
+    out, seen = [], set()
+    for e in err.errors():
+        loc = e["loc"]
+        if e["type"] in ("extra_forbidden", "missing"):
+            loc, message = loc[:-1], (f"unknown key {e['loc'][-1]}" if e["type"] == "extra_forbidden" else f"missing {e['loc'][-1]}")
+        else:
+            message = e["msg"].removeprefix("Value error, ")
+        node, where = raw, tuple(path)
+        for part in loc:
+            if isinstance(part, int) and isinstance(node, list):
+                element = node[part] if part < len(node) else None
+                key = settings.key_of(where)
+                node, part = element, (element[key] if key and isinstance(element, dict) and isinstance(element.get(key), str) else part)
+            elif isinstance(node, dict):
+                node = node.get(part)
+            else:
+                node = None
+            where += (part,)
+        if (where, message) not in seen:
+            seen.add((where, message))
+            out.append({"path": list(where), "message": message})
+    return out
+
+
+def validate(model, raw, where, path=()):
+    """A table of the config as its model in `schema.py`; a ConfigError that names the field when it does not fit. `path` is where the table sits in the config."""
     if not isinstance(raw, dict):
-        raise ConfigError(f"{where} must be a table")
+        raise ConfigError(f"{where} must be a table", [{"path": list(path), "message": "must be a table"}] if path else ())
     try:
         return model.model_validate(raw)
     except ValidationError as err:
-        raise ConfigError(describe(err, where)) from None
+        raise ConfigError(describe(err, where), problems_of(err, raw, path) if path else ()) from None
 
 
 def parse_server(raw):
-    table = validate(schema.Server, raw, "[server]")
+    table = validate(schema.Server, raw, "[server]", ("server",))
     state_dir = os.path.realpath(os.path.expanduser(table.state_dir))        # the deny rule for agents must name the real path
     if "," in state_dir:
         raise ConfigError("[server].state_dir must not contain a comma (it is part of a comma-joined tool rule)")
@@ -120,15 +152,15 @@ def parse_server(raw):
 
 
 def parse_ask(raw):
-    return AskConfig(**validate(schema.Ask, raw, "[ask]").model_dump())
+    return AskConfig(**validate(schema.Ask, raw, "[ask]", ("ask",)).model_dump())
 
 
 def parse_term(raw):
-    return validate(schema.Term, raw, "[term]").max_open
+    return validate(schema.Term, raw, "[term]", ("term",)).max_open
 
 
 def parse_usage(raw):
-    table = validate(schema.Usage, raw, "[usage]")
+    table = validate(schema.Usage, raw, "[usage]", ("usage",))
     return UsageConfig(ceiling_pct=table.ceiling_pct.model_dump(), max_age_s=table.max_age_s,
                        claude_snapshot=os.path.expanduser(table.claude_snapshot) if table.claude_snapshot else None)
 
@@ -142,14 +174,14 @@ def parse_agents(raw):
     for name, table in raw.items():
         if name not in AGENT_NAMES:
             raise ConfigError(f"[agents.{name}]: unknown agent; known: {', '.join(AGENT_NAMES)}")
-        entry = validate(schema.Agent, table, f"[agents.{name}]")
+        entry = validate(schema.Agent, table, f"[agents.{name}]", ("agents", name))
         roles = {role: RoleTools(allow=tuple(tools.allow), deny=tuple(tools.deny)) for role, tools in entry.roles if tools is not None}
         agents[name] = AgentConfig(name=name, command=entry.command, roles=roles, guard_plugin=entry.guard_plugin, plugins=dict(entry.plugins))
     return agents
 
 
 def parse_limits(raw):
-    return Limits(**validate(schema.Limits, raw, "[limits]").model_dump())
+    return Limits(**validate(schema.Limits, raw, "[limits]", ("limits",)).model_dump())
 
 
 def check_guard_stays_on(agents, work):
@@ -170,7 +202,7 @@ def parse_work(raw):
         where = f"[work.{name}]"
         if name not in schema.WORK_KINDS:
             raise ConfigError(f"{where}: the kinds of work are {schema.WORK_KINDS}")
-        row = validate(schema.Work, table, where)
+        row = validate(schema.Work, table, where, ("work", name))
         auto = AutoRule(**row.auto.model_dump(exclude_none=True)) if row.auto is not None else None
         out[name] = WorkRow(model=row.model, effort=row.effort, auto=auto, plugins=row.plugins)
     return out
@@ -184,7 +216,7 @@ def parse_pipelines(raw, agents):
         where = f"[pipelines.{kind}]"
         if not PIPELINE_NAME.fullmatch(kind):
             raise ConfigError(f"{where}: a pipeline name may use only letters, digits, _ and -")
-        entry = validate(schema.Pipeline, table, where)
+        entry = validate(schema.Pipeline, table, where, ("pipelines", kind))
         specs = tuple(StageSpec(**{**stage.model_dump(), "caps": Caps(**stage.caps.model_dump())}) for stage in entry.stages)
         for spec in specs:
             if spec.agent != "author" and spec.agent not in ARGV_AGENTS:
@@ -227,7 +259,7 @@ def parse_trackers(raw, state_dir=None):
     trackers, claimed = {}, {}
     for name, table in raw.items():
         where = f"[trackers.{name}]"
-        entry = validate(schema.Tracker, table, where)
+        entry = validate(schema.Tracker, table, where, ("trackers", name))
         env = parse_names(where, name, {"env": entry.env}, "env", claimed)
         secrets = parse_names(where, name, {"secrets": entry.secrets}, "secrets", claimed)
         trackers[name] = Command(entry.command, env, secrets, state_dir)
@@ -243,7 +275,7 @@ def parse_projects(raw, agents, trackers):
     for i, table in enumerate(raw):
         pid = table.get("id") if isinstance(table, dict) else None
         where = f"[[projects]] {pid!r}" if isinstance(pid, str) else f"[[projects]] #{i + 1}"
-        entry = validate(schema.Project, table, where)
+        entry = validate(schema.Project, table, where, ("projects", pid) if isinstance(pid, str) else ())
         if entry.id in seen:
             raise ConfigError(f"{where}: duplicate id")
         seen.add(entry.id)
@@ -311,7 +343,7 @@ def parse_rubrics(raw):
         where = f"[rubrics.{name}]"
         if not PIPELINE_NAME.fullmatch(name):
             raise ConfigError(f"{where}: a rubric name may use only letters, digits, _ and -")
-        entry = validate(schema.Rubric, table, where)
+        entry = validate(schema.Rubric, table, where, ("rubrics", name))
         out[name] = Rubric(name=name, dimensions=tuple(Dimension(**d.model_dump()) for d in entry.dimensions))
     return out
 
@@ -325,7 +357,7 @@ def parse_workflows(raw, pipelines, rubrics):
         where = f"[workflows.{kind}]"
         if not PIPELINE_NAME.fullmatch(kind):
             raise ConfigError(f"{where}: a kind may use only letters, digits, _ and -")
-        entry = validate(schema.Workflow, table, where)
+        entry = validate(schema.Workflow, table, where, ("workflows", kind))
         for phase in entry.phases:
             if phase.pipeline not in pipelines:
                 raise ConfigError(f"{where}.phases {phase.name!r}: {phase.pipeline!r} is not a pipeline in [pipelines]")

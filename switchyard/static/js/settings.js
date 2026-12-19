@@ -167,6 +167,27 @@ function configNodes(data) {
   refreshCount();
   const server = leaves(data.merged).filter(([path]) => path[0] === "server");
 
+  /** Marks each setting a refused save names (`problems`: [{path, message}] from the server) with what is wrong; a mark goes when the value is edited. Returns how many were found on the page. */
+  function markProblems(problems) {
+    const scope = actions.parentElement || document;
+    scope.querySelectorAll(".setting.invalid").forEach(row => { row.classList.remove("invalid"); row.querySelectorAll(":scope > .field-error").forEach(e => e.remove()); });
+    let marked = 0;
+    for (const {path, message} of problems || []) {
+      const control = scope.querySelector(`[aria-label="${CSS.escape(path.join("."))}"]`);
+      const row = control && control.closest(".setting");
+      if (!row) continue;
+      marked++;
+      row.classList.add("invalid");
+      row.append(el("div", {class: "field-error", role: "alert"}, message));
+      for (let d = row.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;          // the fold it is in is shown
+      const clear = () => { row.classList.remove("invalid"); row.querySelectorAll(":scope > .field-error").forEach(e => e.remove()); };
+      row.addEventListener("input", clear, {once: true});
+      row.addEventListener("change", clear, {once: true});
+      if (marked === 1) row.scrollIntoView({block: "center"});
+    }
+    return marked;
+  }
+
   async function save(confirm) {
     review.hidden = true;
     try {
@@ -177,7 +198,8 @@ function configNodes(data) {
       return r;
     } catch (err) {
       if (err.status === 409 && err.body && err.body.guarded) { showReview(err.body); return null; }
-      say(err.message, true);
+      const marked = markProblems(err.body && err.body.problems);
+      say(marked ? `${err.message}${marked > 1 ? ` (${marked} settings marked)` : ""}` : err.message, true);
       return null;
     }
   }
