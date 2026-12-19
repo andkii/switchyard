@@ -211,7 +211,11 @@ function startRun(project, task) {
 
 // Approval is Switchyard's own record, copied to the tracker (workflow.md 5F.1). Only the page can make or undo it.
 const taskPath = (project, task, what) => `/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(task.ref)}/${what}`;
-const approvable = t => t && !t.ready && ["backlog", "unstarted"].includes(t.category);
+// A child of an approved design runs from the design's drawer and needs no approval: the owner's Run there is it (workflow.md 6.3). The children are
+// the tasks whose parent is the task of a design that is past its review.
+const isDesignChild = (projectId, t) => !!t && !!t.parent_ref && ((last && last.workflows) || []).some(w =>
+  w.project === projectId && w.task_ref === t.parent_ref && ["approved", "implementing", "rework", "ready"].includes(w.state));
+const approvable = (projectId, t) => t && !t.ready && ["backlog", "unstarted"].includes(t.category) && !isDesignChild(projectId, t);
 
 async function approveTask(project, task, run) {
   if (run && !confirm(`Approve ${task.key} (${task.title}) and start an agent run?\nIt uses your Claude plan and ends in a pull request for you to review.`)) return null;
@@ -505,7 +509,7 @@ const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
   [t.kind ? el("span", {class: "tag"}, t.kind) : null,
    waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
    t.ready && last && last.runner && !hasWorkflow(projectId, t) ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
-   approvable(t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
+   approvable(projectId, t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
    designable(projectId, t) ? el("button", {type: "button", title: "Start a design: a design document and a plan, reviewed before any code", onclick: () => startDesign(projectId, t)}, "Start design") : null,
    markable(projectId, t) ? el("button", {type: "button", title: "The pull request is merged: move the task to " + doneState(projectId), onclick: () => markDone(projectId, t)}, "Mark done") : null]);
 
@@ -939,7 +943,7 @@ function openTask(projectId, t) {
          el("span", null, lamp(task.ready ? "green" : "", ""), " " + approvalText(task))),
       el("p", null, el("button", {type: "button", onclick: () => openTaskView(projectId, task.ref)}, "Task view"), " ",
          last && last.runner && task.ready ? el("button", {type: "button", onclick: () => startRun(projectId, task)}, "Run") : null, " ",
-         last && last.runner && approvable(task) ? [el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, false)) openTask(projectId, t); }}, "Approve"), " ",
+         last && last.runner && approvable(projectId, task) ? [el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, false)) openTask(projectId, t); }}, "Approve"), " ",
                                                     el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, true)) openTask(projectId, t); }}, "Approve and run")] : null,
          last && last.runner && task.ready && ["backlog", "unstarted"].includes(task.category)
            ? el("button", {type: "button", onclick: async () => { if (await withdrawTask(projectId, task)) openTask(projectId, t); }}, "Withdraw") : null),
