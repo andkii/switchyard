@@ -5,13 +5,14 @@ import {openDrawer} from "./drawer.js";
 import {act, notice} from "./notice.js";
 import {openRun} from "./runs.js";
 import {show, state} from "./state.js";
+import {designPrOpen, designPrText} from "./taskmodel.js";
 
 const FLOW_STATE = {designing: "designing", awaiting_owner: "waits for your review", revising: "revising", approved: "approved",
                     implementing: "implementing", rework: "needs rework", ready: "ready", stopped: "stopped", failed: "failed"};
 
 export function renderFlows(st) {
   const flows = (st.workflows || []).filter(w => show(w.project));
-  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions, w.key, w.title, w.design_pr, (w.children || []).filter(c => !c.dropped).length]));
+  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions, w.key, w.title, w.design_pr, designPrOpen(st, w), (w.children || []).filter(c => !c.dropped).length]));
   const box = document.getElementById("flows");
   document.getElementById("n-flows").textContent = flows.filter(w => !w.ended_at).length;
   if (box.dataset.sig === sig) return;
@@ -19,7 +20,7 @@ export function renderFlows(st) {
   box.replaceChildren(...(flows.length ? flows.map(w => row(null,
     el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, [w.project, w.key ? ` ${w.key} ${w.title || ""}`.trimEnd() : ` ${w.task_ref} (${w.kind})`].join("")),
     [el("span", {class: w.state === "failed" ? "bad" : ""}, FLOW_STATE[w.state] || w.state), w.revisions ? `${w.revisions} revisions` : null,
-     (w.children || []).filter(c => !c.dropped).length ? `${w.children.filter(c => !c.dropped).length} pieces` : null, w.design_pr ? `PR #${w.design_pr}` : null])) : [empty("No design started.")]));
+     (w.children || []).filter(c => !c.dropped).length ? `${w.children.filter(c => !c.dropped).length} pieces` : null, designPrText(st, w)])) : [empty("No design started.")]));
 }
 
 export function openWorkflow(id) {
@@ -84,7 +85,7 @@ function workflowNodes(d) {
   };
   /** @type {any[]} */
   const nodes = [el("div", {class: "meta"}, ...[d.project, d.task_ref, d.kind, FLOW_STATE[d.state] || d.state, `${d.revisions}/${d.max_revisions} revisions`,
-    d.design_pr ? `PR #${d.design_pr}` : null].filter(Boolean).map(m => el("span", null, m)))];
+    designPrText(state.snapshot, d)].filter(Boolean).map(m => el("span", null, m)))];
   for (const problem of doc.problems || []) nodes.push(el("div", {class: "err"}, problem));
   if (d.graph && d.graph.nodes.length) nodes.push(el("div", {class: "flowwrap"}, flowGraph(d.graph)));
   const buttons = [];

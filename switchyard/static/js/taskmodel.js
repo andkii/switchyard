@@ -41,6 +41,20 @@ function planChild(snap, projectId, t) {
 }
 
 /**
+ * Whether the pull request of a design is still open: the pull requests the page lists are the open ones, so a design PR that is not among them is
+ * merged or closed (which of the two the page is not told), and no piece can run while it is open (workflow.md 6.3).
+ * @param {Snapshot | null} snap
+ * @param {Workflow} w
+ */
+export const designPrOpen = (snap, w) => {
+  const open = snap && snap.prs && snap.prs[w.project];          // a project whose pull requests could not be read has {error}, not a list
+  return !!w.design_pr && Array.isArray(open) && open.some(p => p.number === w.design_pr);
+};
+
+/** How a design's pull request is named: its number, and "open" while it is. @param {Snapshot | null} snap @param {Workflow} w */
+export const designPrText = (snap, w) => w.design_pr ? `PR #${w.design_pr}${designPrOpen(snap, w) ? " open" : ""}` : null;
+
+/**
  * Where a piece of a design stands: merged, waiting for the pieces it comes after, or free to run. Null for a task that is not a piece.
  * @param {Snapshot | null} snap
  * @param {string} projectId
@@ -54,6 +68,7 @@ export function afterText(snap, projectId, t) {
   const deps = hit.c.depends_on.map(live).filter(Boolean);
   const merged = c => !!(snap && snap.merged && snap.merged[`${projectId}/${c.task_ref}`]);
   if (merged(hit.c)) return "merged";
+  if (designPrOpen(snap, hit.w)) return `waits for design PR #${hit.w.design_pr} to merge`;
   const waiting = deps.filter(c => !merged(c));       // a piece may run once the pull request of each piece it comes after is merged (workflow.md 6.3)
   return waiting.length ? "waits for " + waiting.map(c => c.task_key).join(", ") : deps.length ? "ready: " + deps.map(c => c.task_key).join(", ") + " merged" : "ready: first piece";
 }
