@@ -85,5 +85,51 @@ class Errors(unittest.TestCase):
         self.refused(config.parse_ask, [1], r"^\[ask\] must be a table$")
 
 
+class ProjectsAgentsTrackers(unittest.TestCase):
+    PROJECT = {"id": "p", "repo": "/r", "default_branch": "main", "tracker": "t", "tracker_project": "P"}
+
+    def project(self, **changes):
+        return config.validate(schema.Project, {**self.PROJECT, **changes}, "[[projects]] 'p'")
+
+    def refused(self, pattern, **changes):
+        with self.assertRaisesRegex(config.ConfigError, pattern):
+            self.project(**changes)
+
+    def test_a_project_with_only_what_it_needs_takes_the_defaults(self):
+        project = self.project()
+        self.assertEqual((project.author, project.default_kind, project.worktree_dir, project.branch), ("claude", "deliver", ".claude/worktrees", "agent/{key}-{run8}"))
+
+    def test_the_worktree_directory_stays_inside_the_repository(self):
+        self.refused(r"^\[\[projects\]\] 'p'\.worktree_dir: must be relative to the repository and stay inside it$", worktree_dir="../out")
+        self.refused(r"\.worktree_dir: must be relative", worktree_dir="/abs")
+
+    def test_the_branch_template_names_the_run(self):
+        self.refused(r"\.branch: must contain \{run8\}", branch="agent/{key}")
+        self.refused(r"\.branch: must contain \{run8\}", branch="agent/{run8:>3}")
+        self.refused(r"\.branch: is not a valid template", branch="agent/{run8")
+        self.assertEqual(self.project(branch="x/{key}/{run8}").branch, "x/{key}/{run8}")
+
+    def test_worktree_setup_is_a_list_of_commands(self):
+        self.assertEqual(self.project(worktree_setup=[["npm", "ci"]]).worktree_setup, [["npm", "ci"]])
+        self.refused(r"\.worktree_setup\[0\]: List should have at least 1 item", worktree_setup=[[]])
+        self.refused(r"\.worktree_setup\[0\]\[1\]: String should have at least 1 character", worktree_setup=[["npm", ""]])
+
+    def test_the_states_of_a_project_agree(self):
+        self.refused(r"^\[\[projects\]\] 'p': auto_dispatch needs state_in_progress and state_in_review", auto_dispatch=True)
+        self.refused(r": state_in_progress and state_in_review must be different states", state_in_progress="Doing", state_in_review="Doing")
+        self.refused(r": state_done must differ", state_in_progress="Doing", state_in_review="Review", state_done="Review")
+        self.refused(r"\.state_done: must not be empty", state_done="  ")
+
+    def test_a_tool_of_the_fixed_forbidden_set_is_refused_with_its_position(self):
+        with self.assertRaisesRegex(config.ConfigError, r"^\[agents\.claude\]\.roles\.write\.allow\[1\]: 'Bash' .*fixed forbidden set"):
+            config.validate(schema.Agent, {"command": "c", "roles": {"write": {"allow": ["Read", "Bash"]}}}, "[agents.claude]")
+        with self.assertRaisesRegex(config.ConfigError, r"\.roles\.read\.allow\[0\]: 'Edit' .*read role is read-only"):
+            config.validate(schema.Agent, {"command": "c", "roles": {"read": {"allow": ["Edit"]}}}, "[agents.claude]")
+
+    def test_a_tracker_command_is_a_list_of_non_empty_strings(self):
+        with self.assertRaisesRegex(config.ConfigError, r"^\[trackers\.t\]\.command\[1\]: String should have at least 1 character"):
+            config.validate(schema.Tracker, {"command": ["python3", ""]}, "[trackers.t]")
+
+
 if __name__ == "__main__":
     unittest.main()

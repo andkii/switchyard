@@ -121,14 +121,6 @@ export function sectionsOf(all, order = () => 0) {
 // What the settings are called, and for the ones that are not obvious, what they do. Every hint is the config's own comment in docs/designs/switchyard.md
 // section 6.1. A path is matched segment by segment, `*` for any (a project's id, a pipeline's or a stage's name).
 const KNOWN = [
-  ["agents.*.command", "Command", "Path or name on PATH."],
-  ["agents.claude.guard_plugin", "Guard plugin", "Must appear in every stage's init line, or the stage is killed."],
-  ["projects.*.tracker_project", null, "Passed through to the tracker adapter."],
-  ["projects.*.worktree_setup", null, "Commands (argument lists) run in a new worktree, for example an install."],
-  ["projects.*.auto_dispatch", "auto dispatch", "On: the scheduler starts ready, approved tasks without a click."],
-  ["projects.*.default_kind", "default kind", "The pipeline for tasks the tracker does not tag with a kind."],
-  ["projects.*.worktree_dir", null, "Relative to the repository."],
-  ["projects.*.branch", null, "Placeholders {key} and {run8}; it must contain {run8} so every run gets a new branch."],
   ["pipelines.*.output", null, "Must contain a write stage; Switchyard pushes and opens the pull request."],
   ["work.*.model", null, "Unset means the CLI's default."],
   ["work.*.effort", null, "Unset means the CLI's default."],
@@ -145,7 +137,6 @@ const plainRest = path => path.slice(1).map(p => p.replaceAll("_", " ")).join(" 
  */
 export function settingLabel(path) {
   const known = KNOWN.find(([pattern]) => matches(pattern, path));
-  if (path[0] === "projects" && path.length >= 3) return `${path[1]} · ${known && known[1] ? known[1] : plainRest(["", ...path.slice(2)])}`;   // whose setting it is, first
   return (known && known[1]) || plainRest(path) || path.join(".");
 }
 

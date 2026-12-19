@@ -102,7 +102,7 @@ class Config(unittest.TestCase):
             "unknown agent": lambda r: r["agents"].update(gemini={"command": "g"}),
             r"\[agents.claude\]: missing command": lambda r: r["agents"]["claude"].pop("command"),
             "at least one agent": lambda r: r.update(agents={}),
-            "non-empty list of strings": lambda r: r["trackers"]["plane"].update(command=[]),
+            r"\[trackers.plane\].command: List should have at least 1 item": lambda r: r["trackers"]["plane"].update(command=[]),
             "at least one project": lambda r: r.update(projects=[]),
             "repo must be an absolute path": lambda r: r["projects"][0].update(repo="relative/dir"),
             "existing directory": lambda r: r["projects"][0].update(repo=os.path.join(self.repo, "missing")),

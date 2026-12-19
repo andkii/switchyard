@@ -6,13 +6,18 @@ has no model yet is named in `UNMODELLED` and is still checked by the hand-writt
 sections move here, and `tests/test_switchyard_schema.py` fails if a section is in both places or in neither.
 """
 import copy
+import dataclasses
+import string
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from ..core.model import AgentName, Limits as LimitDefaults
+from ..core import enforce
+from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults
 
-UNMODELLED = ("agents", "trackers", "projects", "pipelines", "work", "rubrics", "workflows", "laws")
+UNMODELLED = ("pipelines", "work", "rubrics", "workflows", "laws")
+NAME_PATTERN = r"[A-Za-z0-9_-]+"          # a pipeline's name, a project's default kind
+BRANCH_FIELDS = {"key", "run8"}
 
 
 class Model(BaseModel):
@@ -23,6 +28,49 @@ class Model(BaseModel):
 
 Percent = Annotated[float, Field(gt=0, le=100)]
 Positive = Annotated[int, Field(gt=0)]
+NonEmpty = Annotated[str, Field(min_length=1)]
+
+
+def _filled(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be empty")
+    return value
+
+
+def _not_forbidden(entry: str) -> str:
+    reason = enforce.forbidden(entry)
+    if reason:
+        raise ValueError(f"{entry!r} {reason}; this is in the fixed forbidden set (design section 10)")
+    return entry
+
+
+def _read_only(entry: str) -> str:
+    reason = enforce.writes(entry)
+    if reason:
+        raise ValueError(f"{entry!r} {reason}, and the read role is read-only")
+    return entry
+
+
+def _inside_the_repository(path: str) -> str:
+    if path.startswith("/") or ".." in path.split("/"):
+        raise ValueError("must be relative to the repository and stay inside it")
+    return path
+
+
+def _branch_template(template: str) -> str:
+    try:
+        parts = list(string.Formatter().parse(template))
+    except ValueError as err:
+        raise ValueError(f"is not a valid template: {err}") from None
+    fields = {f for _, f, _, _ in parts if f is not None}
+    if "run8" not in fields or not fields <= BRANCH_FIELDS or any(spec or conv for _, f, spec, conv in parts if f is not None):
+        raise ValueError("must contain {run8} and use only plain {key} and {run8}, so every run gets a new branch")
+    return template
+
+
+Filled = Annotated[str, AfterValidator(_filled)]
+ToolPattern = Annotated[str, AfterValidator(_not_forbidden)]                  # an entry of the fixed forbidden set (section 10) is refused
+ReadToolPattern = Annotated[str, AfterValidator(_not_forbidden), AfterValidator(_read_only)]
 
 
 class Server(Model):
@@ -66,6 +114,70 @@ class Limits(Model):
     max_auto_runs_per_day: Positive = Field(_LIMITS.max_auto_runs_per_day, title="Runs the scheduler may start in 24 hours")
 
 
+class WriteRole(Model):
+    allow: list[ToolPattern] = Field([], title="Write role: allowed tools", description="Passed as --allowedTools.")
+    deny: list[NonEmpty] = Field([], title="Write role: denied tools", description="Passed as --disallowedTools, after the fixed rules of section 10.")
+
+
+class ReadRole(Model):
+    allow: list[ReadToolPattern] = Field([], title="Read role: allowed tools", description="Passed as --allowedTools. A tool that writes is refused: the read role is read-only.")
+    deny: list[NonEmpty] = Field([], title="Read role: denied tools", description="Passed as --disallowedTools, after the fixed rules of section 10.")
+
+
+class Roles(Model):
+    write: WriteRole | None = Field(None, title="Write role", description="For the stages that change files.")
+    read: ReadRole | None = Field(None, title="Read role", description="For the review and check stages.")
+
+
+class Agent(Model):
+    command: str = Field(title="Command", description="Path or name on PATH.")
+    guard_plugin: NonEmpty | None = Field(None, title="Guard plugin", description="Must appear in every stage's init line, or the stage is killed.")
+    plugins: dict[NonEmpty, bool] = Field({}, title="Other plugins", description="Plugins to enable or disable in stage sessions.")
+    roles: Roles = Field(default_factory=Roles, title="Tool lists per role")
+
+
+class Tracker(Model):
+    command: Annotated[list[NonEmpty], Field(min_length=1)] = Field(title="Command", description="The command, then its arguments; Switchyard speaks JSON to it.")
+    env: list[str] = Field([], title="Environment variables", description="Names the adapter reads from its environment; each begins with the tracker's id.")
+    secrets: list[str] = Field([], title="Secrets", description="Names the adapter reads as secrets; each begins with the tracker's id.")
+
+
+class ExtraAllow(Model):
+    write: list[ToolPattern] = Field([], title="Extra tools, write role")
+    read: list[ReadToolPattern] = Field([], title="Extra tools, read role")
+
+
+_PROJECT = {f.name: f.default for f in dataclasses.fields(ProjectDefaults)}      # the dataclass in core/model.py holds the defaults
+
+
+class Project(Model):
+    id: str = Field(title="Id")
+    repo: str = Field(title="Repository", description="The main checkout: an absolute path to an existing directory.")
+    default_branch: str = Field(title="Default branch")
+    tracker: str = Field(title="Tracker", description="The id of a tracker table.")
+    tracker_project: str = Field(title="Tracker project", description="Passed through to the tracker adapter.")
+    author: AgentName = Field(_PROJECT["author"], title="Author agent")
+    state_in_progress: Filled | None = Field(None, title="State while a run works", description="The tracker's name for work started.")
+    state_in_review: Filled | None = Field(None, title="State while a pull request is open")
+    state_done: Filled | None = Field(None, title="State after a merge", description="What Mark done sets; with no name there is no button.")
+    worktree_setup: list[Annotated[list[NonEmpty], Field(min_length=1)]] = Field([], title="Worktree setup", description="Commands (argument lists) run in a new worktree, for example an install.")
+    auto_dispatch: bool = Field(False, title="Auto dispatch", description="On: the scheduler starts ready, approved tasks without a click.")
+    default_kind: Annotated[str, Field(pattern=NAME_PATTERN)] = Field(_PROJECT["default_kind"], title="Default kind", description="The pipeline for tasks the tracker does not tag with a kind.")
+    worktree_dir: Annotated[NonEmpty, AfterValidator(_inside_the_repository)] = Field(_PROJECT["worktree_dir"], title="Worktree directory", description="Relative to the repository.")
+    branch: Annotated[NonEmpty, AfterValidator(_branch_template)] = Field(_PROJECT["branch"], title="Branch name", description="Placeholders {key} and {run8}; it must contain {run8} so every run gets a new branch.")
+    extra_allow: ExtraAllow | None = Field(None, title="Extra tools", description="Added to the agent's tool list for each role.")
+
+    @model_validator(mode="after")
+    def states_are_consistent(self) -> "Project":
+        if self.auto_dispatch and not (self.state_in_progress and self.state_in_review):
+            raise ValueError("auto_dispatch needs state_in_progress and state_in_review, or an unattended run is invisible in the tracker")
+        if self.state_in_progress is not None and self.state_in_progress == self.state_in_review:
+            raise ValueError("state_in_progress and state_in_review must be different states")
+        if self.state_done is not None and self.state_done in (self.state_in_progress, self.state_in_review):
+            raise ValueError("state_done must differ from state_in_progress and state_in_review")
+        return self
+
+
 class Settings(Model):
     """The tables that have a model. `config.parse` reads the file table by table; this is the document the page edits."""
     server: Server = Field(default_factory=Server)
@@ -73,6 +185,9 @@ class Settings(Model):
     limits: Limits = Field(default_factory=Limits)
     ask: Ask = Field(default_factory=Ask)
     term: Term = Field(default_factory=Term)
+    agents: dict[AgentName, Agent] = Field({}, title="Agents")
+    trackers: dict[NonEmpty, Tracker] = Field({}, title="Trackers")
+    projects: list[Project] = Field([], title="Projects")
 
 
 def inlined(schema: dict[str, Any]) -> dict[str, Any]:

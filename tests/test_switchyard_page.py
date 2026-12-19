@@ -103,7 +103,9 @@ class GuardMarks(unittest.TestCase):
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
     LEAVES = [("server", "port"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
-              ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("term", "max_open")]
+              ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("term", "max_open"),
+              ("agents", "claude", "command"), ("agents", "claude", "roles", "write", "allow"), ("agents", "claude", "plugins", "a@b"), ("trackers", "plane", "command"),
+              ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write")]
 
     def test_every_setting_of_a_modelled_table_is_found_with_a_label(self):
         script = ('import {fieldAt} from "' + os.path.abspath(os.path.join(JS, "schemamodel.js")) + '";'

@@ -3,7 +3,8 @@ import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
 import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingHint, settingLabel, sourceMark, valueText} from "./configmodel.js";
-import {fieldAt, orderOf, violation} from "./schemamodel.js";
+import {fieldAt, orderOf, violation, widgetFor} from "./schemamodel.js";
+import {commandList, stringList} from "./listedit.js";
 
 // A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
 // page can only show where a value comes from (stored, environment, unset).
@@ -51,6 +52,12 @@ function checkButton(tracker) {
 
 function valueInput(path, original, current, onChange, field) {
   const label = path.join(".");
+  const widget = field && widgetFor(field);          // a choice, a list: what the schema says needs more than a box
+  if (widget && widget.kind === "choice")
+    return el("select", {"aria-label": label, onchange: e => onChange(e.target.value)},
+              (widget.options.includes(current) ? widget.options : [current, ...widget.options]).map(o => el("option", {value: o, selected: o === current}, o)));
+  if (widget && widget.kind === "list" && Array.isArray(current)) return stringList(current, onChange, label);
+  if (widget && widget.kind === "commands" && Array.isArray(current)) return commandList(current, onChange, label);
   if (typeof original === "boolean")
     return el("input", {type: "checkbox", "aria-label": label, checked: current, onchange: e => onChange(e.target.checked)});
   if (typeof original === "number")
