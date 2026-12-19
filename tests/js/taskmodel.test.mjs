@@ -1,7 +1,7 @@
 // The rules of taskmodel.js: approval, pieces of a design and their order, the tree of tasks. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {afterText, approvable, approvalText, groupOf, taskTree} from "../../switchyard/static/js/taskmodel.js";
+import {afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, taskTree} from "../../switchyard/static/js/taskmodel.js";
 
 const task = (ref, over = {}) => ({ref, key: "K-" + ref, title: ref, state: "Todo", category: "unstarted", ready: false, parent_ref: null, plan_approved: false, approval: null, ...over});
 const child = (plan_id, ref, depends_on = [], dropped = false) => ({plan_id, task_ref: ref, task_key: "K-" + ref, depends_on, dropped});
@@ -75,4 +75,21 @@ test("deep nesting is followed and each task is counted once", () => {
   const tree = taskTree(tasks, ["Todo", "Doing"]);
   assert.deepEqual({...groupOf(tasks, "Todo", tree), here: refs(groupOf(tasks, "Todo", tree).here)}, {here: ["a"], under: 3});
   assert.deepEqual(refs(groupOf(tasks, "Doing", tree).here), []);
+});
+
+test("while the design pull request is open no piece can run, and the text says so", () => {
+  const w = {...design([child("S1", "c1"), child("S2", "c2", ["S1"])]), design_pr: 7};
+  const snap = (open, merged = {}) => ({merged, workflows: [w], prs: {p: open.map(number => ({number}))}});
+  assert.equal(designPrOpen(snap([7]), w), true);
+  assert.equal(designPrOpen(snap([8]), w), false);
+  assert.equal(designPrOpen({workflows: [w]}, w), false);                      // no list of pull requests yet: not claimed open
+  assert.equal(designPrOpen(snap([7]), {...w, design_pr: null}), false);
+  assert.equal(designPrOpen({workflows: [w], prs: {p: {error: "gh failed"}}}, w), false);          // a project whose pull requests could not be read
+  assert.equal(designPrText(snap([7]), w), "PR #7 open");
+  assert.equal(designPrText(snap([]), w), "PR #7");
+  assert.equal(designPrText(snap([]), {...w, design_pr: null}), null);
+  assert.equal(afterText(snap([7]), "p", task("c1")), "waits for design PR #7 to merge");
+  assert.equal(afterText(snap([7]), "p", task("c2")), "waits for design PR #7 to merge");
+  assert.equal(afterText(snap([]), "p", task("c1")), "ready: first piece");
+  assert.equal(afterText(snap([7], {"p/c1": true}), "p", task("c1")), "merged");
 });
