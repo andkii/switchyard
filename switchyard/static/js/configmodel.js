@@ -182,3 +182,6 @@ export function changeCount(draft, saved) {
  * @param {any} value
  */
 export const valueText = value => value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
+
+/** The mark on a setting row that says where its value comes from: only an overlay value is marked, since every other value is the file's and the mark said nothing. */
+export const sourceMark = fromOverlay => fromOverlay ? "overlay" : null;
