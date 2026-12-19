@@ -1,13 +1,13 @@
 """What the owner does to a run or a task from the page: Mark done, Reviewed, Stop, an answer to a waiting run, remove the worktree.
 
-A mixin of `Runner` (runner.py): its methods use the same `self` (store, config, projects, clock, active).
+A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
 import os
 import threading
 
-from . import githost, tracker
-from .runtypes import Active
+from .. import githost, tracker
+from .types import Active
 
 
 class OwnerActions:

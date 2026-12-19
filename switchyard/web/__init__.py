@@ -18,24 +18,24 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config as config_module
-from . import credentials, endpoint, layout, settings, taskview, term
-from . import preflight
-from . import setup as setup_module
-from .approvals import ApprovalError
-from .ask import Asker
-from .pending import Pending, TooMany
-from .proposals import ProposalError
-from .runner import Runner
-from .scheduler import Scheduler
-from .web_runs import RunRoutes
-from .web_sessions import SessionRoutes
-from .web_settings import SettingsRoutes
-from .web_tasks import TaskRoutes
-from .workflow import WorkflowError
-from .store import Store
+from .. import config as config_module
+from .. import credentials, endpoint, layout, settings, taskview, term
+from .. import preflight
+from .. import setup as setup_module
+from ..approvals import ApprovalError
+from ..ask import Asker
+from ..pending import Pending, TooMany
+from ..proposals import ProposalError
+from ..runner import Runner
+from ..scheduler import Scheduler
+from .routes.runs import RunRoutes
+from .routes.sessions import SessionRoutes
+from .routes.settings import SettingsRoutes
+from .routes.tasks import TaskRoutes
+from ..workflow import WorkflowError
+from ..store import Store
 
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static")
 # Fixed map from URL path to file: no filesystem path is built from a request (section 9.2).
 STATIC_ROUTES = {"/": ("index.html", "text/html; charset=utf-8"),
                  "/app.css": ("app.css", "text/css; charset=utf-8"),

@@ -84,12 +84,12 @@ Modules (`switchyard/`), each with one job:
 | `githost.py` | `gh` calls | 100 |
 | `collector.py` | refresh the read-only sources (hand-started sessions, tasks, PRs, usage), each in its own thread on its own interval, and hold the page state | 150 |
 | `worktrees.py` | `git worktree add/remove`, per-project setup commands | 120 |
-| `runner.py` | execute one stage: spawn, stream, caps, map exit to status | 600 |
-| `run_gates.py`, `run_finish.py`, `run_views.py`, `run_owner.py`, `run_recovery.py`, `runtypes.py` | the parts of `Runner` that are not the stage executor, each a mixin of it that owns one thing: the gates and `dispatch`; how a run ends (push, pull request, comments, audit); a run as the page shows it; what the owner does to a run; a run across a restart | 800 |
+| `runner/__init__.py` | execute one stage: spawn, stream, caps, map exit to status | 600 |
+| `runner/gates.py`, `finish.py`, `views.py`, `owner.py`, `recovery.py`, `types.py` | the parts of `Runner` that are not the stage executor, each a mixin of it that owns one thing: the gates and `dispatch`; how a run ends (push, pull request, comments, audit); a run as the page shows it; what the owner does to a run; a run across a restart | 800 |
 | `pipeline.py` | run a run: stage order, outcome rules, records to tracker | 200 |
 | `scheduler.py` | dispatch loop, gates, concurrency | 150 |
-| `web.py` + `static/` | API, SSE, token, Host/Origin checks; one HTML page, one CSS file, and the page's script as ES modules under `static/js/` (the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) | 250 + the modules |
-| `web_settings.py`, `web_runs.py`, `web_sessions.py`, `web_tasks.py` | the routes of `Handler` that are not the request plumbing and the state stream, each a mixin that owns one thing: settings, setup and credentials; starting, answering and stopping runs and designs; sessions, terminal and Ask; the task drawer and task view | 600 |
+| `web/__init__.py` + `static/` | API, SSE, token, Host/Origin checks; one HTML page, one CSS file, and the page's script as ES modules under `static/js/` (the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) | 250 + the modules |
+| `web/routes/settings.py`, `runs.py`, `sessions.py`, `tasks.py` | the routes of `Handler` that are not the request plumbing and the state stream, each a mixin that owns one thing: settings, setup and credentials; starting, answering and stopping runs and designs; sessions, terminal and Ask; the task drawer and task view | 600 |
 | `selftest.py` | section 10 | 150 |
 
 The sizes are budgets: a module that outgrows its budget by half is a signal to look for over-building before adding more.

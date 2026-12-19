@@ -1,13 +1,13 @@
 """A run as the page and the API show it: its status, the stage now, the detail, the pilot figures and which tasks have a merged pull request.
 
-A mixin of `Runner` (runner.py): its methods use the same `self` (store, config, projects, clock, active).
+A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
 import datetime
 import json
 import os
 
-from . import verdict
+from .. import verdict
 
 
 class RunViews:

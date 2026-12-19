@@ -13,21 +13,21 @@ import threading
 import time
 import uuid
 
-from . import enforce, githost, selftest, tracker, verdict
-from .approvals import Approvals
-from .proposals import Proposals
-from .workflow import Workflows
-from .drivers import claude
-from .model import Task
-from .run_finish import Finishing
-from .run_gates import Gates
-from .run_owner import OwnerActions
-from .run_recovery import Recovery
-from .run_views import RunViews
-from .runtypes import Active, Refused  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
-from .store import StoreError
+from .. import enforce, githost, selftest, tracker, verdict
+from ..approvals import Approvals
+from ..proposals import Proposals
+from ..workflow import Workflows
+from ..drivers import claude
+from ..model import Task
+from .finish import Finishing
+from .gates import Gates
+from .owner import OwnerActions
+from .recovery import Recovery
+from .views import RunViews
+from .types import Active, Refused  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
+from ..store import StoreError
 
-PROMPT_DIR = os.path.join(os.path.dirname(__file__), "prompts")
+PROMPT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "prompts")
 PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note")
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 
@@ -252,7 +252,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         return allow, deny
 
     def stage_prompt(self, run, project, task, pipeline, spec):
-        path = spec.prompt if os.path.isabs(spec.prompt) else os.path.join(os.path.dirname(__file__), spec.prompt)
+        path = spec.prompt if os.path.isabs(spec.prompt) else os.path.join(os.path.dirname(os.path.dirname(__file__)), spec.prompt)
         with open(path, encoding="utf-8") as f:
             template = f.read()
         values = {"task.key": task.key, "task.title": task.title, "task.brief": task.brief, "task.criteria": criteria_text(task),

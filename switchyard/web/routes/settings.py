@@ -1,6 +1,6 @@
 """Settings, setup, the checks and the credentials: what the page's Settings and Set up drawers read and write (S§9.1, workflow.md 5C).
 
-A mixin of `Handler` (web.py): its methods use the same `self` (request, server, send_json).
+A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
 import json
@@ -8,7 +8,7 @@ import subprocess
 import threading
 from dataclasses import asdict
 
-from . import config as config_module, credentials, doctor, preflight, selftest, settings, setup as setup_module, tracker
+from ... import config as config_module, credentials, doctor, preflight, selftest, settings, setup as setup_module, tracker
 
 
 class SettingsRoutes:
