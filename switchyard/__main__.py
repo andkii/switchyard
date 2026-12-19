@@ -2,9 +2,12 @@
 import argparse
 import sys
 
-from . import config as config_module
-from . import doctor, endpoint, init, mcp, selftest, service, settings, setup
-from .collector import Collector
+from .configuration import config as config_module
+from .cli import doctor, service
+from .core import endpoint
+from .configuration import init, settings, setup
+from .agents import mcp, selftest
+from .runs.collector import Collector
 from .web import serve
 
 

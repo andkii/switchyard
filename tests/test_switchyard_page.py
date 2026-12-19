@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard import settings  # noqa: E402
+from switchyard.configuration import settings  # noqa: E402
 
 JS = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "js")
 JS_TESTS = os.path.join(os.path.dirname(__file__), "js")

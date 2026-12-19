@@ -1,0 +1,49 @@
+"""What the parts of `Runner` share: the attributes `Runner.__init__` sets and the methods that one part calls on another.
+
+Every part (gates, finish, views, owner, recovery) derives from `RunnerBase`, so a type checker knows that `self.store` is a `Store`
+in each of them. The attributes are declarations only (no value, so nothing runs); the method stubs exist for the checker alone and
+the real methods are in `Runner` and in the parts that define them.
+"""
+import threading
+from typing import TYPE_CHECKING, Any, Callable
+
+from ..approvals import Approvals
+from ..collector import Collector
+from ...configuration.config import Config
+from ...core.model import Project, Task
+from ..proposals import Proposals
+from ..store import Store
+from ..workflow import Workflows
+from .types import Active
+
+
+class RunnerBase:
+    config: Config
+    store: Store
+    collector: Collector | None
+    gh: str
+    clock: Callable[[], float]
+    marker_current: Callable[[], Any]
+    projects: dict[str, Project]
+    active: dict[str, Active]            # run id -> Active
+    threads: dict[str, threading.Thread]
+    lock: threading.RLock
+    marking: set[tuple[str, str]]        # (project, task) being marked done
+    hold: Callable[[], str | None] | None
+    restarting: bool
+    approvals: Approvals
+    workflows: Workflows
+    proposals: Proposals
+
+    if TYPE_CHECKING:
+        def event(self, kind: str, data: Any, run_id: str | None = None) -> None: ...
+        def tracker_command(self, project: Project) -> Any: ...
+        def tracker_step(self, project: Project, run_id: str, what: str, fn: Callable[..., Any], *args: Any) -> bool: ...
+        def set_state(self, project: Project, run_id: str, name: str | None, ref: str, which: str) -> bool: ...
+        def spec_of(self, pipeline: Any, row: dict) -> Any: ...
+        def execute(self, run: dict, project: Project, task: Task, pipeline: Any, answer: Any = None, resume_at: Any = None) -> None: ...
+        def last_verdict(self, pipeline: Any, stages: list) -> Any: ...
+        def waiting_run(self, run_id: str) -> dict | None: ...
+        def context(self, run: dict) -> tuple[Project, Task, Any]: ...
+        def finish(self, run: dict, project: Project, task: Task, pipeline: Any, outcome: str, summary: Any) -> None: ...
+        def trigger_of(self, run_id: str) -> Any: ...

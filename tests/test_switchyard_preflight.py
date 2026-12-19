@@ -14,7 +14,10 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import collector, config, defaults, doctor, preflight, web  # noqa: E402
+from switchyard.runs import collector
+from switchyard.configuration import config, defaults
+from switchyard.cli import doctor, preflight
+from switchyard import web  # noqa: E402
 
 TOKEN = "test-token-0123456789"
 
@@ -256,7 +259,7 @@ class Api(unittest.TestCase):
                 self.assertEqual(self.call(method, path, body, headers={"X-Switchyard-Origin": "mcp"})[0], 403)
                 self.assertEqual(self.call(method, path, body, headers={"Origin": "http://evil.example"})[0], 403)
         self.assertIsNone(preflight.current_value(self.repo))
-        sources = [os.path.join(ROOT, "switchyard", "preflight.py")]
+        sources = [os.path.join(ROOT, "switchyard", "cli", "preflight.py")]
         for where, _, names in os.walk(os.path.join(ROOT, "switchyard", "web")):
             sources += [os.path.join(where, name) for name in names if name.endswith(".py")]
         text = ""

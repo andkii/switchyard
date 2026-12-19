@@ -15,8 +15,10 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import tracker, verdict, web, workflow  # noqa: E402
-from switchyard.store import StoreError  # noqa: E402
+from switchyard.integrations import tracker
+from switchyard.runs import verdict, workflow
+from switchyard import web  # noqa: E402
+from switchyard.runs.store import StoreError  # noqa: E402
 from test_switchyard_runner import Api, Base, PASS, pipelines, task  # noqa: E402
 
 PLAN = [{"id": "S1", "title": "First", "brief": "Do it.", "criteria": ["a file exists"], "depends_on": []},
@@ -99,7 +101,7 @@ class FixRound(DesignBase):
         self.assertEqual(self.state(out["workflow_id"])["state"], "awaiting_owner")
 
     def test_the_standard_design_pipeline_has_the_fix_round_and_room_for_it(self):
-        from switchyard import defaults
+        from switchyard.configuration import defaults
         stages = defaults.PIPELINES["design"]["stages"]
         self.assertEqual([(s["name"], s.get("when", "always")) for s in stages],
                          [("design", "always"), ("design_review", "always"), ("fix", "on_findings"), ("final_check", "after_fix")])
@@ -111,7 +113,7 @@ class FixRound(DesignBase):
         self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["turns"], sum(s["caps"]["turns"] for s in stages) + asking)
 
     def test_the_fix_prompt_uses_only_placeholders_the_runner_fills(self):
-        from switchyard import runner
+        from switchyard.runs import runner
         text = open(os.path.join(ROOT, "switchyard", "prompts", "design-fix.md")).read()
         self.assertLessEqual(set(re.findall(r"{([a-z_.]+)}", text)), set(runner.PLACEHOLDERS))
 
@@ -903,7 +905,7 @@ class Routes(DesignBase):
             self.assertEqual(json.loads(res.read())["error"][:12], "the workflow")
         conn.close()
         self.assertEqual(self.post(port, f"/api/workflows/{wid}/stop", {"reason": "done here"})[0], 200)
-        self.assertFalse(any("workflows" in t.path for t in __import__("switchyard.mcp", fromlist=["TOOLS"]).TOOLS))
+        self.assertFalse(any("workflows" in t.path for t in __import__("switchyard.agents.mcp", fromlist=["TOOLS"]).TOOLS))
 
 
 if __name__ == "__main__":

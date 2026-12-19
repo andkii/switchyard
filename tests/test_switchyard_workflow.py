@@ -12,7 +12,8 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import config, plan, store, verdict  # noqa: E402
+from switchyard.configuration import config
+from switchyard.runs import plan, store, verdict  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 

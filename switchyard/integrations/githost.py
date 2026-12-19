@@ -1,0 +1,227 @@
+"""The git host: GitHub through the `gh` CLI, as plain functions (design D8)."""
+import json
+import subprocess
+
+from ..core.model import PullRequest
+
+PR_FIELDS = "number,title,url,headRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt"
+# GitHub GraphQL enums: CheckConclusionState and StatusState (docs.github.com/en/graphql/reference/checks, /commits).
+CHECK_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+STATUS_PENDING = {"PENDING", "EXPECTED"}
+
+
+class GitHostError(RuntimeError):
+    pass
+
+
+def checks_summary(rollup):
+    """passing, failing, pending or none, from a PR's statusCheckRollup."""
+    if not rollup:
+        return "none"
+    failing = pending = False
+    for entry in rollup:
+        if entry.get("__typename") == "StatusContext":
+            state = entry.get("state")
+            pending |= state in STATUS_PENDING
+            failing |= state not in STATUS_PENDING and state != "SUCCESS"
+        elif entry.get("status") != "COMPLETED":
+            pending = True
+        else:
+            failing |= entry.get("conclusion") not in CHECK_OK
+    return "failing" if failing else "pending" if pending else "passing"
+
+
+def parse_prs(data):
+    return [PullRequest(number=pr["number"], title=pr["title"], url=pr["url"], branch=pr["headRefName"],
+                        draft=bool(pr["isDraft"]), review=pr.get("reviewDecision") or "",
+                        checks=checks_summary(pr.get("statusCheckRollup")), updated_at=pr["updatedAt"])
+            for pr in data]
+
+
+def open_prs(repo, command="gh", timeout=60):
+    """Open pull requests of the repository checked out at `repo`."""
+    try:
+        proc = subprocess.run([command, "pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS],
+                              cwd=repo, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh pr list: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr list: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    try:
+        return parse_prs(json.loads(proc.stdout))
+    except (ValueError, KeyError, TypeError, AttributeError) as err:
+        raise GitHostError(f"gh pr list: unexpected output: {err!r}") from None
+
+
+# --- git and gh for runs (design S§7.1, S§7.4) -----------------------------------------------------------------------
+
+def git(repo, *args, timeout=120, check=True):
+    """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails)."""
+    try:
+        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"git {args[0]}: {err}") from None
+    if check and proc.returncode != 0:
+        raise GitHostError(f"git {' '.join(args[:2])}: exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-300:]}")
+    return proc
+
+
+def fetch_origin(repo):
+    git(repo, "fetch", "origin")
+
+
+def rev(repo, ref):
+    return git(repo, "rev-parse", "--verify", "-q", ref).stdout.strip()
+
+
+def add_worktree(repo, path, branch, start, existing=False):
+    """A worktree on a new branch from `start`, or on `branch` as it is when `existing` (a design revision, workflow.md 6.3)."""
+    if existing:
+        git(repo, "worktree", "add", "-q", path, branch)
+    else:
+        git(repo, "worktree", "add", "-q", path, "-b", branch, start)
+
+
+def remove_worktree(repo, path):
+    git(repo, "worktree", "remove", "--force", path)
+
+
+def mark_new_files(worktree):
+    """Intent-to-add every untracked file (it runs no hook), so a diff against the base shows files the author created and
+    did not `git add`."""
+    git(worktree, "add", "-N", ".", check=False)
+
+
+def diff_text(worktree, base_commit):
+    """What the run changed since `base_commit`, committed or not, new files included, as text."""
+    mark_new_files(worktree)
+    return git(worktree, "diff", base_commit).stdout
+
+
+def changed_paths(worktree, base_commit):
+    mark_new_files(worktree)
+    return [p for p in git(worktree, "diff", "--name-only", base_commit).stdout.splitlines() if p]
+
+
+def changed_status(worktree, base_commit):
+    """[(status letter, path)] of what the worktree changed against `base_commit`, new files included: A added, M modified, D deleted."""
+    mark_new_files(worktree)
+    out = []
+    for line in git(worktree, "diff", "--name-status", "--no-renames", base_commit).stdout.splitlines():
+        status, _, path = line.partition("\t")
+        if path:
+            out.append((status[:1], path))
+    return out
+
+
+def reset_hard(worktree, commit):
+    git(worktree, "reset", "-q", "--hard", commit)
+
+
+def is_dirty(worktree):
+    """Uncommitted changes (tracked or new) in the worktree: work the pushed branch does not contain."""
+    return bool(git(worktree, "status", "--porcelain").stdout.strip())
+
+
+def hooks_path(repo):
+    proc = git(repo, "config", "--get", "core.hooksPath", check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def is_ancestor(repo, ancestor, descendant):
+    proc = git(repo, "merge-base", "--is-ancestor", ancestor, descendant, check=False)
+    if proc.returncode not in (0, 1):
+        raise GitHostError(f"git merge-base: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+    return proc.returncode == 0
+
+
+def push_branch(repo, branch, default_branch):
+    """Push `branch` from the main checkout, so the project's unmodified hooks run: never a default-branch refspec, never
+    force (S§7.4)."""
+    if branch == default_branch or branch.startswith("-") or ":" in branch:
+        raise GitHostError(f"refusing to push {branch!r}")
+    git(repo, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300)
+
+
+def create_pr(repo, branch, base, title, body, command="gh", draft=False):
+    """`gh pr create`; the PR's URL (the last line it prints)."""
+    try:
+        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body,
+                               *(["--draft"] if draft else [])],
+                              cwd=repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh pr create: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr create: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    lines = proc.stdout.strip().splitlines()
+    return lines[-1].strip() if lines else ""
+
+
+def prs_of_branch(repo, branch, command="gh"):
+    """[{number, state, mergedAt, closedAt}] of every PR, open or not, whose head is `branch`."""
+    try:
+        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt,closedAt,baseRefName"],
+                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            raise GitHostError(f"gh pr list: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        data = json.loads(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as err:
+        raise GitHostError(f"gh pr list: {err}") from None
+    if not isinstance(data, list):
+        raise GitHostError("gh pr list: not a list")
+    return data
+
+
+SWITCHYARD_MARK = "<!-- switchyard -->"
+
+
+def pr_view(repo, number, command="gh"):
+    """{headRefOid, state, comments, reviews, headRefName, isDraft, baseRefName} of one PR (gh pr view --json)."""
+    try:
+        proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", "headRefOid,state,comments,reviews,headRefName,isDraft,baseRefName"],
+                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            raise GitHostError(f"gh pr view: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        data = json.loads(proc.stdout)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        return data
+    except (OSError, subprocess.TimeoutExpired, ValueError) as err:
+        raise GitHostError(f"gh pr view: {err}") from None
+
+
+def pr_comment(repo, number, body, command="gh", mark=True):
+    """`gh pr comment`. Switchyard's own comments begin with the line `<!-- switchyard -->` and the prefix `Switchyard:` so that
+    they never count as the owner's (workflow.md 6.3)."""
+    text = f"{SWITCHYARD_MARK}\nSwitchyard: {body}" if mark else body
+    try:
+        proc = subprocess.run([command, "pr", "comment", str(int(number)), "--body", text],
+                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh pr comment: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr comment: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+
+
+def owner_comments(view, login):
+    """The bodies of a PR's comments and reviews written by `login` (the owner: the account `gh` is signed in as) that are not
+    Switchyard's own, oldest first, each as (at, body). Anyone else's comment on a public PR is not the owner's instruction."""
+    def mine(item):
+        return bool(login) and (item.get("author") or {}).get("login") == login
+    items = [(c.get("createdAt") or "", c.get("body") or "") for c in view.get("comments") or [] if mine(c)]
+    items += [(r.get("submittedAt") or "", r.get("body") or "") for r in view.get("reviews") or [] if mine(r)]
+    return [(at, body) for at, body in sorted(items) if body.strip() and not body.lstrip().startswith(SWITCHYARD_MARK)]
+
+
+def gh_login(repo, command="gh"):
+    """The login `gh` is signed in as (`gh api user`): the owner, whose comments on a design PR count."""
+    try:
+        proc = subprocess.run([command, "api", "user", "--jq", ".login"], cwd=repo, capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh api user: {err}") from None
+    login = proc.stdout.strip()
+    if proc.returncode != 0 or not login:
+        raise GitHostError(f"gh api user: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+    return login

@@ -2,6 +2,8 @@
 
 Status: design for SWYD-33 (fourth draft, after the cold review of the third: sources cut to the ones with a caller, the audit test dropped, the plan re-split). Part of the system design `docs/designs/switchyard.md` (cited as S§n; section 16 there summarises this document once it is built) and of the task lifecycle in `docs/designs/workflow.md` (cited as W§n). Not built.
 
+Module paths below are the ones of the time of writing. Since then the loose modules of `switchyard/` moved into packages (`core/`, `integrations/`, `configuration/`, `agents/`, `cli/`, `runs/`, `web/`); `docs/designs/switchyard.md` section 5 says where each is.
+
 ## 1. Problem
 
 The owner must be able to tell that Switchyard is working as expected, find out why when it is not, and be sure that no error or event is lost on the way, with no Docker or other wrapper. Updating or restarting the program is a separate task and not part of this one.

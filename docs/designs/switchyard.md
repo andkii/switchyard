@@ -72,26 +72,18 @@ The human gates stay where the laws put them: the owner approves the plan (the t
             |           local file tracker)
 ```
 
-Modules (`switchyard/`), each with one job:
+Modules (`switchyard/`), in packages by what they own. The root holds only `__main__.py` (the command line) and the packages; a test keeps it so, and keeps the packages free of import cycles (their order below is the order of dependence: a package imports only from those above it, `web` last).
 
-| Module | Job | Target size (v1) |
-|---|---|---|
-| `config.py` | parse `switchyard.toml` (tomllib) into the config dataclasses; reject invalid config at start, including the forbidden tool entries of section 10 | 200 |
-| `model.py` | dataclasses and literals in section 6 | 150 |
-| `store.py` | sqlite3 schema, inserts, the claim, queries | 200 |
-| `drivers/claude.py`, `drivers/codex.py` | build argv, parse output lines, usage probe, list hand-started sessions | 200 each |
-| `tracker.py` | run the tracker command, validate JSON; `local` file tracker for tests | 120 |
-| `githost.py` | `gh` calls | 100 |
-| `collector.py` | refresh the read-only sources (hand-started sessions, tasks, PRs, usage), each in its own thread on its own interval, and hold the page state | 150 |
-| `worktrees.py` | `git worktree add/remove`, per-project setup commands | 120 |
-| `runner/__init__.py` | execute one stage: spawn, stream, caps, map exit to status | 600 |
-| `runner/gates.py`, `finish.py`, `views.py`, `owner.py`, `recovery.py`, `types.py` | the parts of `Runner` that are not the stage executor, each a mixin of it that owns one thing: the gates and `dispatch`; how a run ends (push, pull request, comments, audit); a run as the page shows it; what the owner does to a run; a run across a restart | 800 |
-| `pipeline.py` | run a run: stage order, outcome rules, records to tracker | 200 |
-| `scheduler.py` | dispatch loop, gates, concurrency | 150 |
-| `web/router.py` | the API's routes as data: method, path pattern, handler name, and whether the request must be the page's own (a model's request over MCP and a foreign Origin get 403); `Handler.dispatch` reads it | 90 |
-| `web/__init__.py` + `static/` | API, SSE, token, Host/Origin checks; one HTML page, one CSS file, and the page's script as ES modules under `static/js/` (the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) | 250 + the modules |
-| `web/routes/settings.py`, `runs.py`, `sessions.py`, `tasks.py` | the routes of `Handler` that are not the request plumbing and the state stream, each a mixin that owns one thing: settings, setup and credentials; starting, answering and stopping runs and designs; sessions, terminal and Ask; the task drawer and task view | 600 |
-| `selftest.py` | section 10 | 150 |
+| Package | Modules and their job |
+|---|---|
+| `core/` | `model.py` (the dataclasses and literals of section 6), `logs.py` (the one log function), `endpoint.py` (the endpoint file), `credentials.py` (tracker credentials), `enforce.py` (the forbidden set of section 10), `paths.py` (where the package's own files are) |
+| `integrations/` | `tracker.py` (run the tracker command, validate its JSON), `githost.py` (`gh` calls) |
+| `configuration/` | `config.py` (parse `switchyard.toml` into the config dataclasses; reject invalid config at start, including the forbidden tool entries of section 10), `defaults.py` (the standard roles and pipelines), `settings.py` (the overlay), `setup.py` (setup from the page), `init.py` (`switchyard init`) |
+| `agents/` | `drivers/` (claude and codex: build argv, parse output lines, usage probe, list hand-started sessions), `selftest.py` (section 10), `mcp.py` (the MCP server), `ask.py` (the Ask box), `term.py` (the session terminal) |
+| `cli/` | `doctor.py`, `preflight.py` (doctor's checks as page actions), `service.py` (`service install`) |
+| `runs/` | `store.py` (sqlite3 schema, the claim, queries), `collector.py` (refresh the read-only sources, each in its own thread on its own interval, and hold the page state), `runner/` (`__init__.py` executes one stage: spawn, stream, caps, map exit to status; `gates.py`, `finish.py`, `views.py`, `owner.py`, `recovery.py`, `types.py` are the parts of `Runner` that are not the stage executor, each a mixin of it that owns one thing: the gates and `dispatch`; how a run ends; a run as the page shows it; what the owner does to a run; a run across a restart), `scheduler.py` (dispatch loop, gates, concurrency), `approvals.py`, `proposals.py`, `workflow.py` and `plan.py` (the design phase), `verdict.py`, `pending.py` |
+| `web/` | `__init__.py` (API, SSE, token, Host/Origin checks), `router.py` (the API's routes as data: method, path pattern, handler name, and whether the request must be the page's own; a model's request over MCP and a foreign Origin get 403), `routes/` (the routes of `Handler` that are not the request plumbing, each a mixin that owns one thing: settings, setup and credentials; runs and designs; sessions, terminal and Ask; the task drawer and task view), `layout.py`, `taskview.py`, and `static/` (one HTML page, one CSS file, and the page's script as ES modules under `static/js/`; the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) |
+| `adapters/` | the tracker commands that ship (`local`, `plane`), each its own process. They stay at the root because a config names them (`python3 -m switchyard.adapters.plane`) |
 
 The sizes are budgets: a module that outgrows its budget by half is a signal to look for over-building before adding more.
 
@@ -180,7 +172,7 @@ stages = [
 
 Each review stage is a new process with no `--resume`, so it shares no history with the author (D10).
 
-### 6.2 Types (`switchyard/model.py`)
+### 6.2 Types (`switchyard/core/model.py`)
 
 ```python
 AgentName = Literal["claude", "codex"]                    # keys of DRIVERS in drivers/__init__.py

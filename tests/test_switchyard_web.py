@@ -12,7 +12,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard import collector, config, web  # noqa: E402
+from switchyard.runs import collector
+from switchyard.configuration import config
+from switchyard import web  # noqa: E402
 
 TOKEN = "test-token-0123456789"
 STATE_KEYS = {"projects", "hand_sessions", "tasks", "prs", "usage"}

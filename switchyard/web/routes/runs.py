@@ -5,7 +5,7 @@ A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (reque
 
 import urllib.parse
 
-from ...workflow import WorkflowError
+from ...runs.workflow import WorkflowError
 from .base import RouteBase
 
 

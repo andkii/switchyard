@@ -12,7 +12,11 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import collector, config, credentials, setup, tracker, web  # noqa: E402
+from switchyard.runs import collector
+from switchyard.configuration import config, setup
+from switchyard.core import credentials
+from switchyard.integrations import tracker
+from switchyard import web  # noqa: E402
 from switchyard.adapters import local  # noqa: E402
 
 TOKEN = "test-token-0123456789"
@@ -87,7 +91,7 @@ class Missing(unittest.TestCase):
 
     def test_the_mcp_client_says_not_set_up_when_it_looks_for_a_server(self):
         from unittest import mock
-        from switchyard import mcp
+        from switchyard.agents import mcp
         with mock.patch.dict(os.environ, {"SWITCHYARD_URL": "", "SWITCHYARD_TOKEN": ""}), \
                 mock.patch.object(mcp, "config_path", os.path.join(self.dir, "none.toml")), \
                 mock.patch.dict(os.environ, {"HOME": self.dir}):
@@ -113,7 +117,7 @@ class ServeInSetupMode(unittest.TestCase):
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             try:
                 port = int(proc.stdout.readline().rsplit(":", 1)[1])
-                from switchyard import endpoint
+                from switchyard.core import endpoint
                 token = endpoint.read(os.path.join(d, "state"))["token"]
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
                 conn.request("GET", "/api/state", headers={web.TOKEN_HEADER: token})
@@ -127,7 +131,7 @@ class ServeInSetupMode(unittest.TestCase):
 
 class Agents(unittest.TestCase):
     def test_the_agents_found_on_path_with_their_versions_and_the_standard_pipelines_parse(self):
-        from switchyard import defaults, settings
+        from switchyard.configuration import defaults, settings
         found = setup.found_agents(which=lambda n: "/bin/claude" if n == "claude" else None, version=lambda c: "9.9 (Claude Code)")
         self.assertEqual({a["name"]: (a["command"], a["version"]) for a in found},
                          {"claude": ("/bin/claude", "9.9 (Claude Code)"), "codex": (None, None)})
@@ -139,7 +143,7 @@ class Agents(unittest.TestCase):
 
 class Adapters(unittest.TestCase):
     def test_the_shipped_adapters_describe_themselves_without_being_imported(self):
-        code = ("import sys; sys.path.insert(0, %r)\nfrom switchyard import setup\n"
+        code = ("import sys; sys.path.insert(0, %r)\nfrom switchyard.configuration import setup\n"
                 "print([d['name'] for d in setup.shipped()], 'switchyard.adapters.plane' in sys.modules)" % ROOT)
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.stdout.strip(), "['local', 'plane'] False", out.stderr)
@@ -271,7 +275,7 @@ class Api(unittest.TestCase):
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             try:
                 port = int(proc.stdout.readline().rsplit(":", 1)[1])
-                from switchyard import endpoint
+                from switchyard.core import endpoint
                 token = endpoint.read(os.path.join(d, "state"))["token"]
 
                 def call(method, route, body=None):
@@ -313,7 +317,7 @@ stages = [{{ name = "i", role = "read", agent = "claude", prompt = "prompts/inve
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             try:
                 port = int(proc.stdout.readline().rsplit(":", 1)[1])
-                from switchyard import endpoint
+                from switchyard.core import endpoint
                 token = endpoint.read(os.path.join(d, "state"))["token"]
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
                 conn.request("GET", "/api/state", headers={web.TOKEN_HEADER: token})
@@ -357,7 +361,7 @@ stages = [{{ name = "i", role = "read", agent = "claude", prompt = "prompts/inve
         self.assertFalse(self.call("GET", "/api/setup")[1]["setup"])
 
     def test_no_mcp_tool_names_setup(self):
-        from switchyard import mcp
+        from switchyard.agents import mcp
         self.assertFalse([t.name for t in mcp.TOOLS if "setup" in t.path.lower() or "setup" in t.name.lower()])
 
 
@@ -407,7 +411,7 @@ class Finish(Api):
         self.assertEqual(setup.read_draft(self.state), before)
 
     def test_finish_without_the_standard_pipelines_is_refused_and_a_removed_project_can_be_set_up_again(self):
-        from switchyard import settings
+        from switchyard.configuration import settings
         settings.write(self.state, {"projects": [{"id": "ex", "_remove": True}]})
         self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})[0], 200)
         self.call("POST", "/api/setup/agent", {"name": "claude"})
@@ -454,7 +458,7 @@ class Finish(Api):
 
     def test_the_page_setup_and_init_make_the_same_config_for_the_same_answers(self):
         import tomllib
-        from switchyard import init
+        from switchyard.configuration import init
         self.call("POST", "/api/setup/tracker", {"adapter": "plane"})
         self.call("POST", "/api/setup/agent", {"name": "claude"})
         self.call("POST", "/api/setup/project", {"id": "ex", "repo": self.repo, "tracker": "plane", "tracker_project": "PROJ",
@@ -473,7 +477,7 @@ class Finish(Api):
 
 
 def settings_path(state_dir):
-    from switchyard import settings
+    from switchyard.configuration import settings
     return settings.path(state_dir)
 
 

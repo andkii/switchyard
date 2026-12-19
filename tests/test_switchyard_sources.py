@@ -12,8 +12,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard import githost, tracker  # noqa: E402
-from switchyard.drivers import claude, codex  # noqa: E402
+from switchyard.integrations import githost, tracker  # noqa: E402
+from switchyard.agents.drivers import claude, codex  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 AGENTS = os.path.join(FIXTURES, "claude", "2.1.347", "agents.json")
