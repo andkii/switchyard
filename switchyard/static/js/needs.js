@@ -5,7 +5,7 @@ import {act, notice} from "./notice.js";
 import {earlierText, needsOwner, needsRuns} from "./runmodel.js";
 import {answerForm, openRun, runLabel, runRow} from "./runs.js";
 import {needsYou, notRunning, sessionRow, sessionsShown} from "./sessions.js";
-import {now, show, state} from "./state.js";
+import {now, projectPrefix, show, state} from "./state.js";
 
 export function renderNeeds(st) {
   const sessions = sessionsShown(st);
@@ -104,13 +104,13 @@ function proposalForm(p) {
 function workflowRow(w) {
   const bad = w.state !== "awaiting_owner";
   const name = [w.key, w.title].filter(Boolean).join(" ") || w.task_ref;
-  return row(lamp(bad ? "red" : "green", bad ? w.state : "waits for your review"), [w.project + " ", el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, name)],
+  return row(lamp(bad ? "red" : "green", bad ? w.state : "waits for your review"), [projectPrefix(w.project), el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, name)],
              [{awaiting_owner: "design: review", failed: "design failed", rework: "design: rework"}[w.state] || w.state, w.revisions ? `rev ${w.revisions}` : null, w.design_pr ? `PR #${w.design_pr}` : null,
               el("button", {type: "button", title: "Open the design: its runs, reviews and the buttons to approve or ask for changes", onclick: () => openWorkflow(w.id)}, "Open")]);
 }
 
 function finishedRow(r, earlier) {
-  return row(lamp("green", "finished"), [r.project + " ", runLabel(r)],
+  return row(lamp("green", "finished"), [projectPrefix(r.project), runLabel(r)],
              ["finished, ready for your review", earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null,
               el("button", {type: "button", title: "Open the run's report", onclick: () => openRun(r.id)}, "Open"),
               el("button", {type: "button", title: "Done reading it: take this off the list",
