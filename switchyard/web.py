@@ -42,7 +42,6 @@ CLOSED_LIMIT = 50                  # workflow.md 5B.4
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 # Fixed map from URL path to file: no filesystem path is built from a request (section 9.2).
 STATIC_ROUTES = {"/": ("index.html", "text/html; charset=utf-8"),
-                 "/app.js": ("app.js", "text/javascript; charset=utf-8"),
                  "/app.css": ("app.css", "text/css; charset=utf-8"),
                  "/logo.png": ("logo.png", "image/png"),
                  "/md.js": ("md.js", "text/javascript; charset=utf-8"),
@@ -51,6 +50,12 @@ STATIC_ROUTES = {"/": ("index.html", "text/html; charset=utf-8"),
                  "/vendor/xterm.js": ("vendor/xterm.js", "text/javascript; charset=utf-8"),
                  "/vendor/xterm.css": ("vendor/xterm.css", "text/css; charset=utf-8"),
                  "/vendor/addon-fit.js": ("vendor/addon-fit.js", "text/javascript; charset=utf-8")}
+# The page's modules (static/js/<name>.js, ES modules the browser loads from main.js): their names come from the directory when the server starts,
+# never from a request, so the rule above holds for them too.
+JS_MODULE = re.compile(r"[a-z][a-z0-9]*\.js")
+for _name in sorted(os.listdir(os.path.join(STATIC_DIR, "js"))):
+    if JS_MODULE.fullmatch(_name):
+        STATIC_ROUTES["/js/" + _name] = ("js/" + _name, "text/javascript; charset=utf-8")
 TERM_PAGE = re.compile(r"/term/[A-Za-z0-9-]{1,64}")
 CSP = "default-src 'self'"
 # xterm.js injects <style> elements and has no nonce option, so its page alone allows inline styles
