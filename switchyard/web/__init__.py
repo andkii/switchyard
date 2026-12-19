@@ -19,7 +19,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .. import config as config_module
-from .. import credentials, endpoint, layout, settings, taskview, term
+from .. import endpoint, layout, settings, taskview, term
 from .. import preflight
 from .. import setup as setup_module
 from ..approvals import ApprovalError
@@ -32,8 +32,8 @@ from .routes.runs import RunRoutes
 from .routes.sessions import SessionRoutes
 from .routes.settings import SettingsRoutes
 from .routes.tasks import TaskRoutes
-from ..workflow import WorkflowError
 from ..store import Store
+from . import router
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static")
 # Fixed map from URL path to file: no filesystem path is built from a request (section 9.2).
@@ -74,6 +74,7 @@ def load_static():
 
 class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequestHandler):
     server_version = "switchyard"
+    query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs
     sys_version = ""
 
     def send_fixed_headers(self, content_type, csp=CSP):
@@ -109,58 +110,41 @@ class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequ
         """The request came through `switchyard mcp` (and so possibly from a model). Settings are the owner's page only."""
         return self.headers.get("X-Switchyard-Origin") == "mcp"
 
+    def do_GET(self):
+        self.dispatch("GET")
+
     def do_POST(self):
+        self.dispatch("POST")
+
+    def dispatch(self, method):
+        """The Host check, then the route table (router.py): the token, the route's own gate, its handler with the path's segments."""
         if not self.host_ok():
             return self.send_error(403, "Host not allowed")
-        if not self.token_ok():
+        path, _, query = self.path.partition("?")
+        if method == "GET":
+            if path in STATIC_ROUTES:
+                body, content_type = self.server.static[path]
+                return self.send_body(200, body, content_type)
+            if TERM_PAGE.fullmatch(path):
+                body, content_type = self.server.static["term"]
+                return self.send_body(200, body, content_type, TERM_CSP)
+            if not path.startswith("/api/"):
+                return self.send_error(404)
+        found, segments = router.find(method, path)
+        if (found is None or found.token) and not self.token_ok():
             return self.send_error(401, "Missing or wrong token")
-        path = self.path.split("?", 1)[0]
+        if found is None:
+            return self.post_action(path) if method == "POST" else self.send_error(404)
+        if found.only is not None and (self.from_mcp() or not self.origin_ok()):
+            return self.send_json(403, {"error": found.only})
+        if found.origin and not self.origin_ok():
+            return self.send_json(403, {"error": "Origin not allowed"})
+        self.query = urllib.parse.parse_qs(query)
+        return getattr(self, found.handler)(*[urllib.parse.unquote(segment) for segment in segments])
+
+    def post_action(self, path):
+        """POST of an action that a model may propose over MCP (`action_for`): the page's request performs it, a model's waits for the owner."""
         parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
-        if path in ("/api/settings", "/api/restart"):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "settings are for the page only"})
-            return self.save_settings() if path == "/api/settings" else self.restart()
-        if path.startswith("/api/setup/"):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "setup is for the page only"})
-            return self.setup_post(path)
-        if path in ("/api/layout", "/api/layout/reset"):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "the layout is for the page only"})
-            return self.layout_post(path)
-        if path == "/api/scheduler":
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "pausing and resuming unattended runs is for the page only"})
-            return self.scheduler_post()
-        if path.startswith("/api/credentials"):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "settings are for the page only"})
-            if path == "/api/credentials":
-                return self.set_credential()
-            if path == "/api/credentials/check":
-                return self.check_credentials()
-            if len(parts) == 2 and parts[1] == "clear":
-                return self.clear_credential(parts[0])
-            return self.send_error(404)
-        if (path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] in ("approve", "withdraw", "done")) or \
-                (path.startswith("/api/runs/") and len(parts) == 2 and parts[1] == "reviewed") or \
-                (path.startswith("/api/proposals/") and len(parts) == 2 and parts[1] in ("approve", "dismiss")):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "approving and reviewing are for the page only"})
-            return self.owner_gate(path, parts)
-        if path == "/api/ask":
-            if not self.origin_ok():
-                return self.send_json(403, {"error": "Origin not allowed"})
-            return self.ask()
-        if path == "/api/workflows" or (path.startswith("/api/workflows/") and len(parts) == 2
-                                        and parts[1] in ("request_changes", "approve", "stop", "retry", "run_child", "send_back", "dismiss")):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "starting, approving and stopping a design are for the page only"})
-            return self.workflow_action(path, parts)
-        if path.startswith("/api/pending/") and len(parts) == 2 and parts[1] in ("confirm", "cancel"):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "a pending action is confirmed on the page only"})
-            return self.settle_pending(parts[0], parts[1])
         action = self.action_for(path, parts)
         if action is None:
             return self.send_error(404)
@@ -186,11 +170,16 @@ class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequ
         code, value = action["perform"](body)
         return self.send_json(code, value)
 
-    def layout_post(self, path):
-        """POST /api/layout {layout} saves the page's layout (400 naming what is wrong, nothing stored); POST /api/layout/reset returns it to the default."""
+    def show_layout(self):
+        return self.send_json(200, {"layout": layout.load(self.server.collector.config.server.state_dir)})
+
+    def reset_layout(self):
+        """POST /api/layout/reset returns the page's layout to the default."""
+        return self.send_json(200, {"layout": layout.reset(self.server.collector.config.server.state_dir)})
+
+    def save_layout(self):
+        """POST /api/layout {layout} saves the page's layout (400 naming what is wrong, nothing stored)."""
         state_dir = self.server.collector.config.server.state_dir
-        if path == "/api/layout/reset":
-            return self.send_json(200, {"layout": layout.reset(state_dir)})
         body, error = self.read_json_body()
         if error:
             return self.send_json(error[0], {"error": error[1]})
@@ -200,6 +189,10 @@ class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequ
             return self.send_json(400, {"error": str(err)})
         except OSError as err:
             return self.send_json(500, {"error": f"the layout could not be stored: {err}"})
+
+    def show_state(self):
+        _, state = self.server.collector.state()
+        return self.send_json(200, state)
 
     def action_for(self, path, parts):
         """The action a POST path names: {tool (the MCP tool that may propose it, or None), body (read one), check, perform, summary}."""
@@ -233,25 +226,39 @@ class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequ
         except ValueError:
             return None, (400, "body is not JSON")
 
-    def owner_gate(self, path, parts):
-        """POST /api/tasks/<project>/<ref>/approve {run?}, /withdraw and POST /api/runs/<id>/reviewed: the owner's own
-        decisions (workflow.md 5F.1). Page only: no MCP tool maps to them, and a model never gets to approve work."""
+    def owner_body(self):
+        """The runner and the JSON object body of one of the owner's own decisions (workflow.md 5F.1): page only, no MCP tool maps to
+        them, and a model never gets to approve work. Or None, with the refusal already sent."""
         runner = self.server.runner
         if runner is None:
-            return self.send_json(*self.no_runner())
+            self.send_json(*self.no_runner())
+            return None
         if self.server.restarting:
-            return self.send_json(409, {"error": "the server is restarting to apply settings"})
+            self.send_json(409, {"error": "the server is restarting to apply settings"})
+            return None
         body, problem = self.read_json_body()
         if problem:
-            return self.send_json(problem[0], {"error": problem[1]})
+            self.send_json(problem[0], {"error": problem[1]})
+            return None
         if not isinstance(body, dict):
-            return self.send_json(400, {"error": "body must be a JSON object"})
-        if path.startswith("/api/proposals/"):
-            return self.proposal_action(parts[0], parts[1], body)
-        if parts[-1] == "reviewed":
-            out = runner.mark_reviewed(parts[0])
-            return self.send_json(out.pop("code", 200), out)
-        project, ref, what = parts
+            self.send_json(400, {"error": "body must be a JSON object"})
+            return None
+        return runner, body
+
+    def run_reviewed(self, run_id):
+        """POST /api/runs/<id>/reviewed."""
+        asked = self.owner_body()
+        if asked is None:
+            return
+        out = asked[0].mark_reviewed(run_id)
+        return self.send_json(out.pop("code", 200), out)
+
+    def task_decision(self, project, ref, what):
+        """POST /api/tasks/<project>/<ref>/approve {run?}, /withdraw and /done."""
+        asked = self.owner_body()
+        if asked is None:
+            return
+        runner, body = asked
         if len(ref) > self.MAX_FIELD or not ref.isprintable():
             return self.send_json(400, {"error": "task_ref is a short printable string"})
         if what == "done":
@@ -270,9 +277,12 @@ class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequ
             out["run"] = runner.dispatch(project, ref)      # every gate is checked, as for a Run click; the approval stands either way
         return self.send_json(200, out)
 
-    def proposal_action(self, proposal_id, what, body):
+    def proposal_decision(self, proposal_id, what):
         """POST /api/proposals/<id>/approve {run?, edits?} and /dismiss (workflow.md 5F.2): the owner's decision on a run's proposal."""
-        runner = self.server.runner
+        asked = self.owner_body()
+        if asked is None:
+            return
+        runner, body = asked
         try:
             if what == "dismiss":
                 out = runner.proposals.dismiss(proposal_id)
@@ -295,66 +305,6 @@ class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequ
                     and r["used_pct"] >= usage.ceiling_pct[r["window"]]):
                 return f"claude {r['window']} usage {r['used_pct']:g}% is at or over the ceiling {usage.ceiling_pct[r['window']]:g}%"
         return None
-
-
-    def do_GET(self):
-        if not self.host_ok():
-            return self.send_error(403, "Host not allowed")
-        path, _, query = self.path.partition("?")
-        if path in STATIC_ROUTES:
-            body, content_type = self.server.static[path]
-            return self.send_body(200, body, content_type)
-        if TERM_PAGE.fullmatch(path):
-            body, content_type = self.server.static["term"]
-            return self.send_body(200, body, content_type, TERM_CSP)
-        if not path.startswith("/api/"):
-            return self.send_error(404)
-        parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
-        if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "term":
-            return self.terminal(parts[0])        # the token comes as the first message
-        if not self.token_ok():
-            return self.send_error(401, "Missing or wrong token")
-        if path == "/api/credentials":
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "settings are for the page only"})
-            return self.send_json(200, credentials.listing(self.server.collector.config))
-        if path == "/api/settings":
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "settings are for the page only"})
-            return self.show_settings()
-        if path in ("/api/setup", "/api/setup/checks", "/api/setup/selftest"):
-            if self.from_mcp() or not self.origin_ok():
-                return self.send_json(403, {"error": "setup is for the page only"})
-            return {"/api/setup": self.show_setup, "/api/setup/checks": self.show_checks,
-                    "/api/setup/selftest": lambda: self.send_json(200, self.server.selftest_job.status())}[path]()
-        if path == "/api/layout":
-            return self.send_json(200, {"layout": layout.load(self.server.collector.config.server.state_dir)})
-        if path == "/api/state":
-            _, state = self.server.collector.state()
-            return self.send_json(200, state)
-        if path == "/api/events":
-            return self.stream_events()
-        if path.startswith("/api/workflows/") and len(parts) == 1:
-            if self.server.runner is None:
-                return self.send_json(*self.no_runner())
-            try:
-                return self.send_json(200, self.server.runner.workflows.detail(parts[0]))
-            except WorkflowError as err:
-                return self.send_json(err.code, {"error": err.message})
-        if path.startswith("/api/runs/") and len(parts) == 1:
-            detail = self.server.runner.run_detail(parts[0]) if self.server.runner is not None else None
-            return self.send_json(200, detail) if detail else self.send_json(404, {"error": f"no run {parts[0]!r}"})
-        if path.startswith("/api/tasks/") and len(parts) == 2:
-            return self.task_detail(*parts, fresh="fresh" in urllib.parse.parse_qs(query))
-        if path.startswith("/api/tasks/") and len(parts) == 3 and parts[2] == "view":
-            return self.task_view(*parts[:2])
-        if path.startswith("/api/closed/") and len(parts) == 1:
-            return self.closed_tasks(parts[0])
-        if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "logs":
-            return self.session_logs(parts[0])
-        if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "transcript":
-            return self.transcript(parts[0], urllib.parse.parse_qs(query).get("since", [None])[0])
-        return self.send_error(404)
 
 
     MAX_FIELD = 200            # a project id or task ref in a proposal

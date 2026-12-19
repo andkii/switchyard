@@ -88,6 +88,7 @@ Modules (`switchyard/`), each with one job:
 | `runner/gates.py`, `finish.py`, `views.py`, `owner.py`, `recovery.py`, `types.py` | the parts of `Runner` that are not the stage executor, each a mixin of it that owns one thing: the gates and `dispatch`; how a run ends (push, pull request, comments, audit); a run as the page shows it; what the owner does to a run; a run across a restart | 800 |
 | `pipeline.py` | run a run: stage order, outcome rules, records to tracker | 200 |
 | `scheduler.py` | dispatch loop, gates, concurrency | 150 |
+| `web/router.py` | the API's routes as data: method, path pattern, handler name, and whether the request must be the page's own (a model's request over MCP and a foreign Origin get 403); `Handler.dispatch` reads it | 90 |
 | `web/__init__.py` + `static/` | API, SSE, token, Host/Origin checks; one HTML page, one CSS file, and the page's script as ES modules under `static/js/` (the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) | 250 + the modules |
 | `web/routes/settings.py`, `runs.py`, `sessions.py`, `tasks.py` | the routes of `Handler` that are not the request plumbing and the state stream, each a mixin that owns one thing: settings, setup and credentials; starting, answering and stopping runs and designs; sessions, terminal and Ask; the task drawer and task view | 600 |
 | `selftest.py` | section 10 | 150 |

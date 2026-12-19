@@ -82,11 +82,12 @@ class SessionRoutes:
         _, state = self.server.collector.snapshot()
         return next((s for s in state["hand_sessions"] if match(s)), None)
 
-    def transcript(self, session_id, since):
+    def show_transcript(self, session_id):
         """GET /api/sessions/<session id>/transcript[?since=<offset>]: messages of a session's transcript after a
         byte offset, and the offset to ask for next (workflow.md section 4.1)."""
         if self.session(lambda s: s.get("session_id") == session_id) is None:
             return self.send_json(404, {"error": f"no session {session_id!r}"})
+        since = self.query.get("since", [None])[0]
         if since is not None and not re.fullmatch(r"[0-9]+", since):     # str.isdigit accepts "²", int() does not
             return self.send_json(400, {"error": "since must be a byte offset"})
         path = claude.transcript_path(session_id)
