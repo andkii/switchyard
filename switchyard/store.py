@@ -9,8 +9,9 @@ import sqlite3
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 
-from . import logs
+from . import credentials, logs
 
 LOG = logs.logger("store")
 
@@ -133,10 +134,52 @@ OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped", "des
 APPROVAL_STATES = ("approved", "withdrawn")
 APPROVAL_BY = ("owner", "policy")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
-EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
-               "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
-               "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
-               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed", "run_resumed")
+
+
+@dataclass(frozen=True)
+class EventKind:
+    level: str          # default level: info, warn or error
+    keep: bool          # True: no retention pass deletes it (something reads it back, or it audits an owner decision)
+    show: tuple = ()    # data keys joined into the one-line message, in order
+
+
+EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
+    "dispatch_refused": EventKind("warn", False, ("gate", "message")),
+    "run_started": EventKind("info", True, ("project", "task_ref", "trigger")),     # the scheduler's 24 h cap counts it
+    "stage_started": EventKind("info", False, ("name", "agent")),
+    "stage_ended": EventKind("info", False, ("name", "status", "error")),
+    "usage": EventKind("info", False, ("agent", "window", "used_pct")),
+    "tracker_call": EventKind("info", False, ("what",)),
+    "tracker_error": EventKind("error", False, ("what", "error")),
+    "owner_action": EventKind("info", True, ("action",)),            # the seen marks and `reviewed_runs` read it
+    "settings_changed": EventKind("info", True, ("what", "name", "paths")),
+    "pr_created": EventKind("info", True, ("url",)),                 # the backlog gate reads it
+    "run_summary": EventKind("info", True),                          # the run drawer reads it
+    "action_proposed": EventKind("info", True),
+    "action_confirmed": EventKind("info", True),
+    "action_cancelled": EventKind("info", True),
+    "action_expired": EventKind("info", True),
+    "guard_missing": EventKind("error", True, ("guard_plugin",)),    # a safety signal
+    "run_audit": EventKind("info", True, ("reasons",)),              # warn by a rule of level_of; the pilot totals read it
+    "run_ended": EventKind("info", True, ("outcome",)),              # warn by a rule of level_of
+    "run_error": EventKind("error", False, ("error",)),
+    "proposals_created": EventKind("info", False),
+    "proposals_invalid": EventKind("warn", False),
+    "proposal_approved": EventKind("info", True),
+    "proposal_dismissed": EventKind("info", True),
+    "task_rearmed": EventKind("info", True, ("run",)),               # the loop guard reads it
+    "pr_closed": EventKind("info", True, ("state",)),                # the observer and Mark done read it
+    "run_resumed": EventKind("info", False, ("stage",)),             # in the code since SWYD-37; the design table of 4.2 does not list it
+    "git_error": EventKind("error", False, ("what", "error")),       # a failed `git` or `gh` call
+    "background_error": EventKind("error", False, ("where", "error_type", "error")),
+    "source_error": EventKind("error", False, ("source", "error")),
+    "scheduler_paused": EventKind("warn", True, ("reason",)),
+    "retention": EventKind("info", False, ("run_files", "events")),
+}
+THROTTLE_S = 300            # Store.failure(throttle=True): one event per key in this many seconds
+THROTTLE_KEYS_MAX = 500     # the throttle's dict drops the entries older than THROTTLE_S when it passes this (entries all inside the window stay)
+MESSAGE_MAX = 300
+EVENT_COLUMNS_ADDED = ("level", "task")
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from .model import WORKFLOW_STATES  # noqa: E402
@@ -183,6 +226,43 @@ class Locked:
         self.raw.close()
 
 
+def level_of(kind, data):
+    """The level of an event: the registry's, except `run_ended` that failed and a `run_audit` that crossed a gate or
+    judged on incomplete information (a key ending in `_error`) are `warn` (observability.md 4.2)."""
+    entry = EVENT_KINDS.get(kind)
+    level = entry.level if entry else "info"
+    if kind == "run_ended" and data.get("outcome") == "failed":
+        return "warn"
+    if kind == "run_audit" and (data.get("crossing") or any(str(key).endswith("_error") for key in data)):
+        return "warn"
+    return level
+
+
+def message_of(kind, data):
+    """The one-line message of an event: `key=value` over the registry's `show` keys that are present, the kind name when
+    there are none, cut at MESSAGE_MAX characters."""
+    entry = EVENT_KINDS.get(kind)
+    parts = [f"{key}={data[key]}" for key in (entry.show if entry else ()) if key in data]
+    text = " ".join(parts) or kind
+    return text if len(text) <= MESSAGE_MAX else text[:MESSAGE_MAX]
+
+
+def throttle_key(kind, data, run_id, task):
+    """What makes two failures one: the kind, the place (`source`, `where` or `what`), the run, the task and the workflow."""
+    return (kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"))
+
+
+def _scrubbed(value, secrets):
+    """`value` with every string in it (also inside lists and dicts) cleaned of the known secrets."""
+    if isinstance(value, str):
+        return credentials.scrub_values(value, secrets)
+    if isinstance(value, dict):
+        return {key: _scrubbed(item, secrets) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrubbed(item, secrets) for item in value]
+    return value
+
+
 class Store:
     def __init__(self, path, clock=time.time):
         self.clock = clock
@@ -203,18 +283,57 @@ class Store:
         for column in RUN_COLUMNS_ADDED:
             if column not in have:
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
+        self._held = {}                     # Store.failure's throttle: key -> [last written at, count held back]; empty at every start
+        self._unlogged = threading.local()  # .lines: the log lines an open transaction of this thread holds back until its commit
+        self._held_lock = threading.Lock() # not the database lock: a held-back event never waits for the database
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(events)")}
+        added = [column for column in EVENT_COLUMNS_ADDED if column not in have]
+        for column in added:
+            self.db.execute(f"ALTER TABLE events ADD COLUMN {column} TEXT")
+        self.db.executescript("CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);"
+                              "CREATE INDEX IF NOT EXISTS events_level ON events(level, id);")
+        self._backfill_events("task" in added)
+
+    def _backfill_events(self, with_task):
+        """Rows written before the columns existed: `level` from level_of (every row where it is NULL), and, when the task column was
+        just added, `task` from the `key` of the run's snapshot where it has one (else NULL, nothing else changes)."""
+        with self.transaction():
+            for row in self.db.execute("SELECT id, kind, data FROM events WHERE level IS NULL").rows:
+                try:
+                    data = json.loads(row["data"])
+                except ValueError:
+                    data = {}
+                self.db.execute("UPDATE events SET level = ? WHERE id = ?", (level_of(row["kind"], data if isinstance(data, dict) else {}), row["id"]))
+            if with_task:
+                for run in self.db.execute("SELECT id, task_snapshot FROM runs").rows:
+                    key = self._snapshot_key(run["task_snapshot"])
+                    if key:
+                        self.db.execute("UPDATE events SET task = ? WHERE run_id = ? AND task IS NULL", (key, run["id"]))
+
+    @staticmethod
+    def _snapshot_key(snapshot):
+        try:
+            key = json.loads(snapshot).get("key")
+        except (ValueError, TypeError, AttributeError):
+            return None
+        return key if isinstance(key, str) and key else None
 
     @contextlib.contextmanager
     def transaction(self):
         """A row and its audit event together or not at all, one writer at a time (other processes wait)."""
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
+            self._unlogged.lines = []       # log lines of the events written inside, written after the commit
             try:
                 yield
             except BaseException:
+                self._unlogged.lines = None
                 self.db.execute("ROLLBACK")
                 raise
+            lines, self._unlogged.lines = self._unlogged.lines, None
             self.db.execute("COMMIT")
+        for line in lines:                  # outside the database lock, after the commit
+            self._log_event(*line)
 
     def now(self):
         return int(self.clock())
@@ -435,14 +554,85 @@ class Store:
     def scores_of(self, run_id):
         return [dict(r) for r in self.db.execute("SELECT * FROM scores WHERE run_id = ? ORDER BY seq, rowid", (run_id,))]
 
-    def event(self, kind, data, run_id=None):
-        """Append to the record of what Switchyard did; nothing updates or deletes a row."""
+    def event(self, kind, data, run_id=None, *, task=None):
+        """Append to the record of what Switchyard did; nothing updates a row and only `prune_events` deletes one.
+        The level is `level_of(kind, data)`. `task`: the value given, else the key of the run's task, else NULL. `data` is scrubbed of
+        the known secrets, and a warn or error event is also written to the log (source store, with run, task and the workflow of
+        `data["workflow"]`), so a writer needs one call."""
+        self._write_event(kind, data, run_id, task, mirror=True)
+
+    def _write_event(self, kind, data, run_id, task, mirror):
         if kind not in EVENT_KINDS:
-            raise StoreError(f"event kind must be one of {EVENT_KINDS}, not {kind!r}")
-        self.db.execute("INSERT INTO events (at, run_id, kind, data) VALUES (?, ?, ?, ?)",
-                        (self.now(), run_id, kind, json.dumps(data, sort_keys=True)))
+            raise StoreError(f"event kind must be one of {tuple(EVENT_KINDS)}, not {kind!r}")
+        data = _scrubbed(data, logs.known_secrets())
+        level = level_of(kind, data)
+        if task is None and run_id is not None:
+            row = self.db.execute("SELECT task_snapshot FROM runs WHERE id = ?", (run_id,)).fetchone()
+            task = self._snapshot_key(row["task_snapshot"]) if row else None
+        self.db.execute("INSERT INTO events (at, run_id, kind, data, level, task) VALUES (?, ?, ?, ?, ?, ?)",
+                        (self.now(), run_id, kind, json.dumps(data, sort_keys=True), level, task))
         if kind != "usage":                 # a usage reading changes nothing the run views show
             self.changed()
+        if mirror and level != "info":      # the log never calls the store, so it cannot come back here
+            if getattr(self._unlogged, "lines", None) is not None:
+                self._unlogged.lines.append((kind, data, run_id, task, level))      # inside a transaction: after its commit
+            else:
+                self._log_event(kind, data, run_id, task, level)
+
+    @staticmethod
+    def _log_event(kind, data, run_id, task, level):
+        try:
+            write = LOG.error if level == "error" else LOG.warn
+            workflow = data.get("workflow")
+            write(f"{kind}: {message_of(kind, data)}", run=run_id, task=task, wf=workflow if isinstance(workflow, str) else None)
+        except Exception:                   # the log must not fail the write it reports
+            pass
+
+    def failure(self, kind, data, run_id=None, *, task=None, throttle=False):
+        """Log a failure and keep it as an event; never raises. True when an event was written.
+        The log line (ERROR, WARN when `level_of` says warn) is written every time. With `throttle`, an event whose key
+        (`throttle_key`) was written less than THROTTLE_S seconds ago is held back and counted, and the next one written carries
+        the count in `data["suppressed"]`. When the store cannot take the event, a line says so."""
+        try:
+            level = level_of(kind, data)
+            self._log_event(kind, data, run_id, task, "warn" if level == "warn" else "error")
+            key = throttle_key(kind, data, run_id, task)
+            now, previous, suppressed = self.clock(), None, 0
+            if throttle:
+                with self._held_lock:
+                    previous = self._held.get(key)
+                    if previous and now - previous[0] < THROTTLE_S:
+                        previous[1] += 1
+                        return False
+                    suppressed = previous[1] if previous else 0
+                    self._held[key] = [now, 0]
+                    if len(self._held) > THROTTLE_KEYS_MAX:
+                        self._held = {k: v for k, v in self._held.items() if k == key or now - v[0] < THROTTLE_S}
+            try:
+                self._write_event(kind, dict(data, suppressed=suppressed) if suppressed else data, run_id, task, mirror=False)
+            except BaseException:
+                if throttle:                # not written: the next failure is not held back, and the count is kept
+                    with self._held_lock:
+                        current = self._held.get(key)
+                        self._held[key] = [previous[0] if previous else float("-inf"), suppressed + (current[1] if current else 0)]
+                raise
+            return True
+        except Exception as err:
+            try:
+                LOG.error(f"event not stored: {type(err).__name__}: {err}", run=run_id, task=task)
+            except Exception:               # never raises, whatever the log does
+                pass
+            return False
+
+    def prune_events(self, before, protect):
+        """Delete the events older than `before` (epoch seconds) whose kind is not in `protect`; the only deletion of events.
+        Returns the number of rows deleted."""
+        protect = tuple(protect)
+        marks = ", ".join("?" for _ in protect)
+        cur = self.db.execute(f"DELETE FROM events WHERE at < ?{f' AND kind NOT IN ({marks})' if protect else ''}", (int(before), *protect))
+        if cur.rowcount:
+            self.changed()
+        return cur.rowcount
 
     # --- approvals (design workflow.md 5F.1) ---------------------------------------------------------------------
 
