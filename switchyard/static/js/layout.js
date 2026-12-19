@@ -1,26 +1,24 @@
-// The owner's layout (SWYD-55): panels in columns, moved by grip or buttons, columns and panels resized, the whole kept by the server.
+// The owner's layout (SWYD-55): panels in a tree of rows and columns, moved by their headers, resized by the dividers, the whole kept by the server.
 import {api} from "./api.js";
 import {el} from "./dom.js";
-import {movedLayout} from "./layoutmodel.js";
+import {droppedOn, droppedOnBoard, resized} from "./layoutmodel.js";
 import {notice} from "./notice.js";
 
-// The panels sit in columns. A panel is moved by dragging its grip or with its arrow buttons, a column's width is changed by dragging the divider
-// after it (or with the arrow keys on it), and a panel's height by dragging its bottom edge. The layout is kept by the server (layout.json in the
-// state directory), so every browser shows the same one; below 1024 px the panels are stacked and the layout is not used.
-const MIN_WIDTH = 0.3;
+// A panel is moved by dragging its header: the panel under the pointer shows the half it would take (left, right, top or bottom of it), and the edges of
+// the board offer a new full-width row or full-height column. By keyboard, Alt and an arrow key on a focused header moves the panel past its neighbour in
+// that direction. A divider between two neighbours is dragged, or moved with the arrow keys when focused. The layout is kept by the server (layout.json
+// in the state directory), so every browser shows the same one; below 1024 px the panels are stacked and the dragging is off.
+const DRAG_PX = 5;             // how far the pointer moves before a press on a header is a drag and not a click
+const EDGE_PX = 28;            // how close to the board's edge a drop is a new row or column of the whole board
+const DIVIDER_PX = 6;
 
-let boardLayout = null;                        // {columns: [[panel id]], widths: [fr], heights: {panel id: px}}
-
+/** @type {import("./layoutmodel.js").LayoutNode | null} */
+let boardLayout = null;
 let layoutTimer = null;
 
-let draggedPanel = null;
-
-const panelNamed = id => document.querySelector(`.panel[data-panel="${id}"]`);
-
-function layoutFromDom() {
-  const cols = [...document.querySelectorAll("#board > [data-col]")];
-  return {columns: cols.map(c => [...c.querySelectorAll(":scope > .panel")].map(p => /** @type {HTMLElement} */ (p).dataset.panel)), widths: cols.map(() => 1), heights: {}};
-}
+const board = () => document.getElementById("board");
+const panelNamed = id => /** @type {HTMLElement | null} */ (document.querySelector(`.panel[data-panel="${id}"]`));
+const isWide = () => window.matchMedia("(min-width: 1024px)").matches;
 
 function saveLayoutSoon() {
   clearTimeout(layoutTimer);
@@ -30,135 +28,164 @@ function saveLayoutSoon() {
   }, 300);
 }
 
+/** The layout as elements: a split is a flex box of its children with a divider between neighbours; a panel is the panel's own element, moved here. */
+function build(node, path) {
+  if ("panel" in node) return panelNamed(node.panel);
+  const parts = [];
+  node.children.forEach((child, i) => {
+    const built = build(child, [...path, i]);
+    if (!built) return;
+    built.style.flex = `${node.sizes[i]} 1 0`;
+    if (i > 0) parts.push(divider(node.split, path, i - 1));
+    parts.push(built);
+  });
+  return el("div", {class: `split split-${node.split}`}, ...parts);
+}
+
 function applyLayout(layout) {
   boardLayout = layout;
-  const board = document.getElementById("board");
-  const cols = layout.columns.map(ids => el("section", {class: "col", "data-col": ""}, ...ids.map(panelNamed).filter(Boolean)));
-  const parts = [];
-  cols.forEach((col, i) => {
-    parts.push(col);
-    if (i < cols.length - 1) parts.push(divider(i));
-  });
-  board.replaceChildren(...parts);
-  setBoardCols();
-  for (const id of ["needs", "runs", "flows", "sessions", "prs", "tasks"]) {
-    const panel = /** @type {HTMLElement | null} */ (panelNamed(id));
-    if (panel) panel.style.height = layout.heights[id] ? layout.heights[id] + "px" : "";
-  }
+  board().replaceChildren(build(layout, []));
   document.getElementById("layout-reset").hidden = false;
 }
 
-function setBoardCols() {
-  document.getElementById("board").style.setProperty("--board-cols", boardLayout.widths.map(w => `minmax(0, ${w}fr)`).join(" 6px "));
-}
-
-function divider(i) {
-  const d = el("div", {class: "divider", role: "separator", tabindex: "0", "aria-orientation": "vertical",
-                       "aria-label": `Width of columns ${i + 1} and ${i + 2}: drag, or press the left and right arrow keys`, title: "Drag to resize the columns"});
-  const shift = fr => {                                       // fr moves from the column after the divider to the one before it
-    const w = boardLayout.widths, a = w[i] + fr, b = w[i + 1] - fr;
-    if (a < MIN_WIDTH || b < MIN_WIDTH) return;
-    w[i] = Math.round(a * 1000) / 1000; w[i + 1] = Math.round(b * 1000) / 1000;
-    setBoardCols();
-  };
-  d.addEventListener("pointerdown", e => {
-    e.preventDefault();
-    d.setPointerCapture(e.pointerId);
-    d.classList.add("active");
-    const board = document.getElementById("board");
-    const perFr = (board.clientWidth - 6 * (boardLayout.widths.length - 1)) / boardLayout.widths.reduce((x, y) => x + y, 0);
-    let x = e.clientX;
-    const move = ev => { shift((ev.clientX - x) / perFr); x = ev.clientX; };
-    const up = () => { d.classList.remove("active"); d.removeEventListener("pointermove", move); d.removeEventListener("pointerup", up); saveLayoutSoon(); };
-    d.addEventListener("pointermove", move);
-    d.addEventListener("pointerup", up);
-  });
-  d.addEventListener("keydown", e => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    shift(e.key === "ArrowLeft" ? -0.1 : 0.1);
-    saveLayoutSoon();
-  });
-  return d;
-}
-
-// Put panel `id` in column `to` at place `at` (a column past the last one is a new one, up to MAX_COLUMNS); a column left empty goes away.
-function movePanel(id, to, at) {
-  const next = movedLayout(boardLayout, id, to, at);
+function change(next) {
   if (!next) return false;
   applyLayout(next);
   saveLayoutSoon();
   return true;
 }
 
-const placeOf = id => { const c = boardLayout.columns.findIndex(ids => ids.includes(id)); return {col: c, at: boardLayout.columns[c].indexOf(id)}; };
-
-function panelTools(panel) {
-  const id = panel.dataset.panel, name = panel.dataset.title;
-  const go = (label, title, fn) => el("button", {type: "button", title, "aria-label": `${title}: ${name}`, onclick: e => { fn(); const b = /** @type {HTMLElement | null} */ (panelNamed(id) && panelNamed(id).querySelector(`[data-go="${label}"]`)); if (b) b.focus(); }, "data-go": label}, label);
-  const grip = el("button", {type: "button", class: "grip", draggable: "true", title: `Drag ${name} to another place`, "aria-label": `Drag ${name}; or use its arrow buttons`, tabindex: "-1"}, "⠿");
-  grip.addEventListener("dragstart", e => { draggedPanel = id; e.dataTransfer.setData("text/plain", id); e.dataTransfer.effectAllowed = "move"; panel.classList.add("dragging"); });
-  grip.addEventListener("dragend", () => { draggedPanel = null; panel.classList.remove("dragging"); clearDrop(); });
-  return el("div", {class: "panel-tools"}, grip,
-    go("▲", "Move up", () => { const p = placeOf(id); movePanel(id, p.col, p.at - 1); }),
-    go("▼", "Move down", () => { const p = placeOf(id); movePanel(id, p.col, p.at + 1); }),
-    go("◀", "Move to the column on the left", () => { const p = placeOf(id); movePanel(id, p.col - 1, p.at); }),
-    go("▶", "Move to the column on the right", () => { const p = placeOf(id); if (p.col + 1 < boardLayout.columns.length || boardLayout.columns[p.col].length > 1) movePanel(id, p.col + 1, p.at); }));
+function divider(kind, path, i) {
+  const along = kind === "row";
+  const d = el("div", {class: `divider divider-${kind}`, role: "separator", tabindex: "0", "aria-orientation": along ? "vertical" : "horizontal",
+                       "aria-label": "Size of the two neighbours: drag, or press the arrow keys", title: "Drag to resize"});
+  const shift = fr => {
+    const next = resized(boardLayout, path, i, fr);
+    if (!next) return false;
+    boardLayout = next;
+    const split = /** @type {HTMLElement} */ (d.parentElement);       // the sizes are applied in place: the elements are not rebuilt while the pointer is down
+    const sizes = splitAt(boardLayout, path).sizes;
+    [...split.children].filter(c => !c.classList.contains("divider")).forEach((c, k) => { /** @type {HTMLElement} */ (c).style.flex = `${sizes[k]} 1 0`; });
+    return true;
+  };
+  d.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    d.setPointerCapture(e.pointerId);
+    d.classList.add("active");
+    const split = /** @type {HTMLElement} */ (d.parentElement);
+    const total = splitAt(boardLayout, path).sizes.reduce((x, y) => x + y, 0);
+    const length = (along ? split.clientWidth : split.clientHeight) - DIVIDER_PX * (splitAt(boardLayout, path).sizes.length - 1);
+    let last = along ? e.clientX : e.clientY;
+    const move = ev => { const now = along ? ev.clientX : ev.clientY; if (shift((now - last) * total / length)) last = now; };
+    const up = () => { d.classList.remove("active"); d.removeEventListener("pointermove", move); d.removeEventListener("pointerup", up); saveLayoutSoon(); };
+    d.addEventListener("pointermove", move);
+    d.addEventListener("pointerup", up);
+  });
+  d.addEventListener("keydown", e => {
+    const keys = along ? {ArrowLeft: -0.1, ArrowRight: 0.1} : {ArrowUp: -0.1, ArrowDown: 0.1};
+    if (!(e.key in keys)) return;
+    e.preventDefault();
+    if (shift(keys[e.key])) saveLayoutSoon();
+  });
+  return d;
 }
 
-function clearDrop() {
-  for (const n of document.querySelectorAll(".drop-line")) n.remove();
-  for (const n of document.querySelectorAll(".col.drop-target")) n.classList.remove("drop-target");
+/** The split at `path` (child indices from the root). */
+function splitAt(layout, path) {
+  let node = layout;
+  for (const i of path) node = node.children[i];
+  return node;
 }
 
-function dropPlace(col, y) {
-  const panels = [...col.querySelectorAll(":scope > .panel")].filter(p => p.dataset.panel !== draggedPanel);
-  const at = panels.findIndex(p => { const r = p.getBoundingClientRect(); return y < r.top + r.height / 2; });
-  return {at: at < 0 ? panels.length : at, before: at < 0 ? null : panels[at]};
+/** Where a drop at (x, y) would go: {panel, edge} on a panel, {edge} on the board, or null. */
+function dropAt(x, y, dragged) {
+  const rect = board().getBoundingClientRect();
+  /** @type {[import("./layoutmodel.js").Edge, number][]} */
+  const edges = [["left", x - rect.left], ["right", rect.right - x], ["top", y - rect.top], ["bottom", rect.bottom - y]];
+  const [edge, distance] = edges.reduce((a, b) => b[1] < a[1] ? b : a);
+  if (distance < EDGE_PX && distance >= 0) return {edge};
+  const under = /** @type {HTMLElement | undefined} */ (document.elementsFromPoint(x, y).map(n => n.closest(".panel")).find(p => p && /** @type {HTMLElement} */ (p).dataset.panel !== dragged));
+  if (!under) return null;
+  const r = under.getBoundingClientRect();
+  const dx = (x - (r.left + r.width / 2)) / r.width, dy = (y - (r.top + r.height / 2)) / r.height;
+  return {panel: under.dataset.panel, edge: Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? "left" : "right") : (dy < 0 ? "top" : "bottom"), rect: r};
+}
+
+/** The rectangle that a drop would fill: half of the panel on that side, or a strip along the board's edge. */
+function hintRect(drop) {
+  const r = drop.panel ? drop.rect : board().getBoundingClientRect();
+  const w = drop.panel ? r.width / 2 : Math.min(r.width / 3, 160), h = drop.panel ? r.height / 2 : Math.min(r.height / 3, 120);
+  const box = {left: r.left, top: r.top, width: r.width, height: r.height};
+  if (drop.edge === "left") box.width = w;
+  if (drop.edge === "right") { box.left = r.right - w; box.width = w; }
+  if (drop.edge === "top") box.height = h;
+  if (drop.edge === "bottom") { box.top = r.bottom - h; box.height = h; }
+  return box;
+}
+
+function startDrag(head, e) {
+  const panel = /** @type {HTMLElement} */ (head.closest(".panel")), id = panel.dataset.panel;
+  head.setPointerCapture(e.pointerId);
+  const hint = el("div", {class: "drop-hint"});
+  let drop = null, dragging = false;
+  const x0 = e.clientX, y0 = e.clientY;
+  const move = ev => {
+    if (!dragging && Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_PX) return;
+    if (!dragging) { dragging = true; panel.classList.add("dragging"); document.body.classList.add("moving"); document.body.append(hint); }
+    drop = dropAt(ev.clientX, ev.clientY, id);
+    hint.hidden = !drop;
+    if (drop) Object.assign(hint.style, Object.fromEntries(Object.entries(hintRect(drop)).map(([k, v]) => [k, v + "px"])));
+  };
+  const up = () => {
+    head.removeEventListener("pointermove", move);
+    head.removeEventListener("pointerup", up);
+    head.removeEventListener("pointercancel", up);
+    hint.remove();
+    panel.classList.remove("dragging");
+    document.body.classList.remove("moving");
+    if (dragging && drop) change(drop.panel ? droppedOn(boardLayout, id, drop.panel, drop.edge) : droppedOnBoard(boardLayout, id, drop.edge));
+  };
+  head.addEventListener("pointermove", move);
+  head.addEventListener("pointerup", up);
+  head.addEventListener("pointercancel", up);
+}
+
+const ARROWS = {ArrowLeft: "left", ArrowRight: "right", ArrowUp: "top", ArrowDown: "bottom"};
+
+/** The panel nearest to `panel` in direction `edge` that overlaps it across that direction, or null. */
+function neighbour(panel, edge) {
+  const me = panel.getBoundingClientRect();
+  let best = null, gap = Infinity;
+  for (const other of document.querySelectorAll(".panel")) {
+    if (other === panel) continue;
+    const r = other.getBoundingClientRect();
+    const across = edge === "left" || edge === "right" ? Math.min(me.bottom, r.bottom) - Math.max(me.top, r.top) : Math.min(me.right, r.right) - Math.max(me.left, r.left);
+    const away = edge === "left" ? me.left - r.right : edge === "right" ? r.left - me.right : edge === "top" ? me.top - r.bottom : r.top - me.bottom;
+    if (across > 0 && away >= -1 && away < gap) { best = other; gap = away; }
+  }
+  return best;
 }
 
 export function initLayout() {
-  const board = document.getElementById("board");
-  for (const panel of board.querySelectorAll(".panel")) {
-    const h2 = panel.querySelector(":scope > h2");
-    if (h2 && !h2.querySelector(".panel-tools")) h2.append(panelTools(panel));
+  for (const panel of board().querySelectorAll(".panel")) {
+    const head = /** @type {HTMLElement} */ (panel.querySelector(":scope > h2"));
+    const name = /** @type {HTMLElement} */ (panel).dataset.title;
+    head.classList.add("handle");
+    head.tabIndex = 0;
+    head.title = `Drag ${name} to move it`;
+    head.setAttribute("aria-label", `${name}. Drag to move; or hold Alt and press an arrow key.`);
+    head.addEventListener("pointerdown", e => { if (e.button === 0 && isWide() && !(/** @type {Element} */ (e.target).closest("button, a, input"))) startDrag(head, e); });
+    head.addEventListener("keydown", e => {
+      if (!e.altKey || !(e.key in ARROWS) || !boardLayout) return;
+      e.preventDefault();
+      const edge = ARROWS[e.key], id = /** @type {HTMLElement} */ (panel).dataset.panel, other = neighbour(/** @type {HTMLElement} */ (panel), edge);
+      if (change(other ? droppedOn(boardLayout, id, /** @type {HTMLElement} */ (other).dataset.panel, edge) : droppedOnBoard(boardLayout, id, edge))) head.focus();
+    });
   }
-  board.addEventListener("dragover", e => {
-    const target = /** @type {Element} */ (e.target);
-    const col = target.closest && target.closest("[data-col]");
-    if (!draggedPanel || !col) return;
-    e.preventDefault();
-    clearDrop();
-    col.classList.add("drop-target");
-    const {before} = dropPlace(col, e.clientY);
-    const line = el("div", {class: "drop-line"});
-    if (before) col.insertBefore(line, before); else col.append(line);
-  });
-  board.addEventListener("drop", e => {
-    const target = /** @type {Element} */ (e.target);
-    const col = target.closest && target.closest("[data-col]");
-    if (!draggedPanel || !col) return;
-    e.preventDefault();
-    const at = dropPlace(col, e.clientY).at, to = [...board.querySelectorAll(":scope > [data-col]")].indexOf(col), id = draggedPanel;
-    clearDrop();
-    movePanel(id, to, at);
-  });
-  const observer = new ResizeObserver(entries => {
-    if (!boardLayout) return;
-    let changed = false;
-    for (const entry of entries) {
-      const panel = /** @type {HTMLElement} */ (entry.target), id = panel.dataset.panel;
-      if (!panel.style.height) continue;
-      const px = Math.round(panel.getBoundingClientRect().height);
-      if (Math.abs((boardLayout.heights[id] || 0) - px) > 1) { boardLayout.heights[id] = px; changed = true; }
-    }
-    if (changed) saveLayoutSoon();
-  });
-  for (const panel of board.querySelectorAll(".panel")) observer.observe(panel);
   document.getElementById("layout-reset").addEventListener("click", async () => {
     try { applyLayout((await api("/api/layout/reset", "POST", {})).layout); notice("The layout is back to the default."); }
     catch (err) { notice("The layout could not be reset: " + err.message, true); }
   });
-  boardLayout = layoutFromDom();
-  api("/api/layout").then(out => applyLayout(out.layout)).catch(() => {});      // the page is usable in its first layout meanwhile
+  api("/api/layout").then(out => applyLayout(out.layout)).catch(() => {});      // the page is usable in its first arrangement meanwhile
 }
+

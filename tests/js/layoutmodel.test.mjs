@@ -1,42 +1,63 @@
-// The moves of layoutmodel.js. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {MAX_COLUMNS, movedLayout} from "../../switchyard/static/js/layoutmodel.js";
+import {droppedOn, droppedOnBoard, leaves, normalized, resized} from "../../switchyard/static/js/layoutmodel.js";
 
-const layout = (columns, widths = columns.map(() => 1)) => ({columns, widths, heights: {a: 120}});
+const p = panel => ({panel});
+const row = (sizes, ...children) => ({split: "row", children, sizes});
+const column = (sizes, ...children) => ({split: "column", children, sizes});
+const three = row([1, 1, 1], p("work"), p("prs"), p("tasks"));
 
-test("a panel moves up and down within its column", () => {
-  const l = layout([["a", "b", "c"]]);
-  assert.deepEqual(movedLayout(l, "c", 0, 0).columns, [["c", "a", "b"]]);
-  assert.deepEqual(movedLayout(l, "a", 0, 2).columns, [["b", "c", "a"]]);
+test("a split of one child is that child, and a split inside one of its own kind is flattened", () => {
+  assert.deepEqual(normalized(row([1], p("work"))), p("work"));
+  assert.deepEqual(normalized(row([2, 1], row([1, 3], p("work"), p("prs")), p("tasks"))), row([0.5, 1.5, 1], p("work"), p("prs"), p("tasks")));
+  assert.deepEqual(normalized(row([1, 1], column([1, 1], p("work"), p("prs")), p("tasks"))), row([1, 1], column([1, 1], p("work"), p("prs")), p("tasks")));
 });
 
-test("a move that changes nothing is refused", () => {
-  const l = layout([["a", "b"], ["c"]]);
-  assert.equal(movedLayout(l, "a", 0, 0), null);
-  assert.equal(movedLayout(l, "b", 0, 5), null);          // past the end is the end
+test("a panel dropped on the bottom of another makes a column in its place, and the row keeps the rest", () => {
+  const got = droppedOn(three, "tasks", "work", "bottom");
+  assert.deepEqual(got, row([1, 1], column([1, 1], p("work"), p("tasks")), p("prs")));
 });
 
-test("a panel moves to another column and an emptied column goes, the others keep their widths", () => {
-  const l = layout([["a"], ["b", "c"]], [2, 1]);
-  const m = movedLayout(l, "a", 1, 1);
-  assert.deepEqual(m.columns, [["b", "a", "c"]]);
-  assert.deepEqual(m.widths, [1]);
+test("a top row of one panel above a row of two: the arrangement columns could not make", () => {
+  const got = droppedOnBoard(three, "work", "top");
+  assert.deepEqual(got, column([1, 2], p("work"), row([1, 1], p("prs"), p("tasks"))));
+  assert.deepEqual(leaves(got).sort(), ["prs", "tasks", "work"]);
 });
 
-test("a column past the last one is new, up to the most there can be", () => {
-  const l = layout([["a", "b"]]);
-  assert.deepEqual(movedLayout(l, "b", 1, 0).columns, [["a"], ["b"]]);
-  assert.equal(movedLayout(l, "b", 2, 0), null);
-  const full = layout([["a", "b"], ["c"], ["d"], ["e"]]);
-  assert.equal(full.columns.length, MAX_COLUMNS);
-  assert.equal(movedLayout(full, "a", MAX_COLUMNS, 0), null);
-  assert.equal(movedLayout(layout([["a"]]), "a", -1, 0), null);
+test("a panel dropped on an edge of the board becomes a full-height column or a full-width row", () => {
+  assert.deepEqual(droppedOnBoard(three, "prs", "left"), row([1, 1, 1], p("prs"), p("work"), p("tasks")));
+  assert.deepEqual(droppedOnBoard(column([1, 1], p("work"), row([1, 1], p("prs"), p("tasks"))), "prs", "left"),
+                   row([1, 2], p("prs"), column([1, 1], p("work"), p("tasks"))));
+  assert.deepEqual(droppedOnBoard(three, "prs", "bottom"), column([2, 1], row([1, 1], p("work"), p("tasks")), p("prs")));
 });
 
-test("heights are kept and the layout given is not changed", () => {
-  const l = layout([["a", "b"]]);
-  const m = movedLayout(l, "b", 0, 0);
-  assert.deepEqual(m.heights, {a: 120});
-  assert.deepEqual(l.columns, [["a", "b"]]);
+test("dropping beside a neighbour in the same row puts the panel on that side, and flattens", () => {
+  assert.deepEqual(droppedOn(three, "work", "tasks", "right"), row([1, 0.5, 0.5], p("prs"), p("tasks"), p("work")));
+  assert.deepEqual(droppedOn(three, "tasks", "work", "left"), row([0.5, 0.5, 1], p("tasks"), p("work"), p("prs")));
+});
+
+test("a drop that changes nothing is null", () => {
+  assert.equal(droppedOn(three, "work", "work", "left"), null);
+  assert.equal(droppedOn(three, "work", "prs", "left"), null);
+  assert.equal(droppedOnBoard(row([1, 1], p("work"), column([1, 1], p("prs"), p("tasks"))), "work", "left"), null);
+  assert.equal(droppedOn(three, "work", "nobody", "left"), null);
+});
+
+test("a panel is in the tree once whatever is done to it", () => {
+  let layout = three;
+  const steps = [["tasks", "work", "bottom"], ["prs", "tasks", "right"], ["work", "prs", "top"], ["tasks", "work", "left"]];
+  for (const [id, target, edge] of steps) {
+    layout = droppedOn(layout, id, target, edge) || layout;
+    assert.deepEqual(leaves(layout).sort(), ["prs", "tasks", "work"]);
+  }
+  layout = droppedOnBoard(layout, "prs", "bottom") || layout;
+  assert.deepEqual(leaves(layout).sort(), ["prs", "tasks", "work"]);
+});
+
+test("a divider moves size from one neighbour to the other and stops at the minimum", () => {
+  assert.deepEqual(resized(three, [], 0, 0.5), row([1.5, 0.5, 1], p("work"), p("prs"), p("tasks")));
+  assert.equal(resized(three, [], 0, 0.95), null);
+  assert.equal(resized(three, [], 0, 0), null);
+  const nested = row([1, 1], p("work"), column([1, 1], p("prs"), p("tasks")));
+  assert.deepEqual(resized(nested, [1], 0, 0.25), row([1, 1], p("work"), column([1.25, 0.75], p("prs"), p("tasks"))));
 });
