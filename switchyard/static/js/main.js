@@ -16,11 +16,11 @@ import {syncTaskView} from "./taskview.js";
 // Once a second only the clocks change: elapsed time and expiry are rewritten in place, nothing is rebuilt.
 function tick() {
   if (!state.snapshot) return;
-  for (const n of document.querySelectorAll("[data-run-id]")) {
+  for (const n of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-run-id]"))) {
     const r = (state.snapshot.runs || []).find(x => x.id === n.dataset.runId);
     if (r && r.status === "running") n.textContent = capsText(r);
   }
-  for (const n of document.querySelectorAll("[data-pending-id]")) {
+  for (const n of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-pending-id]"))) {
     const p = (state.snapshot.pending || []).find(x => x.id === n.dataset.pendingId);
     if (p) n.textContent = expiry(p);
   }
@@ -41,7 +41,7 @@ function start() {
   setInterval(tick, 1000);
   document.getElementById("ask-form").addEventListener("submit", e => {
     e.preventDefault();
-    const input = document.getElementById("ask-input");
+    const input = /** @type {HTMLInputElement} */ (document.getElementById("ask-input"));
     if (input.value.trim()) { ask(input.value.trim(), false); input.value = ""; }
   });
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });

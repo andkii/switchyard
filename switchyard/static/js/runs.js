@@ -97,6 +97,7 @@ function runDetailNodes(d) {
     [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
        (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))],
     el("div", null, stageModelNote(s), s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)")));
+  /** @type {any[]} */
   const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
                     d.status === "running" || d.status === "waiting"
@@ -131,9 +132,10 @@ export async function refreshRunDetail() {
     const nodes = runDetailNodes(await api("/api/runs/" + encodeURIComponent(open.id)));
     if (state.runDetail === open && seq === state.drawerSeq) {
       const body = document.getElementById("drawer-body");
-      const typed = body.querySelector(".answer textarea") ? body.querySelector(".answer textarea").value : "";
+      const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
+      const typed = answer ? answer.value : "";
       body.replaceChildren(...nodes.filter(n => n != null && n !== false));
-      const box = body.querySelector(".answer textarea");
+      const box = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
       if (box && typed) box.value = typed;                  // a half-written answer survives the refresh
     }
   } catch (err) { /* the next change tries again */ }

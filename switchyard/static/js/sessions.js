@@ -75,7 +75,7 @@ function openLogs(s) {
   openDrawer("Logs: " + (s.name || s.id), async () => {
     const logs = await api(`/api/sessions/${encodeURIComponent(s.id)}/logs`);
     const pre = el("pre", {class: "log"}, logs.text || "No output.");
-    requestAnimationFrame(() => { if (pre.isConnected) pre.parentNode.scrollTop = pre.parentNode.scrollHeight; });
+    requestAnimationFrame(() => { if (pre.isConnected) { const scroller = /** @type {HTMLElement} */ (pre.parentNode); scroller.scrollTop = scroller.scrollHeight; } });
     return pre;
   });
 }
