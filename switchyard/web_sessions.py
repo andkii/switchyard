@@ -1,0 +1,155 @@
+"""Sessions: their logs and transcripts, the terminal, stopping one, and Ask Switchyard (S§9.4, S§9.5).
+
+A mixin of `Handler` (web.py): its methods use the same `self` (request, server, send_json).
+"""
+
+import json
+import re
+import select
+import socket
+import threading
+import uuid
+
+from . import term
+from .drivers import claude
+
+MAX_QUESTION = 4000
+
+
+class SessionRoutes:
+    def ask(self):
+        """POST /api/ask {text, conversation}: streams the Ask's page events as JSON lines (section 9.5)."""
+        asker = self.server.asker
+        if asker is None:
+            return self.send_json(404, {"error": "no claude agent in the config"})
+        if self.server.restarting:
+            return self.send_json(409, {"error": "the server is restarting to apply settings"})
+        body, problem = self.read_json_body()
+        if problem:
+            return self.send_json(problem[0], {"error": problem[1]})
+        text, conversation = (body.get("text"), body.get("conversation")) if isinstance(body, dict) else (None, None)
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_QUESTION:
+            return self.send_json(400, {"error": f"text must be 1 to {MAX_QUESTION} characters"})
+        if conversation is not None:
+            try:
+                conversation = str(uuid.UUID(conversation))
+            except (TypeError, ValueError, AttributeError):
+                return self.send_json(400, {"error": "conversation must be null or a session id"})
+        refusal = self.usage_refusal()
+        if refusal:
+            self.log_message("ask refused: %s", refusal)
+            return self.send_json(429, {"error": refusal})
+        if not asker.lock.acquire(blocking=False):
+            return self.send_json(409, {"error": "another question is being answered"})
+        try:
+            self.send_response(200)
+            self.send_fixed_headers("application/x-ndjson")
+            self.end_headers()
+            cancel = threading.Event()
+            threading.Thread(target=self.watch_disconnect, args=(cancel,), daemon=True).start()
+            stream = asker.run(text, conversation, cancel)
+            try:
+                for event in stream:
+                    self.wfile.write(json.dumps(event).encode() + b"\n")
+                    self.wfile.flush()
+                    if event["type"] == "done" and event["error"]:
+                        self.log_message("ask: %s", event["error"])
+            except (BrokenPipeError, ConnectionResetError):
+                self.log_message("ask closed by the client; claude stopped")
+            finally:
+                stream.close()
+                cancel.set()
+        finally:
+            asker.lock.release()
+
+    def watch_disconnect(self, cancel):
+        """Set `cancel` when the client closes the connection: the page aborts its fetch when the drawer closes or
+        a new question replaces the running one, and claude must stop then, not at its next write."""
+        while not cancel.is_set():
+            try:
+                readable, _, _ = select.select([self.connection], [], [], 0.25)
+                if readable and self.connection.recv(1, socket.MSG_PEEK) == b"":
+                    self.log_message("ask closed by the client; stopping claude")
+                    cancel.set()
+            except OSError:
+                cancel.set()
+
+    def session(self, match):
+        """The first session in the current list for which `match` holds, or None. Only ids found here reach a
+        CLI's argv or a file path."""
+        if "claude" not in self.server.collector.config.agents:
+            return None
+        _, state = self.server.collector.snapshot()
+        return next((s for s in state["hand_sessions"] if match(s)), None)
+
+    def transcript(self, session_id, since):
+        """GET /api/sessions/<session id>/transcript[?since=<offset>]: messages of a session's transcript after a
+        byte offset, and the offset to ask for next (workflow.md section 4.1)."""
+        if self.session(lambda s: s.get("session_id") == session_id) is None:
+            return self.send_json(404, {"error": f"no session {session_id!r}"})
+        if since is not None and not re.fullmatch(r"[0-9]+", since):     # str.isdigit accepts "²", int() does not
+            return self.send_json(400, {"error": "since must be a byte offset"})
+        path = claude.transcript_path(session_id)
+        if path is None:
+            return self.send_json(404, {"error": f"no transcript for session {session_id!r}"})
+        try:
+            result = claude.read_transcript(path, None if since is None else int(since))
+        except OSError as err:
+            self.log_message("transcript %s: %s", session_id, err)
+            return self.send_json(502, {"error": str(err)})
+        return self.send_json(200, dict(result, id=session_id))
+
+    def terminal(self, session_id):
+        """GET /api/sessions/<id>/term: a WebSocket to `claude attach <id>` for a live background session
+        (workflow.md section 4.2). Every refusal is an HTTP status, before any upgrade."""
+        if not self.origin_ok():
+            return self.send_json(403, {"error": "Origin not allowed"})
+        if self.server.restarting:
+            return self.send_json(409, {"error": "the server is restarting to apply settings"})
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if (self.headers.get("Upgrade", "").lower() != "websocket"
+                or "upgrade" not in self.headers.get("Connection", "").lower().replace(" ", "").split(",")
+                or self.headers.get("Sec-WebSocket-Version") != "13" or not term.key_ok(key)):
+            return self.send_json(400, {"error": "not a WebSocket version 13 upgrade"})
+        if self.session(lambda s: s.get("id") == session_id and s.get("status") is not None) is None:
+            return self.send_json(404, {"error": f"no running background session {session_id!r}"})
+        if not self.server.terminals.reserve(session_id):
+            self.log_message("terminal %s refused: %d terminals open", session_id, self.server.terminals.max_open)
+            return self.send_json(429, {"error": f"{self.server.terminals.max_open} terminals are open already"})
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", term.accept_key(key))
+        self.end_headers()
+        self.close_connection = True
+        self.server.terminals.serve(session_id, self.connection, self.rfile, self.log_message)
+
+    def check_session(self, session_id):
+        if self.session(lambda s: s.get("id") == session_id) is None:
+            return 404, f"no background session {session_id!r}"
+        return None, None
+
+    def stop_session(self, session_id):
+        """POST /api/sessions/<id>/stop: `claude stop <id>` for a background session in the current list."""
+        code, message = self.check_session(session_id)
+        if code:
+            return code, {"error": message}
+        try:
+            claude.stop_session(session_id, self.server.collector.config.agents["claude"].command)
+        except claude.ClaudeError as err:
+            self.log_message("session %s stop: %s", session_id, err)
+            return 502, {"error": str(err)}
+        self.log_message("session %s stopped", session_id)
+        return 200, {"id": session_id, "stopped": True}
+
+    def session_logs(self, session_id):
+        """GET /api/sessions/<id>/logs: `claude logs <id>` for a background session in the current list only,
+        so no other value reaches the CLI's argv."""
+        if self.session(lambda s: s.get("id") == session_id) is None:
+            return self.send_json(404, {"error": f"no background session {session_id!r}"})
+        try:
+            text = claude.session_logs(session_id, self.server.collector.config.agents["claude"].command)
+        except claude.ClaudeError as err:
+            self.log_message("session %s logs: %s", session_id, err)
+            return self.send_json(502, {"error": str(err)})
+        return self.send_json(200, {"id": session_id, "text": text})

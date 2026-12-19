@@ -89,6 +89,7 @@ Modules (`switchyard/`), each with one job:
 | `pipeline.py` | run a run: stage order, outcome rules, records to tracker | 200 |
 | `scheduler.py` | dispatch loop, gates, concurrency | 150 |
 | `web.py` + `static/` | API, SSE, token, Host/Origin checks; one HTML page, one CSS file, and the page's script as ES modules under `static/js/` (the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) | 250 + the modules |
+| `web_settings.py`, `web_runs.py`, `web_sessions.py`, `web_tasks.py` | the routes of `Handler` that are not the request plumbing and the state stream, each a mixin that owns one thing: settings, setup and credentials; starting, answering and stopping runs and designs; sessions, terminal and Ask; the task drawer and task view | 600 |
 | `selftest.py` | section 10 | 150 |
 
 The sizes are budgets: a module that outgrows its budget by half is a signal to look for over-building before adding more.
