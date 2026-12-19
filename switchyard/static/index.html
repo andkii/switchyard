@@ -19,7 +19,7 @@
       placeholder="Ask Switchyard" aria-label="Ask Switchyard"></form>
     <div id="usage" class="usage" aria-label="Plan usage"></div>
     <button id="auto" type="button" class="gear" hidden></button>
-    <button id="layout-reset" type="button" class="gear" title="Put the panels back where they were first: columns, widths and heights" hidden>Reset layout</button>
+    <button id="layout-reset" type="button" class="gear" title="Put the panels back where they were first" hidden>Reset layout</button>
     <button id="setup-open" type="button" class="gear" title="Set up Switchyard and check that it is ready to run">Set up</button>
     <button id="settings-open" type="button" class="gear" title="Settings" aria-label="Settings">Settings</button>
   </div>
@@ -30,37 +30,34 @@
   <div id="errors" class="errors"></div>
 </header>
 <main class="board" id="board">
-  <section class="col" data-col>
-    <section class="panel" data-panel="needs" data-title="Needs you" aria-labelledby="h-needs">
-      <h2 id="h-needs">Needs you <b id="n-needs"></b></h2>
+  <section class="panel" data-panel="work" data-title="Work" aria-labelledby="h-work">
+    <h2 id="h-work">Work</h2>
+    <section class="sub" aria-labelledby="h-needs">
+      <h3 id="h-needs">Needs you <b id="n-needs"></b></h3>
       <div id="notice" class="notice" role="status" hidden></div>
       <div id="needs"></div>
     </section>
-    <section class="panel" data-panel="runs" data-title="Running" aria-labelledby="h-runs">
-      <h2 id="h-runs">Running <b id="n-runs"></b></h2>
+    <section class="sub" aria-labelledby="h-runs">
+      <h3 id="h-runs">Running <b id="n-runs"></b></h3>
       <div id="pilot" class="muted"></div>
       <div id="runs"></div>
     </section>
-    <section class="panel" data-panel="flows" data-title="Designs" aria-labelledby="h-flows">
-      <h2 id="h-flows">Designs <b id="n-flows"></b></h2>
+    <section class="sub" aria-labelledby="h-flows">
+      <h3 id="h-flows">Designs <b id="n-flows"></b></h3>
       <div id="flows"></div>
     </section>
-    <section class="panel" data-panel="sessions" data-title="Sessions" aria-labelledby="h-sessions">
-      <h2 id="h-sessions">Sessions <b id="n-sessions"></b></h2>
+    <section class="sub" aria-labelledby="h-sessions">
+      <h3 id="h-sessions">Sessions <b id="n-sessions"></b></h3>
       <div id="sessions"></div>
     </section>
   </section>
-  <section class="col" data-col>
-    <section class="panel" data-panel="prs" data-title="Pull requests" aria-labelledby="h-prs">
-      <h2 id="h-prs">Pull requests <b id="n-prs"></b></h2>
-      <div id="prs"></div>
-    </section>
+  <section class="panel" data-panel="prs" data-title="Pull requests" aria-labelledby="h-prs">
+    <h2 id="h-prs">Pull requests <b id="n-prs"></b></h2>
+    <div id="prs"></div>
   </section>
-  <section class="col col-tasks" data-col>
-    <section class="panel" data-panel="tasks" data-title="Tasks" aria-labelledby="h-tasks">
-      <h2 id="h-tasks">Tasks <b id="n-tasks"></b></h2>
-      <div id="tasks"></div>
-    </section>
+  <section class="panel" data-panel="tasks" data-title="Tasks" aria-labelledby="h-tasks">
+    <h2 id="h-tasks">Tasks <b id="n-tasks"></b></h2>
+    <div id="tasks"></div>
   </section>
 </main>
 <section id="taskview" class="taskview" hidden aria-label="Task view"></section>

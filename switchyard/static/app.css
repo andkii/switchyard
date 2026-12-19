@@ -62,34 +62,41 @@ h1 { font-size: 15px; font-weight: 650; margin: 0; }
 .lamp.red { background: var(--red); }
 .lamp.stale { background: none; box-shadow: inset 0 0 0 1.5px var(--off); }
 
-/* Board: columns of panels that fill the screen and scroll inside; stacked below 1024px. The owner's layout (SWYD-55) sets the columns, their
-   widths (--board-cols, set by the page) and each panel's height; the dividers between columns are dragged or moved with the arrow keys. */
-.board { display: grid; grid-template-columns: minmax(0, 1fr); }
-.col { min-width: 0; padding: 0 .6rem .5rem; border-bottom: 1px solid var(--line); }
+/* Board: the panels in a tree of rows and columns (the owner's layout, SWYD-55, built by the page: .split, .split-row, .split-column) that fills the screen and
+   scrolls inside each panel; stacked below 1024px. A panel is moved by its header and its neighbours are resized by the divider between them. */
+.board { display: block; }
+.split { display: block; }
+.panel { min-width: 0; padding: 0 .6rem .5rem; border-bottom: 1px solid var(--line); }
 .divider { display: none; }
-.panel { min-height: 4rem; overflow: auto; resize: vertical; }
-.panel.dragging { opacity: .45; }
-.col.drop-target { outline: 2px dashed var(--rail); outline-offset: -3px; }
-.drop-line { height: 3px; background: var(--rail); border-radius: 2px; margin: 2px 0; }
 @media (min-width: 1024px) {
   body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-  .board { flex: 1; min-height: 0; grid-template-columns: var(--board-cols, minmax(0, 1fr) 6px minmax(0, 1.15fr) 6px minmax(0, 1.6fr)); }
-  .col { overflow-y: auto; border-bottom: 0; }
-  .divider { display: block; cursor: col-resize; background: var(--line); width: 6px; touch-action: none; }
+  .board { flex: 1; min-height: 0; display: flex; }
+  .split { flex: 1 1 0; display: flex; min-width: 0; min-height: 0; }
+  .split-row { flex-direction: row; }
+  .split-column { flex-direction: column; }
+  .panel { min-height: 4rem; overflow: auto; border-bottom: 0; }
+  .divider { display: block; flex: none; background: var(--line); touch-action: none; }
+  .divider-row { width: 6px; cursor: col-resize; }
+  .divider-column { height: 6px; cursor: row-resize; }
   .divider:hover, .divider:focus-visible, .divider.active { background: var(--rail); }
+  .handle { cursor: grab; user-select: none; }
+  .handle:hover { background: color-mix(in srgb, var(--rail) 14%, var(--bg)); }
+  body.moving, body.moving * { cursor: grabbing !important; user-select: none; }
+  .panel.dragging { opacity: .5; }
+  .drop-hint { position: fixed; z-index: 20; pointer-events: none; background: color-mix(in srgb, var(--rail) 28%, transparent); border: 2px solid var(--rail); border-radius: 4px; }
 }
 @media (max-width: 640px) {
   /* Four stations do not fit one line: two rows, no rails. */
   .track { display: grid; grid-template-columns: auto auto; gap: .3rem 1rem; justify-content: start; flex-basis: 100%; }
   .track li:not(:last-child)::after { display: none; }
 }
-.panel-tools { margin-left: auto; display: flex; gap: .15rem; }
-.panel-tools button { padding: 0 .3rem; line-height: 1.2; min-width: 1.4rem; }
-.panel-tools .grip { cursor: grab; }
-@media (max-width: 1023px) { .panel-tools { display: none; } .panel { resize: none; } }
 h2 { position: sticky; top: 0; z-index: 1; background: var(--bg); font-size: 13px; font-weight: 600; margin: 0;
      padding: .45rem 0 .2rem; display: flex; gap: .4rem; align-items: baseline; }
 h2 b { color: var(--muted); font-weight: 600; }
+h3 { font-size: 12px; font-weight: 600; margin: .6rem 0 .2rem; display: flex; gap: .4rem; align-items: baseline; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+h3 b { font-weight: 600; }
+.sub { border-top: 1px solid var(--line); }
+.sub:first-of-type { border-top: 0; }
 h4 { font-size: 12px; font-weight: 600; color: var(--muted); margin: .35rem 0 .05rem; padding-left: .6rem; display: flex; gap: .4rem; }
 h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: .35rem 0 .05rem; display: flex; gap: .4rem; }
 h3 .err { color: var(--red); font-weight: 400; }
