@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -16,8 +17,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import collector, logs, store, tracker  # noqa: E402
-import test_switchyard_scheduler as scheduler_tests  # noqa: E402
+from switchyard import collector, logs, scheduler, store, tracker  # noqa: E402
 from test_switchyard_collector import make_config  # noqa: E402
 
 # The grammar of section 4.1.
@@ -67,6 +67,17 @@ class Format(Reset):
         lines, _ = capture(lambda: logs.logger("web").warn("y" * 5000))
         self.assertTrue(lines[0].endswith("y" * 2000 + "…(+3000)"), lines[0][-40:])
 
+    def test_trailing_whitespace_and_newlines_are_dropped(self):
+        lines, _ = capture(lambda: logs.logger("web").info("done  \n\n  "))
+        self.assertRegex(lines[0], r" INFO web done$")
+        lines, _ = capture(lambda: logs.logger("web").info(" \n "))
+        self.assertRegex(lines[0], r" INFO web \(no message\)$")
+
+    def test_a_long_context_value_is_cut_like_a_message(self):
+        lines, _ = capture(lambda: logs.logger("web").info("m", task="t" * 5000))
+        self.assertRegex(lines[0], LINE)
+        self.assertIn("task=" + "t" * 2000 + "…(+3000)] m", lines[0])
+
     def test_the_zone_is_the_local_one_as_plus_hhmm(self):
         lines, _ = capture(lambda: logs.logger("web").info("m"))
         zone = time.strftime("%z")
@@ -89,17 +100,12 @@ class CallSites(unittest.TestCase):
         self.assertRegex(lines[0], r" ERROR collector hand_sessions: probe failed$")
 
     def test_the_scheduler_logs_a_failing_duty(self):
-        class Sched(scheduler_tests.Base):
-            def runTest(self):
-                pass
-        case = Sched()
-        case.setUp()
-        try:
-            case.resume()
-            with mock.patch.object(case.sched, "check_crossings", side_effect=OSError("disk")):
-                lines, _ = capture(case.tick)
-        finally:
-            case.tearDown()
+        config = types.SimpleNamespace(server=types.SimpleNamespace(state_dir="/nonexistent"), projects=[])
+        sched = scheduler.Scheduler(config, types.SimpleNamespace(store=None), None)
+        with mock.patch.object(sched, "check_crossings", side_effect=OSError("disk")), \
+                mock.patch.object(sched, "rearm"), mock.patch.object(sched, "observe_prs"), \
+                mock.patch.object(sched, "dispatch_ready"):
+            lines, _ = capture(lambda: sched.tick(0))
         self.assertEqual(len(lines), 1, lines)
         self.assertRegex(lines[0], LINE)
         self.assertRegex(lines[0], r" ERROR scheduler duty: OSError: disk$")      # a patched duty has no __name__
@@ -150,6 +156,13 @@ class Secrets(Reset):
         self.assertNotIn(SECRET, text)
         self.assertRegex(lines[0], r"token \*\*\* used$")
 
+    def test_a_secret_in_the_context_is_replaced(self):
+        logs.set_secrets(lambda: [SECRET])
+        lines, text = capture(lambda: logs.logger("web").info("m", task=SECRET, run=SECRET, wf=SECRET))
+        self.assertNotIn(SECRET, text)
+        self.assertRegex(lines[0], LINE)
+        self.assertIn("task=***", lines[0])
+
     def test_a_secret_is_replaced_before_the_message_is_cut(self):
         logs.set_secrets(lambda: [SECRET])
         _, text = capture(lambda: logs.logger("web").info("z" * 1995 + SECRET))       # cut first, 5 characters of it would show
@@ -165,21 +178,24 @@ class Secrets(Reset):
             return values[0]
         logs.set_secrets(provider)
         log = logs.logger("web")
-        capture(lambda: (log.info("a"), log.info("b")))
-        self.assertEqual(len(calls), 1)
-        other = "another-secret-value-9876"
-        values[0] = [other]
-        _, text = capture(lambda: log.info(f"{other} {SECRET}"))
-        self.assertEqual(len(calls), 1)                      # still the cached value
-        self.assertIn(other, text)
-        logs.forget_secrets()
-        _, text = capture(lambda: log.info(f"{other} {SECRET}"))
-        self.assertEqual(len(calls), 2)
-        self.assertNotIn(other, text)
-        self.assertIn(SECRET, text)                          # the new provider value is the one in use
-        with mock.patch.object(logs.time, "monotonic", return_value=time.monotonic() + 6):
+        clock = mock.patch.object(logs.time, "monotonic", return_value=1000.0)
+        with clock as monotonic:
+            capture(lambda: (log.info("a"), log.info("b")))
+            self.assertEqual(len(calls), 1)
+            other = "another-secret-value-9876"
+            values[0] = [other]
+            monotonic.return_value = 1004.9
+            _, text = capture(lambda: log.info(f"{other} {SECRET}"))
+            self.assertEqual(len(calls), 1)                      # still the cached value
+            self.assertIn(other, text)
+            logs.forget_secrets()
+            _, text = capture(lambda: log.info(f"{other} {SECRET}"))
+            self.assertEqual(len(calls), 2)
+            self.assertNotIn(other, text)
+            self.assertIn(SECRET, text)                          # the new provider value is the one in use
+            monotonic.return_value = 1010.0
             capture(lambda: log.info("later"))
-        self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 3)
 
     def test_a_provider_that_raises_keeps_the_cached_values(self):
         state = {"fail": False}
@@ -189,9 +205,10 @@ class Secrets(Reset):
                 raise RuntimeError("no file")
             return [SECRET]
         logs.set_secrets(provider)
-        capture(lambda: logs.logger("web").info("prime"))
-        state["fail"] = True
-        with mock.patch.object(logs.time, "monotonic", return_value=time.monotonic() + 6):
+        with mock.patch.object(logs.time, "monotonic", return_value=1000.0) as monotonic:
+            capture(lambda: logs.logger("web").info("prime"))
+            state["fail"] = True
+            monotonic.return_value = 1006.0
             lines, text = capture(lambda: logs.logger("web").info(f"has {SECRET}"))
         self.assertEqual(len(lines), 1)
         self.assertNotIn(SECRET, text)

@@ -51,15 +51,20 @@ def _secrets():
     return fresh
 
 
-def _one_line(text):
-    text = "".join("\\n" if ch in "\r\n" else ch if ch.isprintable() else "?" for ch in text).lstrip()
+def _cut(text):
     if len(text) > MAX_MESSAGE:
         text = f"{text[:MAX_MESSAGE]}…(+{len(text) - MAX_MESSAGE})"
-    return text or "(no message)"
+    return text
 
 
-def _word(value):
-    return "".join(ch if ch.isprintable() and not ch.isspace() else "_" for ch in str(value))
+def _one_line(text):
+    text = "".join("\\n" if ch in "\r\n" else ch if ch.isprintable() else "?" for ch in text.strip())
+    return _cut(text) or "(no message)"
+
+
+def _word(value, secrets):
+    text = credentials.scrub_values(str(value), secrets)
+    return _cut("".join(ch if ch.isprintable() and not ch.isspace() else "_" for ch in text))
 
 
 class Logger:
@@ -77,8 +82,9 @@ class Logger:
 
     def _write(self, level, message, run, wf, task):
         try:
-            text = credentials.scrub_values(str(message), _secrets())     # the whole text, before it is cut
-            context = " ".join(f"{name}={_word(value)}" for name, value in (("run", run and str(run)[:8]),
+            secrets = _secrets()
+            text = credentials.scrub_values(str(message), secrets)     # the whole text, before it is cut
+            context = " ".join(f"{name}={_word(value, secrets)}" for name, value in (("run", run and str(run)[:8]),
                                                                            ("wf", wf and str(wf)[:8]), ("task", task))
                                if value)
             stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S%z")

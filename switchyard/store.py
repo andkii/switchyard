@@ -10,6 +10,10 @@ import threading
 import time
 import uuid
 
+from . import logs
+
+LOG = logs.logger("store")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id            TEXT PRIMARY KEY,
@@ -136,9 +140,6 @@ EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended"
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from .model import WORKFLOW_STATES  # noqa: E402
-from . import logs  # noqa: E402
-
-LOG = logs.logger("store")
 WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
 RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
