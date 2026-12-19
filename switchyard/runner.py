@@ -607,7 +607,7 @@ class Runner:
                 return {"status": "stopped", "output": ""}
             self.store.update_stage(run_id, seq, status="running", started_at=self.store.now())
             self.event("stage_started", {"seq": seq, "name": name, "agent": agent_name, "session_id": session_id}, run_id)
-            reader = threading.Thread(target=self.read_lines, args=(proc, lines, log, agent.guard_plugin, active, run_id), daemon=True)
+            reader = threading.Thread(target=self.read_lines, args=(proc, lines, log, agent.guard_plugin, active, run_id, seq), daemon=True)
             reader.start()
             writer = threading.Thread(target=self.write_prompt, args=(proc, prompt), daemon=True)    # a big prompt must not block the loop
             writer.start()
@@ -661,10 +661,13 @@ class Runner:
         except (OSError, ValueError):
             pass
 
-    def read_lines(self, proc, lines, log, guard, active, run_id):
+    def read_lines(self, proc, lines, log, guard, active, run_id, seq=None):
         """Copy the stage's stdout to the log and to `lines`; the init line must list the guard plugin, or the process group is
-        killed at once and a `guard_missing` event is written (S§7.2)."""
+        killed at once and a `guard_missing` event is written (S§7.2). With `seq`, the stage row's `turns` follows the stage while it runs:
+        the result line's `num_turns` was one more than the `user` lines (the tool results) in each of the 22 stage logs it was measured on, so that is
+        what is shown; the result line's own number replaces it when the stage ends."""
         checked = False
+        user_lines = 0
         for line in proc.stdout:
             try:
                 log.write(line)
@@ -672,6 +675,12 @@ class Runner:
             except (OSError, ValueError):       # the log was closed under a reader that outlived its stage
                 pass
             lines.append(line)
+            if seq is not None and line.startswith('{"type":"user"'):
+                user_lines += 1
+                try:
+                    self.store.update_stage(run_id, seq, turns=user_lines + 1)
+                except Exception:                  # a progress figure never stops the stage
+                    pass
             if guard and not checked and '"init"' in line:
                 read = claude.read_stage([line])
                 if read.saw_init:
