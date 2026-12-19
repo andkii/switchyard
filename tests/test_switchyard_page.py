@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.configuration import settings  # noqa: E402
+from switchyard.configuration import schema, settings  # noqa: E402
 
 JS = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "js")
 JS_TESTS = os.path.join(os.path.dirname(__file__), "js")
@@ -98,6 +98,21 @@ class GuardMarks(unittest.TestCase):
                   "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(p => isGuarded(p))));")
         out = subprocess.run(["node", "--input-type=module", "-e", script, json.dumps(self.PATHS)], capture_output=True, text=True, check=True).stdout
         self.assertEqual(json.loads(out), [settings.is_guarded(p) for p in self.PATHS])
+
+
+class SchemaLabels(unittest.TestCase):
+    """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
+    LEAVES = [("server", "port"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
+              ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("term", "max_open")]
+
+    def test_every_setting_of_a_modelled_table_is_found_with_a_label(self):
+        script = ('import {fieldAt} from "' + os.path.abspath(os.path.join(JS, "schemamodel.js")) + '";'
+                  "const schema = JSON.parse(process.argv[1]); const paths = JSON.parse(process.argv[2]);"
+                  "console.log(JSON.stringify(paths.map(p => { const f = fieldAt(schema, p); return f && f.title; })));")
+        out = subprocess.run(["node", "--input-type=module", "-e", script, json.dumps(schema.json_schema()), json.dumps(self.LEAVES)],
+                             capture_output=True, text=True, check=True).stdout
+        titles = json.loads(out)
+        self.assertEqual([p for p, t in zip(self.LEAVES, titles) if not t], [])
 
 
 if __name__ == "__main__":

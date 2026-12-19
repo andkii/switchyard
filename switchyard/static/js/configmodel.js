@@ -106,12 +106,13 @@ const grouped = (list, rank) => {
 /**
  * The settings grouped into the sections, in order; a section with no setting is left out.
  * @param {[string[], any][]} all
+ * @param {(path: string[]) => number} [order] where a setting stands among its siblings in the schema (schemamodel.js orderOf)
  * @returns {{id: string, title: string, open: boolean, settings: [string[], any][]}[]}
  */
-export function sectionsOf(all) {
+export function sectionsOf(all, order = () => 0) {
   const known = new Set(SECTIONS.map(s => s.id));
   const extra = [...new Set(all.map(([path]) => path[0]))].filter(id => !known.has(id)).map(id => ({id, title: id, open: false}));
-  const rank = path => { const i = KNOWN.findIndex(([pattern]) => matches(pattern, path)); return i < 0 ? KNOWN.length : i; };         // the named settings first, in the table's order
+  const rank = path => { const i = KNOWN.findIndex(([pattern]) => matches(pattern, path)); return i < 0 ? KNOWN.length + order(path) : i; };         // the named settings first, in the table's order; a modelled table in the order of its model
   return [...SECTIONS, ...extra].map(s => ({id: s.id, title: s.title, open: !!s.open,
                                             settings: grouped(all.filter(([path]) => path[0] === s.id), rank)}))
     .filter(s => s.settings.length);
@@ -120,12 +121,6 @@ export function sectionsOf(all) {
 // What the settings are called, and for the ones that are not obvious, what they do. Every hint is the config's own comment in docs/designs/switchyard.md
 // section 6.1. A path is matched segment by segment, `*` for any (a project's id, a pipeline's or a stage's name).
 const KNOWN = [
-  ["usage.ceiling_pct.five_hour", "Ceiling, five-hour window (%)", "No new stage starts at or above this."],
-  ["usage.ceiling_pct.seven_day", "Ceiling, seven-day window (%)", "No new stage starts at or above this."],
-  ["usage.max_age_s", "Oldest usage reading used (seconds)", "An older reading counts as unknown."],
-  ["usage.claude_snapshot", "Claude usage snapshot file", "Optional: a file your status line writes."],
-  ["limits.max_parallel", "Stages at once, all projects", "Stages running at once, all projects."],
-  ["limits.max_diff_bytes", "Largest diff a review reads (bytes)", "Review stages get the diff inline; a larger diff fails the stage."],
   ["agents.*.command", "Command", "Path or name on PATH."],
   ["agents.claude.guard_plugin", "Guard plugin", "Must appear in every stage's init line, or the stage is killed."],
   ["projects.*.tracker_project", null, "Passed through to the tracker adapter."],
@@ -137,9 +132,6 @@ const KNOWN = [
   ["pipelines.*.output", null, "Must contain a write stage; Switchyard pushes and opens the pull request."],
   ["work.*.model", null, "Unset means the CLI's default."],
   ["work.*.effort", null, "Unset means the CLI's default."],
-  ["ask.model", "Model", "Passed as --model."],
-  ["ask.max_turns", "Turn limit", "Passed as --max-turns."],
-  ["ask.seconds", "Time limit (seconds)", "Wall clock; the process is killed after it."],
 ];
 
 const matches = (pattern, path) => { const p = pattern.split("."); return p.length === path.length && p.every((seg, i) => seg === "*" || seg === path[i]); };
