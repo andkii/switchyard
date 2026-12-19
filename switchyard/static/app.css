@@ -266,6 +266,14 @@ body.dragging iframe { pointer-events: none; }
 .setting-name .hint { color: var(--muted); cursor: help; }
 .setting-edit input[type="text"], .setting-edit input[type="number"] { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel);
   border: 1px solid var(--line); border-radius: 3px; padding: .15rem .35rem; }
+.list-edit { display: grid; gap: .2rem; }
+.list-row { display: flex; gap: .25rem; align-items: center; }
+.list-row.command { align-items: flex-start; }
+.list-row.command .list-edit { flex: 1; }
+.list-row input { flex: 1; }
+.list-btn, .list-add { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 .4rem; cursor: pointer; }
+.list-add { justify-self: start; }
+.list-btn:disabled { opacity: .35; cursor: default; }
 .setting-edit input:focus { outline: 2px solid var(--rail); outline-offset: -1px; }
 .setting-marks { display: flex; gap: .45rem; align-items: baseline; font-size: .85em; justify-content: flex-end; min-width: 5.5rem; }
 .setting-marks .guard { color: var(--warn, #b8860b); }

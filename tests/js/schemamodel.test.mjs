@@ -1,7 +1,7 @@
 // The rules of schemamodel.js: what the server's schema says of a setting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {fieldAt, orderOf, violation} from "../../switchyard/static/js/schemamodel.js";
+import {fieldAt, orderOf, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
 
 const schema = {properties: {
   usage: {title: "Usage", properties: {
@@ -22,6 +22,36 @@ test("an entry of a table of names is labelled with the table's title and its ke
   assert.equal(found.title, "Stages at once, per agent: claude");
   assert.equal(found.description, "The most stages one agent runs at once.");
   assert.equal(found.field.type, "integer");
+});
+
+const tables = {properties: {
+  projects: {title: "Projects", type: "array", items: {properties: {
+    id: {title: "Id", type: "string"}, repo: {title: "Repository", type: "string"},
+    author: {title: "Author agent", type: "string", enum: ["claude", "codex"]},
+    state_done: {title: "State after a merge", description: "What Mark done sets.", anyOf: [{type: "string"}, {type: "null"}]},
+    worktree_setup: {title: "Worktree setup", type: "array", items: {type: "array", items: {type: "string"}}}}}},
+  agents: {title: "Agents", type: "object", additionalProperties: {properties: {command: {title: "Command", type: "string"},
+    roles: {title: "Tool lists per role", properties: {write: {title: "Write role", anyOf: [{properties: {allow: {title: "Allowed tools", type: "array", items: {type: "string"}}}}, {type: "null"}]}}}}}}}};
+
+test("a list of tables is addressed by the id of its entry, which leads the label", () => {
+  assert.equal(fieldAt(tables, ["projects", "ex", "repo"]).title, "ex · Repository");
+  assert.equal(fieldAt(tables, ["projects", "ex", "repo"]).field.type, "string");
+});
+
+test("a setting that may be unset is read as its type, with the setting's own label and hint", () => {
+  const found = fieldAt(tables, ["projects", "ex", "state_done"]);
+  assert.equal(found.field.type, "string");
+  assert.equal(found.title, "ex · State after a merge");
+  assert.equal(found.description, "What Mark done sets.");
+  assert.equal(fieldAt(tables, ["agents", "claude", "roles", "write", "allow"]).title, "claude · Allowed tools");           // through a role that may be unset, of the agent it belongs to
+});
+
+test("the editor a setting needs follows its schema", () => {
+  assert.deepEqual(widgetFor(fieldAt(tables, ["projects", "ex", "author"]).field), {kind: "choice", options: ["claude", "codex"]});
+  assert.deepEqual(widgetFor(fieldAt(tables, ["agents", "claude", "roles", "write", "allow"]).field), {kind: "list"});
+  assert.deepEqual(widgetFor(fieldAt(tables, ["projects", "ex", "worktree_setup"]).field), {kind: "commands"});
+  assert.equal(widgetFor(fieldAt(tables, ["projects", "ex", "repo"]).field), null);
+  assert.equal(widgetFor(fieldAt(schema, ["usage", "max_age_s"]).field), null);
 });
 
 test("a path the schema does not know is null, as is a missing schema", () => {
@@ -46,4 +76,7 @@ test("the settings of a table sort in the order its model declares them, whateve
   assert.ok(order(["usage", "ceiling_pct", "five_hour"]) < order(["usage", "max_age_s"]));
   assert.ok(order(["usage"]) < order(["limits"]));
   assert.equal(order(["agents", "claude", "command"]), 0);                         // not in the schema: it keeps the order it came in
+  const inTables = path => orderOf(tables, path);
+  assert.ok(inTables(["projects", "ex", "id"]) < inTables(["projects", "ex", "repo"]));          // through the id of a project
+  assert.ok(inTables(["agents", "claude", "command"]) < inTables(["agents", "claude", "roles", "write", "allow"]));          // through the name of an agent
 });

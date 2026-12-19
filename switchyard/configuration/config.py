@@ -5,23 +5,22 @@ but their values are not yet validated; any other key is an error, so a typo doe
 """
 import os
 import re
-import string
 import tomllib
 from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
 from . import schema
-from ..core import credentials, enforce
+from ..core import credentials
 from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec, Workflow, WorkRow
 
 SECTIONS = {
     "server": None,          # a model in schema.py, as usage, limits, ask and term
     "usage": None,
     "limits": None,          # P2/P3
-    "agents": None,          # one table per agent, AGENT_KEYS
-    "trackers": None,        # one table per tracker, TRACKER_KEYS
-    "projects": None,        # array of tables, PROJECT_KEYS
+    "agents": None,          # one table per agent
+    "trackers": None,        # one table per tracker
+    "projects": None,        # array of tables
     "pipelines": None,       # P2
     "work": None,            # one table per kind of work, WORK_KINDS (workflow.md 5E)
     "rubrics": None,         # one table per rubric (workflow.md 6.4)
@@ -31,11 +30,6 @@ SECTIONS = {
     "term": None,
 }
 DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
-AGENT_KEYS = {"command", "roles", "guard_plugin", "plugins"}
-TRACKER_KEYS = {"command", "env", "secrets"}
-PROJECT_KEYS = {"id", "repo", "default_branch", "tracker", "tracker_project", "author", "worktree_setup",
-                "auto_dispatch", "default_kind", "worktree_dir", "branch", "extra_allow",
-                "state_in_progress", "state_in_review", "state_done"}
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
 ROLES = ("write", "read")
 WHEN = ("always", "on_findings", "after_fix")
@@ -46,8 +40,7 @@ AUTO_KEYS = {"low", "high", "low_at_pct", "high_at_criteria"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*")      # no leading `-` and no space: a value is never read as another option
 PIPELINE_KEYS = {"output", "run_caps", "stages", "proposals_from"}
-PIPELINE_NAME = re.compile(r"[A-Za-z0-9_-]+")
-BRANCH_FIELDS = {"key", "run8"}
+PIPELINE_NAME = re.compile(schema.NAME_PATTERN)
 
 
 class ConfigError(ValueError):
@@ -114,6 +107,7 @@ def need(where, table, key, kind):
 def describe(err, where):
     """What a pydantic error says, worded as the other config errors are: `[table].key ...`, with the path of the field that is wrong."""
     first = err.errors()[0]
+    message = first["msg"].removeprefix("Value error, ")
     def at(loc):
         return where + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in loc)
     parent = first["loc"][:-1]
@@ -122,7 +116,7 @@ def describe(err, where):
         return f"{at(parent)}: unknown key(s) {', '.join(sorted(map(str, unknown)))}"
     if first["type"] == "missing":
         return f"{at(parent)}: missing {first['loc'][-1]}"
-    return f"{at(first['loc'])}: {first['msg']}"
+    return f"{at(first['loc'])}: {message}"
 
 
 def validate(model, raw, where):
@@ -166,43 +160,10 @@ def parse_agents(raw):
     for name, table in raw.items():
         if name not in AGENT_NAMES:
             raise ConfigError(f"[agents.{name}]: unknown agent; known: {', '.join(AGENT_NAMES)}")
-        where = f"[agents.{name}]"
-        check_keys(where, table, AGENT_KEYS)
-        plugins = parse_plugin_map(where, table.get("plugins", {}))
-        guard = table.get("guard_plugin")
-        if guard is not None and (not isinstance(guard, str) or not guard):
-            raise ConfigError(f"{where}.guard_plugin must be a non-empty string")
-        agents[name] = AgentConfig(name=name, command=need(where, table, "command", str),
-                                   roles=parse_roles(where, table.get("roles", {})), guard_plugin=guard, plugins=dict(plugins))
+        entry = validate(schema.Agent, table, f"[agents.{name}]")
+        roles = {role: RoleTools(allow=tuple(tools.allow), deny=tuple(tools.deny)) for role, tools in entry.roles if tools is not None}
+        agents[name] = AgentConfig(name=name, command=entry.command, roles=roles, guard_plugin=entry.guard_plugin, plugins=dict(entry.plugins))
     return agents
-
-
-def tool_list(where, value, role=None):
-    if not isinstance(value, list):
-        raise ConfigError(f"{where} must be a list of tool patterns")
-    for entry in value:
-        reason = enforce.forbidden(entry)
-        if reason:
-            raise ConfigError(f"{where}: {entry!r} {reason}; this is in the fixed forbidden set (design section 10)")
-        if role == "read":
-            reason = enforce.writes(entry)
-            if reason:
-                raise ConfigError(f"{where}: {entry!r} {reason}, and the read role is read-only")
-    return tuple(value)
-
-
-def parse_roles(where, raw):
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}.roles must be a table")
-    check_keys(f"{where}.roles", raw, set(ROLES))
-    roles = {}
-    for role, table in raw.items():
-        check_keys(f"{where}.roles.{role}", table, {"allow", "deny"})
-        roles[role] = RoleTools(allow=tool_list(f"{where}.roles.{role}.allow", table.get("allow", []), role),
-                                deny=tuple(table.get("deny", [])))
-        if not all(isinstance(d, str) and d for d in roles[role].deny):
-            raise ConfigError(f"{where}.roles.{role}.deny must be a list of non-empty strings")
-    return roles
 
 
 def positive(where, table, key):
@@ -365,44 +326,6 @@ def parse_pipelines(raw, agents):
     return pipelines
 
 
-def parse_project_extras(where, table):
-    """The S§6.1 project keys beyond the tracker's: worktree setup, dispatch, branch and extra tools."""
-    out = {}
-    if "worktree_setup" in table:
-        setup = table["worktree_setup"]
-        if not isinstance(setup, list) or not all(isinstance(a, list) and a and all(isinstance(w, str) and w for w in a) for a in setup):
-            raise ConfigError(f"{where}.worktree_setup must be a list of non-empty argv lists")
-        out["worktree_setup"] = tuple(tuple(a) for a in setup)
-    if "auto_dispatch" in table:
-        out["auto_dispatch"] = need(where, table, "auto_dispatch", bool)
-        if out["auto_dispatch"] and not (table.get("state_in_progress") and table.get("state_in_review")):
-            raise ConfigError(f"{where}: auto_dispatch needs state_in_progress and state_in_review, or an unattended run is invisible in the tracker")
-    for key in ("default_kind", "worktree_dir", "branch"):
-        if key in table:
-            out[key] = need(where, table, key, str)
-            if not out[key]:
-                raise ConfigError(f"{where}.{key} must not be empty")
-    if "default_kind" in out and not PIPELINE_NAME.fullmatch(out["default_kind"]):
-        raise ConfigError(f"{where}.default_kind may use only letters, digits, _ and -")
-    if "worktree_dir" in out and (os.path.isabs(out["worktree_dir"]) or ".." in out["worktree_dir"].split("/")):
-        raise ConfigError(f"{where}.worktree_dir must be relative to the repository and stay inside it")
-    if "branch" in out:
-        try:
-            parts = list(string.Formatter().parse(out["branch"]))
-        except ValueError as err:
-            raise ConfigError(f"{where}.branch is not a valid template: {err}") from None
-        fields = {f for _, f, _, _ in parts if f is not None}
-        if "run8" not in fields or not fields <= BRANCH_FIELDS or any(spec or conv for _, f, spec, conv in parts if f is not None):
-            raise ConfigError(f"{where}.branch must contain {{run8}} and use only plain {{key}} and {{run8}}, so every run gets a new branch")
-    if "extra_allow" in table:
-        extra = table["extra_allow"]
-        if not isinstance(extra, dict):
-            raise ConfigError(f"{where}.extra_allow must be a table")
-        check_keys(f"{where}.extra_allow", extra, set(ROLES))
-        out["extra_allow"] = {role: tool_list(f"{where}.extra_allow.{role}", value, role) for role, value in extra.items()}
-    return out
-
-
 class Command(tuple):
     """A tracker's command, still a tuple of strings for every caller, with the names of the variables it is declared to take
     (design workflow.md 5C.1). `tracker.run` reads the attributes with `getattr`, so a bare tuple works too."""
@@ -432,14 +355,11 @@ def parse_trackers(raw, state_dir=None):
         raise ConfigError("[trackers] must be a table")
     trackers, claimed = {}, {}
     for name, table in raw.items():
-        check_keys(f"[trackers.{name}]", table, TRACKER_KEYS)
-        command = need(f"[trackers.{name}]", table, "command", list)
-        if not command or not all(isinstance(part, str) and part for part in command):
-            raise ConfigError(f"[trackers.{name}].command must be a non-empty list of strings")
         where = f"[trackers.{name}]"
-        env = parse_names(where, name, table, "env", claimed)
-        secrets = parse_names(where, name, table, "secrets", claimed)
-        trackers[name] = Command(command, env, secrets, state_dir)
+        entry = validate(schema.Tracker, table, where)
+        env = parse_names(where, name, {"env": entry.env}, "env", claimed)
+        secrets = parse_names(where, name, {"secrets": entry.secrets}, "secrets", claimed)
+        trackers[name] = Command(entry.command, env, secrets, state_dir)
     return trackers
 
 
@@ -450,37 +370,23 @@ def parse_projects(raw, agents, trackers):
         raise ConfigError("[[projects]] must be a list of tables")
     projects, seen = [], set()
     for i, table in enumerate(raw):
-        where = f"[[projects]] #{i + 1}"
-        if not isinstance(table, dict):
-            raise ConfigError(f"{where} must be a table")
-        pid = need(where, table, "id", str)
-        where = f"[[projects]] {pid!r}"
-        check_keys(where, table, PROJECT_KEYS)
-        if pid in seen:
+        pid = table.get("id") if isinstance(table, dict) else None
+        where = f"[[projects]] {pid!r}" if isinstance(pid, str) else f"[[projects]] #{i + 1}"
+        entry = validate(schema.Project, table, where)
+        if entry.id in seen:
             raise ConfigError(f"{where}: duplicate id")
-        seen.add(pid)
-        repo = need(where, table, "repo", str)
-        if not os.path.isabs(repo) or not os.path.isdir(repo):
+        seen.add(entry.id)
+        if not os.path.isabs(entry.repo) or not os.path.isdir(entry.repo):
             raise ConfigError(f"{where}.repo must be an absolute path to an existing directory")
-        tracker = need(where, table, "tracker", str)
-        if tracker not in trackers:
-            raise ConfigError(f"{where}.tracker {tracker!r} is not defined in [trackers]")
-        author = table.get("author", "claude")
-        if author not in agents:
-            raise ConfigError(f"{where}.author {author!r} is not defined in [agents]")
-        names = {}
-        for key in ("state_in_progress", "state_in_review", "state_done"):
-            if key in table:
-                names[key] = need(where, table, key, str)
-                if not names[key].strip():
-                    raise ConfigError(f"{where}.{key} must not be empty")
-        if names.get("state_in_progress") is not None and names.get("state_in_progress") == names.get("state_in_review"):
-            raise ConfigError(f"{where}: state_in_progress and state_in_review must be different states")
-        if names.get("state_done") is not None and names["state_done"] in (names.get("state_in_progress"), names.get("state_in_review")):
-            raise ConfigError(f"{where}: state_done must differ from state_in_progress and state_in_review")
-        projects.append(Project(id=pid, repo=os.path.realpath(repo), default_branch=need(where, table, "default_branch", str),
-                                tracker=tracker, tracker_project=need(where, table, "tracker_project", str), author=author,
-                                **names, **parse_project_extras(where, table)))
+        if entry.tracker not in trackers:
+            raise ConfigError(f"{where}.tracker {entry.tracker!r} is not defined in [trackers]")
+        if entry.author not in agents:
+            raise ConfigError(f"{where}.author {entry.author!r} is not defined in [agents]")
+        values = entry.model_dump(exclude={"extra_allow", "worktree_setup"})
+        extra = entry.extra_allow
+        projects.append(Project(**{**values, "repo": os.path.realpath(entry.repo)},
+                                worktree_setup=tuple(tuple(argv) for argv in entry.worktree_setup),
+                                extra_allow={role: tuple(tools) for role, tools in extra if tools is not None} if extra else {}))
     return tuple(projects)
 
 
