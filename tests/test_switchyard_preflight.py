@@ -256,8 +256,14 @@ class Api(unittest.TestCase):
                 self.assertEqual(self.call(method, path, body, headers={"X-Switchyard-Origin": "mcp"})[0], 403)
                 self.assertEqual(self.call(method, path, body, headers={"Origin": "http://evil.example"})[0], 403)
         self.assertIsNone(preflight.current_value(self.repo))
-        with open(os.path.join(ROOT, "switchyard", "web.py")) as f, open(os.path.join(ROOT, "switchyard", "preflight.py")) as g:
-            self.assertNotIn("plugin install", "\n".join(l for l in (f.read() + g.read()).splitlines() if "f\"" in l and "run(" in l))
+        sources = [os.path.join(ROOT, "switchyard", "preflight.py")]
+        for where, _, names in os.walk(os.path.join(ROOT, "switchyard", "web")):
+            sources += [os.path.join(where, name) for name in names if name.endswith(".py")]
+        text = ""
+        for path in sources:
+            with open(path) as f:
+                text += f.read()
+        self.assertNotIn("plugin install", "\n".join(l for l in text.splitlines() if "f\"" in l and "run(" in l))
 
 
 class Plugins(unittest.TestCase):

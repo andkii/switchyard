@@ -1,12 +1,12 @@
 """A run across a restart of the server: what was left active, the point a run resumes from, and the orderly shutdown.
 
-A mixin of `Runner` (runner.py): its methods use the same `self` (store, config, projects, clock, active).
+A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
 import os
 import threading
 
-from .runtypes import Active
+from .types import Active
 
 
 class Recovery:

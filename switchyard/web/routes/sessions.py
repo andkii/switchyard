@@ -1,6 +1,6 @@
 """Sessions: their logs and transcripts, the terminal, stopping one, and Ask Switchyard (S§9.4, S§9.5).
 
-A mixin of `Handler` (web.py): its methods use the same `self` (request, server, send_json).
+A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
 import json
@@ -10,8 +10,8 @@ import socket
 import threading
 import uuid
 
-from . import term
-from .drivers import claude
+from ... import term
+from ...drivers import claude
 
 MAX_QUESTION = 4000
 

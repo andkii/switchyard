@@ -1,12 +1,12 @@
 """How a run ends (S§7.4): push and pull request, the review comments, the summary comment, the task state, and the audit of what the owner did first.
 
-A mixin of `Runner` (runner.py): its methods use the same `self` (store, config, projects, clock, active).
+A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
 import os
 import re
 
-from . import githost, tracker, verdict
+from .. import githost, tracker, verdict
 
 
 class Finishing:

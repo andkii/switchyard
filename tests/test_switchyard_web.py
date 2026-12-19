@@ -1,4 +1,4 @@
-"""Tests for switchyard/web.py over a real socket on 127.0.0.1: token, Host check, static map, event stream.
+"""Tests for switchyard/web/ over a real socket on 127.0.0.1: token, Host check, static map, event stream.
 Run: python3 -m unittest discover -s tests -v
 """
 import http.client
@@ -82,7 +82,7 @@ class Web(unittest.TestCase):
         self.assertEqual((res.status, res.getheader("Content-Type")), (200, "image/png"))
         self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertIn(b'rel="icon"', self.request("/")[1])
-        for path in ("/index.html", "/../web.py", "/static/app.js", "/app.js", "/js/../web.py", "/js/nothing.js", "/js/", "/api/nothing"):
+        for path in ("/index.html", "/../web/__init__.py", "/static/app.js", "/app.js", "/js/../web/__init__.py", "/js/nothing.js", "/js/", "/api/nothing"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path, token=TOKEN)[0].status, 404)
 

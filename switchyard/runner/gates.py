@@ -1,7 +1,7 @@
 """The gates a run passes before it starts (S§7.1): usage against the ceilings, the model chosen from it, concurrency, the task and the pipeline, and `dispatch`, which
 checks them in order and starts the run.
 
-A mixin of `Runner` (runner.py): its methods use the same `self` (store, config, projects, clock, active).
+A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
 import os
@@ -9,9 +9,9 @@ import threading
 import uuid
 from dataclasses import asdict
 
-from . import githost, tracker
-from .store import ActiveRun
-from .runtypes import Active, Refused
+from .. import githost, tracker
+from ..store import ActiveRun
+from .types import Active, Refused
 
 
 class Gates:

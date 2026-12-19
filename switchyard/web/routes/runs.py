@@ -1,11 +1,11 @@
 """Starting, answering and stopping runs and designs from the page, and the pending actions it settles (workflow.md 6.3).
 
-A mixin of `Handler` (web.py): its methods use the same `self` (request, server, send_json).
+A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
 import urllib
 
-from .workflow import WorkflowError
+from ...workflow import WorkflowError
 
 
 class RunRoutes:

@@ -1,12 +1,12 @@
 """Tasks as the page reads them: the open task of the last read, the task drawer, the closed tasks and the task view (workflow.md 5A, 5B).
 
-A mixin of `Handler` (web.py): its methods use the same `self` (request, server, send_json).
+A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
 from dataclasses import asdict
 
-from . import taskview, tracker
-from .model import CLOSED_CATEGORIES
+from ... import taskview, tracker
+from ...model import CLOSED_CATEGORIES
 
 CLOSED_LIMIT = 50                  # workflow.md 5B.4
 
