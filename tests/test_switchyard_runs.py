@@ -13,9 +13,12 @@ import unittest
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 
-from switchyard import config, enforce, store, tracker  # noqa: E402
-from switchyard.drivers import claude  # noqa: E402
-from switchyard.model import Caps, StageSpec  # noqa: E402
+from switchyard.configuration import config
+from switchyard.core import enforce
+from switchyard.runs import store
+from switchyard.integrations import tracker  # noqa: E402
+from switchyard.agents.drivers import claude  # noqa: E402
+from switchyard.core.model import Caps, StageSpec  # noqa: E402
 
 STATES = [{"name": "Backlog", "category": "backlog"}, {"name": "Doing", "category": "started"},
           {"name": "Review", "category": "started"}, {"name": "Todo", "category": "unstarted"},

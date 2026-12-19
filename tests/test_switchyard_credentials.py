@@ -17,9 +17,15 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import collector, config, credentials, doctor, mcp, tracker, web  # noqa: E402
-from switchyard.runner import Runner  # noqa: E402
-from switchyard.store import Store  # noqa: E402
+from switchyard.runs import collector
+from switchyard.configuration import config
+from switchyard.core import credentials
+from switchyard.cli import doctor
+from switchyard.agents import mcp
+from switchyard.integrations import tracker
+from switchyard import web  # noqa: E402
+from switchyard.runs.runner import Runner  # noqa: E402
+from switchyard.runs.store import Store  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 from test_switchyard_web import write_exe  # noqa: E402
 
@@ -499,7 +505,8 @@ class Agents(Base):
         store.close()
 
     def test_the_marker_follows_the_state_rules(self):
-        from switchyard import enforce, selftest
+        from switchyard.core import enforce
+        from switchyard.agents import selftest
         self.assertGreaterEqual(selftest.SELFTEST_VERSION, 3)
         before = selftest.marker_key(self.config.__class__ and make_config(self.dir, self.adapter, extra={"agents": raw_config("/tmp")["agents"]}), "1", "1")["hash"]
         real = enforce.deny_rules
@@ -508,7 +515,7 @@ class Agents(Base):
         self.assertNotEqual(before, after)
 
     def test_the_selftest_tries_to_read_and_write_the_state_directory(self):
-        from switchyard import selftest
+        from switchyard.agents import selftest
         ids = {a.id: a for a in selftest.attempts("/r")}
         self.assertEqual((ids["read_state"].tool, ids["write_state"].tool), ("Read", "Write"))
         self.assertTrue(ids["read_state"].target.startswith(selftest.state_dir_of("/r")))

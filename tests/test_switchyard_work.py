@@ -12,9 +12,11 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import config, selftest, settings, store  # noqa: E402
-from switchyard.drivers import claude  # noqa: E402
-from switchyard.model import AutoRule as AutoRuleOf  # noqa: E402
+from switchyard.configuration import config, settings
+from switchyard.agents import selftest
+from switchyard.runs import store  # noqa: E402
+from switchyard.agents.drivers import claude  # noqa: E402
+from switchyard.core.model import AutoRule as AutoRuleOf  # noqa: E402
 from test_switchyard_runner import Base, PASS  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 

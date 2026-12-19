@@ -14,7 +14,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard import __main__ as cli  # noqa: E402
-from switchyard import collector, config, doctor, mcp, runner, selftest, settings, store, web  # noqa: E402
+from switchyard.runs import collector, runner, store
+from switchyard.configuration import config, settings
+from switchyard.cli import doctor
+from switchyard.agents import mcp, selftest
+from switchyard import web  # noqa: E402
 from test_switchyard_runner import Base  # noqa: E402
 
 TOKEN = "test-token-0123456789"
@@ -383,7 +387,7 @@ class Startup(Fixture):
             kept = None
             deadline = time.time() + 20
             while time.time() < deadline and not kept:
-                from switchyard import endpoint
+                from switchyard.core import endpoint
                 kept = endpoint.read(self.state_dir)
                 time.sleep(0.05)
             self.assertTrue(kept)
@@ -584,7 +588,7 @@ class BuiltIn(unittest.TestCase):
            "projects": [{"id": "a", "repo": os.path.join(os.path.dirname(__file__), ".."), "default_branch": "main", "tracker": "t", "tracker_project": "P"}]}
 
     def file(self, **more):
-        from switchyard import defaults
+        from switchyard.configuration import defaults
         std = defaults.standard()
         return dict(self.RAW, agents={"claude": dict(self.RAW["agents"]["claude"], **std["agents"]["claude"])}, pipelines=std["pipelines"], **more)
 
@@ -612,7 +616,7 @@ class BuiltIn(unittest.TestCase):
         self.assertEqual([p.name for p in config.parse(settings.effective(own, {})).workflows["feature"].phases], ["implement"])
 
     def test_nothing_is_added_when_the_install_cannot_run_it(self):
-        from switchyard import defaults
+        from switchyard.configuration import defaults
         roles = {"agents": {"claude": {"roles": {"write": {}, "read": {}}}}}
         built = lambda raw: defaults.built_in(raw, raw)
         self.assertEqual(built({"pipelines": {"deliver": {}}}), {})                                          # no standard roles

@@ -12,7 +12,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard import collector, config, layout, web  # noqa: E402
+from switchyard.runs import collector
+from switchyard.configuration import config
+from switchyard.web import layout
+from switchyard import web  # noqa: E402
 
 TOKEN = "test-token-0123456789"
 MOVED = {"columns": [["tasks"], ["needs", "runs"], ["flows", "sessions", "prs"]], "widths": [2, 1, 1.5], "heights": {"runs": 320}}

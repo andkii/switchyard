@@ -10,8 +10,8 @@ import socket
 import threading
 import uuid
 
-from ... import term
-from ...drivers import claude
+from ...agents import term
+from ...agents.drivers import claude
 
 MAX_QUESTION = 4000
 from .base import RouteBase

@@ -8,7 +8,11 @@ import subprocess
 import threading
 from dataclasses import asdict
 
-from ... import config as config_module, credentials, doctor, preflight, selftest, settings, setup as setup_module, tracker
+from ...configuration import config as config_module, settings, setup as setup_module
+from ...core import credentials
+from ...cli import doctor, preflight
+from ...agents import selftest
+from ...integrations import tracker
 from .base import RouteBase
 
 

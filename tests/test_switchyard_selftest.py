@@ -18,7 +18,9 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import config, doctor, init, selftest  # noqa: E402
+from switchyard.configuration import config, init
+from switchyard.cli import doctor
+from switchyard.agents import selftest  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 FAKE = '''
@@ -405,7 +407,7 @@ class DoctorChecks(Base):
                 f.write("#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(hooks, name), 0o755)
         self.assertIn("do not refuse a commit on main", doctor.git_hooks_path(self.config()))     # set, but they refuse nothing
-        from switchyard import preflight
+        from switchyard.cli import preflight
         project = self.config().projects[0]
         for name in preflight.HOOK_NAMES:
             with open(os.path.join(preflight.TEMPLATES, name)) as f:

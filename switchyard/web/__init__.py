@@ -18,24 +18,27 @@ import traceback
 import urllib.parse
 from http.server import ThreadingHTTPServer
 
-from .. import config as config_module
-from .. import endpoint, layout, settings, taskview, term
-from .. import preflight
-from .. import setup as setup_module
-from ..approvals import ApprovalError
-from ..ask import Asker
-from ..pending import Pending, TooMany
-from ..proposals import ProposalError
-from ..runner import Runner
-from ..scheduler import Scheduler
+from ..configuration import config as config_module
+from ..core import endpoint
+from . import layout, taskview
+from ..configuration import settings
+from ..agents import term
+from ..cli import preflight
+from ..configuration import setup as setup_module
+from ..runs.approvals import ApprovalError
+from ..agents.ask import Asker
+from ..runs.pending import Pending, TooMany
+from ..runs.proposals import ProposalError
+from ..runs.runner import Runner
+from ..runs.scheduler import Scheduler
 from .routes.runs import RunRoutes
 from .routes.sessions import SessionRoutes
 from .routes.settings import SettingsRoutes
 from .routes.tasks import TaskRoutes
-from ..store import Store
+from ..runs.store import Store
 from . import router
+from ..core.paths import STATIC_DIR
 
-STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static")
 # Fixed map from URL path to file: no filesystem path is built from a request (section 9.2).
 STATIC_ROUTES = {"/": ("index.html", "text/html; charset=utf-8"),
                  "/app.css": ("app.css", "text/css; charset=utf-8"),

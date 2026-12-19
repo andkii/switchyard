@@ -9,7 +9,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import tracker, verdict  # noqa: E402
+from switchyard.integrations import tracker
+from switchyard.runs import verdict  # noqa: E402
 from test_switchyard_runner import PASS  # noqa: E402
 from test_switchyard_running import Fixture  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
@@ -169,7 +170,7 @@ class Proposing(Fixture):
     def test_a_failure_after_the_task_exists_finds_it_again_by_its_marker(self):
         r, run_id = self.investigate(INVESTIGATE + block([ENTRY]))
         pid = self.proposals()[0]["id"]
-        with mock.patch.object(r.approvals, "approve", side_effect=__import__("switchyard.approvals", fromlist=["x"]).ApprovalError(502, "down")):
+        with mock.patch.object(r.approvals, "approve", side_effect=__import__("switchyard.runs.approvals", fromlist=["x"]).ApprovalError(502, "down")):
             status, out = self.call("POST", f"/api/proposals/{pid}/approve", {})
         self.assertEqual(status, 502)
         self.assertIn("approve it again", out["error"])
@@ -216,7 +217,7 @@ class Proposing(Fixture):
     def test_a_proposal_whose_task_exists_cannot_be_dismissed(self):
         r, run_id = self.investigate(INVESTIGATE + block([ENTRY]))
         pid = self.proposals()[0]["id"]
-        with mock.patch.object(r.approvals, "approve", side_effect=__import__("switchyard.approvals", fromlist=["x"]).ApprovalError(502, "down")):
+        with mock.patch.object(r.approvals, "approve", side_effect=__import__("switchyard.runs.approvals", fromlist=["x"]).ApprovalError(502, "down")):
             self.call("POST", f"/api/proposals/{pid}/approve", {})
         self.assertEqual(self.call("POST", f"/api/proposals/{pid}/dismiss", {})[0], 409)
         self.assertEqual(r.store.proposal(pid)["status"], "proposed")

@@ -11,8 +11,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard import collector, config  # noqa: E402
-from switchyard.model import Project  # noqa: E402
+from switchyard.runs import collector
+from switchyard.configuration import config  # noqa: E402
+from switchyard.core.model import Project  # noqa: E402
 
 STATE_KEYS = {"projects", "hand_sessions", "tasks", "prs", "usage"}
 
@@ -85,7 +86,7 @@ class LockOrder(unittest.TestCase):
 
     def test_the_schedulers_task_read_does_not_hold_the_collectors_lock_either(self):
         from types import SimpleNamespace
-        from switchyard import scheduler
+        from switchyard.runs import scheduler
         self.assertTrue(self.interleave(lambda c: scheduler.Scheduler.tasks(SimpleNamespace(collector=c))))
 
 

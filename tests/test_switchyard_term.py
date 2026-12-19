@@ -19,8 +19,11 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard import collector, config, term, web  # noqa: E402
-from switchyard.drivers import claude  # noqa: E402
+from switchyard.runs import collector
+from switchyard.configuration import config
+from switchyard.agents import term
+from switchyard import web  # noqa: E402
+from switchyard.agents.drivers import claude  # noqa: E402
 
 TOKEN = "test-token-0123456789"
 RFC_KEY, RFC_ACCEPT = "dGhlIHNhbXBsZSBub25jZQ==", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="     # RFC 6455 section 1.3

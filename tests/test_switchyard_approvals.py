@@ -10,7 +10,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import mcp, tracker  # noqa: E402
+from switchyard.agents import mcp
+from switchyard.integrations import tracker  # noqa: E402
 from test_switchyard_runner import PASS  # noqa: E402
 from test_switchyard_running import Fixture  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
@@ -211,7 +212,8 @@ class Approving(Fixture):
     def test_without_a_runner_the_drawer_still_says_whether_a_task_is_ready(self):
         self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["a"], brief="b", updated_at="2026-01-01")])
         r = self.make()
-        from switchyard import collector, web
+        from switchyard.runs import collector
+        from switchyard import web
         c = collector.Collector(r.config, sources={"tasks": None})
         c.sources["tasks"] = c.read_tasks
         c.run_source("tasks")

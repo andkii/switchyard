@@ -13,7 +13,9 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import collector, mcp, pending, web  # noqa: E402
+from switchyard.runs import collector, pending
+from switchyard.agents import mcp
+from switchyard import web  # noqa: E402
 from test_switchyard_runner import PASS, Base  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 

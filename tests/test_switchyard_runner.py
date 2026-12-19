@@ -20,8 +20,12 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import collector, config, githost, runner, selftest, store, tracker, verdict, web  # noqa: E402
-from switchyard.drivers import claude  # noqa: E402
+from switchyard.runs import collector, runner, store, verdict
+from switchyard.configuration import config
+from switchyard.integrations import githost, tracker
+from switchyard.agents import selftest
+from switchyard import web  # noqa: E402
+from switchyard.agents.drivers import claude  # noqa: E402
 from test_switchyard_runs import STATES, raw_config, task  # noqa: E402
 
 FAKE_CLAUDE = r'''
@@ -1123,7 +1127,7 @@ class MarkDone(Base):
         conn.close()
         self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
         self.assertEqual(self.post(port, path)[0], 200)
-        self.assertFalse(any("done" in t.path for t in __import__("switchyard.mcp", fromlist=["TOOLS"]).TOOLS))
+        self.assertFalse(any("done" in t.path for t in __import__("switchyard.agents.mcp", fromlist=["TOOLS"]).TOOLS))
 
     def test_the_page_state_lists_merged_tasks_and_the_pilot_totals(self):
         r = self.setup_run()

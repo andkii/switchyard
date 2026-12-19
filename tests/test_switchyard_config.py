@@ -12,7 +12,7 @@ import unittest
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 
-from switchyard import config  # noqa: E402
+from switchyard.configuration import config  # noqa: E402
 
 DESIGN = os.path.join(ROOT, "docs", "designs", "switchyard.md")
 

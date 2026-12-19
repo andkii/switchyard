@@ -17,7 +17,10 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard import ask, collector, config, mcp, web  # noqa: E402
+from switchyard.agents import ask, mcp
+from switchyard.runs import collector
+from switchyard.configuration import config
+from switchyard import web  # noqa: E402
 from test_switchyard_web import TASK, TOKEN, write_exe  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

@@ -5,8 +5,9 @@ A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (reque
 
 from dataclasses import asdict
 
-from ... import taskview, tracker
-from ...model import CLOSED_CATEGORIES
+from .. import taskview
+from ...integrations import tracker
+from ...core.model import CLOSED_CATEGORIES
 
 CLOSED_LIMIT = 50                  # workflow.md 5B.4
 from .base import RouteBase

@@ -14,7 +14,9 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard import config, githost, scheduler, store  # noqa: E402
+from switchyard.configuration import config
+from switchyard.integrations import githost
+from switchyard.runs import scheduler, store  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 NOW = 1_000_000
@@ -169,7 +171,7 @@ class Dispatch(Base):
     def test_the_scheduler_module_has_no_nested_same_quote_fstring(self):
         import re
         for name in ("scheduler.py",):
-            text = open(os.path.join(ROOT, "switchyard", name)).read()
+            text = open(os.path.join(ROOT, "switchyard", "runs", name)).read()
             for line in text.splitlines():
                 self.assertIsNone(re.search(r'f"[^"\n]*\{[^}"\n]*"[^"\n]*"[^}\n]*\}', line), line)        # a 3.12 form: 3.11 cannot parse it
 
@@ -398,7 +400,8 @@ class Observer(Base):
 class Route(unittest.TestCase):
     def setUp(self):
         import http.client
-        from switchyard import collector, web
+        from switchyard.runs import collector
+        from switchyard import web
         self.web = web
         self.tmp = tempfile.TemporaryDirectory()
         raw = raw_config(self.tmp.name)
@@ -406,7 +409,7 @@ class Route(unittest.TestCase):
         os.makedirs(raw["server"]["state_dir"])
         self.cfg = config.parse(raw)
         self.collector = collector.Collector(self.cfg, sources={})
-        from switchyard import runner as runner_module
+        from switchyard.runs import runner as runner_module
         self.runner = runner_module.Runner(self.cfg, store.Store(os.path.join(self.tmp.name, "s.sqlite3")), self.collector)
         self.server = web.Server(0, self.collector, token="t" * 20, runner=self.runner)
         self.sched = web.make_scheduler(self.cfg, self.runner, self.collector, self.server)
