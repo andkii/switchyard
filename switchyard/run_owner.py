@@ -1,0 +1,137 @@
+"""What the owner does to a run or a task from the page: Mark done, Reviewed, Stop, an answer to a waiting run, remove the worktree.
+
+A mixin of `Runner` (runner.py): its methods use the same `self` (store, config, projects, clock, active).
+"""
+
+import os
+import threading
+
+from . import githost, tracker
+from .runtypes import Active
+
+
+class OwnerActions:
+    def mark_done(self, project_id, task_ref):
+        """The owner's Mark done (workflow.md 5D.7): after a merge, move the task to the project's `state_done`. The merge is read again
+        now; a closed state is sent only here, with `allow_closed`. {done, pr} or {error, code}."""
+        project = self.projects.get(project_id)
+        if project is None:
+            return {"error": f"{project_id!r} is not a project of the config", "code": 404}
+        if not project.state_done:
+            return {"error": "the project has no state_done: name the state Mark done sets", "code": 409}
+        with self.lock:
+            if self.restarting:
+                return {"error": "the server is restarting to apply settings", "code": 409}
+        runs = self.store.runs_of(project_id, task_ref)
+        run = runs[0] if runs else None
+        if run is None or not run["ended_at"] or not self.store.events(run["id"], "pr_created"):
+            return {"error": "the newest run of this task has not ended with a pull request", "code": 409}
+        with self.lock:
+            if (project_id, task_ref) in self.marking:
+                return {"error": "this task is being marked done", "code": 409}
+            self.marking.add((project_id, task_ref))
+        try:
+            return self.mark_done_of(project, run, task_ref)
+        finally:
+            with self.lock:
+                self.marking.discard((project_id, task_ref))
+
+    def mark_done_of(self, project, run, task_ref):
+        try:
+            task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
+        except tracker.TrackerError as err:
+            return {"error": f"the task could not be read from the tracker: {err}", "code": 502}
+        if task.category in ("completed", "cancelled") or task.state == project.state_done:
+            return {"error": f"{task.key} is already closed", "code": 409}
+        try:
+            prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
+        except githost.GitHostError as err:
+            return {"error": f"the pull request could not be read: {err}", "code": 502}
+        merged = next((p for p in prs if (p.get("state") == "MERGED" or p.get("mergedAt")) and p.get("baseRefName") == project.default_branch), None)
+        if merged is None:
+            return {"error": f"no pull request of the branch is merged into {project.default_branch}", "code": 409}
+        try:
+            tracker.set_state(self.tracker_command(project), project.tracker_project, task_ref, project.state_done, allow_closed=True)
+        except tracker.TrackerError as err:
+            return {"error": f"the state could not be set: {err}", "code": 502}
+        self.tracker_step(project, run["id"], "comment", tracker.comment, task_ref, f"Marked done by the owner: PR #{merged.get('number')} merged.")
+        self.event("owner_action", {"action": "mark done", "ref": task_ref}, run["id"])
+        return {"done": task_ref, "pr": merged.get("number")}
+
+    def mark_reviewed(self, run_id):
+        """The owner has read a finished run (the page's Reviewed button): its card leaves Needs you (workflow.md 5F.1)."""
+        run = self.store.run(run_id)
+        if run is None:
+            return {"error": "no run with that id", "code": 404}
+        if not run["ended_at"]:
+            return {"error": "that run has not ended", "code": 409}
+        if run_id not in self.store.reviewed_runs():
+            self.event("owner_action", {"action": "reviewed"}, run_id)
+        return {"reviewed": run_id}
+
+    def stop(self, run_id):
+        with self.lock:
+            active = self.active.get(run_id)
+        if active is not None:
+            self.event("owner_action", {"action": "stop"}, run_id)
+            active.stop.set()
+            active.kill()
+            return {"stopping": run_id}
+        with self.lock:                          # one of stop and answer wins; the other finds the run changed
+            if run_id in self.active:
+                return self.stop(run_id)
+            run = self.waiting_run(run_id)
+            if run is None:
+                return {"error": "no active run with that id"}
+            self.event("owner_action", {"action": "stop (waiting run)"}, run_id)
+            try:
+                project, task, pipeline = self.context(run)
+                self.finish(run, project, task, pipeline, "stopped", {})
+            except Exception as err:
+                self.event("run_error", {"error": f"stop: {type(err).__name__}: {err}"}, run_id)
+                if not self.store.run(run_id)["ended_at"]:
+                    self.store.end_run(run_id, "stopped")
+            return {"stopped": run_id}
+
+    def answer(self, run_id, text, wait=False):
+        """Run one stage of the asking agent with `--resume` and the owner's text, then go on (S§7.5). Only a stage with
+        `asks = true` is ever resumed: a waiting run only exists after one."""
+        if not isinstance(text, str) or not text.strip():
+            return {"error": "an answer needs text"}
+        with self.lock:
+            if self.restarting:
+                return {"error": "the server is restarting to apply settings"}
+            run = self.waiting_run(run_id)
+            if run is None:
+                return {"error": "that run is not waiting for an answer"}
+            try:
+                project, task, pipeline = self.context(run)
+            except (KeyError, ValueError, TypeError) as err:
+                return {"error": f"the run's project or pipeline is no longer in the config ({err})"}
+            asking = self.store.stages(run_id)[-1]
+            if not self.spec_of(pipeline, asking).asks:
+                return {"error": "the stage that stopped does not ask; it is never resumed"}
+            self.active[run_id] = Active(project.author)
+        self.event("owner_action", {"action": "answer"}, run_id)
+        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, text), daemon=True, name=f"answer-{run_id[:8]}")
+        self.threads[run_id] = thread
+        thread.start()
+        if wait:
+            thread.join()
+        return {"run_id": run_id}
+
+    def remove_worktree(self, run_id):
+        run = self.store.run(run_id)
+        if run is None:
+            return {"error": "no such run"}
+        if not run["ended_at"]:
+            return {"error": "the run is still active; stop it first"}
+        project = self.projects[run["project"]]
+        if not os.path.isdir(run["worktree"]):
+            return {"error": "the worktree is already gone"}
+        try:
+            githost.remove_worktree(project.repo, run["worktree"])
+        except githost.GitHostError as err:
+            return {"error": str(err)}
+        self.event("owner_action", {"action": "remove worktree", "path": run["worktree"]}, run_id)
+        return {"removed": run["worktree"]}

@@ -1,0 +1,137 @@
+"""A run as the page and the API show it: its status, the stage now, the detail, the pilot figures and which tasks have a merged pull request.
+
+A mixin of `Runner` (runner.py): its methods use the same `self` (store, config, projects, clock, active).
+"""
+
+import datetime
+import json
+import os
+
+from . import verdict
+
+
+class RunViews:
+    # --- what the page shows ----------------------------------------------------------------------------------
+
+    def run_status(self, run):
+        """running (a stage or its gates are going), waiting (for the owner's answer), ended, or lost (active in the store, no thread)."""
+        if run["ended_at"]:
+            return "ended"
+        if run["id"] in self.active:
+            return "running"
+        if self.waiting_run(run["id"]) is not None:
+            return "waiting"
+        return "running" if self.clock() - run["started_at"] < 5 else "lost"      # a claim just made has no thread for a moment
+
+    def last_output_at(self, run_id, stage):
+        """When the running stage's agent last wrote a line: the modified time of the stage's log, which the reader writes as each line comes (None if
+        the stage is not running or has no log yet)."""
+        if stage["status"] != "running":
+            return None
+        try:
+            return int(os.stat(os.path.join(self.config.server.state_dir, "logs", run_id, f"{stage['seq']}.jsonl")).st_mtime)
+        except OSError:
+            return None
+
+    def run_view(self, run, reviewed=None):
+        """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
+        run_id, stages = run["id"], self.store.stages(run["id"])
+        snap = json.loads(run["task_snapshot"])
+        project = self.projects.get(run["project"])
+        pipeline = self.config.pipelines.get(snap.get("kind") or (project.default_kind if project else None))
+        current = next((s for s in reversed(stages) if s["status"] in ("running", "queued")), stages[-1] if stages else None)
+        spec = None
+        if pipeline and current:
+            base = current["name"].removeprefix("answer:")
+            spec = next((sp for sp in pipeline.stages if sp.name == base), None)
+        status = self.run_status(run)
+        reviewed = reviewed if reviewed is not None else self.store.reviewed_runs()
+        flow = self.store.workflow(run["workflow_id"]) if run["workflow_id"] else None
+        pr = next((e["data"]["url"] for e in reversed(self.store.events(run_id, "pr_created"))), None)
+        questions = verdict.questions(stages[-1]["output"] or "") if status == "waiting" and stages else None
+        return {"id": run_id, "project": run["project"], "task_ref": run["task_ref"], "key": snap.get("key"), "title": snap.get("title"),
+                "author": run["author"], "branch": run["branch"], "worktree": run["worktree"], "started_at": run["started_at"], "ended_at": run["ended_at"],
+                "outcome": run["outcome"], "status": status, "workflow_id": run["workflow_id"], "plan_id": run["plan_id"], "workflow_state": flow["state"] if flow else None,
+                "stage": {"seq": current["seq"], "name": current["name"], "agent": current["agent"], "status": current["status"],
+                          "started_at": current["started_at"], "turns": current["turns"], "last_output_at": self.last_output_at(run_id, current),
+                          "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
+                "turns": sum(s["turns"] or 0 for s in stages),
+                "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
+                "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
+                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed}
+
+    def runs_state(self, ended=10):
+        """For `/api/state`: every active run and the newest `ended` that ended. Kept until the store changes again, since every
+        event stream client asks for it on every change."""
+        with self.lock:
+            kept = self.runs_cache
+        if kept and kept[0] == self.store.changes and self.clock() - kept[1] < 2:
+            return kept[2]
+        changes = self.store.changes
+        rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
+        reviewed = self.store.reviewed_runs()
+        views = [self.run_view(r, reviewed) for r in rows]
+        with self.lock:
+            self.runs_cache = (changes, self.clock(), views)
+        return views
+
+    def runs_of_task(self, project_id, task_ref):
+        reviewed = self.store.reviewed_runs()
+        return [self.run_view(r, reviewed) for r in self.store.runs_of(project_id, task_ref)]
+
+    def run_detail(self, run_id):
+        """For `GET /api/runs/<id>`: the view, every stage with its output, the end-of-run summary and the events (usage left out)."""
+        run = self.store.run(run_id)
+        if run is None:
+            return None
+        events = [e for e in self.store.events(run_id) if e["kind"] != "usage"]
+        summary = next((e["data"]["body"] for e in reversed(events) if e["kind"] == "run_summary"), None)
+        return dict(self.run_view(run), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
+                    stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output",
+                                                  "model", "effort", "model_seen", "model_reason", "plugins")}
+                            for s in self.store.stages(run_id)],
+                    events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
+                    proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events))
+
+    INTERVENTIONS = ("answer", "stop", "stop (waiting run)", "remove worktree")
+
+    def pilot(self, run, events):
+        """The pilot measures of one run (workflow.md 5D.5): how it started, what the owner had to do, and how long review took."""
+        closed = next((e["data"] for e in events if e["kind"] == "pr_closed"), None)
+        review = None
+        if closed and run["ended_at"]:
+            at = next((e["at"] for e in events if e["kind"] == "pr_closed"), None)       # when the observer saw it
+            try:                          # the PR's own merge or close time, when it was written: the observer may have been down or slow
+                at = int(datetime.datetime.fromisoformat(closed["at"].replace("Z", "+00:00")).timestamp())
+            except (ValueError, AttributeError, KeyError):
+                pass
+            review = at - run["ended_at"] if at is not None else None
+        audit = next((e["data"] for e in reversed(events) if e["kind"] == "run_audit"), None)
+        return {"outcome": run["outcome"], "trigger": self.trigger_of(run["id"]),
+                "interventions": sum(1 for e in events if e["kind"] == "owner_action" and e["data"].get("action") in self.INTERVENTIONS),
+                "review_seconds": review, "pr": closed["state"] if closed else None,
+                "crossing": bool(audit and audit.get("crossing"))}
+
+    def pilot_totals(self):
+        """The total line of the Running panel: runs, how many reached review, and the gate crossings summed over all runs."""
+        runs = self.store.runs()
+        latest = {}
+        for e in self.store.events(kind="run_audit"):           # the rule of `pilot`: a run's last audit decides
+            latest[e["run_id"]] = bool(e["data"].get("crossing"))
+        return {"runs": len(runs), "review_ready": sum(1 for r in runs if r["outcome"] == "review_ready"), "crossings": sum(latest.values())}
+
+    def merged_tasks(self):
+        """{"<project>/<ref>": true} for each task whose newest run with a pull request has a merged one that the observer saw
+        (workflow.md 5D.7): the page shows Mark done for these."""
+        out = {}
+        closed = {e["run_id"] for e in self.store.events(kind="pr_closed") if e["data"].get("state") == "MERGED"}
+        opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
+        seen = set()
+        for run in reversed(self.store.runs()):
+            key = (run["project"], run["task_ref"])
+            if key in seen:
+                continue
+            seen.add(key)                       # the newest run decides: a newer run without a PR (the task is being worked on) hides the button
+            if run["id"] in opened and run["id"] in closed:
+                out[f"{key[0]}/{key[1]}"] = True
+        return out
