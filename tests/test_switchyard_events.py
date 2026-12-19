@@ -186,8 +186,35 @@ class Writing(Base):
             self.assertTrue(s.failure("run_error", {"error": "x"}))
         self.assertEqual(len(s.events()), 5)
 
+    def test_a_snapshot_that_is_null_or_not_an_object_has_no_task_key(self):
+        for snapshot in (None, "null", "[]", "{", '{"key": 5}'):
+            self.assertIsNone(store.Store._snapshot_key(snapshot), snapshot)
+        self.assertEqual(store.Store._snapshot_key('{"key": "SW-1"}'), "SW-1")
+
+    def test_the_log_line_of_an_event_in_a_transaction_comes_after_the_commit(self):
+        s = self.open()
+        seen = []
+        with mock.patch.object(store.Store, "_log_event", side_effect=lambda *a: seen.append(len(s.events()))):
+            with s.transaction():
+                s.event("tracker_error", {"what": "w"})
+                self.assertEqual(seen, [])
+            self.assertEqual(seen, [1])
+            with self.assertRaises(RuntimeError):
+                with s.transaction():
+                    s.event("tracker_error", {"what": "w"})
+                    raise RuntimeError("rolled back")
+            self.assertEqual(seen, [1])
+            s.event("tracker_error", {"what": "w"})
+            self.assertEqual(seen, [1, 2])
+
 
 class Failure(Base):
+    def test_a_closed_store_whose_log_raises_still_returns_false(self):
+        s = self.open()
+        s.close()
+        with mock.patch.object(store.LOG, "error", side_effect=OSError("closed")):
+            self.assertIs(s.failure("git_error", {"what": "push"}), False)
+
     def test_a_closed_store_returns_false_and_logs_an_error_line(self):
         s = self.open()
         s.close()
@@ -250,7 +277,7 @@ class Failure(Base):
         self.assertTrue(s.failure("run_error", {"error": "x"}))
         self.assertEqual(len(s.events(kind="run_error")), 2)
 
-    def test_the_held_keys_start_empty_are_bounded_and_a_failed_write_does_not_hold(self):
+    def test_the_held_keys_start_empty_drop_old_entries_and_a_failed_write_does_not_hold(self):
         s = self.open()
         self.assertEqual(s._held, {})
         captured(lambda: [s.failure("git_error", {"what": f"w{i}"}, throttle=True) for i in range(store.THROTTLE_KEYS_MAX + 1)])
@@ -321,7 +348,7 @@ class Query(QueryBase):
         self.assertEqual(self.ids(run="aaaa", kind=("tracker_error",), errors=True, limit=1), [4])
 
     def test_a_run_that_is_not_a_prefix_of_at_least_4_hex_digits_is_refused(self):
-        for bad in ("aaa", "", "zzzz", "aa%a", "aa_a"):
+        for bad in ("aaa", "", "zzzz", "aa%a", "aa_a", 1234, b"aaaa", ["aaaa"]):
             with self.assertRaises(ValueError, msg=bad):
                 records.query(self.s, run=bad)
 

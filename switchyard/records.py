@@ -41,7 +41,7 @@ def query(store, *, run=None, task=None, kind=(), since=None, errors=False, limi
     `errors`: level `error` only; `limit`: at most MAX_LIMIT. Each row is {id, at, time, level, kind, run_id, task, message, data, seen}."""
     clauses, args = [], []
     if run is not None:
-        if len(run) < MIN_RUN_PREFIX or set(run) - set(string.hexdigits + "-"):
+        if not isinstance(run, str) or len(run) < MIN_RUN_PREFIX or set(run) - set(string.hexdigits + "-"):
             raise ValueError(f"a run is given by at least {MIN_RUN_PREFIX} hexadecimal digits of its id, not {run!r}")
         clauses.append("run_id LIKE ? ESCAPE '\\'")
         args.append(_escape(run.lower()) + "%")

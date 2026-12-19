@@ -177,7 +177,7 @@ EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
     "retention": EventKind("info", False, ("run_files", "events")),
 }
 THROTTLE_S = 300            # Store.failure(throttle=True): one event per key in this many seconds
-THROTTLE_KEYS_MAX = 500     # the throttle's dict drops entries older than THROTTLE_S when it passes this
+THROTTLE_KEYS_MAX = 500     # the throttle's dict drops the entries older than THROTTLE_S when it passes this (entries all inside the window stay)
 MESSAGE_MAX = 300
 EVENT_COLUMNS_ADDED = ("level", "task")
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
@@ -284,7 +284,8 @@ class Store:
             if column not in have:
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
         self._held = {}                     # Store.failure's throttle: key -> [last written at, count held back]; empty at every start
-        self._held_lock = threading.Lock()  # not the database lock: a held-back event never waits for the database
+        self._unlogged = threading.local()  # .lines: the log lines an open transaction of this thread holds back until its commit
+        self._held_lock = threading.Lock() # not the database lock: a held-back event never waits for the database
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(events)")}
         added = [column for column in EVENT_COLUMNS_ADDED if column not in have]
         for column in added:
@@ -313,7 +314,7 @@ class Store:
     def _snapshot_key(snapshot):
         try:
             key = json.loads(snapshot).get("key")
-        except (ValueError, AttributeError):
+        except (ValueError, TypeError, AttributeError):
             return None
         return key if isinstance(key, str) and key else None
 
@@ -322,12 +323,17 @@ class Store:
         """A row and its audit event together or not at all, one writer at a time (other processes wait)."""
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
+            self._unlogged.lines = []       # log lines of the events written inside, written after the commit
             try:
                 yield
             except BaseException:
+                self._unlogged.lines = None
                 self.db.execute("ROLLBACK")
                 raise
+            lines, self._unlogged.lines = self._unlogged.lines, None
             self.db.execute("COMMIT")
+        for line in lines:                  # outside the database lock, after the commit
+            self._log_event(*line)
 
     def now(self):
         return int(self.clock())
@@ -567,8 +573,11 @@ class Store:
                         (self.now(), run_id, kind, json.dumps(data, sort_keys=True), level, task))
         if kind != "usage":                 # a usage reading changes nothing the run views show
             self.changed()
-        if mirror and level != "info":      # after the insert; the log never calls the store, so it cannot come back here
-            self._log_event(kind, data, run_id, task, level)
+        if mirror and level != "info":      # the log never calls the store, so it cannot come back here
+            if getattr(self._unlogged, "lines", None) is not None:
+                self._unlogged.lines.append((kind, data, run_id, task, level))      # inside a transaction: after its commit
+            else:
+                self._log_event(kind, data, run_id, task, level)
 
     @staticmethod
     def _log_event(kind, data, run_id, task, level):
@@ -609,7 +618,10 @@ class Store:
                 raise
             return True
         except Exception as err:
-            LOG.error(f"event not stored: {type(err).__name__}: {err}", run=run_id, task=task)
+            try:
+                LOG.error(f"event not stored: {type(err).__name__}: {err}", run=run_id, task=task)
+            except Exception:               # never raises, whatever the log does
+                pass
             return False
 
     def prune_events(self, before, protect):
