@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The parts of `Runner` and of `Handler` declare what they share (`runner/base.py`, `web/routes/base.py`: the attributes `__init__` sets and the methods one part calls on another), so a type checker can follow them. Pyrefly's default preset went from 516 errors to 106 on `switchyard/`, with no change to behaviour. `web/routes/runs.py` imports `urllib.parse` instead of relying on another module to have loaded it.
 - The API's routes are a table (`web/router.py`: method, path, handler, and whether it is the page's own request) instead of `if path == ...` chains in `do_GET` and `do_POST`; one `Handler.dispatch` reads it. The design actions (`request_changes`, `approve`, `stop`, ...) are a table too. Behaviour is the same, except that a path with extra segments (such as `/api/setup/a/b`) is a 404, where it used to reach the handler of its last segment.
 - `web.py` and `runner.py` are packages now: `web/` (with the routes in `web/routes/`) and `runner/` (with the parts of `Runner` as `gates.py`, `finish.py`, `views.py`, `owner.py`, `recovery.py`, `types.py`), instead of `web_*.py` and `run_*.py` files side by side. `import switchyard.web` and `switchyard.runner` and every name they had are unchanged.
 - The shared engineering laws (the `eng-laws` repository, pinned at v0.1.5) are a submodule at `.eng-laws` and are imported by `CLAUDE.md`, so every agent that works in this repository reads them: declarative before imperative, cold review, no silent exit paths, smallest sufficient change.

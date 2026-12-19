@@ -12,9 +12,10 @@ from dataclasses import asdict
 from .. import githost, tracker
 from ..store import ActiveRun
 from .types import Active, Refused
+from .base import RunnerBase
 
 
-class Gates:
+class Gates(RunnerBase):
     # --- usage -------------------------------------------------------------------------------------------------
 
     def usage_readings(self, agent):

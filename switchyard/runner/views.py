@@ -8,9 +8,10 @@ import json
 import os
 
 from .. import verdict
+from .base import RunnerBase
 
 
-class RunViews:
+class RunViews(RunnerBase):
     # --- what the page shows ----------------------------------------------------------------------------------
 
     def run_status(self, run):

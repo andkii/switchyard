@@ -14,9 +14,10 @@ from ... import term
 from ...drivers import claude
 
 MAX_QUESTION = 4000
+from .base import RouteBase
 
 
-class SessionRoutes:
+class SessionRoutes(RouteBase):
     def ask(self):
         """POST /api/ask {text, conversation}: streams the Ask's page events as JSON lines (section 9.5)."""
         asker = self.server.asker
