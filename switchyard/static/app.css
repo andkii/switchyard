@@ -291,7 +291,7 @@ body.dragging iframe { pointer-events: none; }
   .setting-edit { grid-column: 1 / -1; grid-row: 2; }
 }
 .note { font-size: .85em; }
-.note.good { color: var(--green); }
+.note.good, .good { color: var(--green); }
 .muted { color: var(--muted); font-weight: 400; }
 
 /* runs, pending actions */

@@ -55,7 +55,30 @@ export const designPrOpen = (snap, w) => {
 export const designPrText = (snap, w) => w.design_pr ? `PR #${w.design_pr}${designPrOpen(snap, w) ? " open" : ""}` : null;
 
 /**
- * Where a piece of a design stands: merged, waiting for the pieces it comes after, or free to run. Null for a task that is not a piece.
+ * Where a piece of a design stands, in words: merged; what it waits for (the design's own pull request while it is open, the pieces it comes after that are
+ * not merged); its task being already started or finished, which no run can start; or free to run.
+ * @param {Snapshot | null} snap
+ * @param {string} projectId
+ * @param {Workflow} w the design the piece belongs to
+ * @param {WorkflowChild} c the piece
+ * @returns {string}
+ */
+function pieceStatus(snap, projectId, w, c) {
+  const live = /** @param {string} id */ id => w.children.find(x => x.plan_id === id && !x.dropped);           // a dropped piece never runs: nothing waits for it
+  const deps = c.depends_on.map(live).filter(Boolean);
+  const merged = /** @param {WorkflowChild} x */ x => !!(snap && snap.merged && snap.merged[`${projectId}/${x.task_ref}`]);
+  if (merged(c)) return "merged";
+  if (designPrOpen(snap, w)) return `waits for design PR #${w.design_pr} to merge`;
+  const waiting = deps.filter(x => !merged(x));       // a piece may run once the pull request of each piece it comes after is merged (workflow.md 6.3)
+  if (waiting.length) return "waits for " + waiting.map(x => x.task_key).join(", ");
+  const list = snap && snap.tasks && snap.tasks[projectId];
+  const task = Array.isArray(list) ? list.find(t => t.ref === c.task_ref) : null;
+  if (task && !["backlog", "unstarted"].includes(task.category)) return `its task is ${task.state}: no run can start it`;          // the gates refuse a task that is not unstarted
+  return deps.length ? "ready: " + deps.map(x => x.task_key).join(", ") + " merged" : "ready: first piece";
+}
+
+/**
+ * Where a piece of a design stands, for the task that is the piece. Null for a task that is not a piece.
  * @param {Snapshot | null} snap
  * @param {string} projectId
  * @param {Task} t
@@ -63,14 +86,28 @@ export const designPrText = (snap, w) => w.design_pr ? `PR #${w.design_pr}${desi
  */
 export function afterText(snap, projectId, t) {
   const hit = planChild(snap, projectId, t);
-  if (!hit) return null;
-  const live = id => hit.w.children.find(x => x.plan_id === id && !x.dropped);           // a dropped piece never runs: nothing waits for it
-  const deps = hit.c.depends_on.map(live).filter(Boolean);
-  const merged = c => !!(snap && snap.merged && snap.merged[`${projectId}/${c.task_ref}`]);
-  if (merged(hit.c)) return "merged";
-  if (designPrOpen(snap, hit.w)) return `waits for design PR #${hit.w.design_pr} to merge`;
-  const waiting = deps.filter(c => !merged(c));       // a piece may run once the pull request of each piece it comes after is merged (workflow.md 6.3)
-  return waiting.length ? "waits for " + waiting.map(c => c.task_key).join(", ") : deps.length ? "ready: " + deps.map(c => c.task_key).join(", ") + " merged" : "ready: first piece";
+  return hit ? pieceStatus(snap, projectId, hit.w, hit.c) : null;
+}
+
+/**
+ * A design's pieces by what they depend on: those with nothing to wait for first, then each level after the pieces it comes after, with what blocks each.
+ * A dropped piece is last. A loop in `depends_on` does not hang it: a piece counts its way down at most once.
+ * @param {Snapshot | null} snap
+ * @param {Workflow} w
+ * @returns {{child: WorkflowChild, depth: number, text: string, ready: boolean}[]}
+ */
+export function piecesByDependency(snap, w) {
+  const byId = new Map(w.children.map(c => [c.plan_id, c]));
+  /** @type {Map<string, number>} */
+  const depth = new Map();
+  /** @param {string} id @param {string[]} [seen] @returns {number} */
+  const level = (id, seen = []) => {
+    if (!depth.has(id)) depth.set(id, 1 + Math.max(0, ...(byId.get(id)?.depends_on || []).filter(d => byId.has(d) && !seen.includes(d) && d !== id && !byId.get(d)?.dropped).map(d => level(d, [...seen, id]))));
+    return /** @type {number} */ (depth.get(id));
+  };
+  const rows = w.children.map((child, i) => ({child, i, depth: child.dropped ? Infinity : level(child.plan_id), text: child.dropped ? "dropped: nothing waits for it" : pieceStatus(snap, w.project, w, child)}));
+  rows.sort((a, b) => a.depth - b.depth || a.i - b.i);
+  return rows.map(r => ({child: r.child, depth: r.depth, text: r.text, ready: r.text.startsWith("ready")}));
 }
 
 /**
