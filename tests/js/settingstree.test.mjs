@@ -22,8 +22,8 @@ test("a group of fields inside an entry is a group inside that entry's group", (
   assert.deepEqual(claude.rows.map(([p]) => p.join(".")), ["agents.claude.command"]);
   assert.deepEqual(claude.groups.map(g => g.title), ["Tool lists per role"]);
   assert.deepEqual(claude.groups[0].groups.map(g => g.title), ["Write role"]);
-  assert.equal(sizeOf(claude), 2);
-  assert.equal(sizeOf(root), 3);
+  assert.equal(sizeOf(claude), 2);          // its own setting and the one group, not the settings inside that group
+  assert.equal(sizeOf(root), 2);            // the two agents, not their settings
 });
 
 test("a setting the schema does not know stays flat in the section", () => {
