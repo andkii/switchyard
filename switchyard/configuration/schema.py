@@ -221,7 +221,7 @@ class Stage(Model):
 
 
 class Pipeline(Model):
-    output: Output = Field(title="Output", description="pr and design: must contain a write stage, and Switchyard pushes and opens the pull request; report: read stages only.")
+    output: Output = Field(title="Output", description="pr and design: must contain a write stage, and Switchyard pushes and opens the pull request; report: read stages only. It is what the pipeline is for, so it is chosen when the pipeline is made and not changed after.", json_schema_extra=IDENTITY)
     run_caps: Caps = Field(title="Run caps", description="For the whole run.")
     stages: Annotated[list[Stage], Field(min_length=1)] = Field(title="Stages")
     proposals_from: str | None = Field(None, title="Follow-ups read from", description="The stage whose output may end with a Follow-ups section; unset: the first stage.",
