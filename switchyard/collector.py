@@ -5,12 +5,11 @@ Nothing here is stored: every value comes from its source of truth on each refre
 """
 import json
 import os
-import sys
 import threading
 import time
 from dataclasses import asdict
 
-from . import githost, tracker
+from . import githost, logs, tracker
 from .drivers import claude, codex
 from .model import OPEN_CATEGORIES
 
@@ -23,8 +22,11 @@ INTERVALS = {"hand_sessions": 10, "claude_usage": 10, "tasks": 60, "prs": 60, "c
 CLEARED_ON_ERROR = {"claude_usage", "codex_usage"}
 
 
+LOG = logs.logger("collector")
+
+
 def log(message):
-    print(time.strftime("%H:%M:%S"), message, file=sys.stderr, flush=True)
+    LOG.error(message)
 
 
 def describe(err):

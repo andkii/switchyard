@@ -6,10 +6,13 @@ only what it needs to be audited: the task as the agents were told it, the branc
 import json
 import contextlib
 import sqlite3
-import sys
 import threading
 import time
 import uuid
+
+from . import logs
+
+LOG = logs.logger("store")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -224,7 +227,7 @@ class Store:
             except Exception as err:        # a page that cannot be told must not fail a write
                 if not self.warned:
                     self.warned = True
-                    print(f"store: telling the page failed: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+                    LOG.error(f"telling the page failed: {type(err).__name__}: {err}")
 
     def close(self):
         self.db.close()

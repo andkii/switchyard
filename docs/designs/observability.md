@@ -86,7 +86,7 @@ class Logger:                      # logs.logger("collector")
     def error(self, message, *, run=None, wf=None, task=None): ...
 
 def set_secrets(provider): ...     # provider() -> iterable of str; stored in the module
-def forget_secrets(): ...          # drops the cached values: the next line calls the provider again
+def forget_secrets(): ...          # marks the cached values stale, keeps them in use: the next line calls the provider again
 def destination(): ...             # section 4.5
 def install_hooks(store): ...      # section 4.6
 ```

@@ -202,16 +202,20 @@ def forms(value):
     return {value, json.dumps(value)[1:-1], *quoted, *lowered}
 
 
-def scrub(text, command, env):
-    """`text` with every declared secret's value, as the adapter was given it in `env`, replaced by `***`. A value shorter than
-    a stored secret may be (MIN_SECRET_CHARS) is left alone: replacing "a" would destroy every message."""
+def scrub_values(text, values):
+    """`text` with each of `values` (and its forms, `forms`) replaced by `***`. A value shorter than a stored secret may be
+    (MIN_SECRET_CHARS) is left alone: replacing "a" would destroy every message."""
     if not text:
         return text
-    values = set()
-    for name in getattr(command, "secrets", ()):
-        value = env.get(name)
+    found = set()
+    for value in values:
         if value and len(value) >= MIN_SECRET_CHARS:
-            values |= forms(value)
-    for value in sorted(values, key=len, reverse=True):      # the longest first: a short one inside a long one must not split it
+            found |= forms(value)
+    for value in sorted(found, key=len, reverse=True):      # the longest first: a short one inside a long one must not split it
         text = text.replace(value, "***")
     return text
+
+
+def scrub(text, command, env):
+    """`text` with every declared secret's value, as the adapter was given it in `env`, replaced by `***` (see scrub_values)."""
+    return scrub_values(text, (env.get(name) for name in getattr(command, "secrets", ())))

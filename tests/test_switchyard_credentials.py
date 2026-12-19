@@ -331,6 +331,14 @@ class Scrubbing(Base):
         env = {"PLANE_A_KEY": "abcdefgh", "PLANE_B_KEY": "abcdefgh-and-more"}
         self.assertEqual(credentials.scrub("x abcdefgh-and-more y", cfg.trackers["plane"], env), "x *** y")
 
+    def test_scrub_values_leaves_short_values_alone_and_replaces_the_longest_form_first(self):
+        self.assertEqual(credentials.scrub_values("a banana abcdefg", ["a", "abcdefg"]), "a banana abcdefg")      # 1 and 7 characters
+        self.assertEqual(credentials.scrub_values("x abcdefgh-and-more y", ["abcdefgh", "abcdefgh-and-more"]), "x *** y")
+        quoted = urllib.parse.quote("p@ss/word+key=12345", safe="")
+        self.assertEqual(credentials.scrub_values(f"GET /x?k={quoted}", ["p@ss/word+key=12345"]), "GET /x?k=***")
+        self.assertEqual(credentials.scrub_values("", ["abcdefgh"]), "")
+        self.assertEqual(credentials.scrub_values("abcdefgh", []), "abcdefgh")
+
     def test_a_short_environment_value_is_left_alone_so_messages_survive(self):
         text = credentials.scrub("a banana", self.config.trackers["plane"], {"PLANE_API_KEY": "a"})
         self.assertEqual(text, "a banana")
