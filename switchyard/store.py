@@ -6,7 +6,6 @@ only what it needs to be audited: the task as the agents were told it, the branc
 import json
 import contextlib
 import sqlite3
-import sys
 import threading
 import time
 import uuid
@@ -137,6 +136,9 @@ EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended"
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from .model import WORKFLOW_STATES  # noqa: E402
+from . import logs  # noqa: E402
+
+LOG = logs.logger("store")
 WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
 RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
@@ -224,7 +226,7 @@ class Store:
             except Exception as err:        # a page that cannot be told must not fail a write
                 if not self.warned:
                     self.warned = True
-                    print(f"store: telling the page failed: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+                    LOG.error(f"telling the page failed: {type(err).__name__}: {err}")
 
     def close(self):
         self.db.close()

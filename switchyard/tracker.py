@@ -1,11 +1,12 @@
 """Run a tracker command and validate its JSON (design section 6.3)."""
 import json
 import subprocess
-import sys
 import time
 
-from . import credentials
+from . import credentials, logs
 from .model import CATEGORIES, CLOSED_CATEGORIES, Task, TrackerState
+
+LOG = logs.logger("tracker")
 
 
 class TrackerError(RuntimeError):
@@ -17,8 +18,7 @@ def call(command, request, timeout=60):
     try:
         return run(command, request, timeout)
     finally:      # how long each tracker call takes, so a slow one is seen in the log and not guessed
-        print(time.strftime("%H:%M:%S"), f"tracker {request.get('op')} {request.get('project')}: "
-              f"{time.monotonic() - started:.2f}s", file=sys.stderr, flush=True)
+        LOG.info(f"{request.get('op')} {request.get('project')}: {time.monotonic() - started:.2f}s", task=request.get("ref"))
 
 
 def run(command, request, timeout):
@@ -41,7 +41,7 @@ def run(command, request, timeout):
     if proc.returncode != 0:
         raise TrackerError(f"{op}: exit {proc.returncode}: {stderr[-300:]}")
     for line in stderr.splitlines()[-5:]:      # an adapter's diagnostics, kept in the log
-        print(time.strftime("%H:%M:%S"), f"tracker {op} {request.get('project')}: {line[:200]}", file=sys.stderr, flush=True)
+        LOG.info(f"{op} {request.get('project')}: {line[:200]}", task=request.get("ref"))
     try:
         out = json.loads(proc.stdout)
     except ValueError as err:

@@ -7,11 +7,10 @@ pause). It starts paused, and a gate crossing pauses it.
 """
 import json
 import os
-import sys
 import threading
 import time
 
-from . import credentials, githost
+from . import credentials, githost, logs
 
 FILE = "scheduler.json"
 TICK_S = 60
@@ -25,8 +24,7 @@ PROJECT_GATES = {"project", "selftest", "hooks_path", "fetch"}
 AGENT_GATES = {"usage", "concurrency"}
 
 
-def log(message):
-    print(time.strftime("%H:%M:%S"), f"scheduler: {message}", file=sys.stderr, flush=True)
+LOG = logs.logger("scheduler")
 
 
 class Scheduler:
@@ -119,7 +117,7 @@ class Scheduler:
                 if duty == self.check_crossings:
                     self.crossings_failed = True
                 self.last_error = f"{getattr(duty, '__name__', 'duty')}: {type(err).__name__}: {err}"
-                log(self.last_error)
+                LOG.error(self.last_error)
         if not failed and not self.dispatch_error:
             self.last_error = None
 
@@ -169,7 +167,7 @@ class Scheduler:
                 reason = f"run {(event['run_id'] or '')[:8]} crossed a gate: {'; '.join(event['data'].get('reasons', []))}"
         if reason:
             self.write_state(paused=True, reason=reason, crossings_seen=newest)
-            log(f"paused: {reason}")
+            LOG.warn(f"paused: {reason}")
         elif newest != state["crossings_seen"]:
             self.write_state(crossings_seen=newest)
 
@@ -267,7 +265,7 @@ class Scheduler:
                 except Exception as err:            # one candidate's bug must not cost the others their turn (5D.2)
                     self.dispatch_error = True
                     self.last_error = f"dispatch {key}: {type(err).__name__}: {err}"
-                    log(self.last_error)
+                    LOG.error(self.last_error)
                     continue
             if "run_id" in result:
                 self.last_gate.pop(key, None)

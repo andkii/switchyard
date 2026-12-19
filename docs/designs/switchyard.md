@@ -661,3 +661,13 @@ P0 (R§7) settled the Claude print-mode flags, the guard under `-p` when loaded 
 P1.6 spikes (R§7.4) settled every section 9.5 item: inline `--mcp-config` with `--strict-mcp-config`, `--tools ""` keeping MCP tools, `--allowedTools` for MCP tools under `-p`, environment inheritance, `initialize` with protocol version `2025-11-25` after an unanswered `server/discover`, and the `stream-json` lines for answer text.
 
 Before P4 (Codex), carried from R§6: `codex exec --json` events and rate limits; `codex exec review` scope; Codex commits in linked worktrees; the guard as a Codex hook.
+
+## 16. Observability of Switchyard itself
+
+The design is `docs/designs/observability.md` (O§n); this section holds what is built, one part per step.
+
+**The log (O§4.1, built).** Switchyard's own log lines go through one function, `switchyard/logs.py`, to `sys.stderr` as it is at the time of the call. A line is `date time zone LEVEL source [run= wf= task=] message`: the local clock with the zone as `+hhmm`, a level of `INFO`, `WARN` or `ERROR`, and a source from the closed tuple `logs.SOURCES` (`collector scheduler tracker store runner workflow retention web`; `logs.logger(name)` raises `ValueError` for any other name). The context is the first 8 characters of the run and workflow ids and the tracker key, each only when the line concerns one. A message is one line (a CR or LF becomes `\n`, another control character `?`) and is cut at 2000 characters with `…(+N)`. The log function never raises and never calls the store.
+
+**Scrubbing.** `credentials.scrub_values(text, values)` replaces each value and its forms by `***` (a value under `MIN_SECRET_CHARS` is left alone, the longest form first); `credentials.scrub` is built on it. `logs.set_secrets(provider)` sets where the values come from, `logs.forget_secrets()` drops the cache; the provider is called at most once every 5 seconds. With no provider nothing is replaced. Calling `set_secrets` from `serve` and `forget_secrets` from the routes that write credentials are later steps of the design.
+
+**Call sites so far.** `collector`, `scheduler`, `tracker` (with `task=` when the request carries a ref) and `store` (a page that cannot be told) write through it instead of printing to stderr. The other sources have their call sites in later steps.
