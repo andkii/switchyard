@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After the owner approves a design, its design runs no longer come back as "finished" rows in Needs you: a design run is a row of its own only while its design is still designing or revising (the run state carries `workflow_state`).
 - Needs you shows a design that waits for the owner once, whatever its number of runs: one row per design (awaiting your review, failed or needing rework) that opens its drawer, and the design runs of a workflow no longer appear as separate "finished" rows. Child runs (code to review) still do. The state of a run now carries `workflow_id` and `plan_id`, and a design's view its task's key and title.
 - A restart no longer throws away a run's finished stages (SWYD-37): at start, a run lost between two stages (the next stage never started) goes on from that stage in a new thread instead of being ended as failed, so Retry does not rerun the pipeline from its first stage. A `run_resumed` event names the stage. A run whose stage was running, whose end had begun, whose worktree is gone, or whose selftest marker is stale is still ended as failed.
 - Fixed a deadlock that froze the page and left a finished run never marked ended: a store write holds the store's lock and tells the collector (`poke`, which takes the collector's lock), while the page's state read held the collector's lock and read the approvals from the store. The state read now copies the sources' values under the collector's lock and reads the approvals after releasing it.
