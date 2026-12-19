@@ -126,6 +126,8 @@ class Limits(Model):
     max_unreviewed: Positive = Field(_LIMITS.max_unreviewed, title="Runs awaiting you before the scheduler stops",
                                      description="The scheduler starts nothing while this many runs await the owner.")
     max_auto_runs_per_day: Positive = Field(_LIMITS.max_auto_runs_per_day, title="Runs the scheduler may start in 24 hours")
+    stall_seconds: Positive = Field(_LIMITS.stall_seconds, title="Quiet time before a stage is flagged (seconds)",
+                                    description="A running stage whose agent has written nothing for this long is shown as possibly stuck. Nothing is stopped: the stage's own caps decide.")
 
 
 class WriteRole(Model):

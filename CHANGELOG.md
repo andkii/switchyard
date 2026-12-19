@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A running stage shows the name of the tool its agent is in the middle of (SWYD-35), in the Running row and now also in the run drawer; only the name is kept, in memory, and never the call's input. How long a stage may be quiet before it is flagged "may be stuck" is a setting, `[limits].stall_seconds` (default 300, as the fixed value was); the rule is in `runmodel.js` and tested.
 - The number beside a fold in the Settings drawer counts its direct children (the settings and the groups in it), not everything inside: "Pipelines (3)" is three pipelines. The "n changed" beside it still counts every change inside.
 - A pipeline's `output` (pr, report or design) is shown read-only in the Settings drawer: it says what the pipeline is for, so it is not something to change after the pipeline is made.
 - A refused settings save names the settings that are wrong: the answer carries `problems`, a list of `{path, message}` (an entry of a stage list is named by its name), and the Settings drawer marks each row with the reason, opens the fold it is in and clears the mark when the value is edited. A rule that spans tables (a project's tracker is not defined) still shows only as the message in the bar.

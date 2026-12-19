@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
-import {BAD_OUTCOME, needsRuns, taskKey} from "./runmodel.js";
+import {BAD_OUTCOME, needsRuns, silentFor, stalled, taskKey} from "./runmodel.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
@@ -15,21 +15,17 @@ export function capsText(r) {
   if (!st) return "starting";
   const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
   const c = st.caps;
-  const quiet = silentFor(r);
+  const quiet = silentFor(r, now());
   return [st.name, `${mmss(sec)}${c ? "/" + mmss(c.seconds) : ""}`, `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`,
-          ...(quiet === null ? [] : [`· output ${quiet < 5 ? "now" : mmss(quiet) + " ago"}${quiet > STALL_S ? " (quiet: may be stuck)" : ""}`])].join(" ");
+          ...(r.status === "running" && st.tool ? [`· ${st.tool}`] : []),
+          ...(quiet === null ? [] : [`· output ${quiet < 5 ? "now" : mmss(quiet) + " ago"}${stalled(r, now()) ? " (quiet: may be stuck)" : ""}`])].join(" ");
 }
 
-// How long the running stage's agent has written nothing. A display aid only (the stage's wall-clock and turn caps still decide): a model thinking
-// or a long tool call is quiet too, so past STALL_S it is flagged, not stopped.
-const STALL_S = 300;
-
-const silentFor = r => (r.status === "running" && r.stage && r.stage.last_output_at) ? Math.max(0, now() - r.stage.last_output_at) : null;
-
-const stalled = r => (silentFor(r) || 0) > STALL_S;
+// How long the running stage's agent has written nothing (runmodel.js silentFor). A display aid only (the stage's wall-clock and turn caps still decide): a model
+// thinking or a long tool call is quiet too, so past the server's `[limits].stall_seconds` it is flagged, not stopped.
 
 export function runRow(r, earlier) {
-  const lampKind = r.status === "running" ? (stalled(r) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
+  const lampKind = r.status === "running" ? (stalled(r, now()) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
   const side = [r.status === "ended" ? [OUTCOME_LABEL[r.outcome] || r.outcome, r.turns ? ` · ${r.turns} turns, ${mmss(r.seconds)}` : ""].join("") : r.status === "waiting" ? "waiting for your answer" :
                 el("span", {"data-run-id": r.id}, capsText(r)),
                 earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null];
@@ -60,7 +56,7 @@ export function renderRuns(st) {
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
   document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs in all, ${total.review_ready} ended ready for review, gate crossings: `,
     el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. Switchyard never does these; 0 is what it should be."}, total.crossings)] : []));
-  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, stalled(r)]));
+  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, stalled(r, now())]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(
@@ -102,6 +98,7 @@ function runDetailNodes(d) {
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
                     d.status === "running" || d.status === "waiting"
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
+  if (d.status === "running" && d.stage) nodes.push(el("p", {class: "muted", "data-run-id": d.id}, capsText(d)));          // the stage now, as the Running panel shows it
   if (d.status === "waiting") nodes.push(answerForm(d));
   if (d.pilot) {
     const pilot = d.pilot;

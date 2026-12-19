@@ -18,6 +18,7 @@ class Active:
         self.proc = None
         self.stop = threading.Event()
         self.killed_for = None             # "wall_clock" or "guard_missing", set by the runner that killed it
+        self.tool = None                   # the name of the tool the agent has called and not yet had the result of, from the stream; only the name, kept in memory
 
     def kill(self):
         proc = self.proc

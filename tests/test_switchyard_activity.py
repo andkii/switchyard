@@ -198,5 +198,17 @@ class CollectorActivity(unittest.TestCase):
                 self.assertEqual(f.read().split("\n")[:-1], ["agents --json --all"])    # no other process, no model
 
 
+class ToolInUse(unittest.TestCase):
+    def test_the_last_tool_called_in_an_assistant_line_is_named_and_nothing_else_is_read(self):
+        line = lambda record: json.dumps(record, separators=(",", ":"))
+        self.assertEqual(claude.tool_in_use(line(tool("Read", file_path="/a"))), "Read")
+        both = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}, {"type": "tool_use", "name": "Edit", "input": {}}]}}
+        self.assertEqual(claude.tool_in_use(line(both)), "Edit")
+        self.assertIsNone(claude.tool_in_use(line(said("thinking aloud"))))
+        for odd in ("not json", "[1]", '{"message": 3}', '{"message": {"content": "x"}}', '{"message": {"content": [{"type": "tool_use", "name": 5}]}}'):
+            self.assertIsNone(claude.tool_in_use(odd), odd)
+        self.assertEqual(len(claude.tool_in_use(line(tool("x" * 500)))), claude.TOOL_NAME_MAX)
+
+
 if __name__ == "__main__":
     unittest.main()

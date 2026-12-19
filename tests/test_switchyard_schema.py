@@ -139,6 +139,14 @@ class Kinds(unittest.TestCase):
                     self.assertEqual(self.types[path], "string")
 
 
+class StallSeconds(unittest.TestCase):
+    def test_the_quiet_time_before_a_stage_is_flagged_is_a_limit_with_a_default_and_a_bound(self):
+        self.assertEqual(config.parse_limits({}).stall_seconds, 300)
+        self.assertEqual(config.parse_limits({"stall_seconds": 90}).stall_seconds, 90)
+        with self.assertRaisesRegex(config.ConfigError, r"^\[limits\]\.stall_seconds: Input should be greater than 0$"):
+            config.parse_limits({"stall_seconds": 0})
+
+
 class Problems(unittest.TestCase):
     """A save that fails names each wrong setting (`ConfigError.problems`), by the path the page draws it at."""
 

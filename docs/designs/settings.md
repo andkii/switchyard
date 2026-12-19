@@ -36,7 +36,7 @@ class Term(Model):          max_open: PositiveInt = 4
 class Usage(Model):         ceiling_pct: dict[Window, Pct]      # Window = "five_hour" | "seven_day"; Pct = 0 < x <= 100
                             max_age_s: PositiveInt;  claude_snapshot: str | None = None
 class Limits(Model):        max_parallel: PositiveInt = 2;  max_parallel_per_agent: dict[AgentName, PositiveInt] = {"claude": 2}
-                            max_diff_bytes: PositiveInt = 200000;  max_unreviewed: PositiveInt = 3;  max_auto_runs_per_day: PositiveInt = 6
+                            max_diff_bytes: PositiveInt = 200000;  max_unreviewed: PositiveInt = 3;  max_auto_runs_per_day: PositiveInt = 6;  stall_seconds: PositiveInt = 300
 class RoleTools(Model):     allow: list[ToolPattern];  deny: list[ToolPattern] = []     # ToolPattern checked against the fixed forbidden set (core/enforce.py)
 class Agent(Model):         command: str;  guard_plugin: str | None;  plugins: dict[str, bool] = {};  roles: dict[Role, RoleTools] = {}
 class Tracker(Model):       command: Annotated[list[str], MinLen(1)];  env: list[VarName] = [];  secrets: list[VarName] = []
