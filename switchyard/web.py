@@ -24,7 +24,7 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config as config_module
-from . import credentials, doctor, endpoint, selftest, settings, taskview, term, tracker
+from . import credentials, doctor, endpoint, layout, selftest, settings, taskview, term, tracker
 from . import preflight
 from . import setup as setup_module
 from .approvals import ApprovalError
@@ -124,6 +124,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "setup is for the page only"})
             return self.setup_post(path)
+        if path in ("/api/layout", "/api/layout/reset"):
+            if self.from_mcp() or not self.origin_ok():
+                return self.send_json(403, {"error": "the layout is for the page only"})
+            return self.layout_post(path)
         if path == "/api/scheduler":
             if self.from_mcp() or not self.origin_ok():
                 return self.send_json(403, {"error": "pausing and resuming unattended runs is for the page only"})
@@ -181,6 +185,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"pending": proposed.id, "summary": proposed.summary})
         code, value = action["perform"](body)
         return self.send_json(code, value)
+
+    def layout_post(self, path):
+        """POST /api/layout {layout} saves the page's layout (400 naming what is wrong, nothing stored); POST /api/layout/reset returns it to the default."""
+        state_dir = self.server.collector.config.server.state_dir
+        if path == "/api/layout/reset":
+            return self.send_json(200, {"layout": layout.reset(state_dir)})
+        body, error = self.read_json_body()
+        if error:
+            return self.send_json(error[0], {"error": error[1]})
+        try:
+            return self.send_json(200, {"layout": layout.save(state_dir, body.get("layout") if isinstance(body, dict) else None)})
+        except ValueError as err:
+            return self.send_json(400, {"error": str(err)})
+        except OSError as err:
+            return self.send_json(500, {"error": f"the layout could not be stored: {err}"})
 
     def action_for(self, path, parts):
         """The action a POST path names: {tool (the MCP tool that may propose it, or None), body (read one), check, perform, summary}."""
@@ -364,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(403, {"error": "setup is for the page only"})
             return {"/api/setup": self.show_setup, "/api/setup/checks": self.show_checks,
                     "/api/setup/selftest": lambda: self.send_json(200, self.server.selftest_job.status())}[path]()
+        if path == "/api/layout":
+            return self.send_json(200, {"layout": layout.load(self.server.collector.config.server.state_dir)})
         if path == "/api/state":
             _, state = self.server.collector.state()
             return self.send_json(200, state)

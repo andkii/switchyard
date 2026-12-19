@@ -62,26 +62,31 @@ h1 { font-size: 15px; font-weight: 650; margin: 0; }
 .lamp.red { background: var(--red); }
 .lamp.stale { background: none; box-shadow: inset 0 0 0 1.5px var(--off); }
 
-/* Board: three columns that fill the screen and scroll inside; stacked below 1024px. */
-.board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1.6fr); }
-.col { min-width: 0; padding: 0 .6rem .5rem; border-right: 1px solid var(--line); }
-.col:last-child { border-right: 0; }
+/* Board: columns of panels that fill the screen and scroll inside; stacked below 1024px. The owner's layout (SWYD-55) sets the columns, their
+   widths (--board-cols, set by the page) and each panel's height; the dividers between columns are dragged or moved with the arrow keys. */
+.board { display: grid; grid-template-columns: minmax(0, 1fr); }
+.col { min-width: 0; padding: 0 .6rem .5rem; border-bottom: 1px solid var(--line); }
+.divider { display: none; }
+.panel { min-height: 4rem; overflow: auto; resize: vertical; }
+.panel.dragging { opacity: .45; }
+.col.drop-target { outline: 2px dashed var(--rail); outline-offset: -3px; }
+.drop-line { height: 3px; background: var(--rail); border-radius: 2px; margin: 2px 0; }
 @media (min-width: 1024px) {
   body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-  .board { flex: 1; min-height: 0; }
-  .col { overflow-y: auto; }
-}
-@media (max-width: 1023px) {
-  .board { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .col-tasks { grid-column: 1 / -1; border-top: 1px solid var(--line); }
+  .board { flex: 1; min-height: 0; grid-template-columns: var(--board-cols, minmax(0, 1fr) 6px minmax(0, 1.15fr) 6px minmax(0, 1.6fr)); }
+  .col { overflow-y: auto; border-bottom: 0; }
+  .divider { display: block; cursor: col-resize; background: var(--line); width: 6px; touch-action: none; }
+  .divider:hover, .divider:focus-visible, .divider.active { background: var(--rail); }
 }
 @media (max-width: 640px) {
-  .board { grid-template-columns: minmax(0, 1fr); }
   /* Four stations do not fit one line: two rows, no rails. */
   .track { display: grid; grid-template-columns: auto auto; gap: .3rem 1rem; justify-content: start; flex-basis: 100%; }
   .track li:not(:last-child)::after { display: none; }
-  .col { border-right: 0; border-bottom: 1px solid var(--line); }
 }
+.panel-tools { margin-left: auto; display: flex; gap: .15rem; }
+.panel-tools button { padding: 0 .3rem; line-height: 1.2; min-width: 1.4rem; }
+.panel-tools .grip { cursor: grab; }
+@media (max-width: 1023px) { .panel-tools { display: none; } .panel { resize: none; } }
 h2 { position: sticky; top: 0; z-index: 1; background: var(--bg); font-size: 13px; font-weight: 600; margin: 0;
      padding: .45rem 0 .2rem; display: flex; gap: .4rem; align-items: baseline; }
 h2 b { color: var(--muted); font-weight: 600; }
