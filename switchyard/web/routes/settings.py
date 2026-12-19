@@ -54,7 +54,7 @@ class SettingsRoutes(RouteBase):
             try:
                 plan = settings.plan(server.config_path, body["overlay"])
             except config_module.ConfigError as err:
-                return self.send_json(400, {"error": str(err)})
+                return self.send_json(400, {"error": str(err), "problems": err.problems})        # `problems`: the settings that are wrong, for the page to mark
             if plan["state_dir"] != server.collector.config.server.state_dir:
                 return self.send_json(409, {"error": "[server].state_dir in the file differs from the running server's: restart the server first"})
             if plan["guarded"] and body.get("confirm") != plan["digest"]:

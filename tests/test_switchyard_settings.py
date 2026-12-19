@@ -252,6 +252,16 @@ class SettingsRoutes(Fixture):
         for body in ({}, {"overlay": []}, {"overlay": "x"}):
             self.assertEqual(self.call("POST", "/api/settings", body)[0], 400)
 
+    def test_a_refused_save_lists_the_settings_that_are_wrong_by_path(self):
+        self.serve()
+        status, out = self.save({"usage": {"ceiling_pct": {"five_hour": 101}}})
+        self.assertEqual((status, out["problems"]), (400, [{"path": ["usage", "ceiling_pct", "five_hour"], "message": "Input should be less than or equal to 100"}]))
+        status, out = self.save({"limits": {"max_parallel": 0}})
+        self.assertEqual((status, out["problems"]), (400, [{"path": ["limits", "max_parallel"], "message": "Input should be greater than 0"}]))
+        status, out = self.save({"projects": [{"id": "ex", "tracker": "missing"}]})
+        self.assertEqual((status, out["problems"]), (400, []))                       # a rule across tables has the text only
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
     def test_null_restores_a_default_and_a_required_key_refuses(self):
         self.serve()
         self.assertEqual(self.save({"ask": {"seconds": 5}})[0], 200)

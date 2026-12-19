@@ -266,6 +266,9 @@ body.dragging iframe { pointer-events: none; }
 .setting-name .hint { color: var(--muted); cursor: help; }
 .setting-edit input[type="text"], .setting-edit input[type="number"] { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel);
   border: 1px solid var(--line); border-radius: 3px; padding: .15rem .35rem; }
+.setting.invalid { border-left: 3px solid var(--red); padding-left: .4rem; }
+.setting.invalid input, .setting.invalid select { border-color: var(--red); }
+.field-error { grid-column: 1 / -1; color: var(--red); font-size: .85em; }
 .changed { color: var(--amber); font-weight: 400; }
 #drawer-body details details { margin-left: .8rem; }
 .card { border: 1px solid var(--line); border-radius: 4px; padding: .3rem .5rem; margin-bottom: .3rem; }
