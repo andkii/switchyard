@@ -29,5 +29,5 @@ export function treeOf(rows, schema) {
   return root;
 }
 
-/** How many settings a group holds, in it and in the groups inside it. @param {Group} group @returns {number} */
-export const sizeOf = group => group.rows.length + group.groups.reduce((n, g) => n + sizeOf(g), 0);
+/** How many children a group has directly: the settings that sit in it and the groups inside it, not what is inside those. @param {Group} group @returns {number} */
+export const sizeOf = group => group.rows.length + group.groups.length;

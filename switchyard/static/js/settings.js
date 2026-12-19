@@ -162,7 +162,7 @@ function configNodes(data) {
                                               [...g.rows.map(row), ...g.groups.map(child => group(section, child, depth + 1))], depth === 0 && section.open);
   const parts = sectionsOf(all, path => orderOf(data.schema, path)).map(section => {
     const root = treeOf(section.settings, data.schema);          // a project, an agent, a tracker and the groups in it are folds; what has no model yet stays flat
-    return folded("config:" + section.id, section.title, [section.id], section.settings.length, [...root.rows.map(row), ...root.groups.map(g => group(section, g, 0))], section.open);
+    return folded("config:" + section.id, section.title, [section.id], sizeOf(root), [...root.rows.map(row), ...root.groups.map(g => group(section, g, 0))], section.open);
   });
   refreshCount();
   const server = leaves(data.merged).filter(([path]) => path[0] === "server");
