@@ -3,6 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
 import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingHint, settingLabel, sourceMark, valueText} from "./configmodel.js";
+import {fieldAt, orderOf, violation} from "./schemamodel.js";
 
 // A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
 // page can only show where a value comes from (stored, environment, unset).
@@ -48,12 +49,18 @@ function checkButton(tracker) {
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
 // guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart.
 
-function valueInput(path, original, current, onChange) {
+function valueInput(path, original, current, onChange, field) {
   const label = path.join(".");
   if (typeof original === "boolean")
     return el("input", {type: "checkbox", "aria-label": label, checked: current, onchange: e => onChange(e.target.checked)});
   if (typeof original === "number")
-    return el("input", {type: "number", step: "any", "aria-label": label, value: current, onchange: e => { if (e.target.value !== "" && Number.isFinite(Number(e.target.value))) onChange(Number(e.target.value)); }});
+    return el("input", {type: "number", step: field && field.type === "integer" ? "1" : "any", "aria-label": label, value: current, onchange: e => {
+      if (e.target.value === "" || !Number.isFinite(Number(e.target.value))) return;
+      const why = field ? violation(field, Number(e.target.value)) : null;          // a value the schema refuses is marked and not taken
+      e.target.classList.toggle("bad", !!why);
+      e.target.title = why || "";
+      if (!why) onChange(Number(e.target.value));
+    }});
   if (typeof original === "string" || original == null)              // a value that is not set yet is an empty box
     return el("input", {type: "text", spellcheck: "false", "aria-label": label, value: valueText(current), onchange: e => onChange(e.target.value)});
   const box = el("input", {type: "text", spellcheck: "false", "aria-label": label + " (JSON)", value: valueText(current),
@@ -84,12 +91,13 @@ function configNodes(data) {
   const say = (text, bad) => { status.textContent = text; status.className = "note " + (bad ? "bad" : "good"); };
 
   const row = ([path, original]) => {
+    const found = fieldAt(data.schema, path);          // what the server's schema says of this setting; null for a table that has no model yet
     const fromOverlay = data.from_overlay.some(p => sameJson(p, path));
     let current = original;
     const mark = sourceMark(fromOverlay);
     const note = mark ? el("span", {class: "src stored", title: "Set in the overlay saved beside the state"}, mark) : null;
     const guard = isGuarded(path) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
-    const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
+    const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue, found && found.field)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
     const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
     const setValue = value => {
       current = value;
@@ -100,16 +108,16 @@ function configNodes(data) {
       refreshCount();
       back.hidden = false;
     };
-    let input = valueInput(path, original, current, setValue);
-    const hint = settingHint(path);
-    return el("div", {class: "setting"}, el("label", {class: "setting-name", title: hint || path.join(".")}, settingLabel(path), hint ? el("span", {class: "hint", "aria-label": hint}, " ?") : null),
+    let input = valueInput(path, original, current, setValue, found && found.field);
+    const hint = (found && found.description) || settingHint(path);
+    return el("div", {class: "setting"}, el("label", {class: "setting-name", title: hint || path.join(".")}, (found && found.title) || settingLabel(path), hint ? el("span", {class: "hint", "aria-label": hint}, " ?") : null),
               el("div", {class: "setting-edit"}, input), el("div", {class: "setting-marks"}, back, note, guard));
   };
 
   const all = leaves(data.merged).filter(([path]) => path[0] !== "server");
   for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
     if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
-  const parts = sectionsOf(all).map(section => {
+  const parts = sectionsOf(all, path => orderOf(data.schema, path)).map(section => {
     const key = "config:" + section.id;
     if (section.open && !seenSections.has(key)) { seenSections.add(key); openFolds.add(key); }       // opened once; after that the owner's choice stands
     return fold(key, `${section.title} (${section.settings.length})`, section.settings.map(row));

@@ -34,8 +34,7 @@ test("what the server asks to confirm is marked", () => {
 });
 
 test("a setting is named so it can be told from the others", () => {
-  assert.equal(settingLabel(["usage", "ceiling_pct", "five_hour"]), "Ceiling, five-hour window (%)");
-  assert.equal(settingLabel(["usage", "ceiling_pct", "seven_day"]), "Ceiling, seven-day window (%)");
+  assert.equal(settingLabel(["usage", "ceiling_pct", "five_hour"]), "ceiling pct · five hour");          // a modelled table is named by the schema's title instead
   assert.equal(settingLabel(["projects", "a", "repo"]), "a · repo");
   assert.equal(settingLabel(["projects", "a", "default_kind"]), "a · default kind");
   assert.equal(settingLabel(["work", "design", "model"]), "design · model");
@@ -47,7 +46,7 @@ test("a setting is named so it can be told from the others", () => {
 });
 
 test("only the settings that need it carry a hint", () => {
-  assert.match(settingHint(["usage", "max_age_s"]), /counts as unknown/);
+  assert.equal(settingHint(["usage", "max_age_s"]), null);                                               // a modelled table's hint is the schema's
   assert.match(settingHint(["projects", "anything", "auto_dispatch"]), /without a click/);
   assert.equal(settingHint(["projects", "a", "id"]), null);
 });
@@ -59,10 +58,11 @@ test("the sections are in order of use, a key that is not listed gets its own at
   assert.equal(sectionsOf(all).find(s => s.id === "usage").settings.length, 3);
   assert.deepEqual(sectionsOf([]), []);
   const reversed = {usage: {max_age_s: 900, ceiling_pct: {five_hour: 80}}};
-  assert.deepEqual(sectionsOf(leaves(reversed))[0].settings.map(([p]) => p.slice(1).join(".")), ["ceiling_pct.five_hour", "max_age_s"]);          // whatever order the server sent them in
+  const order = path => ({"usage.ceiling_pct.five_hour": 1, "usage.ceiling_pct.seven_day": 2, "usage.max_age_s": 3})[path.join(".")] || 0;                // schemamodel.js orderOf, as the schema declares
+  assert.deepEqual(sectionsOf(leaves(reversed), order)[0].settings.map(([p]) => p.slice(1).join(".")), ["ceiling_pct.five_hour", "max_age_s"]);          // whatever order the server sent them in
   const two = {projects: [{id: "a", repo: "/a"}, {id: "b", repo: "/b", auto_dispatch: true}, {id: "c", auto_dispatch: false}]};
   assert.deepEqual(sectionsOf(leaves(two))[0].settings.map(([p]) => p.slice(1).join(".")), ["a.id", "a.repo", "b.auto_dispatch", "b.id", "b.repo", "c.auto_dispatch", "c.id"]);   // one project's settings stay together
-  assert.deepEqual(sectionsOf(leaves(config)).find(s => s.id === "usage").settings.map(([p]) => p.slice(1).join(".")), ["ceiling_pct.five_hour", "ceiling_pct.seven_day", "max_age_s"]);   // the ceilings come first
+  assert.deepEqual(sectionsOf(leaves(config), order).find(s => s.id === "usage").settings.map(([p]) => p.slice(1).join(".")), ["ceiling_pct.five_hour", "ceiling_pct.seven_day", "max_age_s"]);   // the ceilings come first
   assert.deepEqual(sectionsOf(leaves(config)).find(s => s.id === "projects").settings.map(([p]) => p.slice(2).join(".")), ["auto_dispatch", "id", "repo", "id", "repo"]);
 });
 
