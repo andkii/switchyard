@@ -12,7 +12,7 @@ export function renderNeeds(st) {
   const needs = sessions.filter(needsYou);
   const stale = sessions.filter(notRunning);
   const pending = (st.pending || []).filter(p => p.expires_at > now());
-  const {runs, finished, newest} = needsRuns(st);
+  const {runs, finished, newest} = needsRuns(st, show);
   const designs = (st.workflows || []).filter(w => show(w.project) && needsOwner(w, st.workflows));      // a failed one has ended, and still waits for Retry
   const proposed = proposalGroups(st);
   const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length;

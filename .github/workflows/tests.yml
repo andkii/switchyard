@@ -44,3 +44,5 @@ jobs:
         run: for f in switchyard/static/js/*.js switchyard/static/md.js switchyard/static/term.js; do node --check "$f"; done
       - name: Page scripts type-check
         run: npx --yes --package typescript@6.0.3 tsc -p .
+      - name: Page rules (node --test)
+        run: node --test "tests/js/*.test.mjs"

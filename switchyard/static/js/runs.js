@@ -53,7 +53,7 @@ function historyRows(runs) {
 export function renderRuns(st) {
   const runs = (st.runs || []).filter(r => show(r.project));
   const active = runs.filter(r => r.status === "running" || r.status === "lost");
-  const needs = needsRuns(st);
+  const needs = needsRuns(st, show);
   const listed = new Set([...needs.runs, ...needs.finished].map(r => r.id));       // those are in Needs you; the rest of the ended runs are the history
   const rest = runs.filter(r => r.status === "ended" && !listed.has(r.id));
   document.getElementById("n-runs").textContent = active.length;
