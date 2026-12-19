@@ -9,21 +9,29 @@ export const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed", "design
 const NEEDS_OWNER = new Set(["awaiting_owner", "failed", "rework"]);
 
 // A failed design that the owner has started over (a live design of the same task) is not waiting for Retry any more.
+/**
+ * @param {Workflow} w
+ * @param {Workflow[]} all
+ */
 export const needsOwner = (w, all) => NEEDS_OWNER.has(w.state) && !(w.state === "failed" && all.some(x => x.id !== w.id && !x.ended_at && x.project === w.project && x.task_ref === w.task_ref));
 
 // A design run (a workflow's run that is not a child's) is not a row of its own once its design has left designing and revising: the design is what
 // waits for the owner (workflowRow), or the owner has decided (approved, stopped). While the design is still designing or revising, as when its end
 // was not recorded, the run stays a row, so that no review is lost.
+/** @param {Run} r */
 const ownedByDesign = r => !!r.workflow_id && !r.plan_id && !["designing", "revising", null, undefined].includes(r.workflow_state);
 
 // A run whose task has a merged pull request (the observer saw it) was read by the owner, who merged it: it does not wait for Reviewed.
+/** @param {Run} r */
 const taskMerged = r => !!(state.snapshot && state.snapshot.merged && state.snapshot.merged[`${r.project}/${r.task_ref}`]);
 
 // A later run of a task (or of the same piece of a design) supersedes the earlier ones: Needs you shows the newest, and its row says how many earlier
 // runs it stands for. The earlier runs stay in the run history.
+/** @param {{project: string, task_ref: string | null, plan_id?: string | null}} r */
 export const taskKey = r => `${r.project}/${r.task_ref}/${r.plan_id || ""}`;
 
 // A run the owner stopped does not supersede an earlier one that still waits to be read, and a run without a task is never folded.
+/** @param {Run[] | undefined} runs */
 function newestRuns(runs) {
   const newest = new Map(), count = new Map();
   for (const r of runs || []) {
@@ -36,12 +44,18 @@ function newestRuns(runs) {
 }
 
 // The runs Needs you lists: the ones that wait for an answer or ended badly, and the finished ones not yet read; the newest run of each task only.
+/** @param {Snapshot} st */
 export function needsRuns(st) {
   const newest = newestRuns(st.runs);
   return {newest, runs: (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome)))),
           finished: (st.runs || []).filter(r => isFinished(r) && show(r.project) && !newest.superseded(r))};
 }
 
+/**
+ * @param {ReturnType<typeof newestRuns>} newest
+ * @param {Run} r
+ */
 export const earlierText = (newest, r) => { const n = newest.earlier(r); return n ? `${n} earlier run${n > 1 ? "s" : ""} of it` : null; };
 
+/** @param {Run} r */
 const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r) && !(r.pr_url && taskMerged(r));

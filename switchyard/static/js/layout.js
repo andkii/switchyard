@@ -18,7 +18,7 @@ const panelNamed = id => document.querySelector(`.panel[data-panel="${id}"]`);
 
 function layoutFromDom() {
   const cols = [...document.querySelectorAll("#board > [data-col]")];
-  return {columns: cols.map(c => [...c.querySelectorAll(":scope > .panel")].map(p => p.dataset.panel)), widths: cols.map(() => 1), heights: {}};
+  return {columns: cols.map(c => [...c.querySelectorAll(":scope > .panel")].map(p => /** @type {HTMLElement} */ (p).dataset.panel)), widths: cols.map(() => 1), heights: {}};
 }
 
 function saveLayoutSoon() {
@@ -41,7 +41,7 @@ function applyLayout(layout) {
   board.replaceChildren(...parts);
   setBoardCols();
   for (const id of ["needs", "runs", "flows", "sessions", "prs", "tasks"]) {
-    const panel = panelNamed(id);
+    const panel = /** @type {HTMLElement | null} */ (panelNamed(id));
     if (panel) panel.style.height = layout.heights[id] ? layout.heights[id] + "px" : "";
   }
   document.getElementById("layout-reset").hidden = false;
@@ -99,7 +99,7 @@ const placeOf = id => { const c = boardLayout.columns.findIndex(ids => ids.inclu
 
 function panelTools(panel) {
   const id = panel.dataset.panel, name = panel.dataset.title;
-  const go = (label, title, fn) => el("button", {type: "button", title, "aria-label": `${title}: ${name}`, onclick: e => { fn(); const b = panelNamed(id) && panelNamed(id).querySelector(`[data-go="${label}"]`); if (b) b.focus(); }, "data-go": label}, label);
+  const go = (label, title, fn) => el("button", {type: "button", title, "aria-label": `${title}: ${name}`, onclick: e => { fn(); const b = /** @type {HTMLElement | null} */ (panelNamed(id) && panelNamed(id).querySelector(`[data-go="${label}"]`)); if (b) b.focus(); }, "data-go": label}, label);
   const grip = el("button", {type: "button", class: "grip", draggable: "true", title: `Drag ${name} to another place`, "aria-label": `Drag ${name}; or use its arrow buttons`, tabindex: "-1"}, "⠿");
   grip.addEventListener("dragstart", e => { draggedPanel = id; e.dataTransfer.setData("text/plain", id); e.dataTransfer.effectAllowed = "move"; panel.classList.add("dragging"); });
   grip.addEventListener("dragend", () => { draggedPanel = null; panel.classList.remove("dragging"); clearDrop(); });
@@ -128,7 +128,8 @@ export function initLayout() {
     if (h2 && !h2.querySelector(".panel-tools")) h2.append(panelTools(panel));
   }
   board.addEventListener("dragover", e => {
-    const col = e.target.closest && e.target.closest("[data-col]");
+    const target = /** @type {Element} */ (e.target);
+    const col = target.closest && target.closest("[data-col]");
     if (!draggedPanel || !col) return;
     e.preventDefault();
     clearDrop();
@@ -138,7 +139,8 @@ export function initLayout() {
     if (before) col.insertBefore(line, before); else col.append(line);
   });
   board.addEventListener("drop", e => {
-    const col = e.target.closest && e.target.closest("[data-col]");
+    const target = /** @type {Element} */ (e.target);
+    const col = target.closest && target.closest("[data-col]");
     if (!draggedPanel || !col) return;
     e.preventDefault();
     const at = dropPlace(col, e.clientY).at, to = [...board.querySelectorAll(":scope > [data-col]")].indexOf(col), id = draggedPanel;
@@ -149,7 +151,7 @@ export function initLayout() {
     if (!boardLayout) return;
     let changed = false;
     for (const entry of entries) {
-      const panel = entry.target, id = panel.dataset.panel;
+      const panel = /** @type {HTMLElement} */ (entry.target), id = panel.dataset.panel;
       if (!panel.style.height) continue;
       const px = Math.round(panel.getBoundingClientRect().height);
       if (Math.abs((boardLayout.heights[id] || 0) - px) > 1) { boardLayout.heights[id] = px; changed = true; }

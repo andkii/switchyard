@@ -4,6 +4,16 @@ import {TRANSCRIPT_MS} from "./constants.js";
 import {el, empty} from "./dom.js";
 import {openWindow} from "./windows.js";
 
+/**
+ * A tool call of the transcript: its line, the result once it arrives, and the group it joined (if any).
+ * @typedef {{node: ToolNode, status: HTMLElement, out: HTMLElement, name: string, group: ToolGroup | null}} ToolCall
+ * A run of two or more tool calls folded into one line.
+ * @typedef {{node: ToolNode, label: HTMLElement, status: HTMLElement, list: HTMLElement, calls: ToolCall[]}} ToolGroup
+ * A line of the transcript; a tool call's or a group's line points back at its record.
+ * @typedef {HTMLElement & {call?: ToolCall, group?: ToolGroup}} TranscriptNode
+ * @typedef {HTMLDetailsElement & TranscriptNode} ToolNode
+ */
+
 const TRANSCRIPT_ROLE = {user: "you", assistant: "claude", tool: "tool", tool_result: "result"};
 
 // Your messages and Claude's are Markdown (md.js builds DOM nodes, so their text cannot add markup).
@@ -41,10 +51,11 @@ function noteLine(m) {
 function toolCall(m) {
   const status = el("span", {class: "status"});
   const out = el("pre", {class: "out"});
-  const node = el("details", {class: "msg tool"},
+  const node = /** @type {ToolNode} */ (el("details", {class: "msg tool"},
                   el("summary", null, el("span", {class: "who"}, "tool"),
                      el("span", {class: "text"}, el("b", null, m.name), " ", m.text), status),
-                  out);           // opened, the summary shows the whole input
+                  out));           // opened, the summary shows the whole input
+  /** @type {ToolCall} */
   const call = {node, status, out, name: m.name, group: null};
   node.call = call;
   return call;
@@ -61,8 +72,9 @@ function addResult(call, m) {
 // every result is in. Opened, it lists the calls, each still folded.
 function toolGroup() {
   const label = el("span", {class: "text"}), status = el("span", {class: "status"}), list = el("div", {class: "calls"});
-  const node = el("details", {class: "msg tool group"},
-                  el("summary", null, el("span", {class: "who"}, "tools"), label, status), list);
+  const node = /** @type {ToolNode} */ (el("details", {class: "msg tool group"},
+                  el("summary", null, el("span", {class: "who"}, "tools"), label, status), list));
+  /** @type {ToolGroup} */
   const group = {node, label, status, list, calls: []};
   node.group = group;
   return group;
@@ -113,7 +125,7 @@ export function openTranscript(s) {
   };
   // A tool call after another joins it in a group (or the group the last one is already in).
   const place = node => {
-    const tail = log.lastElementChild;
+    const tail = /** @type {TranscriptNode | null} */ (log.lastElementChild);
     if (node.call && tail && tail.group) return joinGroup(tail.group, node.call);
     if (node.call && tail && tail.call) {
       const group = toolGroup();

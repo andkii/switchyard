@@ -21,9 +21,9 @@ export function renderNeeds(st) {
   const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title]), finished.map(r => [r.id, r.pr_url]), proposed, needs, stale.map(s => s.id)]);
   if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
   box.dataset.sig = sig;
-  const typed = new Map([...box.querySelectorAll(".answer textarea")].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
+  const typed = new Map([.../** @type {NodeListOf<HTMLTextAreaElement>} */ (box.querySelectorAll(".answer textarea"))].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
                                                                                                from: t.selectionStart, to: t.selectionEnd}]));
-  const edited = new Map([...box.querySelectorAll(".proposal [data-field]")].map(f => [f.dataset.field, {v: f.value, focus: document.activeElement === f,
+  const edited = new Map([.../** @type {NodeListOf<HTMLInputElement>} */ (box.querySelectorAll(".proposal [data-field]"))].map(f => [f.dataset.field, {v: f.value, focus: document.activeElement === f,
                                                                                                          from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
@@ -33,13 +33,13 @@ export function renderNeeds(st) {
     ...proposed.map(proposalCard),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
     ...(stale.length ? [fold("not-running", stale.length + " not running", stale.map(sessionRow))] : []));
-  for (const t of box.querySelectorAll(".answer textarea")) {
+  for (const t of /** @type {NodeListOf<HTMLTextAreaElement>} */ (box.querySelectorAll(".answer textarea"))) {
     const k = typed.get(t.dataset.run);
     if (!k) continue;
     t.value = k.v;
     if (k.focus) { t.focus(); t.setSelectionRange(k.from, k.to); }
   }
-  for (const f of box.querySelectorAll(".proposal [data-field]")) {         // half-edited proposals survive a redraw
+  for (const f of /** @type {NodeListOf<HTMLInputElement>} */ (box.querySelectorAll(".proposal [data-field]"))) {         // half-edited proposals survive a redraw
     const k = edited.get(f.dataset.field);
     if (!k || f.disabled) continue;
     f.value = k.v;
@@ -69,7 +69,7 @@ function proposalForm(p) {
   const title = el("input", {type: "text", value: p.title, maxlength: "200", "aria-label": "Title", class: "wide"});
   const kinds = (state.snapshot && state.snapshot.kinds && state.snapshot.kinds.length) ? state.snapshot.kinds : [p.kind];
   const kind = el("select", {"aria-label": "Kind"}, ...kinds.map(k => el("option", {value: k, selected: k === p.kind}, k)));
-  for (const [name, f] of [["title", title], ["kind", kind]]) f.dataset.field = `${p.id}:${name}`;
+  for (const [name, f] of /** @type {[string, HTMLElement][]} */ ([["title", title], ["kind", kind]])) f.dataset.field = `${p.id}:${name}`;
   const brief = el("textarea", {rows: "5", maxlength: "8000", "aria-label": "Brief"});
   brief.value = p.brief;
   const criteria = el("textarea", {rows: "4", "aria-label": "Acceptance criteria, one per line"});

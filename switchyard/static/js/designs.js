@@ -36,9 +36,10 @@ export async function refreshWorkflow() {
     const nodes = workflowNodes(await api("/api/workflows/" + encodeURIComponent(open.id)));
     if (state.flowOpen === open && seq === state.drawerSeq) {
       const body = document.getElementById("drawer-body");
-      const typed = body.querySelector(".answer textarea") ? body.querySelector(".answer textarea").value : "";
+      const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
+      const typed = answer ? answer.value : "";
       body.replaceChildren(...nodes.filter(n => n != null && n !== false));
-      const box = body.querySelector(".answer textarea");
+      const box = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
       if (box && typed) box.value = typed;
     }
   } catch (err) { /* the next change tries again */ }
@@ -81,6 +82,7 @@ function workflowNodes(d) {
     const out = await act(`/api/workflows/${encodeURIComponent(d.id)}/${what}`, body, done);
     if (out) { openWorkflow(d.id); if (out.children_error) notice(out.children_error, true); }     // approved, but some children are missing: say why
   };
+  /** @type {any[]} */
   const nodes = [el("div", {class: "meta"}, ...[d.project, d.task_ref, d.kind, FLOW_STATE[d.state] || d.state, `${d.revisions}/${d.max_revisions} revisions`,
     d.design_pr ? `PR #${d.design_pr}` : null].filter(Boolean).map(m => el("span", null, m)))];
   for (const problem of doc.problems || []) nodes.push(el("div", {class: "err"}, problem));

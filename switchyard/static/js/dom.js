@@ -2,6 +2,13 @@
 
 export const openFolds = new Set();       // folds the owner opened, kept open across re-renders
 
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Record<string, any> | null} [attrs] attributes; `class`, `on<event>` handlers, true for a bare attribute, null or false to leave out
+ * @param {...any} children nodes, text, numbers or arrays of them; null and false are skipped
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 export function el(tag, attrs, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {

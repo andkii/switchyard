@@ -23,7 +23,7 @@ function taskViewFromAddress() {
 function showTaskView(target) {
   const changed = !target !== !taskView || (target && taskView && (target.project !== taskView.project || target.ref !== taskView.ref));
   taskView = target;
-  document.querySelector("main.board").hidden = !!target;
+  /** @type {HTMLElement} */ (document.querySelector("main.board")).hidden = !!target;
   document.getElementById("taskview").hidden = !target;
   if (!changed) return;
   taskViewSeq++;

@@ -31,7 +31,7 @@ export async function ask(text, followUp) {
     showDrawer("Ask", false);
     askConversation = null;
     body.replaceChildren(el("div", {class: "ask-log"}), askForm(q => ask(q, true)));
-    body.querySelector(".follow input").focus();
+    /** @type {HTMLInputElement} */ (body.querySelector(".follow input")).focus();
   }
   stopAsk();
   const log = body.querySelector(".ask-log");
@@ -41,7 +41,7 @@ export async function ask(text, followUp) {
   const abort = new AbortController();
   askAbort = abort;
   const used = [];
-  const follow = body.querySelector(".follow input");
+  const follow = /** @type {HTMLInputElement} */ (body.querySelector(".follow input"));
   follow.disabled = true;                // one question at a time; the next one needs this one's conversation id
   try {
     const request = () => fetch("/api/ask", {method: "POST", cache: "no-store", signal: abort.signal,

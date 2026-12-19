@@ -174,7 +174,7 @@ export function renderTasks(st) {
     out.push(closedFold(p.id));
   }
   if (!st.projects.some(p => show(p.id) && st.tasks[p.id] !== undefined)) out.unshift(empty("Loading tasks."));
-  document.getElementById("n-tasks").textContent = total;
+  document.getElementById("n-tasks").textContent = String(total);
   document.getElementById("tasks").replaceChildren(...out);
 }
 

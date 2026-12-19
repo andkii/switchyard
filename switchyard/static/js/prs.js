@@ -22,6 +22,6 @@ export function renderPrs(st) {
                    [REVIEW[pr.review] || "", ago(now() - Date.parse(pr.updated_at) / 1000)], pr.draft ? "draft" : null));
     }
   }
-  document.getElementById("n-prs").textContent = total;
+  document.getElementById("n-prs").textContent = String(total);
   document.getElementById("prs").replaceChildren(...(out.length ? out : [empty("No projects.")]));
 }
