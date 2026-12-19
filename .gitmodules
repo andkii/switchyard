@@ -1,0 +1,3 @@
+[submodule ".eng-laws"]
+	path = .eng-laws
+	url = https://github.com/andkii/eng-laws

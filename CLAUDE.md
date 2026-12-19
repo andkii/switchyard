@@ -1,5 +1,9 @@
 # Switchyard: instructions for agents working in this repository
 
+@.eng-laws/ENGINEERING_LAWS.md
+
+The engineering laws above are the `.eng-laws` submodule (pinned; a bump is a deliberate commit). If the directory is empty, run `git submodule update --init`. Switchyard adds rules below; where an agent that Switchyard runs cannot do what a law asks (it does not push or open pull requests, and it cannot run an interpreter), "How to work" below says what it does instead.
+
 Switchyard is a local dashboard and runner for coding agents. Python 3.11 or later, standard library only (a test fails on any other import under `switchyard/`). The design is in `docs/designs/switchyard.md` (S§n) and `docs/designs/workflow.md`; read the section a change touches before changing it.
 
 ## How to work
