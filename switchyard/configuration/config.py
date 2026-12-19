@@ -9,13 +9,16 @@ import string
 import tomllib
 from dataclasses import dataclass, field
 
+from pydantic import ValidationError
+
+from . import schema
 from ..core import credentials, enforce
 from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec, Workflow, WorkRow
 
 SECTIONS = {
-    "server": {"port", "state_dir"},
-    "usage": {"ceiling_pct", "max_age_s", "claude_snapshot"},
-    "limits": {"max_parallel", "max_parallel_per_agent", "max_diff_bytes", "max_unreviewed", "max_auto_runs_per_day"},              # P2/P3
+    "server": None,          # a model in schema.py, as usage, limits, ask and term
+    "usage": None,
+    "limits": None,          # P2/P3
     "agents": None,          # one table per agent, AGENT_KEYS
     "trackers": None,        # one table per tracker, TRACKER_KEYS
     "projects": None,        # array of tables, PROJECT_KEYS
@@ -24,18 +27,15 @@ SECTIONS = {
     "rubrics": None,         # one table per rubric (workflow.md 6.4)
     "workflows": None,       # one table per kind (workflow.md 6.2)
     "laws": {"repo", "file"},                                                            # P4
-    "ask": {"model", "max_turns", "seconds"},
-    "term": {"max_open"},
+    "ask": None,
+    "term": None,
 }
 DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
-ASK_DEFAULTS = {"model": "sonnet", "max_turns": 15, "seconds": 180}    # section 6.1
-TERM_MAX_OPEN = 4                  # open session terminals, docs/designs/workflow.md section 4.2
 AGENT_KEYS = {"command", "roles", "guard_plugin", "plugins"}
 TRACKER_KEYS = {"command", "env", "secrets"}
 PROJECT_KEYS = {"id", "repo", "default_branch", "tracker", "tracker_project", "author", "worktree_setup",
                 "auto_dispatch", "default_kind", "worktree_dir", "branch", "extra_allow",
                 "state_in_progress", "state_in_review", "state_done"}
-WINDOWS = ("five_hour", "seven_day")
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
 ROLES = ("write", "read")
 WHEN = ("always", "on_findings", "after_fix")
@@ -111,55 +111,50 @@ def need(where, table, key, kind):
     return value
 
 
+def describe(err, where):
+    """What a pydantic error says, worded as the other config errors are: `[table].key ...`, with the path of the field that is wrong."""
+    first = err.errors()[0]
+    def at(loc):
+        return where + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in loc)
+    parent = first["loc"][:-1]
+    if first["type"] == "extra_forbidden":
+        unknown = [e["loc"][-1] for e in err.errors() if e["type"] == "extra_forbidden" and e["loc"][:-1] == parent]
+        return f"{at(parent)}: unknown key(s) {', '.join(sorted(map(str, unknown)))}"
+    if first["type"] == "missing":
+        return f"{at(parent)}: missing {first['loc'][-1]}"
+    return f"{at(first['loc'])}: {first['msg']}"
+
+
+def validate(model, raw, where):
+    """A table of the config as its model in `schema.py`; a ConfigError that names the field when it does not fit."""
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where} must be a table")
+    try:
+        return model.model_validate(raw)
+    except ValidationError as err:
+        raise ConfigError(describe(err, where)) from None
+
+
 def parse_server(raw):
-    check_keys("[server]", raw, SECTIONS["server"])
-    port = raw.get("port", 8790)
-    if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
-        raise ConfigError("[server].port must be an integer from 0 to 65535")
-    state_dir = raw.get("state_dir", "~/.local/state/switchyard")
-    if not isinstance(state_dir, str) or not state_dir:
-        raise ConfigError("[server].state_dir must be a non-empty string")
-    state_dir = os.path.realpath(os.path.expanduser(state_dir))        # the deny rule for agents must name the real path
+    table = validate(schema.Server, raw, "[server]")
+    state_dir = os.path.realpath(os.path.expanduser(table.state_dir))        # the deny rule for agents must name the real path
     if "," in state_dir:
         raise ConfigError("[server].state_dir must not contain a comma (it is part of a comma-joined tool rule)")
-    return ServerConfig(port=port, state_dir=state_dir)
+    return ServerConfig(port=table.port, state_dir=state_dir)
 
 
 def parse_ask(raw):
-    check_keys("[ask]", raw, SECTIONS["ask"])
-    values = dict(ASK_DEFAULTS, **raw)
-    if not isinstance(values["model"], str) or not values["model"]:
-        raise ConfigError("[ask].model must be a non-empty string")
-    for key in ("max_turns", "seconds"):
-        if not isinstance(values[key], int) or isinstance(values[key], bool) or values[key] <= 0:
-            raise ConfigError(f"[ask].{key} must be a positive integer")
-    return AskConfig(**values)
+    return AskConfig(**validate(schema.Ask, raw, "[ask]").model_dump())
 
 
 def parse_term(raw):
-    check_keys("[term]", raw, SECTIONS["term"])
-    value = raw.get("max_open", TERM_MAX_OPEN)
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise ConfigError("[term].max_open must be a positive integer")
-    return value
+    return validate(schema.Term, raw, "[term]").max_open
 
 
 def parse_usage(raw):
-    check_keys("[usage]", raw, SECTIONS["usage"])
-    ceiling = need("[usage]", raw, "ceiling_pct", dict)
-    check_keys("[usage].ceiling_pct", ceiling, set(WINDOWS))
-    for window in WINDOWS:
-        value = ceiling.get(window)
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 < value <= 100:
-            raise ConfigError(f"[usage].ceiling_pct.{window} must be a number above 0 and at most 100")
-    max_age = need("[usage]", raw, "max_age_s", int)
-    if max_age <= 0:
-        raise ConfigError("[usage].max_age_s must be positive")
-    snapshot = raw.get("claude_snapshot")
-    if snapshot is not None and not isinstance(snapshot, str):
-        raise ConfigError("[usage].claude_snapshot must be str")
-    return UsageConfig(ceiling_pct={w: float(ceiling[w]) for w in WINDOWS}, max_age_s=max_age,
-                       claude_snapshot=os.path.expanduser(snapshot) if snapshot else None)
+    table = validate(schema.Usage, raw, "[usage]")
+    return UsageConfig(ceiling_pct=table.ceiling_pct.model_dump(), max_age_s=table.max_age_s,
+                       claude_snapshot=os.path.expanduser(table.claude_snapshot) if table.claude_snapshot else None)
 
 
 def parse_agents(raw):
@@ -225,16 +220,7 @@ def parse_caps(where, raw):
 
 
 def parse_limits(raw):
-    check_keys("[limits]", raw, SECTIONS["limits"])
-    defaults = Limits()
-    values = {}
-    for key in ("max_parallel", "max_diff_bytes", "max_unreviewed", "max_auto_runs_per_day"):
-        values[key] = positive("[limits]", raw, key) if key in raw else getattr(defaults, key)
-    per_agent = raw.get("max_parallel_per_agent", defaults.max_parallel_per_agent)
-    if not isinstance(per_agent, dict) or not all(k in AGENT_NAMES and isinstance(v, int) and not isinstance(v, bool) and v > 0
-                                                  for k, v in per_agent.items()):
-        raise ConfigError("[limits].max_parallel_per_agent must map agent names to positive integers")
-    return Limits(max_parallel_per_agent=dict(per_agent), **values)
+    return Limits(**validate(schema.Limits, raw, "[limits]").model_dump())
 
 
 def check_value(where, key, value):
