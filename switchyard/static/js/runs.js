@@ -1,0 +1,140 @@
+// The Running panel and its history, one run's row, and the run drawer (stages, summary, events).
+import {api} from "./api.js";
+import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
+import {openDrawer} from "./drawer.js";
+import {act} from "./notice.js";
+import {BAD_OUTCOME, needsRuns, taskKey} from "./runmodel.js";
+import {now, show, state} from "./state.js";
+
+const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
+
+export const runLabel = r => el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openRun(r.id); }}, [r.key, " ", r.title].join(""));
+
+export function capsText(r) {
+  const st = r.stage;
+  if (!st) return "starting";
+  const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
+  const c = st.caps;
+  const quiet = silentFor(r);
+  return [st.name, `${mmss(sec)}${c ? "/" + mmss(c.seconds) : ""}`, `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`,
+          ...(quiet === null ? [] : [`· output ${quiet < 5 ? "now" : mmss(quiet) + " ago"}${quiet > STALL_S ? " (quiet: may be stuck)" : ""}`])].join(" ");
+}
+
+// How long the running stage's agent has written nothing. A display aid only (the stage's wall-clock and turn caps still decide): a model thinking
+// or a long tool call is quiet too, so past STALL_S it is flagged, not stopped.
+const STALL_S = 300;
+
+const silentFor = r => (r.status === "running" && r.stage && r.stage.last_output_at) ? Math.max(0, now() - r.stage.last_output_at) : null;
+
+const stalled = r => (silentFor(r) || 0) > STALL_S;
+
+export function runRow(r, earlier) {
+  const lampKind = r.status === "running" ? (stalled(r) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
+  const side = [r.status === "ended" ? [OUTCOME_LABEL[r.outcome] || r.outcome, r.turns ? ` · ${r.turns} turns, ${mmss(r.seconds)}` : ""].join("") : r.status === "waiting" ? "waiting for your answer" :
+                el("span", {"data-run-id": r.id}, capsText(r)),
+                earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null];
+  if (r.status === "running" || r.status === "waiting")
+    side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
+  return row(lamp(lampKind, r.status), [r.project + " ", runLabel(r)], side);
+}
+
+// The history is one row per task (the newest run), with its earlier runs folded under it; a task with one run is one row.
+function historyRows(runs) {
+  const groups = new Map();
+  for (const r of [...runs].sort((a, b) => b.started_at - a.started_at)) {
+    const k = r.task_ref ? taskKey(r) : r.id;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  return [...groups].map(([k, list]) => list.length === 1 ? runRow(list[0]) :
+    el("div", null, runRow(list[0], `${list.length} runs`), fold("runs-" + k, `${list.length - 1} earlier`, list.slice(1).map(r => runRow(r)))));
+}
+
+export function renderRuns(st) {
+  const runs = (st.runs || []).filter(r => show(r.project));
+  const active = runs.filter(r => r.status === "running" || r.status === "lost");
+  const needs = needsRuns(st);
+  const listed = new Set([...needs.runs, ...needs.finished].map(r => r.id));       // those are in Needs you; the rest of the ended runs are the history
+  const rest = runs.filter(r => r.status === "ended" && !listed.has(r.id));
+  document.getElementById("n-runs").textContent = active.length;
+  const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
+  document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs in all, ${total.review_ready} ended ready for review, gate crossings: `,
+    el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. Switchyard never does these; 0 is what it should be."}, total.crossings)] : []));
+  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, stalled(r)]));
+  if (document.getElementById("runs").dataset.sig === sig) return;
+  document.getElementById("runs").dataset.sig = sig;
+  document.getElementById("runs").replaceChildren(
+    ...(active.length ? active.map(r => runRow(r)) : [empty("No run in progress.")]),
+    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", historyRows(rest))] : []));
+}
+
+export function answerForm(run) {
+  const text = el("textarea", {rows: "3", maxlength: "4000", "aria-label": "Your answer", placeholder: "Your answer", "data-run": run.id});
+  return el("div", {class: "answer"},
+            el("div", {class: "muted"}, "The agent asked:"),
+            run.questions ? el("div", {class: "md"}, ...markdown(run.questions)) : el("pre", {class: "log"}, "(no questions found in its output)"),
+            text, el("button", {type: "button", onclick: async () => {
+              const v = text.value.trim();
+              if (!v) return;
+              if (await act(`/api/runs/${encodeURIComponent(run.id)}/answer`, {text: v}, "Answer sent.")) text.value = "";
+            }}, "Send answer"));
+}
+
+// What a stage ran on (workflow.md 5E.1): what Switchyard passed, what the CLI says it used, and why `auto` chose.
+function stageModelNote(s) {
+  let plugins = [];
+  try { plugins = s.plugins ? Object.entries(JSON.parse(s.plugins)).map(([id, on]) => `${id} ${on ? "on" : "off"}`) : []; } catch { /* a value that is not JSON shows nothing */ }
+  const passed = [s.model ? `model ${s.model}` : null, s.effort ? `effort ${s.effort}` : null].filter(Boolean).join(", ");
+  const parts = [passed ? `passed: ${passed}` : "passed: nothing (the CLI's own default)", s.model_seen ? `ran on: ${s.model_seen}` : null,
+                 s.model_reason ? `choice: ${s.model_reason}` : null, plugins.length ? `plugins set: ${plugins.join(", ")}` : null].filter(Boolean);
+  return el("div", {class: "muted"}, parts.join(" · "));
+}
+
+function runDetailNodes(d) {
+  const meta = [d.project, d.key, d.branch, d.status === "ended" ? (OUTCOME_LABEL[d.outcome] || d.outcome) : d.status];
+  const caps = d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`;
+  const stage = s => fold("stage:" + d.id + ":" + s.seq,
+    [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
+       (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))],
+    el("div", null, stageModelNote(s), s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)")));
+  const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
+                 el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
+                    d.status === "running" || d.status === "waiting"
+                      ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
+  if (d.status === "waiting") nodes.push(answerForm(d));
+  if (d.pilot) {
+    const pilot = d.pilot;
+    nodes.push(el("h3", null, "Pilot"), el("div", {class: "meta"}, ...[`started by ${pilot.trigger === "auto" ? "the scheduler" : "you"}`,
+      `${pilot.interventions} intervention${pilot.interventions === 1 ? "" : "s"}`,
+      pilot.review_seconds != null ? `review ${mmss(pilot.review_seconds)} after the run ended (pull request ${String(pilot.pr).toLowerCase()})` : "no review time seen yet",
+      pilot.crossing ? "GATE CROSSING" : null].filter(Boolean).map(m => el("span", {class: m === "GATE CROSSING" ? "bad" : ""}, m))));
+  }
+  nodes.push(el("h3", null, "Stages", el("span", null, d.stages.length)),
+             ...(d.stages.length ? d.stages.map(stage) : [empty("No stage has started.")]));
+  nodes.push(el("h3", null, "Summary"), d.summary ? el("div", {class: "md"}, ...markdown(d.summary)) : empty(d.status === "ended" ? "No summary was written." : "Written when the run ends."));
+  nodes.push(fold("events:" + d.id, d.events.length + " events", d.events.map(e =>
+    el("div", {class: "event"}, el("span", {class: "muted"}, new Date(e.at * 1000).toLocaleTimeString() + " "), e.kind + " ", el("span", {class: "muted"}, JSON.stringify(e.data).slice(0, 300))))));
+  return nodes;
+}
+
+export function openRun(id) {
+  openDrawer("Run " + id.slice(0, 8), async () => runDetailNodes(await api("/api/runs/" + encodeURIComponent(id))));
+  state.runDetail = {id};
+}
+
+// While a run is open in the drawer the page keeps it current: it is fetched again after every change of the state.
+export async function refreshRunDetail() {
+  const open = state.runDetail;
+  if (!open) return;
+  const seq = state.drawerSeq;
+  try {
+    const nodes = runDetailNodes(await api("/api/runs/" + encodeURIComponent(open.id)));
+    if (state.runDetail === open && seq === state.drawerSeq) {
+      const body = document.getElementById("drawer-body");
+      const typed = body.querySelector(".answer textarea") ? body.querySelector(".answer textarea").value : "";
+      body.replaceChildren(...nodes.filter(n => n != null && n !== false));
+      const box = body.querySelector(".answer textarea");
+      if (box && typed) box.value = typed;                  // a half-written answer survives the refresh
+    }
+  } catch (err) { /* the next change tries again */ }
+}

@@ -74,15 +74,15 @@ class Web(unittest.TestCase):
     def test_static_from_fixed_map(self):
         res, body = self.request("/")
         self.assertEqual(res.status, 200)
-        self.assertIn(b"/app.js", body)
+        self.assertIn(b'type="module" src="/js/main.js"', body)
         self.assertEqual(res.getheader("Content-Security-Policy"), "default-src 'self'")
-        self.assertTrue(self.request("/app.js")[0].getheader("Content-Type").startswith("text/javascript"))
+        self.assertTrue(self.request("/js/main.js")[0].getheader("Content-Type").startswith("text/javascript"))
         self.assertTrue(self.request("/app.css")[0].getheader("Content-Type").startswith("text/css"))
         res, body = self.request("/logo.png")
         self.assertEqual((res.status, res.getheader("Content-Type")), (200, "image/png"))
         self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertIn(b'rel="icon"', self.request("/")[1])
-        for path in ("/index.html", "/../web.py", "/static/app.js", "/api/nothing"):
+        for path in ("/index.html", "/../web.py", "/static/app.js", "/app.js", "/js/../web.py", "/js/nothing.js", "/js/", "/api/nothing"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path, token=TOKEN)[0].status, 404)
 
