@@ -1,12 +1,13 @@
 // The owner's layout (SWYD-55): panels in columns, moved by grip or buttons, columns and panels resized, the whole kept by the server.
 import {api} from "./api.js";
 import {el} from "./dom.js";
+import {movedLayout} from "./layoutmodel.js";
 import {notice} from "./notice.js";
 
 // The panels sit in columns. A panel is moved by dragging its grip or with its arrow buttons, a column's width is changed by dragging the divider
 // after it (or with the arrow keys on it), and a panel's height by dragging its bottom edge. The layout is kept by the server (layout.json in the
 // state directory), so every browser shows the same one; below 1024 px the panels are stacked and the layout is not used.
-const MAX_COLUMNS = 4, MIN_WIDTH = 0.3;
+const MIN_WIDTH = 0.3;
 
 let boardLayout = null;                        // {columns: [[panel id]], widths: [fr], heights: {panel id: px}}
 
@@ -83,14 +84,9 @@ function divider(i) {
 
 // Put panel `id` in column `to` at place `at` (a column past the last one is a new one, up to MAX_COLUMNS); a column left empty goes away.
 function movePanel(id, to, at) {
-  const pairs = boardLayout.columns.map((c, i) => ({ids: c.filter(p => p !== id), w: boardLayout.widths[i]}));
-  if (to < 0 || to > pairs.length || to >= MAX_COLUMNS) return false;
-  if (to === pairs.length) pairs.push({ids: [], w: 1});
-  pairs[to].ids.splice(Math.max(0, Math.min(at, pairs[to].ids.length)), 0, id);
-  const kept = pairs.filter(c => c.ids.length);
-  const moved = JSON.stringify(kept.map(c => c.ids)) !== JSON.stringify(boardLayout.columns);
-  if (!moved) return false;
-  applyLayout({columns: kept.map(c => c.ids), widths: kept.map(c => c.w), heights: boardLayout.heights});
+  const next = movedLayout(boardLayout, id, to, at);
+  if (!next) return false;
+  applyLayout(next);
   saveLayoutSoon();
   return true;
 }

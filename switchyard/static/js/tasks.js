@@ -5,6 +5,7 @@ import {openDrawer} from "./drawer.js";
 import {act, notice} from "./notice.js";
 import {redraw} from "./redraw.js";
 import {now, show, state} from "./state.js";
+import {afterText, approvable, approvalText, groupOf, taskTree} from "./taskmodel.js";
 import {openTaskView} from "./taskview.js";
 
 function startRun(project, task) {
@@ -14,13 +15,6 @@ function startRun(project, task) {
 
 // Approval is Switchyard's own record, copied to the tracker (workflow.md 5F.1). Only the page can make or undo it.
 const taskPath = (project, task, what) => `/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(task.ref)}/${what}`;
-
-// A child of an approved design runs from the design's drawer and needs no approval: the owner's Run there is it (workflow.md 6.3). The children are
-// the tasks whose parent is the task of a design that is past its review.
-const isDesignChild = (projectId, t) => !!t && !!t.parent_ref && ((state.snapshot && state.snapshot.workflows) || []).some(w =>
-  w.project === projectId && w.task_ref === t.parent_ref && ["approved", "implementing", "rework", "ready"].includes(w.state));
-
-const approvable = (projectId, t) => t && !t.ready && ["backlog", "unstarted"].includes(t.category) && !isDesignChild(projectId, t);
 
 async function approveTask(project, task, run) {
   if (run && !confirm(`Approve ${task.key} (${task.title}) and start an agent run?\nIt uses your Claude plan and ends in a pull request for you to review.`)) return null;
@@ -32,14 +26,6 @@ async function approveTask(project, task, run) {
 }
 
 const withdrawTask = (project, task) => act(taskPath(project, task, "withdraw"), {}, `Withdrew the approval of ${task.key}.`);
-
-function approvalText(t) {
-  const a = t.approval;
-  const gaveUp = a && a.mirror === "pending" && a.tries >= 8 ? " (gave up copying it; click again to retry)" : "";
-  if (a && a.state === "approved") return a.mirror === "pending" ? "approved here, not yet marked in the tracker" + gaveUp : a.by === "policy" ? "approved by policy" : "approved";
-  if (a && a.state === "withdrawn") return a.mirror === "pending" ? "withdrawn here, not yet removed in the tracker" + gaveUp : "not approved (withdrawn)";
-  return t.plan_approved ? "approved in the tracker" : "not approved";
-}
 
 // Closed tasks of a project, read when its Closed fold first opens (workflow.md 5B.4): {tasks} or {error}.
 const closedTasks = {};
@@ -58,19 +44,6 @@ async function loadClosed(projectId) {
 // Children under their parent (SWYD-50). A design's children are the pieces of its plan: each says which pieces it comes after.
 const expanded = new Set();                  // "project/ref" of the parents whose children are shown
 
-const planChild = (projectId, t) => { for (const w of (state.snapshot && state.snapshot.workflows) || []) { const c = w.project === projectId ? (w.children || []).find(c => c.task_ref === t.ref) : null; if (c) return {w, c}; } return null; };
-
-function afterText(projectId, t) {
-  const hit = planChild(projectId, t);
-  if (!hit) return null;
-  const live = id => hit.w.children.find(x => x.plan_id === id && !x.dropped);           // a dropped piece never runs: nothing waits for it
-  const deps = hit.c.depends_on.map(live).filter(Boolean);
-  const merged = c => !!(state.snapshot && state.snapshot.merged && state.snapshot.merged[`${projectId}/${c.task_ref}`]);
-  if (merged(hit.c)) return "merged";
-  const waiting = deps.filter(c => !merged(c));       // a piece may run once the pull request of each piece it comes after is merged (workflow.md 6.3)
-  return waiting.length ? "waits for " + waiting.map(c => c.task_key).join(", ") : deps.length ? "ready: " + deps.map(c => c.task_key).join(", ") + " merged" : "ready: first piece";
-}
-
 function taskBranch(projectId, t, kids, extra, seen = new Set()) {
   seen.add(t.ref);                                   // a task is drawn once, whatever the parents say
   const mine = (kids.get(t.ref) || []).filter(c => !seen.has(c.ref));
@@ -85,7 +58,7 @@ function taskBranch(projectId, t, kids, extra, seen = new Set()) {
                                onclick: () => { if (expanded.has(key)) expanded.delete(key); else expanded.add(key); redraw(); }},
                     `${open ? "▾" : "▸"} ${mine.length} under it: ${summary}`);
   return el("div", null, head, el("div", {class: "branch-line"}, toggle),
-            ...(open ? [el("div", {class: "nested"}, ...mine.map(c => taskBranch(projectId, c, kids, [el("span", {class: "tag"}, c.state), afterText(projectId, c) ? el("span", {class: "muted"}, afterText(projectId, c)) : null], seen)))] : []));
+            ...(open ? [el("div", {class: "nested"}, ...mine.map(c => taskBranch(projectId, c, kids, [el("span", {class: "tag"}, c.state), afterText(state.snapshot, projectId, c) ? el("span", {class: "muted"}, afterText(state.snapshot, projectId, c)) : null], seen)))] : []));
 }
 
 const taskRow = (projectId, t, extra) => row(null, [link(t.url, t.key, "key"),
@@ -93,7 +66,7 @@ const taskRow = (projectId, t, extra) => row(null, [link(t.url, t.key, "key"),
   [...(extra || []), t.kind ? el("span", {class: "tag"}, t.kind) : null,
    waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
    t.ready && state.snapshot && state.snapshot.runner && !hasWorkflow(projectId, t) ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
-   approvable(projectId, t) && state.snapshot && state.snapshot.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
+   approvable(state.snapshot, projectId, t) && state.snapshot && state.snapshot.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
    designable(projectId, t) ? el("button", {type: "button", title: "Start a design: a design document and a plan, reviewed before any code", onclick: () => startDesign(projectId, t)}, "Start design") : null,
    markable(projectId, t) ? el("button", {type: "button", title: "The pull request is merged: move the task to " + doneState(projectId), onclick: () => markDone(projectId, t)}, "Mark done") : null]);
 
@@ -153,20 +126,9 @@ export function renderTasks(st) {
     const names = new Set(states.map(s => s.name));
     const groups = states.filter(s => s.category !== "completed" && s.category !== "cancelled").map(s => s.name);
     for (const t of tasks) if (!names.has(t.state) && !groups.includes(t.state)) groups.push(t.state);   // a state the list did not name
-    const byRef = new Map(tasks.map(t => [t.ref, t]));
-    const hasParent = t => !!t.parent_ref && byRef.has(t.parent_ref) && groups.includes(byRef.get(t.parent_ref).state) && t.parent_ref !== t.ref;
-    const kids = new Map();
-    for (const t of tasks) if (hasParent(t)) kids.set(t.parent_ref, [...(kids.get(t.parent_ref) || []), t]);
-    const reached = new Set();                       // what hangs under a task that is not itself under another; a loop of parents has no such task and is listed flat
-    const walk = t => { if (reached.has(t.ref)) return; reached.add(t.ref); for (const c of kids.get(t.ref) || []) walk(c); };
-    for (const t of tasks) if (!hasParent(t)) walk(t);
-    for (const [k, v] of kids) kids.set(k, v.filter(c => reached.has(c.ref)));
-    const nested = t => hasParent(t) && reached.has(t.ref);
+    const tree = taskTree(tasks, groups), {kids} = tree;
     for (const name of groups) {
-      const here = tasks.filter(t => t.state === name && !nested(t));
-      const counted = new Set(here.map(t => t.ref));
-      const below = t => (kids.get(t.ref) || []).reduce((n, c) => counted.has(c.ref) ? n : (counted.add(c.ref), n + 1 + below(c)), 0);
-      const under = here.reduce((n, t) => n + below(t), 0);
+      const {here, under} = groupOf(tasks, name, tree);
       const rows = here.map(t => taskBranch(p.id, t, kids));
       total += here.length + under;
       out.push(el("h4", null, name, el("span", null, under ? `${here.length} +${under}` : here.length)), ...(rows.length ? rows : [empty("None.")]));
@@ -186,7 +148,7 @@ function openTask(projectId, t) {
          el("span", null, lamp(task.ready ? "green" : "", ""), " " + approvalText(task))),
       el("p", null, el("button", {type: "button", onclick: () => openTaskView(projectId, task.ref)}, "Task view"), " ",
          state.snapshot && state.snapshot.runner && task.ready ? el("button", {type: "button", onclick: () => startRun(projectId, task)}, "Run") : null, " ",
-         state.snapshot && state.snapshot.runner && approvable(projectId, task) ? [el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, false)) openTask(projectId, t); }}, "Approve"), " ",
+         state.snapshot && state.snapshot.runner && approvable(state.snapshot, projectId, task) ? [el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, false)) openTask(projectId, t); }}, "Approve"), " ",
                                                     el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, true)) openTask(projectId, t); }}, "Approve and run")] : null,
          state.snapshot && state.snapshot.runner && task.ready && ["backlog", "unstarted"].includes(task.category)
            ? el("button", {type: "button", onclick: async () => { if (await withdrawTask(projectId, task)) openTask(projectId, t); }}, "Withdraw") : null),

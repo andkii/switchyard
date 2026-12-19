@@ -5,6 +5,8 @@ import re
 import unittest
 
 JS = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "js")
+JS_TESTS = os.path.join(os.path.dirname(__file__), "js")
+TEST_IMPORT = re.compile(r'^import \{([^}]*)\} from "\.\./\.\./switchyard/static/js/([a-z0-9]+)\.js";$', re.M)
 IMPORT = re.compile(r'^import \{([^}]*)\} from "\./([a-z0-9]+)\.js";$', re.M)
 EXPORT = re.compile(r"^export (?:async function |function |const |let |class )(\w+)", re.M)
 
@@ -58,6 +60,10 @@ class PageModules(unittest.TestCase):
         for imports in self.imports.values():
             for src, names in imports:
                 used[src].update(names)
+        for name in sorted(os.listdir(JS_TESTS)):          # what the node tests import counts as used
+            with open(os.path.join(JS_TESTS, name), encoding="utf-8") as f:
+                for names, src in TEST_IMPORT.findall(f.read()):
+                    used[src].update(n.strip() for n in names.split(",") if n.strip())
         for m in self.sources:
             with self.subTest(module=m):
                 if m != "main":
