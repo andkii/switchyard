@@ -1,7 +1,7 @@
 // The rules of runmodel.js: what waits for the owner, and which runs fold into which. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsRuns, earlierText, needsOwner, silentFor, stalled, taskKey} from "../../switchyard/static/js/runmodel.js";
+import {needsRuns, chainNote, needsOwner, silentFor, stalled, taskKey} from "../../switchyard/static/js/runmodel.js";
 
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
@@ -15,17 +15,35 @@ test("a finished run that nobody read waits for the owner; a read one does not",
   assert.deepEqual(ids(needsRuns(snap([a, b]), all).finished), [a.id]);
 });
 
-test("a later run of a task supersedes the earlier one, which is counted", () => {
-  const first = run(), second = run();
-  const out = needsRuns(snap([first, second]), all);
+test("a later run that ended ready for review supersedes the earlier ones, which the row lists", () => {
+  const failed = run({outcome: "failed"}), first = run(), second = run();
+  const out = needsRuns(snap([failed, first, second]), all);
   assert.deepEqual(ids(out.finished), [second.id]);
-  assert.equal(earlierText(out.newest, second), "1 earlier run of it");
-  assert.equal(earlierText(out.newest, run({task_ref: "other"})), null);
+  assert.deepEqual(ids(out.runs), []);                                              // the failed run before it is no longer a row of its own
+  assert.deepEqual(ids(out.newest.earlier(second)), [first.id, failed.id]);          // newest first, so nothing is hidden without being listed
+  assert.deepEqual(out.newest.earlier(run({task_ref: "other"})), []);
 });
 
-test("a run the owner stopped does not hide an earlier one that still waits to be read", () => {
-  const waiting = run(), stopped = run({outcome: "stopped"});
-  assert.deepEqual(ids(needsRuns(snap([waiting, stopped]), all).finished), [waiting.id]);
+test("a later run that failed, was stopped or is still going does not hide an earlier one that waits to be read", () => {
+  for (const later of [{outcome: "failed"}, {outcome: "stopped"}, {status: "running", outcome: null}, {outcome: "capped"}]) {
+    const waiting = run(), after = run(later);
+    const out = needsRuns(snap([waiting, after]), all);
+    assert.deepEqual(ids(out.finished), [waiting.id], JSON.stringify(later));
+    assert.deepEqual(out.newest.earlier(waiting), [], JSON.stringify(later));        // it stands for nothing: the later run did not replace it
+  }
+});
+
+test("marking the latest ready run reviewed takes the runs it superseded off the list too", () => {
+  const first = run(), second = run({reviewed: true});
+  assert.deepEqual(needsRuns(snap([first, second]), all).finished, []);
+});
+
+test("a chain says who started each run and what came before it", () => {
+  const chain = [{id: "a", outcome: "failed", status: "ended", trigger: "owner"}, {id: "b", outcome: "review_ready", status: "ended", trigger: "auto"}, {id: "c", outcome: null, status: "running", trigger: null}];
+  assert.equal(chainNote(chain, 0), "started by you");
+  assert.equal(chainNote(chain, 1), "started by the scheduler after a run that failed");
+  assert.equal(chainNote(chain, 2), "started after a run that was ready for review");
+  assert.equal(chainNote([{id: "a", outcome: null, status: "running", trigger: "owner"}, {id: "b", outcome: null, status: "running", trigger: "owner"}], 1), "started by you while the run before was still running");
 });
 
 test("a run without a task is never folded into another", () => {

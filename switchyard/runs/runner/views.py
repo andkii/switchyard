@@ -87,6 +87,14 @@ class RunViews(RunnerBase):
         reviewed = self.store.reviewed_runs()
         return [self.run_view(r, reviewed) for r in self.store.runs_of(project_id, task_ref)]
 
+    def chain_of(self, run):
+        """The runs of this run's task (of the same piece, for a design's piece), oldest first, each with how it started: for the run drawer's chain.
+        `trigger` is who started it (the event `run_started` records it: owner or auto); why a run followed another is read from that run's outcome."""
+        same = [r for r in reversed(self.store.runs_of(run["project"], run["task_ref"])) if r["plan_id"] == run["plan_id"]]
+        return [{"id": r["id"], "started_at": r["started_at"], "ended_at": r["ended_at"], "outcome": r["outcome"], "status": self.run_status(r),
+                 "trigger": self.trigger_of(r["id"]), "pr_url": next((e["data"]["url"] for e in reversed(self.store.events(r["id"], "pr_created"))), None)}
+                for r in same]
+
     def run_detail(self, run_id):
         """For `GET /api/runs/<id>`: the view, every stage with its output, the end-of-run summary and the events (usage left out)."""
         run = self.store.run(run_id)
@@ -99,7 +107,7 @@ class RunViews(RunnerBase):
                                                   "model", "effort", "model_seen", "model_reason", "plugins")}
                             for s in self.store.stages(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
-                    proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events))
+                    proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events), chain=self.chain_of(run))
 
     INTERVENTIONS = ("answer", "stop", "stop (waiting run)", "remove worktree")
 
