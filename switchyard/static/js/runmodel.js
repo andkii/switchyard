@@ -40,17 +40,22 @@ const taskMerged = (r, st) => !!(st.merged && st.merged[`${r.project}/${r.task_r
 /** @param {{project: string, task_ref: string | null, plan_id?: string | null}} r */
 export const taskKey = r => `${r.project}/${r.task_ref}/${r.plan_id || ""}`;
 
-// A run the owner stopped does not supersede an earlier one that still waits to be read, and a run without a task is never folded.
+// A run is superseded when a later run of the same task ended `review_ready`: that is the run to read now. A later run that failed, was stopped or is
+// still going does not hide an earlier one, so a run that waits to be read is never hidden by one that has nothing to read. Whether the later run was
+// read does not matter: marking the latest Reviewed covers the runs it superseded. A run without a task is never folded.
 /** @param {Run[] | undefined} runs */
 function newestRuns(runs) {
-  const newest = new Map(), count = new Map();
+  const readable = new Map();                       // task key -> the newest run of it that ended review_ready
   for (const r of runs || []) {
-    if (!r.task_ref) continue;
+    if (!r.task_ref || r.outcome !== "review_ready") continue;
     const k = taskKey(r);
-    count.set(k, (count.get(k) || 0) + 1);
-    if (r.outcome !== "stopped" && (!newest.has(k) || r.started_at > newest.get(k).started_at)) newest.set(k, r);
+    if (!readable.has(k) || r.started_at > readable.get(k).started_at) readable.set(k, r);
   }
-  return {superseded: r => !!r.task_ref && newest.has(taskKey(r)) && newest.get(taskKey(r)).id !== r.id, earlier: r => (count.get(taskKey(r)) || 1) - 1};
+  /** @param {Run} r */
+  const below = r => (runs || []).filter(x => x.task_ref && taskKey(x) === taskKey(r) && x.started_at < r.started_at).sort((a, b) => b.started_at - a.started_at);
+  return {superseded: r => !!r.task_ref && readable.has(taskKey(r)) && readable.get(taskKey(r)).started_at > r.started_at,
+          /** the runs the row of `r` stands for, newest first: those before it, when it is the run to read */
+          earlier: r => (r.outcome === "review_ready" && r.task_ref ? below(r) : [])};
 }
 
 // The runs Needs you lists: the ones that wait for an answer or ended badly, and the finished ones not yet read; the newest run of each task only.
@@ -65,10 +70,19 @@ export function needsRuns(st, show) {
 }
 
 /**
- * @param {ReturnType<typeof newestRuns>} newest
- * @param {Run} r
+ * How a run in a task's chain began, in words: who started it, and the outcome of the run before it, which is why there is one more (a run only starts
+ * after another when the owner or the scheduler started the task again). The first run has nothing before it.
+ * @param {{id: string, outcome: string | null, status: string, trigger: string | null}[]} chain the runs of one task, oldest first
+ * @param {number} i the position in the chain
  */
-export const earlierText = (newest, r) => { const n = newest.earlier(r); return n ? `${n} earlier run${n > 1 ? "s" : ""} of it` : null; };
+export function chainNote(chain, i) {
+  const by = chain[i].trigger === "auto" ? "started by the scheduler" : chain[i].trigger === "owner" ? "started by you" : "started";
+  if (i === 0) return by;
+  const before = chain[i - 1];
+  const after = before.status !== "ended" ? "while the run before was still " + before.status : "after a run that " + ({review_ready: "was ready for review", failed: "failed", stopped: "was stopped", capped: "hit a cap", checks_failed: "failed its checks", design_change: "needed a design change"}[before.outcome || ""] || "ended");
+  return `${by} ${after}`;
+}
+
 
 /**
  * @param {Run} r

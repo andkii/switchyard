@@ -2,8 +2,8 @@
 import {openWorkflow} from "./designs.js";
 import {el, empty, fold, lamp, link, row} from "./dom.js";
 import {act, notice} from "./notice.js";
-import {earlierText, needsOwner, needsRuns} from "./runmodel.js";
-import {answerForm, openRun, runLabel, runRow} from "./runs.js";
+import {needsOwner, needsRuns} from "./runmodel.js";
+import {answerForm, earlierRuns, openRun, runLabel, runRow} from "./runs.js";
 import {needsYou, notRunning, sessionRow, sessionsShown} from "./sessions.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
@@ -27,9 +27,9 @@ export function renderNeeds(st) {
                                                                                                          from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
-    ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r, earlierText(newest, r)), answerForm(r)) : runRow(r, earlierText(newest, r))),
+    ...runs.map(r => el("div", null, runRow(r), r.status === "waiting" ? answerForm(r) : null, earlierRuns(newest.earlier(r), r.id))),
     ...designs.map(workflowRow),
-    ...finished.map(r => finishedRow(r, earlierText(newest, r))),
+    ...finished.map(r => el("div", null, finishedRow(r), earlierRuns(newest.earlier(r), r.id))),
     ...proposed.map(proposalCard),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
     ...(stale.length ? [fold("not-running", stale.length + " not running", stale.map(sessionRow))] : []));
@@ -109,9 +109,9 @@ function workflowRow(w) {
               el("button", {type: "button", title: "Open the design: its runs, reviews and the buttons to approve or ask for changes", onclick: () => openWorkflow(w.id)}, "Open")]);
 }
 
-function finishedRow(r, earlier) {
+function finishedRow(r) {
   return row(lamp("green", "finished"), [projectPrefix(r.project), runLabel(r)],
-             ["finished, ready for your review", earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null,
+             ["finished, ready for your review", r.pr_url ? link(r.pr_url, "pull request") : null,
               el("button", {type: "button", title: "Open the run's report", onclick: () => openRun(r.id)}, "Open"),
               el("button", {type: "button", title: "Done reading it: take this off the list",
                             onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/reviewed`, {}, "Marked as reviewed.")}, "Reviewed")]);

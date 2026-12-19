@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
-import {BAD_OUTCOME, needsRuns, silentFor, stalled, taskKey} from "./runmodel.js";
+import {BAD_OUTCOME, chainNote, needsRuns, silentFor, stalled, taskKey} from "./runmodel.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
@@ -23,6 +23,22 @@ export function capsText(r) {
 
 // How long the running stage's agent has written nothing (runmodel.js silentFor). A display aid only (the stage's wall-clock and turn caps still decide): a model
 // thinking or a long tool call is quiet too, so past the server's `[limits].stall_seconds` it is flagged, not stopped.
+
+const when = t => new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+
+/**
+ * The runs a Needs-you row stands for, folded under it with their count: each with its outcome, when it started and ended and its pull request, and a link
+ * to its report, newest first. Null when there are none.
+ * @param {Run[]} runs
+ * @param {string} key what keeps the fold open across redraws
+ */
+export function earlierRuns(runs, key) {
+  if (!runs.length) return null;
+  return fold("earlier:" + key, `${runs.length} earlier run${runs.length > 1 ? "s" : ""} of it`, runs.map(r =>
+    row(lamp(BAD_OUTCOME.has(r.outcome || "") ? "red" : "", r.status), [runLabel(r)],
+        [OUTCOME_LABEL[r.outcome || ""] || r.outcome || r.status, el("span", {class: "muted"}, `${when(r.started_at)}${r.ended_at ? " to " + when(r.ended_at) : ""}`),
+         r.pr_url ? link(r.pr_url, "pull request") : null])));
+}
 
 export function runRow(r, earlier) {
   const lampKind = r.status === "running" ? (stalled(r, now()) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
@@ -99,6 +115,10 @@ function runDetailNodes(d) {
                     d.status === "running" || d.status === "waiting"
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
   if (d.status === "running" && d.stage) nodes.push(el("p", {class: "muted", "data-run-id": d.id}, capsText(d)));          // the stage now, as the Running panel shows it
+  if (d.chain && d.chain.length > 1)          // the runs of this task, oldest first, each saying how it began
+    nodes.push(el("h3", null, "Runs of this task", el("span", null, d.chain.length)),
+               ...d.chain.map((c, i) => el("div", {class: "event"}, c.id === d.id ? el("b", null, `${i + 1}. this run`) : el("a", {href: "#", onclick: e => { e.preventDefault(); openRun(c.id); }}, `${i + 1}. run ${c.id.slice(0, 8)}`),
+                 ` ${OUTCOME_LABEL[c.outcome || ""] || c.outcome || c.status} `, el("span", {class: "muted"}, `${when(c.started_at)}, ${chainNote(d.chain, i)}`), c.pr_url ? [" ", link(c.pr_url, "pull request")] : null)));
   if (d.status === "waiting") nodes.push(answerForm(d));
   if (d.pilot) {
     const pilot = d.pilot;

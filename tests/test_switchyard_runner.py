@@ -1178,6 +1178,18 @@ class MarkDone(Base):
                          ("auto", 1, "MERGED", "review_ready", False))
         self.assertIsInstance(pilot["review_seconds"], int)
 
+    def test_the_run_detail_carries_the_chain_of_the_runs_of_its_task(self):
+        r = self.setup_run(with_pr=False)                                                    # r1: ended review_ready
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", "agent/L-1b", "base", "auto")
+        r.store.event("pr_created", {"url": "https://github.com/example/repo/pull/8"}, "r2")
+        r.store.end_run("r2", "failed")
+        r.store.start_run("r3", "ex", "2", dict(asdict_task(), ref="2", key="L-2"), "claude", "/w3", "agent/L-2", "base", "owner")      # another task
+        chain = r.run_detail("r2")["chain"]
+        self.assertEqual([(c["id"], c["outcome"], c["trigger"], c["pr_url"]) for c in chain],
+                         [("r1", "review_ready", "owner", None), ("r2", "failed", "auto", "https://github.com/example/repo/pull/8")])
+        self.assertEqual(r.run_detail("r1")["chain"], chain)                                 # the same chain from either end
+        self.assertEqual([c["id"] for c in r.run_detail("r3")["chain"]], ["r3"])             # a task with one run has a chain of one
+
 
 def asdict_task():
     return {"ref": "1", "key": "L-1", "title": "Task 1", "state": "Todo", "kind": "deliver"}

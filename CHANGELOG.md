@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- One row per task in Needs you, with its earlier runs listed (SWYD-39): a run is replaced by a later run of the same task that ended ready for review, and the row opens the runs it stands for (outcome, start and end, pull request, link to the report). A later run that failed, was stopped or hit a cap no longer hides an earlier run that waits to be read (before, it did, with only a count). Reviewed on the latest ready run takes the runs it replaced off the list too. The run drawer lists the runs of its task, oldest first, with who started each and the outcome of the run before it.
 - A running stage shows the name of the tool its agent is in the middle of (SWYD-35), in the Running row and now also in the run drawer; only the name is kept, in memory, and never the call's input. How long a stage may be quiet before it is flagged "may be stuck" is a setting, `[limits].stall_seconds` (default 300, as the fixed value was); the rule is in `runmodel.js` and tested.
 - The number beside a fold in the Settings drawer counts its direct children (the settings and the groups in it), not everything inside: "Pipelines (3)" is three pipelines. The "n changed" beside it still counts every change inside.
 - A pipeline's `output` (pr, report or design) is shown read-only in the Settings drawer: it says what the pipeline is for, so it is not something to change after the pipeline is made.
