@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard import __main__ as cli  # noqa: E402
 from switchyard.runs import collector, runner, store
-from switchyard.configuration import config, settings
+from switchyard.configuration import config, schema, settings
 from switchyard.cli import doctor
 from switchyard.agents import mcp, selftest
 from switchyard import web  # noqa: E402
@@ -223,6 +223,8 @@ class SettingsRoutes(Fixture):
         self.assertEqual(out["from_overlay"], [["usage", "max_age_s"]])
         self.assertTrue(out["restart_pending"])                             # the running config still has 900
         self.assertTrue(out["restart_possible"])
+        self.assertEqual(out["schema"], schema.json_schema())               # the page draws the modelled tables from it
+        self.assertEqual(out["schema"]["properties"]["server"]["properties"]["port"]["maximum"], 65535)
 
     def test_a_free_change_is_saved_without_confirmation_and_the_owners_file_is_byte_identical(self):
         self.serve()
@@ -255,7 +257,7 @@ class SettingsRoutes(Fixture):
         self.assertEqual(self.save({"ask": {"seconds": 5}})[0], 200)
         self.assertEqual(config.load(self.path).ask.seconds, 5)
         self.assertEqual(self.save({"ask": {"seconds": None}})[0], 200)
-        self.assertEqual(config.load(self.path).ask.seconds, config.ASK_DEFAULTS["seconds"])         # the default applies again
+        self.assertEqual(config.load(self.path).ask.seconds, schema.Ask().seconds)         # the default applies again
         for overlay in ({"usage": {"max_age_s": None}}, {"projects": [{"id": "ex", "tracker": None}]}):
             status, out = self.save(overlay)
             self.assertEqual(status, 400, out)                                                      # required: the parser refuses

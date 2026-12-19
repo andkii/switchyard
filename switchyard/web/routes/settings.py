@@ -8,7 +8,7 @@ import subprocess
 import threading
 from dataclasses import asdict
 
-from ...configuration import config as config_module, settings, setup as setup_module
+from ...configuration import config as config_module, schema, settings, setup as setup_module
 from ...core import credentials
 from ...cli import doctor, preflight
 from ...agents import selftest
@@ -25,7 +25,7 @@ class SettingsRoutes(RouteBase):
             runner.store.event("settings_changed", {"what": "credential", "action": action, "name": name})
 
     def show_settings(self):
-        """GET /api/settings: the file's values, the overlay and the merge, and whether the running config differs from the merge."""
+        """GET /api/settings: the file's values, the overlay and the merge, whether the running config differs from the merge, and the JSON Schema of the tables that have a model (configuration/schema.py)."""
         server = self.server
         if server.config_path is None:
             return self.send_json(404, {"error": "the server was not started from a config file"})
@@ -35,7 +35,8 @@ class SettingsRoutes(RouteBase):
             return self.send_json(500, {"error": str(err)})
         return self.send_json(200, {"file": file_raw, "overlay": overlay, "merged": merged, "from_overlay": settings.sources(overlay),
                                     "restart_pending": merged != server.running, "restart_possible": server.restart_blocker() is None,
-                                    "restart_blocker": server.restart_blocker(), "restarting": server.restarting})
+                                    "restart_blocker": server.restart_blocker(), "restarting": server.restarting,
+                                    "schema": schema.json_schema()})
 
     def save_settings(self):
         """POST /api/settings {overlay, confirm?}: validate the merge; a guarded change needs the digest of what it shows."""
