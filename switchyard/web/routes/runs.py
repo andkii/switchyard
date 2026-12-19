@@ -3,12 +3,13 @@
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
-import urllib
+import urllib.parse
 
 from ...workflow import WorkflowError
+from .base import RouteBase
 
 
-class RunRoutes:
+class RunRoutes(RouteBase):
     def show_workflow(self, workflow_id):
         """GET /api/workflows/<id>: a design with its phases and pieces."""
         if self.server.runner is None:

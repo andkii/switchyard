@@ -8,9 +8,10 @@ import threading
 
 from .. import githost, tracker
 from .types import Active
+from .base import RunnerBase
 
 
-class OwnerActions:
+class OwnerActions(RunnerBase):
     def mark_done(self, project_id, task_ref):
         """The owner's Mark done (workflow.md 5D.7): after a merge, move the task to the project's `state_done`. The merge is read again
         now; a closed state is sent only here, with `allow_closed`. {done, pr} or {error, code}."""

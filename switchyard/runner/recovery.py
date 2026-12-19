@@ -7,9 +7,10 @@ import os
 import threading
 
 from .types import Active
+from .base import RunnerBase
 
 
-class Recovery:
+class Recovery(RunnerBase):
     def recover(self):
         """At start: a run still active in the store with no waiting stage lost its process with the last server; end it `failed`
         so its claim is released, and tell the ticket. A run waiting for an answer is left alone."""

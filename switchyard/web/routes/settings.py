@@ -9,9 +9,10 @@ import threading
 from dataclasses import asdict
 
 from ... import config as config_module, credentials, doctor, preflight, selftest, settings, setup as setup_module, tracker
+from .base import RouteBase
 
 
-class SettingsRoutes:
+class SettingsRoutes(RouteBase):
     def settings_event(self, action, name):
         """The change is logged by name only (never a value); with a store it is also an event."""
         self.log_message("credential %s: %s", action, name)

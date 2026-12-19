@@ -9,9 +9,10 @@ from ... import taskview, tracker
 from ...model import CLOSED_CATEGORIES
 
 CLOSED_LIMIT = 50                  # workflow.md 5B.4
+from .base import RouteBase
 
 
-class TaskRoutes:
+class TaskRoutes(RouteBase):
     def open_task(self, project, ref):
         """The open task of the collector's last read, or None."""
         tasks = self.server.collector.snapshot()[1]["tasks"].get(project)

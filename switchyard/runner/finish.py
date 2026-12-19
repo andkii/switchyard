@@ -7,9 +7,10 @@ import os
 import re
 
 from .. import githost, tracker, verdict
+from .base import RunnerBase
 
 
-class Finishing:
+class Finishing(RunnerBase):
     def finish(self, run, project, task, pipeline, outcome, summary):
         """Push and PR, the summary comment, in_review, run_audit, end the run (S§7.4). Never raises: a failure here is an event."""
         run_id = run["id"]

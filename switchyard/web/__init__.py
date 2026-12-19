@@ -16,7 +16,7 @@ import threading
 import time
 import traceback
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 
 from .. import config as config_module
 from .. import endpoint, layout, settings, taskview, term
@@ -72,9 +72,9 @@ def load_static():
     return out
 
 
-class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes, BaseHTTPRequestHandler):
+class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
-    query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs
+    query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
 
     def send_fixed_headers(self, content_type, csp=CSP):
