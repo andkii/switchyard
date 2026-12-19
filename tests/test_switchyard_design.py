@@ -130,6 +130,11 @@ class Design(DesignBase):
         out = self.start()
         run = next(r for r in self.r.runs_state() if r["id"] == out["run_id"])
         self.assertEqual((run["workflow_id"], run["plan_id"]), (out["workflow_id"], None))        # the page leaves a design run out of "finished"
+        self.assertEqual(run["workflow_state"], "awaiting_owner")                                 # and a design run once its design left designing and revising
+        self.r.store.transition(out["workflow_id"], "stopped", "owner", "x", None, expect=("awaiting_owner",))
+        self.r.runs_cache = None
+        run = next(r for r in self.r.runs_state() if r["id"] == out["run_id"])
+        self.assertEqual(run["workflow_state"], "stopped")
         view = next(w for w in self.flows.listing() if w["id"] == out["workflow_id"])
         self.assertEqual((view["key"], view["title"]), ("L-1", "Task 1"))                         # and names the design in Needs you
 

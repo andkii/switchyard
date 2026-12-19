@@ -140,9 +140,8 @@ function renderNeeds(st) {
   const needs = sessions.filter(needsYou);
   const stale = sessions.filter(notRunning);
   const pending = (st.pending || []).filter(p => p.expires_at > now());
-  const owned = designIds(st);
-  const runs = (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r, owned) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome))));
-  const finished = (st.runs || []).filter(r => isFinished(r, owned)).filter(r => show(r.project));
+  const runs = (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome))));
+  const finished = (st.runs || []).filter(isFinished).filter(r => show(r.project));
   const designs = (st.workflows || []).filter(w => show(w.project) && needsOwner(w, st.workflows));      // a failed one has ended, and still waits for Retry
   const proposed = proposalGroups(st);
   const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length;
@@ -302,12 +301,13 @@ function proposalForm(p) {
 // A design run of a workflow is not one: the workflow is what waits for the owner, once, whatever its number of revisions (workflowRow).
 // A design that waits for the owner (to approve or ask for changes), or one that failed or needs rework: one row, whatever its number of runs.
 const NEEDS_OWNER = new Set(["awaiting_owner", "failed", "rework"]);
-// The ids of the designs that have such a row: their design runs (a workflow's run that is not a child's) are not rows of their own.
 // A failed design that the owner has started over (a live design of the same task) is not waiting for Retry any more.
 const needsOwner = (w, all) => NEEDS_OWNER.has(w.state) && !(w.state === "failed" && all.some(x => x.id !== w.id && !x.ended_at && x.project === w.project && x.task_ref === w.task_ref));
-const designIds = st => new Set((st.workflows || []).filter(w => needsOwner(w, st.workflows)).map(w => w.id));
-const ownedByDesign = (r, ids) => !!r.workflow_id && !r.plan_id && ids.has(r.workflow_id);
-const isFinished = (r, ids) => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r, ids);
+// A design run (a workflow's run that is not a child's) is not a row of its own once its design has left designing and revising: the design is what
+// waits for the owner (workflowRow), or the owner has decided (approved, stopped). While the design is still designing or revising, as when its end
+// was not recorded, the run stays a row, so that no review is lost.
+const ownedByDesign = r => !!r.workflow_id && !r.plan_id && !["designing", "revising", null, undefined].includes(r.workflow_state);
+const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r);
 function workflowRow(w) {
   const bad = w.state !== "awaiting_owner";
   const name = [w.key, w.title].filter(Boolean).join(" ") || w.task_ref;
@@ -337,8 +337,7 @@ function runRow(r) {
 function renderRuns(st) {
   const runs = (st.runs || []).filter(r => show(r.project));
   const active = runs.filter(r => r.status === "running" || r.status === "lost");
-  const owned = designIds(st);
-  const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome) && !isFinished(r, owned));
+  const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome) && !isFinished(r));
   document.getElementById("n-runs").textContent = active.length;
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
   document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs, ${total.review_ready} review_ready, crossings: `,
