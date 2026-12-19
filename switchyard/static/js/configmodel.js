@@ -9,7 +9,7 @@ const FREE_TOP = ["usage", "limits", "ask", "term", "work"];
 const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
 
 const keyOfList = path => path.length === 1 && path[0] === "projects" ? "id"
-                        : path.length === 3 && path[0] === "pipelines" && path[2] === "stages" ? "name" : null;
+                        : path.length === 3 && path[0] === "pipelines" && path[2] === "stages" ? "name" : null;          // settings.KEYED; a test compares the two
 
 export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -112,39 +112,20 @@ const grouped = (list, rank) => {
 export function sectionsOf(all, order = () => 0) {
   const known = new Set(SECTIONS.map(s => s.id));
   const extra = [...new Set(all.map(([path]) => path[0]))].filter(id => !known.has(id)).map(id => ({id, title: id, open: false}));
-  const rank = path => { const i = KNOWN.findIndex(([pattern]) => matches(pattern, path)); return i < 0 ? KNOWN.length + order(path) : i; };         // the named settings first, in the table's order; a modelled table in the order of its model
+  const rank = order;                                                  // within a group, in the order the model declares the settings
   return [...SECTIONS, ...extra].map(s => ({id: s.id, title: s.title, open: !!s.open,
                                             settings: grouped(all.filter(([path]) => path[0] === s.id), rank)}))
     .filter(s => s.settings.length);
 }
 
-// What the settings are called, and for the ones that are not obvious, what they do. Every hint is the config's own comment in docs/designs/switchyard.md
-// section 6.1. A path is matched segment by segment, `*` for any (a project's id, a pipeline's or a stage's name).
-const KNOWN = [
-  ["pipelines.*.output", null, "Must contain a write stage; Switchyard pushes and opens the pull request."],
-  ["work.*.model", null, "Unset means the CLI's default."],
-  ["work.*.effort", null, "Unset means the CLI's default."],
-];
-
-const matches = (pattern, path) => { const p = pattern.split("."); return p.length === path.length && p.every((seg, i) => seg === "*" || seg === path[i]); };
-
 /** The words after the section: underscores are spaces, the parts joined by " · ". @param {string[]} path */
 const plainRest = path => path.slice(1).map(p => p.replaceAll("_", " ")).join(" · ");
 
 /**
- * What a setting is called in the drawer: enough of its path to tell it from the others without its parent, and never an empty text.
+ * What a setting is called when the server's schema does not know it (a table that has no model): its path after the section, never an empty text.
  * @param {string[]} path
  */
-export function settingLabel(path) {
-  const known = KNOWN.find(([pattern]) => matches(pattern, path));
-  return (known && known[1]) || plainRest(path) || path.join(".");
-}
-
-/** What a setting does, for the ones that are not obvious; null otherwise. @param {string[]} path */
-export function settingHint(path) {
-  const known = KNOWN.find(([pattern]) => matches(pattern, path));
-  return known ? known[2] : null;
-}
+export const settingLabel = path => plainRest(path) || path.join(".");
 
 /**
  * The settings that differ between the overlay as edited and as saved: a value added, changed or taken back to the file's counts once.

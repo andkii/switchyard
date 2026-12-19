@@ -71,7 +71,7 @@ class StageSpec:
     asks: bool = False             # may stop with questions for the owner; only such stages are resumed by an answer
     model: str | None = None
     effort: str | None = None
-    work: str | None = None        # the kind of work, one of config.WORK_KINDS: takes model and effort from [work.<kind>] (workflow.md 5E)
+    work: str | None = None        # the kind of work, one of schema.WORK_KINDS: takes model and effort from [work.<kind>] (workflow.md 5E)
 
 
 @dataclass(frozen=True)

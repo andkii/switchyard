@@ -22,7 +22,7 @@ SECTIONS = {
     "trackers": None,        # one table per tracker
     "projects": None,        # array of tables
     "pipelines": None,       # P2
-    "work": None,            # one table per kind of work, WORK_KINDS (workflow.md 5E)
+    "work": None,            # one table per kind of work, schema.WORK_KINDS (workflow.md 5E)
     "rubrics": None,         # one table per rubric (workflow.md 6.4)
     "workflows": None,       # one table per kind (workflow.md 6.2)
     "laws": {"repo", "file"},                                                            # P4
@@ -31,15 +31,6 @@ SECTIONS = {
 }
 DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
-ROLES = ("write", "read")
-WHEN = ("always", "on_findings", "after_fix")
-STAGE_KEYS = {"name", "role", "agent", "prompt", "caps", "when", "asks", "model", "effort", "work"}
-WORK_KINDS = ("design", "investigate", "implement", "fix", "review", "check")
-WORK_KEYS = {"model", "effort", "auto", "plugins"}
-AUTO_KEYS = {"low", "high", "low_at_pct", "high_at_criteria"}
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
-MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*")      # no leading `-` and no space: a value is never read as another option
-PIPELINE_KEYS = {"output", "run_caps", "stages", "proposals_from"}
 PIPELINE_NAME = re.compile(schema.NAME_PATTERN)
 
 
@@ -93,15 +84,6 @@ def check_keys(where, table, allowed):
     unknown = sorted(set(table) - allowed)
     if unknown:
         raise ConfigError(f"{where}: unknown key(s) {', '.join(unknown)}")
-
-
-def need(where, table, key, kind):
-    if key not in table:
-        raise ConfigError(f"{where}: missing {key}")
-    value = table[key]
-    if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
-        raise ConfigError(f"{where}.{key} must be {kind.__name__}")
-    return value
 
 
 def describe(err, where):
@@ -166,39 +148,8 @@ def parse_agents(raw):
     return agents
 
 
-def positive(where, table, key):
-    value = table.get(key)
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise ConfigError(f"{where}.{key} must be a positive integer (a missing or zero cap is rejected)")
-    return value
-
-
-def parse_caps(where, raw):
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where} must be a table with turns and seconds (a missing or zero cap is rejected)")
-    check_keys(where, raw, {"turns", "seconds"})
-    return Caps(turns=positive(where, raw, "turns"), seconds=positive(where, raw, "seconds"))
-
-
 def parse_limits(raw):
     return Limits(**validate(schema.Limits, raw, "[limits]").model_dump())
-
-
-def check_value(where, key, value):
-    """A model or an effort that will reach the CLI's argv (workflow.md 5E.1)."""
-    if key == "model" and not MODEL_NAME.fullmatch(value):
-        raise ConfigError(f"{where}.model must start with a letter or digit and hold only letters, digits and . _ : [ ] - (it is passed to the CLI)")
-    if key == "effort" and value not in EFFORTS:
-        raise ConfigError(f"{where}.effort must be one of {EFFORTS}")
-    return value
-
-
-def parse_choice(where, table):
-    """{model?, effort?} of an auto.low or auto.high table."""
-    if not isinstance(table, dict):
-        raise ConfigError(f"{where} must be a table")
-    check_keys(where, table, {"model", "effort"})
-    return {k: check_value(where, k, need(where, table, k, str)) for k in ("model", "effort") if k in table}
 
 
 def check_guard_stays_on(agents, work):
@@ -211,83 +162,18 @@ def check_guard_stays_on(agents, work):
                 raise ConfigError(f"[work.{kind}].plugins: the guard plugin {agent.guard_plugin} of [agents.{agent.name}] cannot be switched off")
 
 
-def parse_plugin_map(where, plugins):
-    if not isinstance(plugins, dict) or not all(isinstance(k, str) and k and isinstance(v, bool) for k, v in plugins.items()):
-        raise ConfigError(f"{where}.plugins must map plugin ids to true or false")
-    return dict(plugins)
-
-
 def parse_work(raw):
     if not isinstance(raw, dict):
         raise ConfigError("[work] must be a table")
     out = {}
     for name, table in raw.items():
         where = f"[work.{name}]"
-        if name not in WORK_KINDS:
-            raise ConfigError(f"{where}: the kinds of work are {WORK_KINDS}")
-        if not isinstance(table, dict):
-            raise ConfigError(f"{where} must be a table")
-        check_keys(where, table, WORK_KEYS)
-        values = {k: check_value(where, k, need(where, table, k, str)) for k in ("model", "effort") if k in table}
-        if "plugins" in table:
-            values["plugins"] = parse_plugin_map(where, table["plugins"])
-        auto = None
-        if "auto" in table:
-            a = table["auto"]
-            if not isinstance(a, dict):
-                raise ConfigError(f"{where}.auto must be a table")
-            check_keys(f"{where}.auto", a, AUTO_KEYS)
-            parts = {}
-            for side in ("low", "high"):
-                if side in a:
-                    parts[side] = parse_choice(f"{where}.auto.{side}", a[side])
-            if "low_at_pct" in a:
-                v = a["low_at_pct"]
-                if isinstance(v, bool) or not isinstance(v, (int, float)) or not 1 <= v <= 100:
-                    raise ConfigError(f"{where}.auto.low_at_pct must be a number from 1 to 100")
-                parts["low_at_pct"] = float(v)
-            if "high_at_criteria" in a:
-                v = a["high_at_criteria"]
-                if isinstance(v, bool) or not isinstance(v, int) or v < 1:
-                    raise ConfigError(f"{where}.auto.high_at_criteria must be an integer of 1 or more")
-                parts["high_at_criteria"] = v
-            auto = AutoRule(**parts)
-        out[name] = WorkRow(auto=auto, **values)
+        if name not in schema.WORK_KINDS:
+            raise ConfigError(f"{where}: the kinds of work are {schema.WORK_KINDS}")
+        row = validate(schema.Work, table, where)
+        auto = AutoRule(**row.auto.model_dump(exclude_none=True)) if row.auto is not None else None
+        out[name] = WorkRow(model=row.model, effort=row.effort, auto=auto, plugins=row.plugins)
     return out
-
-
-def parse_stage(where, table, agents):
-    if not isinstance(table, dict):
-        raise ConfigError(f"{where} must be a table")
-    check_keys(where, table, STAGE_KEYS)
-    name = need(where, table, "name", str)
-    where = f"{where} {name!r}"
-    role = need(where, table, "role", str)
-    if role not in ROLES:
-        raise ConfigError(f"{where}.role must be one of {ROLES}")
-    agent = need(where, table, "agent", str)
-    if agent != "author" and agent not in AGENT_NAMES:
-        raise ConfigError(f"{where}.agent must be \"author\" or one of {AGENT_NAMES}")
-    if agent != "author" and agent not in ARGV_AGENTS:
-        raise ConfigError(f"{where}.agent {agent!r} has a driver without argv: it runs no stages yet")
-    if agent != "author" and agent not in agents:
-        raise ConfigError(f"{where}.agent {agent!r} is not defined in [agents]")
-    when = table.get("when", "always")
-    if when not in WHEN:
-        raise ConfigError(f"{where}.when must be one of {WHEN}")
-    asks = table.get("asks", False)
-    if not isinstance(asks, bool):
-        raise ConfigError(f"{where}.asks must be true or false")
-    optional = {}
-    for key in ("model", "effort"):
-        if key in table:
-            optional[key] = check_value(where, key, need(where, table, key, str))
-    if "work" in table:
-        optional["work"] = need(where, table, "work", str)
-        if optional["work"] not in WORK_KINDS:
-            raise ConfigError(f"{where}.work must be one of {WORK_KINDS}")
-    return StageSpec(name=name, role=role, agent=agent, prompt=need(where, table, "prompt", str),
-                     caps=parse_caps(f"{where}.caps", table.get("caps")), when=when, asks=asks, **optional)
 
 
 def parse_pipelines(raw, agents):
@@ -298,31 +184,16 @@ def parse_pipelines(raw, agents):
         where = f"[pipelines.{kind}]"
         if not PIPELINE_NAME.fullmatch(kind):
             raise ConfigError(f"{where}: a pipeline name may use only letters, digits, _ and -")
-        if not isinstance(table, dict):
-            raise ConfigError(f"{where} must be a table")
-        check_keys(where, table, PIPELINE_KEYS)
-        output = need(where, table, "output", str)
-        if output not in ("pr", "report", "design"):
-            raise ConfigError(f"{where}.output must be \"pr\", \"report\" or \"design\"")
-        stages = need(where, table, "stages", list)
-        if not stages:
-            raise ConfigError(f"{where}.stages must not be empty")
-        specs = tuple(parse_stage(f"{where}.stages", t, agents) for t in stages)
+        entry = validate(schema.Pipeline, table, where)
+        specs = tuple(StageSpec(**{**stage.model_dump(), "caps": Caps(**stage.caps.model_dump())}) for stage in entry.stages)
         for spec in specs:
+            if spec.agent != "author" and spec.agent not in ARGV_AGENTS:
+                raise ConfigError(f"{where}.stages {spec.name!r}.agent {spec.agent!r} has a driver without argv: it runs no stages yet")
+            if spec.agent != "author" and spec.agent not in agents:
+                raise ConfigError(f"{where}.stages {spec.name!r}.agent {spec.agent!r} is not defined in [agents]")
             if spec.agent != "author" and spec.role not in agents[spec.agent].roles:
                 raise ConfigError(f"{where}.stages {spec.name!r}: [agents.{spec.agent}] has no roles.{spec.role}")
-        if len({s.name for s in specs}) != len(specs):
-            raise ConfigError(f"{where}.stages: duplicate stage name")
-        writes = any(s.role == "write" for s in specs)
-        if output == "report" and writes:
-            raise ConfigError(f"{where}: a report pipeline has read stages only")
-        if output in ("pr", "design") and not writes:
-            raise ConfigError(f"{where}: a {output} pipeline needs a write stage")
-        source = table.get("proposals_from")
-        if source is not None and (not isinstance(source, str) or source not in {s.name for s in specs}):
-            raise ConfigError(f"{where}.proposals_from must name one of the pipeline's stages")
-        pipelines[kind] = Pipeline(output=output, run_caps=parse_caps(f"{where}.run_caps", table.get("run_caps")), stages=specs,
-                                   proposals_from=source)
+        pipelines[kind] = Pipeline(output=entry.output, run_caps=Caps(**entry.run_caps.model_dump()), stages=specs, proposals_from=entry.proposals_from)
     return pipelines
 
 
@@ -431,10 +302,6 @@ def parse(raw):
 USAGE_DEFAULTS = {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900}      # S§14.2, as `init` writes them
 
 
-RUBRIC_KEYS, DIMENSION_KEYS, WORKFLOW_KEYS, PHASE_KEYS = {"dimensions"}, {"id", "question", "high_means"}, {"phases", "design_dir", "max_revisions"}, {"name", "pipeline", "rubric"}
-DIMENSION_ID = re.compile(r"[a-z][a-z0-9_]*")
-
-
 def parse_rubrics(raw):
     """[rubrics.<name>] (workflow.md 6.4): dimensions, each with an id, the question and what a 10 means."""
     if not isinstance(raw, dict):
@@ -444,23 +311,8 @@ def parse_rubrics(raw):
         where = f"[rubrics.{name}]"
         if not PIPELINE_NAME.fullmatch(name):
             raise ConfigError(f"{where}: a rubric name may use only letters, digits, _ and -")
-        check_keys(where, table, RUBRIC_KEYS)
-        listed = need(where, table, "dimensions", list)
-        if not listed:
-            raise ConfigError(f"{where}.dimensions must not be empty")
-        dims = []
-        for entry in listed:
-            check_keys(f"{where}.dimensions", entry, DIMENSION_KEYS)
-            dim = Dimension(id=need(f"{where}.dimensions", entry, "id", str), question=need(f"{where}.dimensions", entry, "question", str),
-                            high_means=need(f"{where}.dimensions", entry, "high_means", str))
-            if not DIMENSION_ID.fullmatch(dim.id):
-                raise ConfigError(f"{where}.dimensions: id {dim.id!r} may use only lower-case letters, digits and _")
-            if not dim.question.strip() or not dim.high_means.strip():
-                raise ConfigError(f"{where}.dimensions {dim.id!r}: question and high_means must not be empty")
-            dims.append(dim)
-        if len({d.id for d in dims}) != len(dims):
-            raise ConfigError(f"{where}.dimensions: duplicate id")
-        out[name] = Rubric(name=name, dimensions=tuple(dims))
+        entry = validate(schema.Rubric, table, where)
+        out[name] = Rubric(name=name, dimensions=tuple(Dimension(**d.model_dump()) for d in entry.dimensions))
     return out
 
 
@@ -473,15 +325,8 @@ def parse_workflows(raw, pipelines, rubrics):
         where = f"[workflows.{kind}]"
         if not PIPELINE_NAME.fullmatch(kind):
             raise ConfigError(f"{where}: a kind may use only letters, digits, _ and -")
-        check_keys(where, table, WORKFLOW_KEYS)
-        listed = need(where, table, "phases", list)
-        phases = []
-        for entry in listed:
-            check_keys(f"{where}.phases", entry, PHASE_KEYS)
-            phase = Phase(name=need(f"{where}.phases", entry, "name", str), pipeline=need(f"{where}.phases", entry, "pipeline", str),
-                          rubric=need(f"{where}.phases", entry, "rubric", str) if "rubric" in entry else None)
-            if phase.name not in ("design", "implement"):
-                raise ConfigError(f"{where}.phases: name must be \"design\" or \"implement\"")
+        entry = validate(schema.Workflow, table, where)
+        for phase in entry.phases:
             if phase.pipeline not in pipelines:
                 raise ConfigError(f"{where}.phases {phase.name!r}: {phase.pipeline!r} is not a pipeline in [pipelines]")
             if phase.rubric is not None and phase.rubric not in rubrics:
@@ -490,15 +335,7 @@ def parse_workflows(raw, pipelines, rubrics):
                 raise ConfigError(f"{where}.phases \"design\": [pipelines.{phase.pipeline}].output must be \"design\"")
             if phase.name == "implement" and pipelines[phase.pipeline].output != "pr":
                 raise ConfigError(f"{where}.phases \"implement\": [pipelines.{phase.pipeline}].output must be \"pr\"")
-            phases.append(phase)
-        names = [p.name for p in phases]
-        if not phases or len(set(names)) != len(names) or ("design" in names and names[0] != "design"):
-            raise ConfigError(f"{where}.phases must list each of design and implement at most once, design first")
-        design_dir = need(where, table, "design_dir", str) if "design_dir" in table else "docs/designs"
-        if not design_dir or "\\" in design_dir or os.path.isabs(design_dir) or any(not seg or seg.startswith(".") for seg in design_dir.split("/")):
-            raise ConfigError(f"{where}.design_dir must be a relative path of plain segments inside the repository (no empty, dotted or backslash parts)")
-        revisions = positive(where, table, "max_revisions") if "max_revisions" in table else 3
-        out[kind] = Workflow(kind=kind, phases=tuple(phases), design_dir=design_dir, max_revisions=revisions)
+        out[kind] = Workflow(kind=kind, phases=tuple(Phase(**p.model_dump()) for p in entry.phases), design_dir=entry.design_dir, max_revisions=entry.max_revisions)
     return out
 
 

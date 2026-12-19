@@ -4,7 +4,7 @@
 /**
  * @typedef {{title?: string, description?: string, type?: string, enum?: string[], minimum?: number, maximum?: number, exclusiveMinimum?: number,
  *            exclusiveMaximum?: number, properties?: Record<string, Field>, additionalProperties?: Field | boolean, items?: Field, anyOf?: Field[],
- *            refers_to?: string, also?: string[], identity?: boolean}} Field
+ *            refers_to?: string, also?: string[], here?: boolean, identity?: boolean, nullable?: boolean}} Field
  */
 
 /**
@@ -16,7 +16,7 @@ const plain = field => {
   if (!field || !field.anyOf) return field;
   const [inner] = field.anyOf.filter(f => f.type !== "null");
   const {anyOf, ...own} = field;                  // what the setting says of itself (its title, its hint, its kind) wins over what its type says
-  return {...inner, ...own};
+  return {...inner, ...own, nullable: true};
 };
 
 /** Whether a field holds settings of its own (a group of fields, a table per name, a list of tables), as against a value or a table of scalars. @param {Field | undefined} f */
@@ -60,19 +60,21 @@ export function fieldAt(schema, path) {
 
 /**
  * The editor a setting needs beyond a box for a string, a number or a checkbox (design S10): a name that is not to be changed, a name chosen from another table, a
- * choice from a fixed set, a list of strings, a list of lists of strings.
+ * choice from a fixed set, a list of strings, a list of lists of strings, a list of tables.
  * Null when the type alone says what to draw.
  * @param {Field} field
- * @returns {{kind: "identity"} | {kind: "reference", table: string, also: string[]} | {kind: "choice", options: string[]} | {kind: "list"} | {kind: "commands"} | null}
+ * @returns {{kind: "identity"} | {kind: "reference", table: string, also: string[], here: boolean} | {kind: "choice", options: string[]} | {kind: "list"} | {kind: "commands"} | {kind: "tables", fields: [string, Field][]} | null}
  */
 export function widgetFor(field) {
   const f = plain(field);
   if (!f) return null;
   if (f.identity) return {kind: "identity"};
-  if (f.refers_to) return {kind: "reference", table: f.refers_to, also: f.also || []};           // the entries that exist, not a name typed
+  if (f.refers_to) return {kind: "reference", table: f.refers_to, also: f.also || [], here: !!f.here};           // the entries that exist, not a name typed
   if (f.enum) return {kind: "choice", options: f.enum};
   if (f.type === "array" && f.items && f.items.type === "string") return {kind: "list"};
   if (f.type === "array" && f.items && f.items.type === "array" && f.items.items && f.items.items.type === "string") return {kind: "commands"};
+  if (f.type === "array" && f.items && f.items.properties)           // a list of tables the overlay replaces whole (a workflow's phases): one card each
+    return {kind: "tables", fields: Object.entries(f.items.properties).map(([key, field]) => /** @type {[string, Field]} */ ([key, plain(field)]))};
   return null;
 }
 

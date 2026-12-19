@@ -1,7 +1,7 @@
 // The rules of configmodel.js: what is guarded, how the config is walked and edited, names, sections and the count of unsaved changes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {changeCount, deleteIn, isGuarded, leaves, sectionsOf, setIn, settingHint, settingLabel, sourceMark, valueText} from "../../switchyard/static/js/configmodel.js";
+import {changeCount, deleteIn, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, valueText} from "../../switchyard/static/js/configmodel.js";
 
 const config = {usage: {ceiling_pct: {five_hour: 80, seven_day: 85}, max_age_s: 900},
                 work: {design: {model: "opus", effort: null}},
@@ -33,19 +33,11 @@ test("what the server asks to confirm is marked", () => {
                    ["projects", "a", "auto_dispatch".replace("auto_dispatch", "default_kind")], ["projects", "a", "tracker_project"]]) assert.equal(isGuarded(p), false, p.join("."));
 });
 
-test("a setting is named so it can be told from the others", () => {
-  assert.equal(settingLabel(["usage", "ceiling_pct", "five_hour"]), "ceiling pct · five hour");          // a modelled table is named by the schema's title instead
-  assert.equal(settingLabel(["work", "design", "model"]), "design · model");
+test("a setting the schema does not know is named by its path after the section, never by an empty text", () => {
+  assert.equal(settingLabel(["laws", "repo"]), "repo");
   assert.equal(settingLabel(["pipelines", "deliver", "stages", "author", "caps", "turns"]), "deliver · stages · author · caps · turns");
-  assert.equal(settingLabel(["agents", "claude", "guard_plugin"]), "claude · guard plugin");        // a modelled table is named by the schema's title instead
   assert.equal(settingLabel(["x"]), "x");
   for (const [path] of leaves(config)) assert.doesNotMatch(settingLabel(path), /null|undefined|object Object/, path.join("."));
-});
-
-test("only the settings that need it carry a hint", () => {
-  assert.equal(settingHint(["usage", "max_age_s"]), null);                                               // a modelled table's hint is the schema's
-  assert.match(settingHint(["pipelines", "deliver", "output"]), /write stage/);
-  assert.equal(settingHint(["projects", "a", "id"]), null);
 });
 
 test("the sections are in order of use, a key that is not listed gets its own at the end, an empty one is left out", () => {

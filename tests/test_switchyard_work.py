@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.configuration import config, settings
+from switchyard.configuration import config, schema, settings
 from switchyard.agents import selftest
 from switchyard.runs import store  # noqa: E402
 from switchyard.agents.drivers import claude  # noqa: E402
@@ -47,8 +47,8 @@ class Parse(unittest.TestCase):
             self.parsed(edit)
 
     def test_the_six_kinds_with_model_effort_and_auto(self):
-        cfg = self.parsed(lambda r: r.update(work={k: {"model": "sonnet", "effort": "high", "auto": AUTO} for k in config.WORK_KINDS}))
-        self.assertEqual(sorted(cfg.work), sorted(config.WORK_KINDS))
+        cfg = self.parsed(lambda r: r.update(work={k: {"model": "sonnet", "effort": "high", "auto": AUTO} for k in schema.WORK_KINDS}))
+        self.assertEqual(sorted(cfg.work), sorted(schema.WORK_KINDS))
         row = cfg.work["review"]
         self.assertEqual((row.model, row.effort, row.auto.low, row.auto.high, row.auto.low_at_pct, row.auto.high_at_criteria),
                          ("sonnet", "high", AUTO["low"], AUTO["high"], 50.0, 2))

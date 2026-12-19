@@ -8,16 +8,17 @@ sections move here, and `tests/test_switchyard_schema.py` fails if a section is 
 import copy
 import dataclasses
 import string
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from ..core import enforce
 from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults
 
-UNMODELLED = ("pipelines", "work", "rubrics", "workflows", "laws")
+UNMODELLED = ("laws",)
 NAME_PATTERN = r"[A-Za-z0-9_-]+"          # a pipeline's name, a project's default kind
 BRANCH_FIELDS = {"key", "run8"}
+MODEL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*$"          # no leading `-` and no space: a value is never read as another option
 
 
 class Model(BaseModel):
@@ -68,7 +69,20 @@ def _branch_template(template: str) -> str:
     return template
 
 
+def _design_dir(path: str) -> str:
+    if not path or "\\" in path or path.startswith("/") or any(not seg or seg.startswith(".") for seg in path.split("/")):
+        raise ValueError("must be a relative path of plain segments inside the repository (no empty, dotted or backslash parts)")
+    return path
+
+
 Filled = Annotated[str, AfterValidator(_filled)]
+ModelName = Annotated[str, StringConstraints(pattern=MODEL_PATTERN)]
+Role = Literal["write", "read"]
+When = Literal["always", "on_findings", "after_fix"]
+WorkKind = Literal["design", "investigate", "implement", "fix", "review", "check"]
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+Output = Literal["pr", "report", "design"]
+WORK_KINDS = get_args(WorkKind)
 ToolPattern = Annotated[str, AfterValidator(_not_forbidden)]                  # an entry of the fixed forbidden set (section 10) is refused
 ReadToolPattern = Annotated[str, AfterValidator(_not_forbidden), AfterValidator(_read_only)]
 
@@ -150,9 +164,10 @@ class ExtraAllow(Model):
 _PROJECT = {f.name: f.default for f in dataclasses.fields(ProjectDefaults)}      # the dataclass in core/model.py holds the defaults
 
 
-def refers_to(table: str, *also: str) -> dict[str, Any]:
-    """The kind of a setting that names an entry of another table: the page offers the entries that exist (and `also`, fixed names) instead of a box."""
-    return {"refers_to": table, **({"also": list(also)} if also else {})}
+def refers_to(table: str, *also: str, here: bool = False) -> dict[str, Any]:
+    """The kind of a setting that names an entry of another table: the page offers the entries that exist (and `also`, fixed names) instead of a box.
+    `here`: the table is the one inside the same entry (a pipeline's own stages), not a table of the config."""
+    return {"refers_to": table, **({"also": list(also)} if also else {}), **({"here": True} if here else {})}
 
 
 IDENTITY = {"identity": True}          # a name that other settings and the program refer to: chosen when the entry is made, read-only after (design S10)
@@ -187,6 +202,101 @@ class Project(Model):
         return self
 
 
+class Caps(Model):
+    turns: Positive = Field(title="Turns", description="Passed as --max-turns.")
+    seconds: Positive = Field(title="Seconds", description="Wall clock of the stage process.")
+
+
+class Stage(Model):
+    name: str = Field(title="Name", description="Run history and other settings refer to a stage by its name (a stage named fix decides whether an after_fix stage runs); it cannot be changed once saved.", json_schema_extra=IDENTITY)
+    role: Role = Field(title="Role", description="write: may change files; read: reviews and checks.")
+    agent: Literal["author", "claude", "codex"] = Field(title="Agent", description="author: the project's author agent; or one of the agents defined in [agents].", json_schema_extra=refers_to("agents", "author"))
+    prompt: str = Field(title="Prompt", description="Path of the prompt template.")
+    caps: Caps = Field(title="Caps", description="A missing or zero cap is refused.")
+    when: When = Field("always", title="Runs", description="always; on_findings: when a read stage found something; after_fix: after the fix stage succeeded.")
+    asks: bool = Field(False, title="May ask you", description="May stop with questions for the owner; only such stages are resumed by an answer.")
+    model: ModelName | None = Field(None, title="Model", description="Unset means the CLI's default (or the kind of work's).")
+    effort: Effort | None = Field(None, title="Effort", description="Unset means the CLI's default (or the kind of work's).")
+    work: WorkKind | None = Field(None, title="Kind of work", description="Takes model and effort from [work.<kind>].")
+
+
+class Pipeline(Model):
+    output: Output = Field(title="Output", description="pr and design: must contain a write stage, and Switchyard pushes and opens the pull request; report: read stages only.")
+    run_caps: Caps = Field(title="Run caps", description="For the whole run.")
+    stages: Annotated[list[Stage], Field(min_length=1)] = Field(title="Stages")
+    proposals_from: str | None = Field(None, title="Follow-ups read from", description="The stage whose output may end with a Follow-ups section; unset: the first stage.",
+                                       json_schema_extra=refers_to("stages", here=True))
+
+    @model_validator(mode="after")
+    def stages_agree_with_the_output(self) -> "Pipeline":
+        names = [stage.name for stage in self.stages]
+        if len(set(names)) != len(names):
+            raise ValueError("stages: duplicate stage name")
+        writes = any(stage.role == "write" for stage in self.stages)
+        if self.output == "report" and writes:
+            raise ValueError("a report pipeline has read stages only")
+        if self.output in ("pr", "design") and not writes:
+            raise ValueError(f"a {self.output} pipeline needs a write stage")
+        if self.proposals_from is not None and self.proposals_from not in names:
+            raise ValueError("proposals_from must name one of the pipeline's stages")
+        return self
+
+
+class Choice(Model):
+    model: ModelName | None = Field(None, title="Model")
+    effort: Effort | None = Field(None, title="Effort")
+
+
+class Auto(Model):
+    low: Choice | None = Field(None, title="When usage is high", description="Taken when a fresh usage window is at or over the percentage below.")
+    high: Choice | None = Field(None, title="When the task is big", description="Taken when the task has at least this many acceptance criteria.")
+    low_at_pct: Annotated[float, Field(ge=1, le=100)] | None = Field(None, title="Usage at or over (%)")
+    high_at_criteria: Annotated[int, Field(ge=1)] | None = Field(None, title="Criteria at least")
+
+
+class Work(Model):
+    model: ModelName | None = Field(None, title="Model", description="Unset means the CLI's default.")
+    effort: Effort | None = Field(None, title="Effort", description="Unset means the CLI's default.")
+    auto: Auto | None = Field(None, title="Choose by usage and size")
+    plugins: dict[NonEmpty, bool] | None = Field(None, title="Plugins", description="Plugin ids to turn on or off for this kind of work, over the agent's.")
+
+
+class Dimension(Model):
+    id: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")] = Field(title="Id", description="Lower-case letters, digits and _. Scores are recorded under it, so it cannot be changed once saved.", json_schema_extra=IDENTITY)
+    question: Filled = Field(title="Question", description="Shown to the reviewer and to you.")
+    high_means: Filled = Field(title="What a 10 means")
+
+
+class Rubric(Model):
+    dimensions: Annotated[list[Dimension], Field(min_length=1)] = Field(title="Dimensions", description="The scale is always 1 to 10.")
+
+    @model_validator(mode="after")
+    def ids_are_unique(self) -> "Rubric":
+        ids = [d.id for d in self.dimensions]
+        if len(set(ids)) != len(ids):
+            raise ValueError("dimensions: duplicate id")
+        return self
+
+
+class Phase(Model):
+    name: Literal["design", "implement"] = Field(title="Phase", description="design first when present, then implement once per child task; a phase is added or removed, not renamed.", json_schema_extra=IDENTITY)
+    pipeline: str = Field(title="Pipeline", description="One of the pipelines defined in [pipelines].", json_schema_extra=refers_to("pipelines"))
+    rubric: str | None = Field(None, title="Rubric", description="The rubric its review stages score against.", json_schema_extra=refers_to("rubrics"))
+
+
+class Workflow(Model):
+    phases: Annotated[list[Phase], Field(min_length=1)] = Field(title="Phases")
+    design_dir: Annotated[str, AfterValidator(_design_dir)] = Field("docs/designs", title="Design directory", description="Relative to the repository.")
+    max_revisions: Positive = Field(3, title="Revisions you may ask for", description="Owner requests beyond this are refused with a message.")
+
+    @model_validator(mode="after")
+    def phases_are_in_order(self) -> "Workflow":
+        names = [p.name for p in self.phases]
+        if len(set(names)) != len(names) or ("design" in names and names[0] != "design"):
+            raise ValueError("phases must list each of design and implement at most once, design first")
+        return self
+
+
 class Settings(Model):
     """The tables that have a model. `config.parse` reads the file table by table; this is the document the page edits."""
     server: Server = Field(default_factory=Server)
@@ -197,6 +307,10 @@ class Settings(Model):
     agents: dict[AgentName, Agent] = Field({}, title="Agents")
     trackers: dict[NonEmpty, Tracker] = Field({}, title="Trackers")
     projects: list[Project] = Field([], title="Projects")
+    pipelines: dict[str, Pipeline] = Field({}, title="Pipelines")
+    work: dict[WorkKind, Work] = Field({}, title="Models and effort per kind of work")
+    rubrics: dict[str, Rubric] = Field({}, title="Review rubrics")
+    workflows: dict[str, Workflow] = Field({}, title="Design workflow")
 
 
 def inlined(schema: dict[str, Any]) -> dict[str, Any]:

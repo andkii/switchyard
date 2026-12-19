@@ -268,6 +268,9 @@ body.dragging iframe { pointer-events: none; }
   border: 1px solid var(--line); border-radius: 3px; padding: .15rem .35rem; }
 .changed { color: var(--amber); font-weight: 400; }
 #drawer-body details details { margin-left: .8rem; }
+.card { border: 1px solid var(--line); border-radius: 4px; padding: .3rem .5rem; margin-bottom: .3rem; }
+.card-head { display: flex; justify-content: space-between; align-items: center; }
+.card .setting { grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); }
 .list-edit { display: grid; gap: .2rem; }
 .list-row { display: flex; gap: .25rem; align-items: center; }
 .list-row.command { align-items: flex-start; }
