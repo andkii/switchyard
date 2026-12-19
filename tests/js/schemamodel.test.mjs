@@ -61,10 +61,19 @@ test("the editor a setting needs follows its schema", () => {
   assert.deepEqual(widgetFor(fieldAt(tables, ["agents", "claude", "roles", "write", "allow"]).field), {kind: "list"});
   assert.deepEqual(widgetFor(fieldAt(tables, ["projects", "ex", "worktree_setup"]).field), {kind: "commands"});
   assert.equal(widgetFor(fieldAt(tables, ["projects", "ex", "repo"]).field), null);
+  const cards = widgetFor({type: "array", items: {properties: {name: {title: "Phase", type: "string", identity: true}, rubric: {title: "Rubric", anyOf: [{type: "string"}, {type: "null"}]}}}});
+  assert.equal(cards.kind, "tables");
+  assert.deepEqual(cards.fields.map(([key, f]) => [key, f.title, !!f.nullable]), [["name", "Phase", false], ["rubric", "Rubric", true]]);         // each field as the card shows it
   assert.deepEqual(widgetFor({title: "Id", type: "string", identity: true}), {kind: "identity"});
-  assert.deepEqual(widgetFor({title: "Tracker", type: "string", refers_to: "trackers"}), {kind: "reference", table: "trackers", also: []});
-  assert.deepEqual(widgetFor({title: "Agent", anyOf: [{type: "string", enum: ["a"]}, {type: "null"}], refers_to: "agents", also: ["author"]}), {kind: "reference", table: "agents", also: ["author"]});          // a reference wins over its enum
+  assert.deepEqual(widgetFor({title: "Tracker", type: "string", refers_to: "trackers"}), {kind: "reference", table: "trackers", also: [], here: false});
+  assert.deepEqual(widgetFor({title: "Agent", anyOf: [{type: "string", enum: ["a"]}, {type: "null"}], refers_to: "agents", also: ["author"]}), {kind: "reference", table: "agents", also: ["author"], here: false});          // a reference wins over its enum
   assert.equal(widgetFor(fieldAt(schema, ["usage", "max_age_s"]).field), null);
+});
+
+test("a setting that may be unset says so, and a table inside the same entry is a reference of its own kind", () => {
+  assert.equal(fieldAt(tables, ["projects", "ex", "state_done"]).field.nullable, true);
+  assert.equal(fieldAt(tables, ["projects", "ex", "repo"]).field.nullable, undefined);
+  assert.equal(widgetFor({type: "string", refers_to: "stages", here: true}).here, true);
 });
 
 test("a path the schema does not know is null, as is a missing schema", () => {

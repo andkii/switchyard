@@ -8,7 +8,7 @@ import unittest
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 
-from switchyard.configuration import config, schema  # noqa: E402
+from switchyard.configuration import config, schema, settings  # noqa: E402
 from switchyard.core import model  # noqa: E402
 
 
@@ -40,20 +40,82 @@ class Coverage(unittest.TestCase):
         self.assertEqual(config.parse_term({}), 4)
 
 
+class PipelinesWorkRubricsWorkflows(unittest.TestCase):
+    CAPS = {"turns": 5, "seconds": 60}
+
+    def stage(self, name, role="write", **more):
+        return {"name": name, "role": role, "agent": "author", "prompt": "p.md", "caps": self.CAPS, **more}
+
+    def pipeline(self, **changes):
+        return config.validate(schema.Pipeline, {"output": "pr", "run_caps": self.CAPS, "stages": [self.stage("a"), self.stage("b", "read")], **changes}, "[pipelines.x]")
+
+    def refused(self, pattern, parse, raw, where="[x]"):
+        with self.assertRaisesRegex(config.ConfigError, pattern):
+            config.validate(parse, raw, where)
+
+    def test_a_pipeline_agrees_with_its_output(self):
+        self.assertEqual(self.pipeline().output, "pr")
+        with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]: a report pipeline has read stages only$"):
+            self.pipeline(output="report")
+        with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]: a pr pipeline needs a write stage$"):
+            self.pipeline(stages=[self.stage("a", "read")])
+        with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]: stages: duplicate stage name$"):
+            self.pipeline(stages=[self.stage("a"), self.stage("a", "read")])
+        with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]: proposals_from must name one of the pipeline's stages$"):
+            self.pipeline(proposals_from="nope")
+        self.assertEqual(self.pipeline(proposals_from="b").proposals_from, "b")
+
+    def test_a_stage_takes_its_choices_from_the_declared_values(self):
+        with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]\.stages\[1\]\.when: Input should be 'always', 'on_findings' or 'after_fix'$"):
+            self.pipeline(stages=[self.stage("a"), self.stage("b", "read", when="never")])
+        with self.assertRaisesRegex(config.ConfigError, r"\.stages\[0\]\.effort: Input should be 'low', 'medium', 'high', 'xhigh' or 'max'"):
+            self.pipeline(stages=[self.stage("a", effort="extreme")])
+        with self.assertRaisesRegex(config.ConfigError, r"\.stages\[0\]\.model: String should match pattern"):
+            self.pipeline(stages=[self.stage("a", model="-rf")])
+        with self.assertRaisesRegex(config.ConfigError, r"\.stages\[0\]\.caps\.turns: Input should be greater than 0"):
+            self.pipeline(stages=[self.stage("a", caps={"turns": 0, "seconds": 5})])
+
+    def test_work_takes_a_rule_for_choosing_by_usage_and_size(self):
+        work = config.validate(schema.Work, {"model": "opus", "auto": {"low": {"model": "sonnet"}, "low_at_pct": 80, "high_at_criteria": 5}}, "[work.design]")
+        self.assertEqual((work.auto.low.model, work.auto.low_at_pct, work.auto.high_at_criteria), ("sonnet", 80.0, 5))
+        self.refused(r"^\[work\.design\]\.auto\.low_at_pct: Input should be greater than or equal to 1$", schema.Work, {"auto": {"low_at_pct": 0}}, "[work.design]")
+        self.refused(r"\.auto\.high_at_criteria: Input should be greater than or equal to 1", schema.Work, {"auto": {"high_at_criteria": 0}}, "[work.design]")
+
+    def test_a_rubric_has_dimensions_with_unique_lower_case_ids(self):
+        dim = {"id": "fit", "question": "Does it fit?", "high_means": "every part maps"}
+        self.assertEqual(config.validate(schema.Rubric, {"dimensions": [dim]}, "[rubrics.r]").dimensions[0].id, "fit")
+        self.refused(r"^\[rubrics\.r\]: dimensions: duplicate id$", schema.Rubric, {"dimensions": [dim, dim]}, "[rubrics.r]")
+        self.refused(r"\.dimensions\[0\]\.id: String should match pattern", schema.Rubric, {"dimensions": [{**dim, "id": "Fit"}]}, "[rubrics.r]")
+        self.refused(r"\.dimensions\[0\]\.question: must not be empty", schema.Rubric, {"dimensions": [{**dim, "question": " "}]}, "[rubrics.r]")
+
+    def test_a_workflow_lists_design_first_and_each_phase_once(self):
+        design, implement = {"name": "design", "pipeline": "d"}, {"name": "implement", "pipeline": "i"}
+        self.assertEqual(config.validate(schema.Workflow, {"phases": [design, implement]}, "[workflows.w]").max_revisions, 3)
+        self.refused(r"^\[workflows\.w\]: phases must list each of design and implement at most once, design first$", schema.Workflow, {"phases": [implement, design]}, "[workflows.w]")
+        self.refused(r"^\[workflows\.w\]: phases must list each", schema.Workflow, {"phases": [design, design]}, "[workflows.w]")
+        self.refused(r"\.design_dir: must be a relative path of plain segments", schema.Workflow, {"phases": [design], "design_dir": "../x"}, "[workflows.w]")
+        self.refused(r"\.phases\[0\]\.name: Input should be 'design' or 'implement'", schema.Workflow, {"phases": [{"name": "review", "pipeline": "d"}]}, "[workflows.w]")
+
+
 class Kinds(unittest.TestCase):
     """Design S10: a setting that names an entry of another table, or a name that others refer to, says so in its model (the page draws a select, or a name that is
     not changed). This lists them, so a change to one is deliberate; a field that should be annotated and is not is for the review to see."""
     EXPECTED = {("projects", "id"): ("identity", True), ("projects", "tracker"): ("refers_to", "trackers"), ("projects", "author"): ("refers_to", "agents"),
-                ("projects", "default_kind"): ("refers_to", "pipelines")}
+                ("projects", "default_kind"): ("refers_to", "pipelines"),
+                ("pipelines", "stages", "name"): ("identity", True), ("pipelines", "stages", "agent"): ("refers_to", "agents"),
+                ("pipelines", "proposals_from"): ("refers_to", "stages"), ("rubrics", "dimensions", "id"): ("identity", True),
+                ("workflows", "phases", "name"): ("identity", True), ("workflows", "phases", "pipeline"): ("refers_to", "pipelines"), ("workflows", "phases", "rubric"): ("refers_to", "rubrics")}
 
     def annotated(self):
-        found = {}
+        found, self.types = {}, {}
 
         def walk(node, path):
             for key, prop in node.get("properties", {}).items():
                 for kind in ("identity", "refers_to"):
                     if kind in prop:
                         found[path + (key,)] = (kind, prop[kind])
+                        self.types[path + (key,)] = prop.get("type")
+                        self.here = getattr(self, "here", set()) | ({path + (key,)} if prop.get("here") else set())
                 walk(prop, path + (key,))
             if isinstance(node.get("items"), dict):
                 walk(node["items"], path)
@@ -66,13 +128,44 @@ class Kinds(unittest.TestCase):
         self.assertEqual(self.annotated(), self.EXPECTED)
 
     def test_a_reference_names_a_table_of_the_config_and_an_identity_is_a_string(self):
-        schema_ = schema.json_schema()
         for path, (kind, value) in self.annotated().items():
             with self.subTest(path=path):
                 if kind == "refers_to":
-                    self.assertIn(value, config.SECTIONS)
+                    if path in self.here:                   # a table inside the same entry: a pipeline's own stages
+                        self.assertEqual(value, "stages")
+                    else:
+                        self.assertIn(value, config.SECTIONS)
                 else:
-                    self.assertEqual(schema_["properties"][path[0]]["items"]["properties"][path[1]]["type"], "string")
+                    self.assertEqual(self.types[path], "string")
+
+
+class KeyedLists(unittest.TestCase):
+    """The overlay merges a list of tables by its key (settings.KEYED) so one entry can be changed, added or removed; the key is the entry's identity field. A list that
+    is not keyed is replaced whole by the overlay (a workflow's phases: an overlay may drop the built-in design phase), and the page edits it as cards."""
+    REPLACED_WHOLE = {("workflows", "*", "phases"), ("rubrics", "*", "dimensions")}
+
+    def lists_of_tables(self):
+        found = {}
+
+        def walk(node, path):
+            for key, prop in node.get("properties", {}).items():
+                items = prop.get("items")
+                if prop.get("type") == "array" and isinstance(items, dict) and "properties" in items:
+                    ids = [k for k, v in items["properties"].items() if v.get("identity")]
+                    self.assertEqual(len(ids), 1, f"{'.'.join(path + (key,))}: one identity field names an entry")
+                    found[path + (key,)] = ids[0]
+                    walk(items, path + (key,))
+                elif isinstance(prop.get("additionalProperties"), dict):
+                    walk(prop["additionalProperties"], path + (key, "*"))
+                else:
+                    walk(prop, path + (key,))
+        walk(schema.json_schema(), ())
+        return found
+
+    def test_every_list_of_tables_is_merged_by_its_identity_field_or_replaced_whole(self):
+        found = self.lists_of_tables()
+        self.assertEqual({p: k for p, k in found.items() if p not in self.REPLACED_WHOLE}, settings.KEYED)
+        self.assertEqual(set(found) & self.REPLACED_WHOLE, self.REPLACED_WHOLE)
 
 
 class JsonSchema(unittest.TestCase):

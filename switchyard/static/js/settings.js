@@ -2,9 +2,10 @@
 import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
-import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingHint, settingLabel, sourceMark, valueText} from "./configmodel.js";
+import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, valueText} from "./configmodel.js";
 import {fieldAt, orderOf, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
+import {tableList} from "./tablelist.js";
 import {sizeOf, treeOf} from "./settingstree.js";
 
 // A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
@@ -51,10 +52,12 @@ function checkButton(tracker) {
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
 // guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart.
 
-/** A select of `options`; a value that is not among them is kept as the first, so a name that is wrong stays visible. */
-function chooser(label, options, current, onChange) {
+/** A select of `options`; a value that is not among them is kept as the first, so a name that is wrong stays visible. A setting that may be unset has an empty choice. */
+function chooser(label, options, current, onChange, nullable) {
+  const all = nullable ? ["", ...options] : options;
+  const value = current == null ? "" : current;
   return el("select", {"aria-label": label, onchange: e => onChange(e.target.value)},
-            (options.includes(current) ? options : [current, ...options]).map(o => el("option", {value: o, selected: o === current}, o)));
+            (all.includes(value) ? all : [value, ...all]).map(o => el("option", {value: o, selected: o === value}, o === "" ? "(not set)" : o)));
 }
 
 /**
@@ -63,15 +66,18 @@ function chooser(label, options, current, onChange) {
  * @param {any} current
  * @param {(value: any) => void} onChange
  * @param {import("./schemamodel.js").Field} [field] what the server's schema says of the setting
- * @param {(table: string) => string[]} [namesIn] the names defined in a table of the config, for a setting that refers to one
+ * @param {(table: string, inside?: string[]) => string[]} [namesIn] the names defined in a table of the config, or in the table of the same name inside the entry at `inside`, for a setting that refers to one
  */
-function valueInput(path, original, current, onChange, field, namesIn = () => []) {
+function valueInput(path, original, current, onChange, field, namesIn = (_table, _inside) => []) {
   const label = path.join(".");
   const widget = field && widgetFor(field);          // what the schema says needs more than a box: a name not to be changed, a reference, a choice, a list
   if (widget && widget.kind === "identity")
     return el("input", {type: "text", readonly: true, "aria-label": label, value: valueText(current), title: "Other settings refer to this name, so it is not changed here: remove the entry and add a new one."});
-  if (widget && widget.kind === "reference") return chooser(label, [...widget.also, ...namesIn(widget.table)], current, onChange);
-  if (widget && widget.kind === "choice") return chooser(label, widget.options, current, onChange);
+  if (widget && widget.kind === "reference") return chooser(label, [...widget.also, ...namesIn(widget.table, widget.here ? path.slice(0, -1) : undefined)], current, onChange, field && field.nullable);
+  if (widget && widget.kind === "choice") return chooser(label, widget.options, current, onChange, field && field.nullable);
+  if (widget && widget.kind === "tables" && Array.isArray(current))
+    return tableList(widget.fields, current, onChange, label, (subpath, subfield, value, change, fresh) =>
+      valueInput(subpath, value, value, change, fresh && subfield.identity ? {...subfield, identity: false} : subfield, namesIn));          // a card's own settings are drawn like any other
   if (widget && widget.kind === "list" && Array.isArray(current)) return stringList(current, onChange, label);
   if (widget && widget.kind === "commands" && Array.isArray(current)) return commandList(current, onChange, label);
   if (typeof original === "boolean")
@@ -111,7 +117,10 @@ function configNodes(data) {
     unsaved.classList.toggle("dirty", n > 0);
     for (const {under, span} of counters) { const here = changeCount(draft, data.overlay, under); span.textContent = here ? ` · ${here} changed` : ""; }
   };
-  const namesIn = table => { const t = data.merged[table]; return Array.isArray(t) ? t.map(e => e.id) : t && typeof t === "object" ? Object.keys(t) : []; };
+  const namesIn = (table, inside) => {          // the entries of a table of the config, or of the one inside the entry at `inside` (a pipeline's own stages)
+    const t = inside ? inside.reduce((node, key) => (node == null ? node : Array.isArray(node) ? node.find(e => e.id === key || e.name === key) : node[key]), data.merged)?.[table] : data.merged[table];
+    return Array.isArray(t) ? t.map(e => e.name ?? e.id) : t && typeof t === "object" ? Object.keys(t) : [];
+  };
   refreshCount();
   let restartBtn = null;
   const say = (text, bad) => { status.textContent = text; status.className = "note " + (bad ? "bad" : "good"); };
@@ -128,14 +137,14 @@ function configNodes(data) {
     const setValue = value => {
       current = value;
       if (sameJson(value, fileValue)) deleteIn(draft, path);
-      else if (value === "" && path[0] === "work") setIn(draft, path, null);          // a cleared model or effort takes the value away (null), it is not an empty one
+      else if (value === "" && ((found && found.field.nullable) || path[0] === "work")) setIn(draft, path, null);          // a cleared model or effort takes the value away (null), it is not an empty one
       else setIn(draft, path, value);
       say("Not saved yet.");
       refreshCount();
       back.hidden = false;
     };
     let input = valueInput(path, original, current, setValue, found && found.field, namesIn);
-    const hint = (found && found.description) || settingHint(path);
+    const hint = found && found.description;
     return el("div", {class: "setting"}, el("label", {class: "setting-name", title: hint || path.join(".")}, (found && found.title) || settingLabel(path), hint ? el("span", {class: "hint", "aria-label": hint}, " ?") : null),
               el("div", {class: "setting-edit"}, input), el("div", {class: "setting-marks"}, back, note, guard));
   };

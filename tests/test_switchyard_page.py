@@ -93,6 +93,20 @@ class GuardMarks(unittest.TestCase):
              ("pipelines", "deliver", "output"), ("pipelines", "deliver", "stages", "author", "caps", "turns"), ("trackers", "plane", "command"),
              ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port")]
 
+    KEYED = [("projects",), ("pipelines", "deliver", "stages"), ("workflows", "feature", "phases"), ("rubrics", "design", "dimensions"), ("pipelines", "deliver"), ("agents", "claude")]        # the last four are replaced whole
+
+    def test_the_page_and_the_server_merge_the_same_lists_by_the_same_key(self):
+        script = ('import {setIn, deleteIn} from "' + os.path.abspath(os.path.join(JS, "configmodel.js")) + '";'
+                  "const out = JSON.parse(process.argv[1]).map(p => { const root = {}; try { setIn(root, [...p, 'k', 'x'], 1); } catch { return null; } return JSON.stringify(root); });"
+                  "console.log(JSON.stringify(out));")
+        out = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, json.dumps(self.KEYED)], capture_output=True, text=True, check=True).stdout)
+        for path, written in zip(self.KEYED, out):
+            with self.subTest(path=path):
+                key = settings.key_of(path)
+                self.assertEqual(key is not None, '[{"' in (written or ""), written)         # a keyed list is written as a list of tables, any other as a table
+                if key:
+                    self.assertIn(f'"{key}":"k"', written)
+
     def test_the_page_and_the_server_guard_the_same_paths(self):
         script = ('import {isGuarded} from "' + os.path.abspath(os.path.join(JS, "configmodel.js")) + '";'
                   "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(p => isGuarded(p))));")
