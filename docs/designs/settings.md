@@ -1,0 +1,110 @@
+# 
+
+Status: design for the owner's review. Follows the owner's review of SWYD-32: "Every setting shows as file", "some settings use JSON, which isn't user friendly", settings that need a structure "should not be exposed bare". The owner chose pydantic (2026-12-19). Part of the system design `docs/designs/switchyard.md` (S§6.1 the config, S§8 the page); read `docs/designs/workflow.md` 5C.2 for the overlay.
+
+## 1. Problem (measured on the code, not assumed)
+
+- **What the page can draw.** `valueInput` in `static/js/settings.js` draws a checkbox for a boolean, a number box for a number, a text box for a string or an unset value, and a one-line text box holding JSON for everything else. Of the 6 list values in the owner's live config (the Claude `roles.read.allow`, `roles.read.deny` and `roles.write.allow` tool lists; the Plane tracker's `command`, `env` and `secrets`) all are JSON text. Lists of tables (`projects`, `pipelines.*.stages`, `workflows.*.phases`, `rubrics.*.dimensions`) are flattened into one row per leaf, with no way to add or remove an entry.
+- **The "file" mark.** The overlay on the live server is `{}` (`GET /api/settings`: `overlay: {}`, `from_overlay: []`), so every value does come from `switchyard.toml`. The mark is true and carries nothing: it is drawn on every row.
+- **Nothing declares a setting.** What a setting is lives in three places that do not know of each other: `configuration/config.py` (key sets such as `PROJECT_KEYS` and about 38 hand-written `isinstance` checks, 97 `raise ConfigError` sites in 660 lines), `configuration/settings.py` (which paths are guarded) and `static/js/configmodel.js` (20 hand-written labels). The page therefore cannot tell a list of strings from a command line from a choice of values, and cannot offer the right control. This is what the laws' "Declarative Before Imperative" and "Design Docs Must Specify the Data Model" ask to be fixed.
+
+## 2. Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| S1 | **The dependency rule changes.** `switchyard/` may use a third-party package when the pull request says what it does that the standard library does not, and `pyproject.toml` declares it with a range that has an upper bound. The stdlib test becomes a declared-dependencies test: every import under `switchyard/` is the standard library, `switchyard`, or a package named in `dependencies`. There is no per-directory carve-out: where pydantic improves the code (the config, the settings overlay, the JSON the tracker adapters and the web API exchange, the stored records) it may be used, one pull request at a time. The page stays vanilla JavaScript (D13 has its own reasons). D1 and D17 say "standard library only in v1": that was a scoping choice made on 2026-12-14 for a tool that starts CLIs, before the config became a 660-line hand validator; the design records no security reason for it. The hook templates in `switchyard/hooks/` are `sh` scripts, so the rule does not touch them. |
+| S2 | **pydantic v2 is the dependency.** The first use is the configuration layer; other uses are separate pull requests, each deleting the hand validation it replaces. Checked: it installs on the owner's Python 3.14 (pydantic 2.14.4 with `pydantic_core` 2.50.5, `typing_extensions`, `annotated_types`, `typing_inspection`; 24 MB), requires Python 3.11 or later (its `pyproject.toml`), generates JSON Schema Draft 2020-12 with `model_json_schema()` (its docs), and reports each error with the path of the field (a bad `stages[0].role` gave the location `('stages', 0, 'role')`). Not checked: wheels for every Python and platform; the lowest pydantic version that works (decided in S1's pull request by running the suite on it). | One declaration gives validation, the schema for the page, and typed attributes. |
+| S3 | **The models describe the document, not the runtime objects.** `config.parse` keeps building the frozen dataclasses of `core/model.py`, which the whole program uses; the pydantic models are what `switchyard.toml` and the overlay may contain. Folding the two into one is a later step if it pays. | Smallest blast radius: `Config` is used in 100+ places and 9 test files; the page and the errors need only the document's shape. |
+| S4 | **The server sends the schema** with `GET /api/settings` as `schema` (the models' JSON Schema, `$ref`s resolved so the page need not), with the page's few extra facts as schema annotations: `guarded` (what `settings.is_guarded` says, computed from the paths, not declared twice) and `widget` where the type alone does not say. | One source for labels, hints, types, ranges, choices. `configmodel.js`'s label table is deleted. |
+| S5 | **The page draws from the schema** (section 4): no setting is a JSON box. A JSON box remains only inside a closed "Advanced: edit as JSON" fold, validated by the server like any other save. | The owner's concern: breaking a field name by accident. |
+| S6 | **The overlay merge and the guards do not change** (`settings.merge`, `settings.plan`, the confirm digest). Pydantic validates the merge, the same step that `config.parse` is today. | 5C.2 is built and tested; this changes what validates, not what is merged. |
+| S7 | **Errors name the field.** A failed save returns the list `[{path, message}]`; the page marks the row (or the card and the field in it). `ConfigError`'s text stays for the file at start-up. | The owner sees which setting is wrong and why. |
+| S8 | **A mark only when it says something.** The row shows `overlay` when the overlay sets the value (with a "back to the file's value" control) and nothing when the file does. The guarded mark stays. | The "file" mark on every row is noise. |
+| S9 | **Hand-written checks are deleted as the models take them over**, section by section, in the same pull request that moves them (the laws: a replacement deletes what it replaces). Cross-field rules that a field type cannot say (the guard plugin cannot be switched off, a pipeline's stages reference agents that exist, unique names) stay as validators on the model or in `check_*`, with their messages. | No second copy of a rule. |
+
+## 3. Data model
+
+One pydantic model per table of the config, `extra="forbid"` (an unknown key is an error, as `check_keys` does today). Fields use the standard types and `Annotated` constraints; `Field(title=..., description=...)` carries the label and hint that `configmodel.js` holds now. The models below are the shapes of `config.py` as read on 2026-12-19; a field's bounds are those of its `parse_*`.
+
+```python
+class Server(Model):        port: int = 8790 (0..65535);  state_dir: str = "~/.local/state/switchyard"      # no comma
+class Ask(Model):           model: ModelName = "sonnet";  max_turns: PositiveInt = 15;  seconds: PositiveInt = 180
+class Term(Model):          max_open: PositiveInt = 4
+class Usage(Model):         ceiling_pct: dict[Window, Pct]      # Window = "five_hour" | "seven_day"; Pct = 0 < x <= 100
+                            max_age_s: PositiveInt;  claude_snapshot: str | None = None
+class Limits(Model):        max_parallel: PositiveInt = 2;  max_parallel_per_agent: dict[AgentName, PositiveInt] = {"claude": 2}
+                            max_diff_bytes: PositiveInt = 200000;  max_unreviewed: PositiveInt = 3;  max_auto_runs_per_day: PositiveInt = 6
+class RoleTools(Model):     allow: list[ToolPattern];  deny: list[ToolPattern] = []     # ToolPattern checked against the fixed forbidden set (core/enforce.py)
+class Agent(Model):         command: str;  guard_plugin: str | None;  plugins: dict[str, bool] = {};  roles: dict[Role, RoleTools] = {}
+class Tracker(Model):       command: Annotated[list[str], MinLen(1)];  env: list[VarName] = [];  secrets: list[VarName] = []
+class Project(Model):       id: str;  repo: AbsDir;  default_branch: str;  tracker: str;  tracker_project: str;  author: AgentName = "claude"
+                            state_in_progress / state_in_review / state_done: str | None;  auto_dispatch: bool = False
+                            default_kind: PipelineName = "deliver";  worktree_dir: RelPath = ".claude/worktrees"
+                            branch: BranchTemplate = "agent/{key}-{run8}";  worktree_setup: list[Argv] = [];  extra_allow: dict[Role, list[ToolPattern]] = {}
+class Caps(Model):          turns: PositiveInt;  seconds: PositiveInt
+class Stage(Model):         name: str;  role: Role;  agent: "author" | AgentName;  prompt: str;  caps: Caps;  when: Literal[always, on_findings, after_fix] = "always"
+                            asks: bool = False;  model: ModelName | None;  effort: Effort | None;  work: WorkKind | None
+class Pipeline(Model):      output: Literal[pr, report, design];  run_caps: Caps;  stages: Annotated[list[Stage], MinLen(1)];  proposals_from: str | None
+class Auto(Model):          low: Choice | None;  high: Choice | None;  low_at_pct: float | None (1..100);  high_at_criteria: int | None (>= 1)
+class Work(Model):          model: ModelName | None;  effort: Effort | None;  auto: Auto | None;  plugins: dict[str, bool] | None
+class Dimension(Model):     id: DimensionId;  question: str;  high_means: str          # plus the fields of `core/model.Dimension` not read here
+class Rubric(Model):        dimensions: Annotated[list[Dimension], MinLen(1)]
+class Phase(Model):         name: "design" | "implement";  pipeline: PipelineName;  rubric: str | None
+class Workflow(Model):      phases: list[Phase];  design_dir: RelPath;  max_revisions: PositiveInt
+class Settings(Model):      server: Server;  usage: Usage;  limits: Limits;  term: Term;  ask: Ask;  agents: dict[AgentName, Agent];  trackers: dict[str, Tracker]
+                            projects: Annotated[list[Project], MinLen(1)];  pipelines: dict[PipelineName, Pipeline];  work: dict[WorkKind, Work]
+                            rubrics: dict[PipelineName, Rubric];  workflows: dict[PipelineName, Workflow];  laws: Laws | None
+```
+
+Fields of `Dimension`, `Phase`, `Workflow` and `Laws` beyond those shown are read from `parse_rubrics`, `parse_workflows` and `SECTIONS` when the model for them is written (S6 of section 5); the coverage test below fails until every key the parser accepts is in a model. The compound types (`ModelName`, `ToolPattern`, `Argv`, `BranchTemplate`, `AbsDir`, `RelPath`, `VarName`) are `Annotated` aliases that carry the existing rules (the model-name pattern, the forbidden tool set, a list of non-empty strings, `{run8}` required, an existing absolute directory, a relative path that stays inside the repository, `credentials.check_name`).
+
+## 4. The page draws from the schema
+
+| Schema says | Widget |
+|---|---|
+| `boolean` | checkbox |
+| `integer`, `number` with bounds | number box with its range as the hint; out of range marks the row before Save |
+| `enum` / `Literal` | select |
+| `string` | text box (`widget: path` for a directory: shown as a path, not validated by the page) |
+| `array` of `string` | list editor: one box per entry, add, remove, reorder; for a command, labelled "Command, then its arguments" |
+| `array` of `array` of `string` (`worktree_setup`) | a list of command lists: each command is a list editor |
+| tool patterns (`ToolPattern`) | list editor with the forbidden entries refused as typed, and the tool names the role knows as suggestions |
+| `object` with fixed properties | a group: its properties as rows |
+| `object` whose keys are names (`additionalProperties`: agents, trackers, pipelines, work, rubrics, workflows) | named entries: add (name checked against the schema's pattern), remove (with confirmation), each entry a group |
+| `array` of `object` (`projects`, `stages`, `phases`, `dimensions`) | cards: add, remove, reorder where order matters (stages, phases), each card a group |
+| anything the page has no widget for | the closed "Advanced: edit as JSON" fold for that group |
+
+A row shows the schema's `title` and `description` as its label and hint, the `overlay` mark only when the overlay sets it (S8), and the `guarded` mark from the server. A group or card shows how many of its settings are changed. The settings bar (SWYD-32) keeps counting unsaved changes.
+
+## 5. Order of building
+
+Each piece is one pull request that leaves the page working.
+
+| Piece | What | Done when |
+|---|---|---|
+| S1 | The dependency: `pyproject.toml` (`dependencies`, range decided by running the suite on its lowest version and the newest), D1 and D17 amended, `CLAUDE.md` rule reworded, `tests/test_switchyard_stdlib.py` allows the standard library, `switchyard` and the packages named in `dependencies`, a CI install step (see Questions), setup notes for running the tests. | `pipx install` of the checkout gives a working `switchyard`; the dependency test still fails on any undeclared import. |
+| S2 | The "file" mark (S8). Independent of S1 and can go first. | A row shows `overlay` only when the overlay sets it; a node test. |
+| S3 | Models for the scalar sections (server, ask, term, usage, limits) and the schema in `GET /api/settings`; the coverage test; the hand checks for those sections deleted. | Every key the parser accepts for them is in a model (test), the existing config tests pass unchanged except for messages that changed, and `schema` is in the response. |
+| S4 | The renderer for scalars, choices and string lists (`schema.js`, no DOM in the rules, node tests); `configmodel.js`'s label table deleted. | The six list values of the live config are list editors, no JSON box is drawn for them; checked in a browser. |
+| S5 | Models for agents, trackers and projects; their hand checks deleted. | As S3. |
+| S6 | Named entries and cards (projects, stages, phases, dimensions). | Add, remove and reorder work and survive Save; checked in a browser. |
+| S7 | Models for pipelines, work, rubrics and workflows; their hand checks deleted; the closed JSON fold. | As S3; no setting is drawn as a bare JSON box. |
+| S8 | Errors by field (S7 above). | A bad value marks its row and names why; a test of the response. |
+
+## 6. Questions for the owner
+
+1. **Models describe the document; the dataclasses stay (S3).** Recommended: yes for now. Folding them into one is a later step once the models exist and the type-hint work has landed.
+2. **CI must install the dependency.** The workflow runs `python tests/timing_run.py` straight from the checkout, with no install. S1 adds a `pip install` step to `.github/workflows/`, which the repository's rules keep to the owner. Recommended: allow that one edit, as for the page steps.
+3. **Running the tests locally** will need pydantic in the interpreter that runs them. Recommended: a virtual environment with `pip install -e .`, written in `CLAUDE.md`; the pipx install of `switchyard` already has it.
+4. **Error text.** Pydantic words its own type errors; the rules we keep keep their messages. Recommended: accept the new wording for type errors and update the tests that assert it, naming each change in the pull request.
+5. **The "Advanced: edit as JSON" fold** stays as the way out for anything the page has no widget for. Recommended: yes, closed by default, one per group, never for a guarded group.
+
+## 7. Acceptance criteria
+
+- No setting in the Settings drawer is a one-line JSON box: checked in a browser on the live config (the six list values are list editors) with the closed Advanced folds as the only JSON.
+- `GET /api/settings` returns `schema`, and a test fails when a key that `config.parse` accepts is in no model, or a model field that the parser rejects exists.
+- A value that the schema says is wrong (a port of 70000, a stage with an unknown role, a command with no entries) is refused on Save with the path of the field in the answer; a test for each of the three.
+- Every third-party import under `switchyard/` is a package named in `dependencies` (the test reads `pyproject.toml`); the test fails on an undeclared one.
+- `pipx install` from a clean checkout runs `switchyard doctor` and `switchyard serve`; the suite passes on Python 3.11 and the newest.
+- Every deleted hand check is named in its pull request with the model field that replaces it.
+- `docs/designs/switchyard.md` (D1, D17, S§6.1, S§8) and `CLAUDE.md` describe the new rule and the schema, and `CHANGELOG.md` has an Unreleased entry per piece.
