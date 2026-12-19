@@ -638,6 +638,9 @@ class Caps(Base):
         else:
             self.fail(f"the running stage never showed 5 turns: {r.store.stages(run_id)}")
         self.assertEqual(r.run_view(r.store.run(run_id))["stage"]["turns"], 5)       # what the page shows while the stage runs
+        seen = r.run_view(r.store.run(run_id))["stage"]["last_output_at"]            # and when the agent last wrote
+        self.assertIsNotNone(seen)
+        self.assertLess(abs(time.time() - seen), 10)
         r.stop(run_id)
         deadline = time.monotonic() + 15
         while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
