@@ -117,7 +117,11 @@ function copyAttach(button, id) {
     () => { button.title = command; });
 }
 
+// The run a session is: the session of a run's stage works in the run's worktree, which is its cwd.
+const runOfSession = s => ((last && last.runs) || []).find(r => r.worktree && r.worktree === s.cwd);
+
 function sessionRow(s) {
+  const run = runOfSession(s);
   const side = [el("span", null, sessionState(s)), ago(now() - s.started_at / 1000)];
   if (s.id) {
     side.push(el("button", {type: "button", title: "Copy claude attach " + s.id,
@@ -127,6 +131,9 @@ function sessionRow(s) {
   side.push(el("button", {type: "button", title: s.id && live(s) ? "Open its terminal" : "Read its transcript",
                           onclick: () => (s.id && live(s) ? openTerminal(s) : openTranscript(s))}, "Open"));
   return row(sessionLamp(s), [s.name || s.session_id.slice(0, 8), " ", el("span", {class: "tag"}, s.project || OTHER),
+              ...(run ? [" ", el("span", {class: "tag"}, "run"), " ", el("a", {href: "#", class: "title", title: "Open the run this session is",
+                                                                              onclick: e => { e.preventDefault(); openRun(run.id); }},
+                                                                         [run.key || run.id.slice(0, 8), run.stage ? " " + run.stage.name : ""].join(""))] : []),
               ...(s.activity ? [el("div", {class: "activity"}, s.activity)] : [])],
              side);
 }
@@ -140,8 +147,7 @@ function renderNeeds(st) {
   const needs = sessions.filter(needsYou);
   const stale = sessions.filter(notRunning);
   const pending = (st.pending || []).filter(p => p.expires_at > now());
-  const runs = (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome))));
-  const finished = (st.runs || []).filter(isFinished).filter(r => show(r.project));
+  const {runs, finished, newest} = needsRuns(st);
   const designs = (st.workflows || []).filter(w => show(w.project) && needsOwner(w, st.workflows));      // a failed one has ended, and still waits for Retry
   const proposed = proposalGroups(st);
   const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length;
@@ -156,9 +162,9 @@ function renderNeeds(st) {
                                                                                                          from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
-    ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r), answerForm(r)) : runRow(r)),
+    ...runs.map(r => r.status === "waiting" ? el("div", null, runRow(r, earlierText(newest, r)), answerForm(r)) : runRow(r, earlierText(newest, r))),
     ...designs.map(workflowRow),
-    ...finished.map(finishedRow),
+    ...finished.map(r => finishedRow(r, earlierText(newest, r))),
     ...proposed.map(proposalCard),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
     ...(stale.length ? [fold("not-running", stale.length + " not running", stale.map(sessionRow))] : []));
@@ -311,7 +317,30 @@ const needsOwner = (w, all) => NEEDS_OWNER.has(w.state) && !(w.state === "failed
 // waits for the owner (workflowRow), or the owner has decided (approved, stopped). While the design is still designing or revising, as when its end
 // was not recorded, the run stays a row, so that no review is lost.
 const ownedByDesign = r => !!r.workflow_id && !r.plan_id && !["designing", "revising", null, undefined].includes(r.workflow_state);
-const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r);
+// A run whose task has a merged pull request (the observer saw it) was read by the owner, who merged it: it does not wait for Reviewed.
+const taskMerged = r => !!(last && last.merged && last.merged[`${r.project}/${r.task_ref}`]);
+// A later run of a task (or of the same piece of a design) supersedes the earlier ones: Needs you shows the newest, and its row says how many earlier
+// runs it stands for. The earlier runs stay in the run history.
+const taskKey = r => `${r.project}/${r.task_ref}/${r.plan_id || ""}`;
+// A run the owner stopped does not supersede an earlier one that still waits to be read, and a run without a task is never folded.
+function newestRuns(runs) {
+  const newest = new Map(), count = new Map();
+  for (const r of runs || []) {
+    if (!r.task_ref) continue;
+    const k = taskKey(r);
+    count.set(k, (count.get(k) || 0) + 1);
+    if (r.outcome !== "stopped" && (!newest.has(k) || r.started_at > newest.get(k).started_at)) newest.set(k, r);
+  }
+  return {superseded: r => !!r.task_ref && newest.has(taskKey(r)) && newest.get(taskKey(r)).id !== r.id, earlier: r => (count.get(taskKey(r)) || 1) - 1};
+}
+// The runs Needs you lists: the ones that wait for an answer or ended badly, and the finished ones not yet read; the newest run of each task only.
+function needsRuns(st) {
+  const newest = newestRuns(st.runs);
+  return {newest, runs: (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome)))),
+          finished: (st.runs || []).filter(r => isFinished(r) && show(r.project) && !newest.superseded(r))};
+}
+const earlierText = (newest, r) => { const n = newest.earlier(r); return n ? `${n} earlier run${n > 1 ? "s" : ""} of it` : null; };
+const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r) && !(r.pr_url && taskMerged(r));
 function workflowRow(w) {
   const bad = w.state !== "awaiting_owner";
   const name = [w.key, w.title].filter(Boolean).join(" ") || w.task_ref;
@@ -320,19 +349,19 @@ function workflowRow(w) {
               el("button", {type: "button", title: "Open the design: its runs, reviews and the buttons to approve or ask for changes", onclick: () => openWorkflow(w.id)}, "Open")]);
 }
 
-function finishedRow(r) {
+function finishedRow(r, earlier) {
   return row(lamp("green", "finished"), [r.project + " ", runLabel(r)],
-             ["finished, ready for your review", r.pr_url ? link(r.pr_url, "pull request") : null,
+             ["finished, ready for your review", earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null,
               el("button", {type: "button", title: "Open the run's report", onclick: () => openRun(r.id)}, "Open"),
               el("button", {type: "button", title: "Done reading it: take this off the list",
                             onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/reviewed`, {}, "Marked as reviewed.")}, "Reviewed")]);
 }
 
-function runRow(r) {
+function runRow(r, earlier) {
   const lampKind = r.status === "running" ? "green" : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
   const side = [r.status === "ended" ? (OUTCOME_LABEL[r.outcome] || r.outcome) : r.status === "waiting" ? "waiting for your answer" :
                 el("span", {"data-run-id": r.id}, capsText(r)),
-                r.pr_url ? link(r.pr_url, "pull request") : null];
+                earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null];
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
   return row(lamp(lampKind, r.status), [r.project + " ", runLabel(r)], side);
@@ -341,7 +370,9 @@ function runRow(r) {
 function renderRuns(st) {
   const runs = (st.runs || []).filter(r => show(r.project));
   const active = runs.filter(r => r.status === "running" || r.status === "lost");
-  const rest = runs.filter(r => r.status === "ended" && !BAD_OUTCOME.has(r.outcome) && !isFinished(r));
+  const needs = needsRuns(st);
+  const listed = new Set([...needs.runs, ...needs.finished].map(r => r.id));       // those are in Needs you; the rest of the ended runs are the history
+  const rest = runs.filter(r => r.status === "ended" && !listed.has(r.id));
   document.getElementById("n-runs").textContent = active.length;
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
   document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs, ${total.review_ready} review_ready, crossings: `,
@@ -350,8 +381,8 @@ function renderRuns(st) {
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(
-    ...(active.length ? active.map(runRow) : [empty("No run in progress.")]),
-    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", rest.map(runRow))] : []));
+    ...(active.length ? active.map(r => runRow(r)) : [empty("No run in progress.")]),
+    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", rest.map(r => runRow(r)))] : []));
 }
 
 const expiry = p => { const left = Math.max(0, Math.round(p.expires_at - now())); return `expires in ${Math.floor(left / 60)}m${String(left % 60).padStart(2, "0")}s; nothing happens until you confirm`; };
@@ -504,9 +535,36 @@ async function loadClosed(projectId) {
   render();
 }
 
-const taskRow = (projectId, t) => row(null, [link(t.url, t.key, "key"),
+// Children under their parent (SWYD-50). A design's children are the pieces of its plan: each says which pieces it comes after.
+const expanded = new Set();                  // "project/ref" of the parents whose children are shown
+const planChild = (projectId, t) => { for (const w of (last && last.workflows) || []) { const c = w.project === projectId ? (w.children || []).find(c => c.task_ref === t.ref) : null; if (c) return {w, c}; } return null; };
+function afterText(projectId, t) {
+  const hit = planChild(projectId, t);
+  if (!hit) return null;
+  const live = id => hit.w.children.find(x => x.plan_id === id && !x.dropped);           // a dropped piece never runs: nothing waits for it
+  const keys = hit.c.depends_on.filter(live).map(id => live(id).task_key || id);
+  return keys.length ? "after " + keys.join(", ") : "first piece";
+}
+function taskBranch(projectId, t, kids, extra, seen = new Set()) {
+  seen.add(t.ref);                                   // a task is drawn once, whatever the parents say
+  const mine = (kids.get(t.ref) || []).filter(c => !seen.has(c.ref));
+  const head = taskRow(projectId, t, extra);
+  if (!mine.length) return head;
+  const key = `${projectId}/${t.ref}`;
+  const open = expanded.has(key);
+  const counts = new Map();
+  for (const c of mine) counts.set(c.state, (counts.get(c.state) || 0) + 1);
+  const summary = [...counts].map(([state, n]) => `${n} ${state}`).join(", ");
+  const toggle = el("button", {type: "button", class: "branch", "aria-expanded": String(open), title: open ? "Hide the pieces under this task" : "Show the pieces under this task",
+                               onclick: () => { if (expanded.has(key)) expanded.delete(key); else expanded.add(key); render(); }},
+                    `${open ? "▾" : "▸"} ${mine.length} under it: ${summary}`);
+  return el("div", null, head, el("div", {class: "branch-line"}, toggle),
+            ...(open ? [el("div", {class: "nested"}, ...mine.map(c => taskBranch(projectId, c, kids, [el("span", {class: "tag"}, c.state), afterText(projectId, c) ? el("span", {class: "muted"}, afterText(projectId, c)) : null], seen)))] : []));
+}
+
+const taskRow = (projectId, t, extra) => row(null, [link(t.url, t.key, "key"),
   el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
-  [t.kind ? el("span", {class: "tag"}, t.kind) : null,
+  [...(extra || []), t.kind ? el("span", {class: "tag"}, t.kind) : null,
    waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
    t.ready && last && last.runner && !hasWorkflow(projectId, t) ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
    approvable(projectId, t) && last && last.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,
@@ -565,10 +623,23 @@ function renderTasks(st) {
     const names = new Set(states.map(s => s.name));
     const groups = states.filter(s => s.category !== "completed" && s.category !== "cancelled").map(s => s.name);
     for (const t of tasks) if (!names.has(t.state) && !groups.includes(t.state)) groups.push(t.state);   // a state the list did not name
+    const byRef = new Map(tasks.map(t => [t.ref, t]));
+    const hasParent = t => !!t.parent_ref && byRef.has(t.parent_ref) && groups.includes(byRef.get(t.parent_ref).state) && t.parent_ref !== t.ref;
+    const kids = new Map();
+    for (const t of tasks) if (hasParent(t)) kids.set(t.parent_ref, [...(kids.get(t.parent_ref) || []), t]);
+    const reached = new Set();                       // what hangs under a task that is not itself under another; a loop of parents has no such task and is listed flat
+    const walk = t => { if (reached.has(t.ref)) return; reached.add(t.ref); for (const c of kids.get(t.ref) || []) walk(c); };
+    for (const t of tasks) if (!hasParent(t)) walk(t);
+    for (const [k, v] of kids) kids.set(k, v.filter(c => reached.has(c.ref)));
+    const nested = t => hasParent(t) && reached.has(t.ref);
     for (const name of groups) {
-      const rows = tasks.filter(t => t.state === name).map(t => taskRow(p.id, t));
-      total += rows.length;
-      out.push(el("h4", null, name, el("span", null, rows.length)), ...(rows.length ? rows : [empty("None.")]));
+      const here = tasks.filter(t => t.state === name && !nested(t));
+      const counted = new Set(here.map(t => t.ref));
+      const below = t => (kids.get(t.ref) || []).reduce((n, c) => counted.has(c.ref) ? n : (counted.add(c.ref), n + 1 + below(c)), 0);
+      const under = here.reduce((n, t) => n + below(t), 0);
+      const rows = here.map(t => taskBranch(p.id, t, kids));
+      total += here.length + under;
+      out.push(el("h4", null, name, el("span", null, under ? `${here.length} +${under}` : here.length)), ...(rows.length ? rows : [empty("None.")]));
     }
     out.push(closedFold(p.id));
   }
@@ -659,14 +730,15 @@ let flowOpen = null;               // {id, sig} while the drawer shows a design
 
 function renderFlows(st) {
   const flows = (st.workflows || []).filter(w => show(w.project));
-  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions]));
+  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions, w.key, w.title, w.design_pr, (w.children || []).filter(c => !c.dropped).length]));
   const box = document.getElementById("flows");
   document.getElementById("n-flows").textContent = flows.filter(w => !w.ended_at).length;
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   box.replaceChildren(...(flows.length ? flows.map(w => row(null,
-    el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, `${w.project} ${w.task_ref} (${w.kind})`),
-    [el("span", {class: w.state === "failed" ? "bad" : ""}, FLOW_STATE[w.state] || w.state), w.revisions ? `${w.revisions} revisions` : null])) : [empty("No design started.")]));
+    el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, [w.project, w.key ? ` ${w.key} ${w.title || ""}`.trimEnd() : ` ${w.task_ref} (${w.kind})`].join("")),
+    [el("span", {class: w.state === "failed" ? "bad" : ""}, FLOW_STATE[w.state] || w.state), w.revisions ? `${w.revisions} revisions` : null,
+     (w.children || []).filter(c => !c.dropped).length ? `${w.children.filter(c => !c.dropped).length} pieces` : null, w.design_pr ? `PR #${w.design_pr}` : null])) : [empty("No design started.")]));
 }
 
 function openWorkflow(id) {

@@ -126,6 +126,12 @@ class Design(DesignBase):
                                     (wid, f"x{n}", 4000000000 + n))
         self.assertIn(out["workflow_id"], [w["id"] for w in self.flows.listing()])
 
+    def test_the_state_gives_a_runs_worktree_so_the_page_can_tell_which_session_is_which_run(self):
+        out = self.start()
+        run = next(r for r in self.r.runs_state() if r["id"] == out["run_id"])
+        self.assertEqual(run["worktree"], self.r.store.run(out["run_id"])["worktree"])
+        self.assertTrue(os.path.isabs(run["worktree"]))
+
     def test_the_state_tells_a_design_run_from_a_child_run_and_names_the_design(self):
         out = self.start()
         run = next(r for r in self.r.runs_state() if r["id"] == out["run_id"])
@@ -398,6 +404,12 @@ class Children(DesignBase):
             view = json.load(f)
         with open(os.path.join(self.bin, "view.json"), "w") as f:
             json.dump(dict(view, state="MERGED"), f)
+
+    def test_the_view_of_a_workflow_lists_its_children_with_what_each_depends_on(self):
+        wid, _ = self.approved()
+        view = next(w for w in self.flows.listing() if w["id"] == wid)
+        self.assertEqual([(c["plan_id"], c["depends_on"], c["dropped"]) for c in view["children"]], [("S1", [], False), ("S2", ["S1"], False)])
+        self.assertTrue(all(c["task_ref"] and c["task_key"] for c in view["children"]))
 
     def test_approval_makes_one_unready_child_per_entry_with_the_marker_and_moves_to_implementing(self):
         wid, done = self.approved()

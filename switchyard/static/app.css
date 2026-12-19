@@ -271,3 +271,7 @@ body.dragging iframe { pointer-events: none; }
 .fg-review_ready rect, .fg-done rect, .fg-approved rect { stroke: var(--green); }
 .fg-failed rect, .fg-capped rect, .fg-needs_input rect, .fg-checks_failed rect, .fg-stopped rect, .fg-design_change rect { stroke: var(--red); }
 .fg-queued rect, .fg-not_run rect, .fg-blocked rect, .fg-dropped rect { stroke-dasharray: 4 3; }
+
+.branch-line { padding: 0 0 .1rem 1.1rem; }
+.branch { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit; }
+.nested { margin-left: 1.1rem; border-left: 2px solid var(--line); padding-left: .4rem; }

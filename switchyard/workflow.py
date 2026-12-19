@@ -560,7 +560,9 @@ class Workflows:
             snap = {}
         return {k: row[k] for k in ("id", "project", "task_ref", "kind", "state", "design_path", "design_pr", "approved_sha", "revisions",
                                     "created_at", "ended_at")} | {"runs": len(runs), "active_runs": sum(1 for r in runs if not r["ended_at"]),      # the drawer reloads when a child run starts or ends
-                                                                  "key": snap.get("key"), "title": snap.get("title")}
+                                                                  "key": snap.get("key"), "title": snap.get("title"),
+                                                                  "children": [{"plan_id": c["plan_id"], "task_ref": c["task_ref"], "task_key": c["task_key"], "depends_on": c["depends_on"],
+                                                                                "dropped": bool(c["dropped_at"])} for c in self.store.children_of(row["id"])]}
 
     def document(self, row):
         """The design as the page shows it: {head_sha, text, plan, plan_error, comments}. Each part that cannot be read is null, with its reason
