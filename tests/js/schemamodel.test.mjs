@@ -33,17 +33,27 @@ const tables = {properties: {
   agents: {title: "Agents", type: "object", additionalProperties: {properties: {command: {title: "Command", type: "string"},
     roles: {title: "Tool lists per role", properties: {write: {title: "Write role", anyOf: [{properties: {allow: {title: "Allowed tools", type: "array", items: {type: "string"}}}}, {type: "null"}]}}}}}}}};
 
-test("a list of tables is addressed by the id of its entry, which leads the label", () => {
-  assert.equal(fieldAt(tables, ["projects", "ex", "repo"]).title, "ex · Repository");
-  assert.equal(fieldAt(tables, ["projects", "ex", "repo"]).field.type, "string");
+test("a list of tables is addressed by the id of its entry, which is a group above the setting", () => {
+  const found = fieldAt(tables, ["projects", "ex", "repo"]);
+  assert.equal(found.title, "Repository");
+  assert.deepEqual(found.trail, [{key: "ex", title: "ex"}]);
+  assert.equal(found.field.type, "string");
+});
+
+test("a table per name and a group of fields are groups above the setting, outermost first", () => {
+  const found = fieldAt(tables, ["agents", "claude", "roles", "write", "allow"]);
+  assert.deepEqual(found.trail, [{key: "claude", title: "claude"}, {key: "roles", title: "Tool lists per role"}, {key: "write", title: "Write role"}]);
+  assert.deepEqual(fieldAt(tables, ["agents", "claude", "command"]).trail, [{key: "claude", title: "claude"}]);
+  assert.deepEqual(fieldAt(schema, ["usage", "max_age_s"]).trail, []);                               // directly in its section
+  assert.deepEqual(fieldAt(schema, ["limits", "max_parallel_per_agent", "claude"]).trail, []);       // an entry of scalars is a setting, not a group
 });
 
 test("a setting that may be unset is read as its type, with the setting's own label and hint", () => {
   const found = fieldAt(tables, ["projects", "ex", "state_done"]);
   assert.equal(found.field.type, "string");
-  assert.equal(found.title, "ex · State after a merge");
+  assert.equal(found.title, "State after a merge");
   assert.equal(found.description, "What Mark done sets.");
-  assert.equal(fieldAt(tables, ["agents", "claude", "roles", "write", "allow"]).title, "claude · Allowed tools");           // through a role that may be unset, of the agent it belongs to
+  assert.equal(fieldAt(tables, ["agents", "claude", "roles", "write", "allow"]).title, "Allowed tools");           // through a role that may be unset
 });
 
 test("the editor a setting needs follows its schema", () => {
@@ -51,6 +61,9 @@ test("the editor a setting needs follows its schema", () => {
   assert.deepEqual(widgetFor(fieldAt(tables, ["agents", "claude", "roles", "write", "allow"]).field), {kind: "list"});
   assert.deepEqual(widgetFor(fieldAt(tables, ["projects", "ex", "worktree_setup"]).field), {kind: "commands"});
   assert.equal(widgetFor(fieldAt(tables, ["projects", "ex", "repo"]).field), null);
+  assert.deepEqual(widgetFor({title: "Id", type: "string", identity: true}), {kind: "identity"});
+  assert.deepEqual(widgetFor({title: "Tracker", type: "string", refers_to: "trackers"}), {kind: "reference", table: "trackers", also: []});
+  assert.deepEqual(widgetFor({title: "Agent", anyOf: [{type: "string", enum: ["a"]}, {type: "null"}], refers_to: "agents", also: ["author"]}), {kind: "reference", table: "agents", also: ["author"]});          // a reference wins over its enum
   assert.equal(widgetFor(fieldAt(schema, ["usage", "max_age_s"]).field), null);
 });
 

@@ -40,6 +40,41 @@ class Coverage(unittest.TestCase):
         self.assertEqual(config.parse_term({}), 4)
 
 
+class Kinds(unittest.TestCase):
+    """Design S10: a setting that names an entry of another table, or a name that others refer to, says so in its model (the page draws a select, or a name that is
+    not changed). This lists them, so a change to one is deliberate; a field that should be annotated and is not is for the review to see."""
+    EXPECTED = {("projects", "id"): ("identity", True), ("projects", "tracker"): ("refers_to", "trackers"), ("projects", "author"): ("refers_to", "agents"),
+                ("projects", "default_kind"): ("refers_to", "pipelines")}
+
+    def annotated(self):
+        found = {}
+
+        def walk(node, path):
+            for key, prop in node.get("properties", {}).items():
+                for kind in ("identity", "refers_to"):
+                    if kind in prop:
+                        found[path + (key,)] = (kind, prop[kind])
+                walk(prop, path + (key,))
+            if isinstance(node.get("items"), dict):
+                walk(node["items"], path)
+            if isinstance(node.get("additionalProperties"), dict):
+                walk(node["additionalProperties"], path)
+        walk(schema.json_schema(), ())
+        return found
+
+    def test_the_settings_that_refer_to_something_are_the_ones_listed(self):
+        self.assertEqual(self.annotated(), self.EXPECTED)
+
+    def test_a_reference_names_a_table_of_the_config_and_an_identity_is_a_string(self):
+        schema_ = schema.json_schema()
+        for path, (kind, value) in self.annotated().items():
+            with self.subTest(path=path):
+                if kind == "refers_to":
+                    self.assertIn(value, config.SECTIONS)
+                else:
+                    self.assertEqual(schema_["properties"][path[0]]["items"]["properties"][path[1]]["type"], "string")
+
+
 class JsonSchema(unittest.TestCase):
     def test_no_reference_is_left_for_the_page_to_resolve(self):
         text = repr(schema.json_schema())

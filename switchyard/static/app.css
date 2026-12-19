@@ -266,6 +266,8 @@ body.dragging iframe { pointer-events: none; }
 .setting-name .hint { color: var(--muted); cursor: help; }
 .setting-edit input[type="text"], .setting-edit input[type="number"] { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel);
   border: 1px solid var(--line); border-radius: 3px; padding: .15rem .35rem; }
+.changed { color: var(--amber); font-weight: 400; }
+#drawer-body details details { margin-left: .8rem; }
 .list-edit { display: grid; gap: .2rem; }
 .list-row { display: flex; gap: .25rem; align-items: center; }
 .list-row.command { align-items: flex-start; }

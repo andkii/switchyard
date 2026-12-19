@@ -147,17 +147,26 @@ export function settingHint(path) {
 }
 
 /**
- * How many settings differ between the overlay as edited and as saved: a value added, changed or taken back to the file's counts once.
+ * The settings that differ between the overlay as edited and as saved: a value added, changed or taken back to the file's counts once.
  * @param {any} draft
  * @param {any} saved
+ * @returns {string[][]}
  */
-export function changeCount(draft, saved) {
+function changedPaths(draft, saved) {
   const isKey = p => p.length >= 3 && keyOfList(p.slice(0, -2)) === p[p.length - 1];            // the id of a project in the overlay only says which one it is
-  const at = root => new Map(leaves(root).filter(([p]) => !isKey(p)).map(([p, v]) => [p.join("\u0000"), JSON.stringify(v)]));
+  const at = root => new Map(leaves(root).filter(([p]) => !isKey(p)).map(([p, v]) => [p.join("\u0000"), [p, JSON.stringify(v)]]));
   const a = at(draft), b = at(saved);
-  let n = 0;
-  for (const k of new Set([...a.keys(), ...b.keys()])) if (a.get(k) !== b.get(k)) n++;
-  return n;
+  return [...new Set([...a.keys(), ...b.keys()])].filter(k => (a.get(k) || [])[1] !== (b.get(k) || [])[1]).map(k => (a.get(k) || b.get(k))[0]);
+}
+
+/**
+ * How many settings differ between the overlay as edited and as saved, in all of it or under a group.
+ * @param {any} draft
+ * @param {any} saved
+ * @param {string[]} [under] only the settings below this path
+ */
+export function changeCount(draft, saved, under = []) {
+  return changedPaths(draft, saved).filter(p => under.every((k, i) => p[i] === k)).length;
 }
 
 /**
