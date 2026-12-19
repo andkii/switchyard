@@ -250,8 +250,15 @@ function capsText(r) {
   if (!st) return "starting";
   const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
   const c = st.caps;
-  return [st.name, `${mmss(sec)}${c ? "/" + mmss(c.seconds) : ""}`, `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`].join(" ");
+  const quiet = silentFor(r);
+  return [st.name, `${mmss(sec)}${c ? "/" + mmss(c.seconds) : ""}`, `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`,
+          ...(quiet === null ? [] : [`· output ${quiet < 5 ? "now" : mmss(quiet) + " ago"}${quiet > STALL_S ? " (quiet: may be stuck)" : ""}`])].join(" ");
 }
+// How long the running stage's agent has written nothing. A display aid only (the stage's wall-clock and turn caps still decide): a model thinking
+// or a long tool call is quiet too, so past STALL_S it is flagged, not stopped.
+const STALL_S = 300;
+const silentFor = r => (r.status === "running" && r.stage && r.stage.last_output_at) ? Math.max(0, now() - r.stage.last_output_at) : null;
+const stalled = r => (silentFor(r) || 0) > STALL_S;
 
 // Follow-up work a run proposed (workflow.md 5F.2): the owner edits it, approves it into a task, or dismisses it.
 function proposalGroups(st) {
@@ -358,7 +365,7 @@ function finishedRow(r, earlier) {
 }
 
 function runRow(r, earlier) {
-  const lampKind = r.status === "running" ? "green" : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
+  const lampKind = r.status === "running" ? (stalled(r) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
   const side = [r.status === "ended" ? [OUTCOME_LABEL[r.outcome] || r.outcome, r.turns ? ` · ${r.turns} turns, ${mmss(r.seconds)}` : ""].join("") : r.status === "waiting" ? "waiting for your answer" :
                 el("span", {"data-run-id": r.id}, capsText(r)),
                 earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null];
@@ -389,7 +396,7 @@ function renderRuns(st) {
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
   document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs in all, ${total.review_ready} ended ready for review, gate crossings: `,
     el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. Switchyard never does these; 0 is what it should be."}, total.crossings)] : []));
-  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed]));
+  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, stalled(r)]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(
@@ -554,8 +561,11 @@ function afterText(projectId, t) {
   const hit = planChild(projectId, t);
   if (!hit) return null;
   const live = id => hit.w.children.find(x => x.plan_id === id && !x.dropped);           // a dropped piece never runs: nothing waits for it
-  const keys = hit.c.depends_on.filter(live).map(id => live(id).task_key || id);
-  return keys.length ? "after " + keys.join(", ") : "first piece";
+  const deps = hit.c.depends_on.map(live).filter(Boolean);
+  const merged = c => !!(last && last.merged && last.merged[`${projectId}/${c.task_ref}`]);
+  if (merged(hit.c)) return "merged";
+  const waiting = deps.filter(c => !merged(c));       // a piece may run once the pull request of each piece it comes after is merged (workflow.md 6.3)
+  return waiting.length ? "waits for " + waiting.map(c => c.task_key).join(", ") : deps.length ? "ready: " + deps.map(c => c.task_key).join(", ") + " merged" : "ready: first piece";
 }
 function taskBranch(projectId, t, kids, extra, seen = new Set()) {
   seen.add(t.ref);                                   // a task is drawn once, whatever the parents say

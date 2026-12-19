@@ -1002,6 +1002,16 @@ class Runner:
             return "waiting"
         return "running" if self.clock() - run["started_at"] < 5 else "lost"      # a claim just made has no thread for a moment
 
+    def last_output_at(self, run_id, stage):
+        """When the running stage's agent last wrote a line: the modified time of the stage's log, which the reader writes as each line comes (None if
+        the stage is not running or has no log yet)."""
+        if stage["status"] != "running":
+            return None
+        try:
+            return int(os.stat(os.path.join(self.config.server.state_dir, "logs", run_id, f"{stage['seq']}.jsonl")).st_mtime)
+        except OSError:
+            return None
+
     def run_view(self, run, reviewed=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
@@ -1022,7 +1032,7 @@ class Runner:
                 "author": run["author"], "branch": run["branch"], "worktree": run["worktree"], "started_at": run["started_at"], "ended_at": run["ended_at"],
                 "outcome": run["outcome"], "status": status, "workflow_id": run["workflow_id"], "plan_id": run["plan_id"], "workflow_state": flow["state"] if flow else None,
                 "stage": {"seq": current["seq"], "name": current["name"], "agent": current["agent"], "status": current["status"],
-                          "started_at": current["started_at"], "turns": current["turns"],
+                          "started_at": current["started_at"], "turns": current["turns"], "last_output_at": self.last_output_at(run_id, current),
                           "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
                 "turns": sum(s["turns"] or 0 for s in stages),
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
