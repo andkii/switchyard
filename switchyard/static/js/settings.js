@@ -1,7 +1,8 @@
 // Settings: credentials and the config, with the overlay, guarded values and the restart.
 import {api} from "./api.js";
-import {el, empty, fold} from "./dom.js";
+import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
+import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingHint, settingLabel, valueText} from "./configmodel.js";
 
 // A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
 // page can only show where a value comes from (stored, environment, unset).
@@ -47,83 +48,15 @@ function checkButton(tracker) {
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
 // guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart.
 
-const WORK_KINDS = ["design", "investigate", "implement", "fix", "review", "check"];
-
-const FREE_TOP = ["usage", "limits", "ask", "term", "work"];
-
-const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
-
-const keyOfList = path => path.length === 1 && path[0] === "projects" ? "id"
-                        : path.length === 3 && path[0] === "pipelines" && path[2] === "stages" ? "name" : null;
-
-const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-
-const isGuarded = path => (path[0] === "work" && (path[1] === "review" || path[1] === "check" || path[2] === "plugins")) || !(FREE_TOP.includes(path[0]) || (path[0] === "projects" && path.length >= 3 && FREE_PROJECT.includes(path[2])));
-
-// Every value of the config as [path, value]: tables go down, the keyed lists go down by their key.
-function leaves(value, path = [], out = []) {
-  const key = Array.isArray(value) ? keyOfList(path) : null;
-  if (key && value.every(e => e && typeof e === "object")) for (const e of value) leaves(e, [...path, String(e[key])], out);
-  else if (value && typeof value === "object" && !Array.isArray(value)) { for (const [k, v] of Object.entries(value)) leaves(v, [...path, k], out); }
-  else out.push([path, value]);
-  return out;
-}
-
-function setIn(root, path, value) {
-  let node = root;
-  for (let i = 0; i < path.length - 1; i++) {
-    const key = keyOfList(path.slice(0, i + 1));
-    if (key) {
-      if (!Array.isArray(node[path[i]])) node[path[i]] = [];
-      let element = node[path[i]].find(e => e[key] === path[i + 1]);
-      if (!element) { element = {[key]: path[i + 1]}; node[path[i]].push(element); }
-      node = element;
-      i++;
-    } else {
-      if (!node[path[i]] || typeof node[path[i]] !== "object" || Array.isArray(node[path[i]])) node[path[i]] = {};
-      node = node[path[i]];
-    }
-  }
-  node[path[path.length - 1]] = value;
-}
-
-// Back to the file's value: the overlay no longer says anything about this path (an element left with only its key goes too).
-function deleteIn(root, path) {
-  const trail = [];
-  let node = root;
-  for (let i = 0; i < path.length - 1; i++) {
-    const key = keyOfList(path.slice(0, i + 1));
-    if (key) {
-      const list = node[path[i]];
-      const element = Array.isArray(list) && list.find(e => e[key] === path[i + 1]);
-      if (!element) return;
-      trail.push([node, path[i], list, element, key]);
-      node = element;
-      i++;
-    } else {
-      if (!node[path[i]] || typeof node[path[i]] !== "object") return;
-      trail.push([node, path[i], null, node[path[i]], null]);
-      node = node[path[i]];
-    }
-  }
-  delete node[path[path.length - 1]];
-  for (const [parent, name, list, child, key] of trail.reverse()) {                      // drop what is left empty
-    const empty = key ? Object.keys(child).every(k => k === key) : Object.keys(child).length === 0;
-    if (!empty) break;
-    if (list) { list.splice(list.indexOf(child), 1); if (list.length) break; }
-    delete parent[name];
-  }
-}
-
 function valueInput(path, original, current, onChange) {
   const label = path.join(".");
   if (typeof original === "boolean")
     return el("input", {type: "checkbox", "aria-label": label, checked: current, onchange: e => onChange(e.target.checked)});
   if (typeof original === "number")
     return el("input", {type: "number", step: "any", "aria-label": label, value: current, onchange: e => { if (e.target.value !== "" && Number.isFinite(Number(e.target.value))) onChange(Number(e.target.value)); }});
-  if (typeof original === "string")
-    return el("input", {type: "text", spellcheck: "false", "aria-label": label, value: current, onchange: e => onChange(e.target.value)});
-  const box = el("input", {type: "text", spellcheck: "false", "aria-label": label + " (JSON)", value: JSON.stringify(current),
+  if (typeof original === "string" || original == null)              // a value that is not set yet is an empty box
+    return el("input", {type: "text", spellcheck: "false", "aria-label": label, value: valueText(current), onchange: e => onChange(e.target.value)});
+  const box = el("input", {type: "text", spellcheck: "false", "aria-label": label + " (JSON)", value: valueText(current),
                            onchange: e => { try { onChange(JSON.parse(e.target.value)); e.target.classList.remove("bad"); } catch { e.target.classList.add("bad"); } }});
   return box;
 }
@@ -132,21 +65,30 @@ let settingsNote = "";             // what the last save said, shown again when 
 
 let restarting = false;
 
+const seenSections = new Set();         // the sections the drawer has already opened by default, so the owner's closing one is kept
+
 function configNodes(data) {
   const draft = JSON.parse(JSON.stringify(data.overlay));
   const status = el("div", {class: "note", role: "status"}, settingsNote);
   settingsNote = "";
   const review = el("div", {class: "guarded", hidden: true});
-  const actions = el("div", {class: "cred-edit"});
+  const actions = el("div", {class: "settings-bar"});
+  const unsaved = el("span", {class: "unsaved"});
+  const refreshCount = () => {
+    const n = changeCount(draft, data.overlay);
+    unsaved.textContent = n ? `${n} unsaved change${n > 1 ? "s" : ""}` : "No unsaved changes";
+    unsaved.classList.toggle("dirty", n > 0);
+  };
+  refreshCount();
   let restartBtn = null;
   const say = (text, bad) => { status.textContent = text; status.className = "note " + (bad ? "bad" : "good"); };
 
   const row = ([path, original]) => {
     const fromOverlay = data.from_overlay.some(p => sameJson(p, path));
     let current = original;
-    const note = el("span", {class: "src " + (fromOverlay ? "stored" : "unset")}, fromOverlay ? "overlay" : "file");
-    const guard = isGuarded(path) ? el("span", {class: "muted", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
-    const back = el("button", {type: "button", hidden: !fromOverlay, onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; }}, "Back to the file's value");
+    const note = el("span", {class: "src " + (fromOverlay ? "stored" : "file"), title: fromOverlay ? "Set in the overlay saved beside the state" : "From your switchyard.toml"}, fromOverlay ? "overlay" : "file");
+    const guard = isGuarded(path) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
+    const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
     const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
     const setValue = value => {
       current = value;
@@ -154,18 +96,23 @@ function configNodes(data) {
       else if (value === "" && path[0] === "work") setIn(draft, path, null);          // a cleared model or effort takes the value away (null), it is not an empty one
       else setIn(draft, path, value);
       say("Not saved yet.");
+      refreshCount();
       back.hidden = false;
     };
     let input = valueInput(path, original, current, setValue);
-    return el("div", {class: "cred"}, el("div", {class: "cred-name"}, path.slice(-1)[0], note, guard), el("div", {class: "cred-edit"}, input, back));
+    const hint = settingHint(path);
+    return el("div", {class: "setting"}, el("label", {class: "setting-name", title: hint || path.join(".")}, settingLabel(path), hint ? el("span", {class: "hint", "aria-label": hint}, " ?") : null),
+              el("div", {class: "setting-edit"}, input), el("div", {class: "setting-marks"}, back, note, guard));
   };
 
   const all = leaves(data.merged).filter(([path]) => path[0] !== "server");
   for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
     if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
-  const sections = [...new Set(all.map(([path]) => path[0]))];
-  const parts = sections.map(name => fold("config:" + name, name,
-    all.filter(([path]) => path[0] === name).map(row)));
+  const parts = sectionsOf(all).map(section => {
+    const key = "config:" + section.id;
+    if (section.open && !seenSections.has(key)) { seenSections.add(key); openFolds.add(key); }       // opened once; after that the owner's choice stands
+    return fold(key, `${section.title} (${section.settings.length})`, section.settings.map(row));
+  });
   const server = leaves(data.merged).filter(([path]) => path[0] === "server");
 
   async function save(confirm) {
@@ -206,18 +153,18 @@ function configNodes(data) {
   }
 
   restartBtn = el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: restart}, "Restart now");
-  actions.append(el("button", {type: "button", onclick: () => save()}, "Save"),
+  actions.append(unsaved, status, el("button", {type: "button", onclick: () => save()}, "Save"),
                  el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: async () => {
                    let r = await save(); if (r) await restart();
-                 }}, "Save and restart"), restartBtn);
-  return [el("h3", null, "Configuration"),
+                 }}, "Save and restart"), restartBtn, review);          // the review of guarded changes is in the bar, so it is seen wherever the list is scrolled to
+  return [actions,                       // the bar stays in view while the list scrolls (app.css .settings-bar)
+          el("h3", null, "Configuration"),
           el("div", {class: "muted"}, "Values come from your switchyard.toml unless marked overlay. Edits are saved to an overlay beside the state; your file is never changed. " +
                                      "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Adding or removing projects, stages or agents is done in the file."),
           data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
           data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
           ...parts,
-          el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", ")),
-          review, actions, status];
+          el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", "))];
 }
 
 export function openSettings() {
@@ -226,7 +173,7 @@ export function openSettings() {
     if (config.merged) config.file_leaves = new Map(leaves(config.file).map(([p, v]) => [p.join("\u0000"), v]));
     const configPart = config.unavailable ? [el("h3", null, "Configuration"), empty(config.unavailable)] : configNodes(config);
     const data = creds;
-    if (!data.credentials.length) return [el("h3", null, "Credentials"), empty("No tracker declares credentials. Add env and secrets to a [trackers.<id>] table."), ...configPart];
+    if (!data.credentials.length) return [...configPart, el("h3", null, "Credentials"), empty("No tracker declares credentials. Add env and secrets to a [trackers.<id>] table.")];
     const trackers = [...new Set(data.credentials.flatMap(c => c.trackers))];
     const rows = new Map();
     // Only the row that changed is replaced: what is typed in the others and a Check result stay.
@@ -235,10 +182,13 @@ export function openSettings() {
       const old = rows.get(name);
       if (fresh && old && old.isConnected) { const next = credentialRow(fresh, refresh); old.replaceWith(next); rows.set(name, next); }
     };
-    return [el("h3", null, "Credentials"),
-            el("div", {class: "muted"}, "A secret is never shown again. Other values are shown here and are not hidden in error messages: put a token in a secret, not in a URL."),
-            data.error ? el("div", {class: "bad"}, data.error + " Saving or clearing a value replaces the file.") : null,
-            ...data.credentials.map(c => { const r = credentialRow(c, refresh); rows.set(c.name, r); return r; }),
-            ...trackers.map(checkButton), ...configPart];
+    const missing = data.credentials.filter(c => c.source === "unset").length;
+    if (missing && !seenSections.has("credentials-missing")) { seenSections.add("credentials-missing"); openFolds.add("credentials"); }       // open once while one is unset
+    return [...configPart,
+            fold("credentials", `Credentials (${data.credentials.length - missing} set${missing ? `, ${missing} not set` : ""})`, [
+              el("div", {class: "muted"}, "A secret is never shown again. Other values are shown here and are not hidden in error messages: put a token in a secret, not in a URL."),
+              data.error ? el("div", {class: "bad"}, data.error + " Saving or clearing a value replaces the file.") : null,
+              ...data.credentials.map(c => { const r = credentialRow(c, refresh); rows.set(c.name, r); return r; }),
+              ...trackers.map(checkButton)])];
   });
 }
