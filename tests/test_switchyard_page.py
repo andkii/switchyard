@@ -1,8 +1,16 @@
 """The page's modules (switchyard/static/js): every import resolves to a name the other module exports, the imports have no cycle,
 and every module is used. A change that breaks one of these breaks the page in the browser, where nothing in the Python suite would see it."""
 import os
+import json
 import re
+import shutil
+import subprocess
+import sys
 import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from switchyard import settings  # noqa: E402
 
 JS = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "js")
 JS_TESTS = os.path.join(os.path.dirname(__file__), "js")
@@ -73,6 +81,23 @@ class PageModules(unittest.TestCase):
     def test_main_is_what_the_page_loads(self):
         with open(os.path.join(JS, "..", "index.html"), encoding="utf-8") as f:
             self.assertIn('<script type="module" src="/js/main.js"></script>', f.read())
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class GuardMarks(unittest.TestCase):
+    """The page marks the settings the server asks to confirm (configmodel.js isGuarded); the marks must not drift from settings.is_guarded."""
+    PATHS = [("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"), ("ask", "model"),
+             ("term", "max_open"), ("work", "design", "model"), ("work", "review", "model"), ("work", "check", "effort"), ("work", "fix", "plugins", "a@b"),
+             ("projects", "a", "repo"), ("projects", "a", "tracker_project"), ("projects", "a", "state_in_progress"), ("projects", "a", "state_in_review"),
+             ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a"), ("agents", "claude", "command"),
+             ("pipelines", "deliver", "output"), ("pipelines", "deliver", "stages", "author", "caps", "turns"), ("trackers", "plane", "command"),
+             ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port")]
+
+    def test_the_page_and_the_server_guard_the_same_paths(self):
+        script = ('import {isGuarded} from "' + os.path.abspath(os.path.join(JS, "configmodel.js")) + '";'
+                  "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(p => isGuarded(p))));")
+        out = subprocess.run(["node", "--input-type=module", "-e", script, json.dumps(self.PATHS)], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), [settings.is_guarded(p) for p in self.PATHS])
 
 
 if __name__ == "__main__":
