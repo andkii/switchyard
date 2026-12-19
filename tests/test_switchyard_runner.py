@@ -52,6 +52,9 @@ plugins = [] if b.get("no_guard") else [{"name": "eng-laws", "source": "eng-laws
 print(json.dumps({"type": "system", "subtype": "hook_started", "session_id": session}), flush=True)
 print(json.dumps(dict({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "2.1.999", "plugins": plugins,
                       "tools": ["Bash", "Read"]}, **({"model": b["model_seen"]} if b.get("model_seen") else {}))), flush=True)
+for _ in range(b.get("rounds", 0)):                            # tool rounds before the sleep: an assistant line, then its tool result
+    print(json.dumps({"type": "assistant", "message": {"id": "m", "content": []}}), flush=True)
+    print(json.dumps({"type": "user", "message": {"role": "user", "content": []}}, separators=(",", ":")), flush=True)
 if b.get("sleep"):
     time.sleep(b["sleep"])
 if b.get("bg_child"):
@@ -619,6 +622,26 @@ class Caps(Base):
         self.assertEqual(self.task_state("1"), "Review")
         self.assertIn("ended capped", self.comments("1")[-1])
         self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+
+    def test_the_turns_of_a_running_stage_follow_its_tool_results(self):
+        self.behavior({"author": {"rounds": 4, "sleep": 6, "turns": 5}})
+        r = self.make()
+        out = r.dispatch("ex", "1")
+        self.assertIn("run_id", out, out)
+        run_id = out["run_id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            stage = r.store.stages(run_id)[0] if r.store.stages(run_id) else None
+            if stage and stage["status"] == "running" and stage["turns"] == 5:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(f"the running stage never showed 5 turns: {r.store.stages(run_id)}")
+        self.assertEqual(r.run_view(r.store.run(run_id))["stage"]["turns"], 5)       # what the page shows while the stage runs
+        r.stop(run_id)
+        deadline = time.monotonic() + 15
+        while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
 
     def test_a_stage_over_its_turn_cap_ends_capped(self):
         self.behavior({"author": {"subtype": "error_max_turns", "is_error": True, "exit": 1, "turns": 51, "text": ""}})
