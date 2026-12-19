@@ -1,7 +1,7 @@
 // The rules of taskmodel.js: approval, pieces of a design and their order, the tree of tasks. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, taskTree} from "../../switchyard/static/js/taskmodel.js";
+import {piecesByDependency, afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, taskTree} from "../../switchyard/static/js/taskmodel.js";
 
 const task = (ref, over = {}) => ({ref, key: "K-" + ref, title: ref, state: "Todo", category: "unstarted", ready: false, parent_ref: null, plan_approved: false, approval: null, ...over});
 const child = (plan_id, ref, depends_on = [], dropped = false) => ({plan_id, task_ref: ref, task_key: "K-" + ref, depends_on, dropped});
@@ -93,3 +93,27 @@ test("while the design pull request is open no piece can run, and the text says 
   assert.equal(afterText(snap([]), "p", task("c1")), "ready: first piece");
   assert.equal(afterText(snap([7], {"p/c1": true}), "p", task("c1")), "merged");
 });
+
+test("a design's pieces are listed by what they depend on, each with what blocks it", () => {
+  const w = design([child("S3", "c3", ["S1", "S2"]), child("S2", "c2", ["S1"]), child("S1", "c1"), child("S4", "c4", ["S1"], true)]);
+  const rows = merged => piecesByDependency({merged, workflows: [w]}, w).map(r => [r.child.plan_id, r.depth, r.text, r.ready]);
+  assert.deepEqual(rows({}), [["S1", 1, "ready: first piece", true], ["S2", 2, "waits for K-c1", false], ["S3", 3, "waits for K-c1, K-c2", false],
+                              ["S4", Infinity, "dropped: nothing waits for it", false]]);
+  assert.deepEqual(rows({"p/c1": true}).map(r => r[2]), ["merged", "ready: K-c1 merged", "waits for K-c2", "dropped: nothing waits for it"]);
+});
+
+test("a piece waits for the design's own pull request while it is open, and for its task to be startable", () => {
+  const w = design([child("S1", "c1"), child("S2", "c2", ["S1"])]);
+  Object.assign(w, {design_pr: 7});
+  const text = snap => piecesByDependency(snap, w).map(r => r.text);
+  assert.deepEqual(text({merged: {}, prs: {p: [{number: 7}]}, workflows: [w]}), ["waits for design PR #7 to merge", "waits for design PR #7 to merge"]);
+  const tasks = {p: [{ref: "c1", state: "Doing", category: "started"}, {ref: "c2", state: "Todo", category: "unstarted"}]};
+  assert.deepEqual(text({merged: {"p/c1": true}, prs: {p: []}, tasks, workflows: [w]}), ["merged", "ready: K-c1 merged"]);
+  assert.deepEqual(text({merged: {}, prs: {p: []}, tasks, workflows: [w]}), ["its task is Doing: no run can start it", "waits for K-c1"]);
+});
+
+test("a loop in the dependencies does not hang the order", () => {
+  const w = design([child("S1", "c1", ["S2"]), child("S2", "c2", ["S1"])]);
+  assert.equal(piecesByDependency({merged: {}, workflows: [w]}, w).length, 2);
+});
+

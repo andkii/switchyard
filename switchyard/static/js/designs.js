@@ -5,7 +5,7 @@ import {openDrawer} from "./drawer.js";
 import {act, notice} from "./notice.js";
 import {openRun} from "./runs.js";
 import {show, state} from "./state.js";
-import {designPrOpen, designPrText} from "./taskmodel.js";
+import {designPrOpen, designPrText, piecesByDependency} from "./taskmodel.js";
 
 const FLOW_STATE = {designing: "designing", awaiting_owner: "waits for your review", revising: "revising", approved: "approved",
                     implementing: "implementing", rework: "needs rework", ready: "ready", stopped: "stopped", failed: "failed"};
@@ -122,11 +122,16 @@ function workflowNodes(d) {
   if (d.children.length) {
     const byId = Object.fromEntries(d.children.map(c => [c.plan_id, c]));
     const latest = id => (d.runs || []).filter(r => r.plan_id === id).sort((a, b) => b.started_at - a.started_at)[0];
-    nodes.push(el("h3", null, "Children", el("span", null, d.children.length)), ...d.children.map(c => {
+    const mine = (state.snapshot && state.snapshot.workflows || []).find(w => w.id === d.id);          // the same design as the page's state has it: its pieces' merge state is there
+    const status = new Map(mine ? piecesByDependency(state.snapshot, mine).map(p => [p.child.plan_id, p]) : []);
+    const ordered = mine ? [...piecesByDependency(state.snapshot, mine).map(p => byId[p.child.plan_id]).filter(Boolean)] : d.children;       // by what each depends on
+    nodes.push(el("h3", null, "Children, by what they depend on", el("span", null, d.children.length)), ...ordered.map(c => {
       const run = latest(c.plan_id);
       const after = c.depends_on.map(id => (byId[id] || {}).task_key || id);
+      const blocker = status.get(c.plan_id);
       return el("div", {class: "event"}, el("b", null, `${c.plan_id} ${c.task_key || "(not created)"}`), after.length ? ` after ${after.join(", ")}` : "", " ",
         el("span", {class: "muted"}, c.dropped_at ? "dropped" : run ? (run.ended_at ? run.outcome : "running") : "not run"), " ",
+        blocker && !c.dropped_at ? el("span", {class: blocker.ready ? "good" : "muted"}, "· " + blocker.text) : null, " ",
         d.state === "implementing" && !c.dropped_at && c.task_ref && !(run && !run.ended_at) ? el("button", {type: "button",
           title: "Run this child with the implement pipeline; refused until the design and its dependencies are merged",
           onclick: act2("run_child", {plan_id: c.plan_id}, `Run started for ${c.task_key}.`)}, run ? "Run again" : "Run") : null);
