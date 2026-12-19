@@ -20,4 +20,4 @@ Switchyard is a local dashboard and runner for coding agents. Python 3.11 or lat
 
 ## Layout
 
-`switchyard/`: `web.py` (HTTP, page routes), `runner.py` (gates, stages, outcomes), `store.py` (SQLite), `collector.py` (sources and state), `config.py` and `settings.py` (config and its overlay), `credentials.py`, `enforce.py` and `selftest.py` (guard rules and their test), `drivers/` (Claude and Codex CLIs), `adapters/` (trackers), `mcp.py`, `prompts/` (stage prompts), `static/` (the page). Tests mirror the modules in `tests/`.
+`switchyard/`: `web.py` (HTTP, page routes), `runner.py` (the stage executor and the `Runner` that its parts `run_gates.py`, `run_finish.py`, `run_views.py`, `run_owner.py` and `run_recovery.py` are mixins of), `store.py` (SQLite), `collector.py` (sources and state), `config.py` and `settings.py` (config and its overlay), `credentials.py`, `enforce.py` and `selftest.py` (guard rules and their test), `drivers/` (Claude and Codex CLIs), `adapters/` (trackers), `mcp.py`, `prompts/` (stage prompts), `static/` (the page). Tests mirror the modules in `tests/`.
