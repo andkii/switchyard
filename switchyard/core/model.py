@@ -105,6 +105,7 @@ class Limits:                      # [limits]; initial values of design section 
     max_diff_bytes: int = 200000
     max_unreviewed: int = 3               # the scheduler starts nothing while this many runs await the owner (workflow.md 5D.4)
     max_auto_runs_per_day: int = 6        # runs the scheduler may start in 24 hours (5D.4)
+    stall_seconds: int = 300              # a running stage whose agent has written nothing for this long is shown as possibly stuck (a display aid, nothing is stopped)
 
 
 @dataclass(frozen=True)

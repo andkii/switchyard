@@ -226,6 +226,21 @@ ACTIVITY_TEXT = 80
 ACTIVITY_COMMAND = 40
 
 
+TOOL_NAME_MAX = 80
+
+
+def tool_in_use(line):
+    """The name of the last tool the agent calls in one `assistant` line of the stage stream, or None (a line of thinking or text, or one that is not JSON).
+    Only the name is read: the call's input is never kept."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    content = record.get("message", {}).get("content") if isinstance(record, dict) and isinstance(record.get("message"), dict) else None
+    names = [b.get("name") for b in content if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("name"), str)] if isinstance(content, list) else []
+    return names[-1][:TOOL_NAME_MAX] if names else None
+
+
 def last_block(path, opener=open):
     """The last message of the complete lines at the end of a transcript, as (message, tool input or None); None
     when there is none. Reads the last ACTIVITY_WINDOW bytes; a first partial line is dropped, and when the window

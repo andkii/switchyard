@@ -34,6 +34,12 @@ class RunViews(RunnerBase):
         except OSError:
             return None
 
+    def tool_in_use(self, run_id, stage):
+        """The name of the tool the running stage's agent is in the middle of (None when the stage is not running or no call is open): from the
+        stream as it is read, and only the name, never the call's input."""
+        active = self.active.get(run_id)
+        return active.tool if active is not None and stage["status"] == "running" else None
+
     def run_view(self, run, reviewed=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
@@ -55,6 +61,7 @@ class RunViews(RunnerBase):
                 "outcome": run["outcome"], "status": status, "workflow_id": run["workflow_id"], "plan_id": run["plan_id"], "workflow_state": flow["state"] if flow else None,
                 "stage": {"seq": current["seq"], "name": current["name"], "agent": current["agent"], "status": current["status"],
                           "started_at": current["started_at"], "turns": current["turns"], "last_output_at": self.last_output_at(run_id, current),
+                          "tool": self.tool_in_use(run_id, current), "stall_after": self.config.limits.stall_seconds,
                           "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
                 "turns": sum(s["turns"] or 0 for s in stages),
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),

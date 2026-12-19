@@ -1,5 +1,13 @@
 // What counts as waiting on the owner, and which runs fold into which: the rules over the runs the server sends, with no DOM.
 
+/** How long the running stage's agent has written nothing, in seconds; null when the run is not running a stage that has written. @param {Run} r @param {number} at the time now, in seconds */
+export const silentFor = (r, at) => (r.status === "running" && r.stage && r.stage.last_output_at) ? Math.max(0, at - r.stage.last_output_at) : null;
+
+const DEFAULT_STALL_S = 300;
+
+/** A running stage that has been quiet for longer than the server's `stall_after` (a display aid: nothing is stopped). @param {Run} r @param {number} at */
+export const stalled = (r, at) => (silentFor(r, at) ?? 0) > ((r.stage && r.stage.stall_after) || DEFAULT_STALL_S);
+
 export const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed", "design_change"]);
 
 // A run that ended `review_ready` waits for the owner to read it until Reviewed (workflow.md 5F.1).

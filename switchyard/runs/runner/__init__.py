@@ -458,7 +458,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             except (OSError, ValueError):       # the log was closed under a reader that outlived its stage
                 pass
             lines.append(line)
+            if seq is not None and line.startswith('{"type":"assistant"'):
+                active.tool = claude.tool_in_use(line) or active.tool       # a line with no tool call (thinking, text) leaves the last one as it was
             if seq is not None and line.startswith('{"type":"user"'):
+                active.tool = None                                        # a tool result: the call is over
                 user_lines += 1
                 try:
                     self.store.update_stage(run_id, seq, turns=user_lines + 1)

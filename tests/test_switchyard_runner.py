@@ -59,6 +59,9 @@ print(json.dumps(dict({"type": "system", "subtype": "init", "session_id": sessio
 for _ in range(b.get("rounds", 0)):                            # tool rounds before the sleep: an assistant line, then its tool result
     print(json.dumps({"type": "assistant", "message": {"id": "m", "content": []}}), flush=True)
     print(json.dumps({"type": "user", "message": {"role": "user", "content": []}}, separators=(",", ":")), flush=True)
+if b.get("open_tool"):                                         # a call whose result has not come: the stage is in the middle of this tool
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "x"}, {"type": "tool_use", "id": "t", "name": b["open_tool"],
+                      "input": {"command": b["secret"]}}]}}, separators=(",", ":")), flush=True)
 if b.get("sleep"):
     time.sleep(b["sleep"])
 if b.get("bg_child"):
@@ -649,6 +652,25 @@ class Caps(Base):
         deadline = time.monotonic() + 15
         while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
             time.sleep(0.05)
+
+    def test_a_running_stage_names_the_tool_it_is_in_the_middle_of_and_never_its_input(self):
+        self.behavior({"author": {"rounds": 1, "open_tool": "Bash", "secret": "sk-test-NOT-A-REAL-SECRET", "sleep": 6}})
+        r = self.make()
+        out = r.dispatch("ex", "1")
+        self.assertIn("run_id", out, out)
+        run_id = out["run_id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (r.run_view(r.store.run(run_id))["stage"] or {}).get("tool") != "Bash":
+            time.sleep(0.05)
+        view = r.run_view(r.store.run(run_id))
+        self.assertEqual((view["stage"]["tool"], view["stage"]["stall_after"]), ("Bash", 300))
+        self.assertNotIn("sk-test-NOT-A-REAL-SECRET", json.dumps(view))                  # the name and nothing of the call
+        self.assertNotIn("sk-test-NOT-A-REAL-SECRET", json.dumps(r.run_detail(run_id)))
+        r.stop(run_id)
+        deadline = time.monotonic() + 15
+        while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNone(r.run_view(r.store.run(run_id))["stage"]["tool"])             # a stage that is not running has no tool
 
     def test_a_stage_over_its_turn_cap_ends_capped(self):
         self.behavior({"author": {"subtype": "error_max_turns", "is_error": True, "exit": 1, "turns": 51, "text": ""}})

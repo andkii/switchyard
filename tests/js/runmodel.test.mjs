@@ -1,7 +1,7 @@
 // The rules of runmodel.js: what waits for the owner, and which runs fold into which. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsRuns, earlierText, needsOwner, taskKey} from "../../switchyard/static/js/runmodel.js";
+import {needsRuns, earlierText, needsOwner, silentFor, stalled, taskKey} from "../../switchyard/static/js/runmodel.js";
 
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
@@ -67,4 +67,15 @@ test("a design waits for the owner while awaiting_owner, failed or rework; a fai
   for (const state of ["designing", "approved", "implementing", "ready"]) assert.equal(needsOwner(w(state), [w(state)]), false, state);
   const again = {id: "w2", project: "p", task_ref: "t", state: "designing", ended_at: null};
   assert.equal(needsOwner(w("failed"), [w("failed"), again]), false);
+});
+
+test("a running stage is quiet for the time since its last output, and flagged past the server's limit", () => {
+  const running = (last, extra = {}) => run({status: "running", outcome: null, stage: {last_output_at: last, stall_after: 120, ...extra}});
+  assert.equal(silentFor(running(1000), 1090), 90);
+  assert.equal(stalled(running(1000), 1090), false);
+  assert.equal(stalled(running(1000), 1121), true);                    // past stall_after (120), not past the old fixed 300
+  assert.equal(stalled(running(1000, {stall_after: undefined}), 1301), true);          // a server that sends none: the default of 300
+  assert.equal(stalled(running(1000, {stall_after: undefined}), 1299), false);
+  assert.equal(silentFor(run({status: "ended", stage: {last_output_at: 1000}}), 5000), null);          // an ended run is never quiet
+  assert.equal(silentFor(running(null), 5000), null);                  // a stage that has written nothing yet
 });

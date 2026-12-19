@@ -401,7 +401,7 @@ A session is live when its entry has `status`: Claude Code gives `status` and `w
 One page, four panels, live through SSE:
 
 1. **Needs you**: runs waiting for an answer, runs ended `checks_failed`, `capped` or `failed`, stages refused by a gate for more than the configured wait, hand-started sessions in state `blocked`, and a design (workflow.md 6) that waits for the owner (`awaiting_owner`) or has `failed` or needs `rework`: one row per design, whatever its number of runs, that opens its drawer. The design runs of a workflow are not listed as finished runs of their own; they are in the design's drawer (the flow graph numbers them) and in the Running panel's history.
-2. **Running**: active runs with their current stage, agent, elapsed time and turns against caps; Stop button.
+2. **Running**: active runs with their current stage, agent, elapsed time and turns against caps; Stop button. A running stage also shows the live fields of SWYD-35, which come from the stream as the reader writes it and are in the run drawer as well as the row: the turn count (it follows the `user` lines, the tool results, and the result line's own number replaces it when the stage ends), the age of the last output line (the stage log's modified time), the name of the tool the agent has called and not yet had the result of (`Active.tool`, in memory only: the name and never the call's input, so nothing of a call can reach the page), and "quiet: may be stuck" with an amber lamp once nothing has been written for `[limits].stall_seconds` (default 300; a display aid, nothing is stopped). A stage that has ended shows its stored figures and none of these; a run recovered after a restart has no live reader, so it shows none either. Live cost is not here: it waits for SWYD-36.
 3. **Ready for review**: runs `review_ready` with PR link, checks state (from `gh`), review outcomes; plus other open PRs per project.
 4. **Usage**: per agent and window, percent used, reset time, source and age.
 
@@ -651,6 +651,7 @@ These are initial values, not measurements. The pilot measures of P3 (turns and 
 | usage max age | 15 min | readings older than one typical stage count as unknown |
 | `max_unreviewed` | 3 | one full parallel batch (`max_parallel`) and one more run awaiting the owner; the scheduler stops there so unreviewed work does not pile up (the review-latency finding under `max_parallel`) |
 | `max_auto_runs_per_day` | 6 | the author's estimate of what one owner can review in a day; bounds what a wrongly marked ready task can cost |
+| `stall_seconds` | 300 | the time an agent may write nothing before the page flags its stage as possibly stuck; the author's estimate (a model thinking or a long tool call is quiet too), it only changes what is shown |
 
 ## 15. Not verified
 
