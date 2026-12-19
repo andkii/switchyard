@@ -102,7 +102,7 @@ class Kinds(unittest.TestCase):
     not changed). This lists them, so a change to one is deliberate; a field that should be annotated and is not is for the review to see."""
     EXPECTED = {("projects", "id"): ("identity", True), ("projects", "tracker"): ("refers_to", "trackers"), ("projects", "author"): ("refers_to", "agents"),
                 ("projects", "default_kind"): ("refers_to", "pipelines"),
-                ("pipelines", "stages", "name"): ("identity", True), ("pipelines", "stages", "agent"): ("refers_to", "agents"),
+                ("pipelines", "output"): ("identity", True), ("pipelines", "stages", "name"): ("identity", True), ("pipelines", "stages", "agent"): ("refers_to", "agents"),
                 ("pipelines", "proposals_from"): ("refers_to", "stages"), ("rubrics", "dimensions", "id"): ("identity", True),
                 ("workflows", "phases", "name"): ("identity", True), ("workflows", "phases", "pipeline"): ("refers_to", "pipelines"), ("workflows", "phases", "rubric"): ("refers_to", "rubrics")}
 
