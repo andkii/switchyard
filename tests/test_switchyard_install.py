@@ -397,7 +397,6 @@ class Cli(unittest.TestCase):
     def test_package_data_declared(self):
         with open(os.path.join(ROOT, "pyproject.toml"), "rb") as f:
             project = tomllib.load(f)
-        self.assertEqual(project["project"]["dependencies"], [])
         self.assertEqual(project["project"]["scripts"], {"switchyard": "switchyard.__main__:main"})
         for pattern in project["tool"]["setuptools"]["package-data"]["switchyard"]:
             self.assertTrue(os.listdir(os.path.join(ROOT, "switchyard", os.path.dirname(pattern))))

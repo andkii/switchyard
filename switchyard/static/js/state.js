@@ -22,3 +22,7 @@ export const now = () => Date.now() / 1000 + state.clockOffset;
 
 /** @param {string} project */
 export const show = project => !state.filter || project === state.filter;
+
+/** The project name that prefixes a work entry; empty while the filter is on that project, since every entry is then its own.
+ *  @param {string} project */
+export const projectPrefix = project => state.filter ? "" : project + " ";

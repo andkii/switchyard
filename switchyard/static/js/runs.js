@@ -4,7 +4,7 @@ import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
 import {BAD_OUTCOME, needsRuns, taskKey} from "./runmodel.js";
-import {now, show, state} from "./state.js";
+import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
 
@@ -35,7 +35,7 @@ export function runRow(r, earlier) {
                 earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null];
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
-  return row(lamp(lampKind, r.status), [r.project + " ", runLabel(r)], side);
+  return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side);
 }
 
 // The history is one row per task (the newest run), with its earlier runs folded under it; a task with one run is one row.
