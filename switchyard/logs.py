@@ -27,10 +27,11 @@ def set_secrets(provider):
 
 
 def forget_secrets():
-    """Drop the cached values: the next line calls the provider again."""
-    global _values, _fetched_at
+    """Mark the cached values stale: the next line calls the provider again. The old values stay in use until then, and if the provider
+    raises, so a line logged in between is still scrubbed of what was known."""
+    global _fetched_at
     with _secrets_lock:
-        _values, _fetched_at = (), None
+        _fetched_at = None
 
 
 def _secrets():
@@ -62,8 +63,10 @@ def _one_line(text):
     return _cut(text) or "(no message)"
 
 
-def _word(value, secrets):
-    text = credentials.scrub_values(str(value), secrets)
+def _word(value, secrets, width=None):
+    text = credentials.scrub_values(str(value), secrets)           # the whole value, before any cut
+    if width:
+        text = text[:width]
     return _cut("".join(ch if ch.isprintable() and not ch.isspace() else "_" for ch in text))
 
 
@@ -84,8 +87,8 @@ class Logger:
         try:
             secrets = _secrets()
             text = credentials.scrub_values(str(message), secrets)     # the whole text, before it is cut
-            context = " ".join(f"{name}={_word(value, secrets)}" for name, value in (("run", run and str(run)[:8]),
-                                                                           ("wf", wf and str(wf)[:8]), ("task", task))
+            context = " ".join(f"{name}={_word(value, secrets, width)}" for name, value, width in (("run", run, 8), ("wf", wf, 8),
+                                                                                         ("task", task, None))
                                if value)
             stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S%z")
             line = f"{stamp} {level} {self.source} {f'[{context}] ' if context else ''}{_one_line(text)}\n"

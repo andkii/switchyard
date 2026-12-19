@@ -163,6 +163,25 @@ class Secrets(Reset):
         self.assertRegex(lines[0], LINE)
         self.assertIn("task=***", lines[0])
 
+    def test_a_run_id_that_is_a_secret_shows_none_of_it(self):
+        logs.set_secrets(lambda: [SECRET])
+        _, text = capture(lambda: logs.logger("web").info("m", run=SECRET, wf=SECRET))       # cut to 8 first, "sk-live-" would show
+        self.assertNotIn("sk-", text)
+
+    def test_forget_secrets_keeps_scrubbing_if_the_provider_then_raises(self):
+        state = {"fail": False}
+
+        def provider():
+            if state["fail"]:
+                raise OSError("file half written")
+            return [SECRET]
+        logs.set_secrets(provider)
+        capture(lambda: logs.logger("web").info("prime"))
+        logs.forget_secrets()
+        state["fail"] = True
+        _, text = capture(lambda: logs.logger("web").info(f"token {SECRET}"))
+        self.assertNotIn(SECRET, text)
+
     def test_a_secret_is_replaced_before_the_message_is_cut(self):
         logs.set_secrets(lambda: [SECRET])
         _, text = capture(lambda: logs.logger("web").info("z" * 1995 + SECRET))       # cut first, 5 characters of it would show
