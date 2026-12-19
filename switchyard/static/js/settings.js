@@ -2,7 +2,7 @@
 import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
-import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingHint, settingLabel, valueText} from "./configmodel.js";
+import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingHint, settingLabel, sourceMark, valueText} from "./configmodel.js";
 
 // A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
 // page can only show where a value comes from (stored, environment, unset).
@@ -86,7 +86,8 @@ function configNodes(data) {
   const row = ([path, original]) => {
     const fromOverlay = data.from_overlay.some(p => sameJson(p, path));
     let current = original;
-    const note = el("span", {class: "src " + (fromOverlay ? "stored" : "file"), title: fromOverlay ? "Set in the overlay saved beside the state" : "From your switchyard.toml"}, fromOverlay ? "overlay" : "file");
+    const mark = sourceMark(fromOverlay);
+    const note = mark ? el("span", {class: "src stored", title: "Set in the overlay saved beside the state"}, mark) : null;
     const guard = isGuarded(path) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
     const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
     const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;

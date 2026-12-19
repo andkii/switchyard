@@ -252,7 +252,6 @@ body.dragging iframe { pointer-events: none; }
 .src { font-weight: 400; font-size: .85em; }
 .src.unset { color: var(--red); }
 .src.stored { color: var(--green); }
-.src.file { color: var(--muted); }
 /* Settings drawer: one line per setting, and the bar with Save stays in view while the list scrolls. */
 .settings-bar { position: sticky; top: -.5rem; z-index: 1; display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; background: var(--panel);
   border-bottom: 1px solid var(--line); margin: -.5rem -.7rem .4rem; padding: .4rem .7rem; }

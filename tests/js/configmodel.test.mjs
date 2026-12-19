@@ -1,7 +1,7 @@
 // The rules of configmodel.js: what is guarded, how the config is walked and edited, names, sections and the count of unsaved changes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {changeCount, deleteIn, isGuarded, leaves, sectionsOf, setIn, settingHint, settingLabel, valueText} from "../../switchyard/static/js/configmodel.js";
+import {changeCount, deleteIn, isGuarded, leaves, sectionsOf, setIn, settingHint, settingLabel, sourceMark, valueText} from "../../switchyard/static/js/configmodel.js";
 
 const config = {usage: {ceiling_pct: {five_hour: 80, seven_day: 85}, max_age_s: 900},
                 work: {design: {model: "opus", effort: null}},
@@ -80,4 +80,9 @@ test("a missing value is an empty box, never the word null", () => {
   assert.equal(valueText("x"), "x");
   assert.equal(valueText(5), "5");
   assert.equal(valueText(["a"]), '["a"]');
+});
+
+test("only a value from the overlay is marked", () => {
+  assert.equal(sourceMark(true), "overlay");
+  assert.equal(sourceMark(false), null);
 });
