@@ -359,12 +359,24 @@ function finishedRow(r, earlier) {
 
 function runRow(r, earlier) {
   const lampKind = r.status === "running" ? "green" : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
-  const side = [r.status === "ended" ? (OUTCOME_LABEL[r.outcome] || r.outcome) : r.status === "waiting" ? "waiting for your answer" :
+  const side = [r.status === "ended" ? [OUTCOME_LABEL[r.outcome] || r.outcome, r.turns ? ` · ${r.turns} turns, ${mmss(r.seconds)}` : ""].join("") : r.status === "waiting" ? "waiting for your answer" :
                 el("span", {"data-run-id": r.id}, capsText(r)),
                 earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null];
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
   return row(lamp(lampKind, r.status), [r.project + " ", runLabel(r)], side);
+}
+
+// The history is one row per task (the newest run), with its earlier runs folded under it; a task with one run is one row.
+function historyRows(runs) {
+  const groups = new Map();
+  for (const r of [...runs].sort((a, b) => b.started_at - a.started_at)) {
+    const k = r.task_ref ? taskKey(r) : r.id;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  return [...groups].map(([k, list]) => list.length === 1 ? runRow(list[0]) :
+    el("div", null, runRow(list[0], `${list.length} runs`), fold("runs-" + k, `${list.length - 1} earlier`, list.slice(1).map(r => runRow(r)))));
 }
 
 function renderRuns(st) {
@@ -375,14 +387,14 @@ function renderRuns(st) {
   const rest = runs.filter(r => r.status === "ended" && !listed.has(r.id));
   document.getElementById("n-runs").textContent = active.length;
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
-  document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs, ${total.review_ready} review_ready, crossings: `,
-    el("span", {class: total.crossings ? "bad" : ""}, total.crossings)] : []));
+  document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs in all, ${total.review_ready} ended ready for review, gate crossings: `,
+    el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. Switchyard never does these; 0 is what it should be."}, total.crossings)] : []));
   const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(
     ...(active.length ? active.map(r => runRow(r)) : [empty("No run in progress.")]),
-    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", rest.map(r => runRow(r)))] : []));
+    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", historyRows(rest))] : []));
 }
 
 const expiry = p => { const left = Math.max(0, Math.round(p.expires_at - now())); return `expires in ${Math.floor(left / 60)}m${String(left % 60).padStart(2, "0")}s; nothing happens until you confirm`; };
