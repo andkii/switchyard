@@ -98,6 +98,14 @@ class SettingsRoutes:
                 return f"run {run['id'][:8]} waits for an answer, but its project or pipeline is not in the saved config: answer or stop it first"
         return None
 
+    def show_credentials(self):
+        """GET /api/credentials: which of the declared credentials are set (never a value)."""
+        return self.send_json(200, credentials.listing(self.server.collector.config))
+
+    def show_selftest(self):
+        """GET /api/setup/selftest: the state of the selftest the page started."""
+        return self.send_json(200, self.server.selftest_job.status())
+
     def show_setup(self):
         """GET /api/setup: the shipped tracker adapters, what the server lacks and the draft (workflow.md 5C.3)."""
         server = self.server
@@ -173,11 +181,10 @@ class SettingsRoutes:
         self.log_message("selftest started from the page")
         return self.send_json(202, server.selftest_job.status())
 
-    def setup_post(self, path):
+    def setup_post(self, what):
         """POST /api/setup/<step>: tracker {adapter, arguments?}, projects {tracker}, states {tracker, project}, agent {name},
         project {id, repo, tracker, tracker_project, ...}, defaults, finish {confirm?}. Only in setup mode (workflow.md 5C.3)."""
         server = self.server
-        what = path.rsplit("/", 1)[1]
         if what in ("hooks", "selftest"):            # the checks' actions work in both modes
             body, error = self.read_json_body() if self.headers.get("Content-Length") else ({}, None)
             if error:

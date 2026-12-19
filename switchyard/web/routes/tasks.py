@@ -17,13 +17,13 @@ class TaskRoutes:
         tasks = self.server.collector.snapshot()[1]["tasks"].get(project)
         return next((t for t in tasks if t["ref"] == ref), None) if isinstance(tasks, list) else None
 
-    def task_detail(self, project_id, ref, fresh=False):
-        """GET /api/tasks/<project>/<ref>: the tracker's `fetch` for one task (brief and criteria included)."""
+    def task_detail(self, project_id, ref):
+        """GET /api/tasks/<project>/<ref>[?fresh]: the tracker's `fetch` for one task (brief and criteria included)."""
         config = self.server.collector.config
         project = next((p for p in config.projects if p.id == project_id), None)
         if project is None:
             return self.send_json(404, {"error": f"unknown project {project_id!r}"})
-        if fresh:
+        if "fresh" in self.query:
             self.server.task_views.drop(project_id, ref)       # the drawer's Reload asks for a new read
         try:
             task = self.server.task_views.task(project, ref)

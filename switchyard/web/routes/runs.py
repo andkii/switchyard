@@ -9,44 +9,78 @@ from ...workflow import WorkflowError
 
 
 class RunRoutes:
-    def workflow_action(self, path, parts):
-        """POST /api/workflows {project, task_ref} and /api/workflows/<id>/(request_changes {text}|approve {head_sha}|stop {reason}|retry|run_child {plan_id}|send_back|dismiss {reason})
-        (workflow.md 6.3). The owner's own: no MCP tool maps to them, so a model never starts, approves or stops a design."""
-        runner = self.server.runner
-        if runner is None:
+    def show_workflow(self, workflow_id):
+        """GET /api/workflows/<id>: a design with its phases and pieces."""
+        if self.server.runner is None:
             return self.send_json(*self.no_runner())
-        if self.server.restarting:
-            return self.send_json(409, {"error": "the server is restarting to apply settings"})
-        body, problem = self.read_json_body()
-        if problem:
-            return self.send_json(problem[0], {"error": problem[1]})
-        if not isinstance(body, dict):
-            return self.send_json(400, {"error": "body must be a JSON object"})
-        flows = runner.workflows
         try:
-            if path == "/api/workflows":
-                project, ref = body.get("project"), body.get("task_ref")
-                if not all(isinstance(v, str) and v and len(v) <= self.MAX_FIELD for v in (project, ref)):
-                    return self.send_json(400, {"error": "project and task_ref are short strings"})
-                out = flows.start(project, ref)
-            else:
-                workflow_id, action = parts
-                for key in ("text", "head_sha", "reason", "plan_id"):
-                    if key in body and not isinstance(body[key], str):
-                        return self.send_json(400, {"error": f"{key} must be a string"})
-                text = body.get("text", "")
-                if len(text) > 20000:
-                    return self.send_json(400, {"error": "text is at most 20000 characters"})
-                out = {"request_changes": lambda: flows.request_changes(workflow_id, text),
-                       "approve": lambda: flows.approve(workflow_id, body.get("head_sha")),
-                       "stop": lambda: flows.stop(workflow_id, body.get("reason", "")),
-                       "retry": lambda: flows.retry(workflow_id),
-                       "run_child": lambda: flows.run_child(workflow_id, body.get("plan_id") or ""),
-                       "send_back": lambda: flows.send_back(workflow_id),
-                       "dismiss": lambda: flows.dismiss(workflow_id, body.get("reason", ""))}[action]()
+            return self.send_json(200, self.server.runner.workflows.detail(workflow_id))
         except WorkflowError as err:
             return self.send_json(err.code, {"error": err.message})
-        self.log_message("workflow %s", path.rsplit("/", 1)[-1])
+
+    def show_run(self, run_id):
+        """GET /api/runs/<id>: a run in full."""
+        detail = self.server.runner.run_detail(run_id) if self.server.runner is not None else None
+        return self.send_json(200, detail) if detail else self.send_json(404, {"error": f"no run {run_id!r}"})
+
+    def design_body(self):
+        """The workflows and the JSON object body of one of the owner's own design requests (workflow.md 6.3): no MCP tool maps to
+        them, so a model never starts, approves or stops a design. Or None, with the refusal already sent."""
+        runner = self.server.runner
+        if runner is None:
+            self.send_json(*self.no_runner())
+            return None
+        if self.server.restarting:
+            self.send_json(409, {"error": "the server is restarting to apply settings"})
+            return None
+        body, problem = self.read_json_body()
+        if problem:
+            self.send_json(problem[0], {"error": problem[1]})
+            return None
+        if not isinstance(body, dict):
+            self.send_json(400, {"error": "body must be a JSON object"})
+            return None
+        return runner.workflows, body
+
+    def workflow_start(self):
+        """POST /api/workflows {project, task_ref}: start a design."""
+        asked = self.design_body()
+        if asked is None:
+            return
+        flows, body = asked
+        project, ref = body.get("project"), body.get("task_ref")
+        if not all(isinstance(v, str) and v and len(v) <= self.MAX_FIELD for v in (project, ref)):
+            return self.send_json(400, {"error": "project and task_ref are short strings"})
+        return self.workflow_result(lambda: flows.start(project, ref), "start")
+
+    # What each design action calls, from (workflows, workflow id, body): the routes name these keys (router.DESIGN_ACTIONS).
+    DESIGN_CALLS = {"request_changes": lambda f, i, b: f.request_changes(i, b.get("text", "")),
+                    "approve": lambda f, i, b: f.approve(i, b.get("head_sha")),
+                    "stop": lambda f, i, b: f.stop(i, b.get("reason", "")),
+                    "retry": lambda f, i, b: f.retry(i),
+                    "run_child": lambda f, i, b: f.run_child(i, b.get("plan_id") or ""),
+                    "send_back": lambda f, i, b: f.send_back(i),
+                    "dismiss": lambda f, i, b: f.dismiss(i, b.get("reason", ""))}
+
+    def workflow_action(self, workflow_id, action):
+        """POST /api/workflows/<id>/(request_changes {text}|approve {head_sha}|stop {reason}|retry|run_child {plan_id}|send_back|dismiss {reason})."""
+        asked = self.design_body()
+        if asked is None:
+            return
+        flows, body = asked
+        for key in ("text", "head_sha", "reason", "plan_id"):
+            if key in body and not isinstance(body[key], str):
+                return self.send_json(400, {"error": f"{key} must be a string"})
+        if len(body.get("text", "")) > 20000:
+            return self.send_json(400, {"error": "text is at most 20000 characters"})
+        return self.workflow_result(lambda: self.DESIGN_CALLS[action](flows, workflow_id, body), action)
+
+    def workflow_result(self, call, what):
+        try:
+            out = call()
+        except WorkflowError as err:
+            return self.send_json(err.code, {"error": err.message})
+        self.log_message("workflow %s", what)
         return self.send_json(200, out)
 
     def no_runner(self):
