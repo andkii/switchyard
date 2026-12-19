@@ -5,6 +5,7 @@ import {openDrawer, reloadDrawer} from "./drawer.js";
 import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingHint, settingLabel, sourceMark, valueText} from "./configmodel.js";
 import {fieldAt, orderOf, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
+import {sizeOf, treeOf} from "./settingstree.js";
 
 // A secret is typed into a password field, sent once and the field is emptied; the server never sends one back, so the
 // page can only show where a value comes from (stored, environment, unset).
@@ -50,12 +51,27 @@ function checkButton(tracker) {
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
 // guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart.
 
-function valueInput(path, original, current, onChange, field) {
+/** A select of `options`; a value that is not among them is kept as the first, so a name that is wrong stays visible. */
+function chooser(label, options, current, onChange) {
+  return el("select", {"aria-label": label, onchange: e => onChange(e.target.value)},
+            (options.includes(current) ? options : [current, ...options]).map(o => el("option", {value: o, selected: o === current}, o)));
+}
+
+/**
+ * @param {string[]} path
+ * @param {any} original the value in the file
+ * @param {any} current
+ * @param {(value: any) => void} onChange
+ * @param {import("./schemamodel.js").Field} [field] what the server's schema says of the setting
+ * @param {(table: string) => string[]} [namesIn] the names defined in a table of the config, for a setting that refers to one
+ */
+function valueInput(path, original, current, onChange, field, namesIn = () => []) {
   const label = path.join(".");
-  const widget = field && widgetFor(field);          // a choice, a list: what the schema says needs more than a box
-  if (widget && widget.kind === "choice")
-    return el("select", {"aria-label": label, onchange: e => onChange(e.target.value)},
-              (widget.options.includes(current) ? widget.options : [current, ...widget.options]).map(o => el("option", {value: o, selected: o === current}, o)));
+  const widget = field && widgetFor(field);          // what the schema says needs more than a box: a name not to be changed, a reference, a choice, a list
+  if (widget && widget.kind === "identity")
+    return el("input", {type: "text", readonly: true, "aria-label": label, value: valueText(current), title: "Other settings refer to this name, so it is not changed here: remove the entry and add a new one."});
+  if (widget && widget.kind === "reference") return chooser(label, [...widget.also, ...namesIn(widget.table)], current, onChange);
+  if (widget && widget.kind === "choice") return chooser(label, widget.options, current, onChange);
   if (widget && widget.kind === "list" && Array.isArray(current)) return stringList(current, onChange, label);
   if (widget && widget.kind === "commands" && Array.isArray(current)) return commandList(current, onChange, label);
   if (typeof original === "boolean")
@@ -88,11 +104,14 @@ function configNodes(data) {
   const review = el("div", {class: "guarded", hidden: true});
   const actions = el("div", {class: "settings-bar"});
   const unsaved = el("span", {class: "unsaved"});
+  const counters = [];             // the "n changed" of each fold, kept up to date as the owner edits
   const refreshCount = () => {
     const n = changeCount(draft, data.overlay);
     unsaved.textContent = n ? `${n} unsaved change${n > 1 ? "s" : ""}` : "No unsaved changes";
     unsaved.classList.toggle("dirty", n > 0);
+    for (const {under, span} of counters) { const here = changeCount(draft, data.overlay, under); span.textContent = here ? ` · ${here} changed` : ""; }
   };
+  const namesIn = table => { const t = data.merged[table]; return Array.isArray(t) ? t.map(e => e.id) : t && typeof t === "object" ? Object.keys(t) : []; };
   refreshCount();
   let restartBtn = null;
   const say = (text, bad) => { status.textContent = text; status.className = "note " + (bad ? "bad" : "good"); };
@@ -104,7 +123,7 @@ function configNodes(data) {
     const mark = sourceMark(fromOverlay);
     const note = mark ? el("span", {class: "src stored", title: "Set in the overlay saved beside the state"}, mark) : null;
     const guard = isGuarded(path) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
-    const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue, found && found.field)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
+    const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue, found && found.field, namesIn)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
     const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
     const setValue = value => {
       current = value;
@@ -115,7 +134,7 @@ function configNodes(data) {
       refreshCount();
       back.hidden = false;
     };
-    let input = valueInput(path, original, current, setValue, found && found.field);
+    let input = valueInput(path, original, current, setValue, found && found.field, namesIn);
     const hint = (found && found.description) || settingHint(path);
     return el("div", {class: "setting"}, el("label", {class: "setting-name", title: hint || path.join(".")}, (found && found.title) || settingLabel(path), hint ? el("span", {class: "hint", "aria-label": hint}, " ?") : null),
               el("div", {class: "setting-edit"}, input), el("div", {class: "setting-marks"}, back, note, guard));
@@ -124,11 +143,19 @@ function configNodes(data) {
   const all = leaves(data.merged).filter(([path]) => path[0] !== "server");
   for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
     if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
+  const folded = (key, title, under, size, children, open) => {
+    if (open && !seenSections.has(key)) { seenSections.add(key); openFolds.add(key); }       // opened once; after that the owner's choice stands
+    const changed = el("span", {class: "changed"});
+    counters.push({under, span: changed});
+    return fold(key, [`${title} (${size})`, changed], children);
+  };
+  const group = (section, g, depth) => folded(`config:${section.id}:${g.id.join("\u0000")}`, g.title, [section.id, ...g.id], sizeOf(g),
+                                              [...g.rows.map(row), ...g.groups.map(child => group(section, child, depth + 1))], depth === 0 && section.open);
   const parts = sectionsOf(all, path => orderOf(data.schema, path)).map(section => {
-    const key = "config:" + section.id;
-    if (section.open && !seenSections.has(key)) { seenSections.add(key); openFolds.add(key); }       // opened once; after that the owner's choice stands
-    return fold(key, `${section.title} (${section.settings.length})`, section.settings.map(row));
+    const root = treeOf(section.settings, data.schema);          // a project, an agent, a tracker and the groups in it are folds; what has no model yet stays flat
+    return folded("config:" + section.id, section.title, [section.id], section.settings.length, [...root.rows.map(row), ...root.groups.map(g => group(section, g, 0))], section.open);
   });
+  refreshCount();
   const server = leaves(data.merged).filter(([path]) => path[0] === "server");
 
   async function save(confirm) {

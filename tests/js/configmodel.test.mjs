@@ -68,6 +68,11 @@ test("unsaved changes are counted once per setting, a value put back is not one"
   assert.equal(changeCount(saved, saved), 0);
   assert.equal(changeCount({usage: {max_age_s: 600, ceiling_pct: {five_hour: 70}}}, saved), 1);
   assert.equal(changeCount({usage: {max_age_s: 700, ceiling_pct: {five_hour: 70}}, projects: [{id: "a", auto_dispatch: true}]}, saved), 3);
+  const draft = {usage: {max_age_s: 700, ceiling_pct: {five_hour: 70}}, projects: [{id: "a", auto_dispatch: true}]};
+  assert.equal(changeCount(draft, saved, ["usage"]), 2);                                // under a section, a group, an entry
+  assert.equal(changeCount(draft, saved, ["usage", "ceiling_pct"]), 1);
+  assert.equal(changeCount(draft, saved, ["projects", "a"]), 1);
+  assert.equal(changeCount(draft, saved, ["projects", "b"]), 0);
   assert.equal(changeCount({}, saved), 1);                                       // taken back to the file's value
 });
 

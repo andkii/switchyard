@@ -115,13 +115,13 @@ class Limits(Model):
 
 
 class WriteRole(Model):
-    allow: list[ToolPattern] = Field([], title="Write role: allowed tools", description="Passed as --allowedTools.")
-    deny: list[NonEmpty] = Field([], title="Write role: denied tools", description="Passed as --disallowedTools, after the fixed rules of section 10.")
+    allow: list[ToolPattern] = Field([], title="Allowed tools", description="Passed as --allowedTools.")
+    deny: list[NonEmpty] = Field([], title="Denied tools", description="Passed as --disallowedTools, after the fixed rules of section 10.")
 
 
 class ReadRole(Model):
-    allow: list[ReadToolPattern] = Field([], title="Read role: allowed tools", description="Passed as --allowedTools. A tool that writes is refused: the read role is read-only.")
-    deny: list[NonEmpty] = Field([], title="Read role: denied tools", description="Passed as --disallowedTools, after the fixed rules of section 10.")
+    allow: list[ReadToolPattern] = Field([], title="Allowed tools", description="Passed as --allowedTools. A tool that writes is refused: the read role is read-only.")
+    deny: list[NonEmpty] = Field([], title="Denied tools", description="Passed as --disallowedTools, after the fixed rules of section 10.")
 
 
 class Roles(Model):
@@ -143,26 +143,35 @@ class Tracker(Model):
 
 
 class ExtraAllow(Model):
-    write: list[ToolPattern] = Field([], title="Extra tools, write role")
-    read: list[ReadToolPattern] = Field([], title="Extra tools, read role")
+    write: list[ToolPattern] = Field([], title="Write role")
+    read: list[ReadToolPattern] = Field([], title="Read role")
 
 
 _PROJECT = {f.name: f.default for f in dataclasses.fields(ProjectDefaults)}      # the dataclass in core/model.py holds the defaults
 
 
+def refers_to(table: str, *also: str) -> dict[str, Any]:
+    """The kind of a setting that names an entry of another table: the page offers the entries that exist (and `also`, fixed names) instead of a box."""
+    return {"refers_to": table, **({"also": list(also)} if also else {})}
+
+
+IDENTITY = {"identity": True}          # a name that other settings and the program refer to: chosen when the entry is made, read-only after (design S10)
+
+
 class Project(Model):
-    id: str = Field(title="Id")
+    id: str = Field(title="Id", description="Other settings and the run history refer to a project by this; it cannot be changed once saved.", json_schema_extra=IDENTITY)
     repo: str = Field(title="Repository", description="The main checkout: an absolute path to an existing directory.")
     default_branch: str = Field(title="Default branch")
-    tracker: str = Field(title="Tracker", description="The id of a tracker table.")
+    tracker: str = Field(title="Tracker", description="One of the trackers defined in [trackers].", json_schema_extra=refers_to("trackers"))
     tracker_project: str = Field(title="Tracker project", description="Passed through to the tracker adapter.")
-    author: AgentName = Field(_PROJECT["author"], title="Author agent")
+    author: AgentName = Field(_PROJECT["author"], title="Author agent", description="One of the agents defined in [agents].", json_schema_extra=refers_to("agents"))
     state_in_progress: Filled | None = Field(None, title="State while a run works", description="The tracker's name for work started.")
     state_in_review: Filled | None = Field(None, title="State while a pull request is open")
     state_done: Filled | None = Field(None, title="State after a merge", description="What Mark done sets; with no name there is no button.")
     worktree_setup: list[Annotated[list[NonEmpty], Field(min_length=1)]] = Field([], title="Worktree setup", description="Commands (argument lists) run in a new worktree, for example an install.")
     auto_dispatch: bool = Field(False, title="Auto dispatch", description="On: the scheduler starts ready, approved tasks without a click.")
-    default_kind: Annotated[str, Field(pattern=NAME_PATTERN)] = Field(_PROJECT["default_kind"], title="Default kind", description="The pipeline for tasks the tracker does not tag with a kind.")
+    default_kind: Annotated[str, Field(pattern=NAME_PATTERN)] = Field(_PROJECT["default_kind"], title="Default kind", description="The pipeline for tasks the tracker does not tag with a kind.",
+                                                                                 json_schema_extra=refers_to("pipelines"))
     worktree_dir: Annotated[NonEmpty, AfterValidator(_inside_the_repository)] = Field(_PROJECT["worktree_dir"], title="Worktree directory", description="Relative to the repository.")
     branch: Annotated[NonEmpty, AfterValidator(_branch_template)] = Field(_PROJECT["branch"], title="Branch name", description="Placeholders {key} and {run8}; it must contain {run8} so every run gets a new branch.")
     extra_allow: ExtraAllow | None = Field(None, title="Extra tools", description="Added to the agent's tool list for each role.")
