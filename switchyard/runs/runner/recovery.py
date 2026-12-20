@@ -109,11 +109,15 @@ class Recovery(RunnerBase):
         try:
             project, task, pipeline = self.context(run)
             ending = self.ending_of(run)
-            index = None if ending else self.resume_point(run, pipeline)
+            setting_up = run["phase"] == "setup" and not ending
+            index = None if ending or setting_up else self.resume_point(run, pipeline)
         except (KeyError, ValueError, TypeError, StopIteration):
             return False
         if ending:             # the end of the run goes on from its first step with no record: no stage runs, so no marker and no worktree are needed
             if self.worktree_busy(run["worktree"]):
+                return False
+        elif setting_up:       # the setup goes on from its first step with no record, then the stages run: the marker is needed, the worktree may not exist yet
+            if not self.marker_current() or (os.path.isdir(run["worktree"]) and self.worktree_busy(run["worktree"])):
                 return False
         elif index is None or not os.path.isdir(run["worktree"]) or not self.marker_current() or self.worktree_busy(run["worktree"]):
             return False
@@ -132,7 +136,7 @@ class Recovery(RunnerBase):
                 self.threads.pop(run_id, None)
             return False
         self.event("run_resumed", {"stage": pipeline.stages[index].name if index is not None and index < len(pipeline.stages) else None,
-                                   "stages_kept": len(self.store.stages(run_id)), **({"ending": True} if ending else {})}, run_id)
+                                   "stages_kept": len(self.store.stages(run_id)), **({"ending": True} if ending else {"setup": True} if setting_up else {})}, run_id)
         return True
 
     def begin_restart(self):
