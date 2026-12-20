@@ -70,6 +70,18 @@ export function needsRuns(st, show) {
 }
 
 /**
+ * Where a run is, from the position the server stored, in words; null for a run made before the position was stored or one that has ended.
+ * @param {{phase: string | null, next_stage: string | null} | null | undefined} position
+ * @param {number} [resumed] how many times the run was picked up again after a restart
+ */
+export function positionText(position, resumed = 0) {
+  if (!position || !position.phase || position.phase === "done") return resumed ? `resumed after a restart${resumed > 1 ? ` (${resumed} times)` : ""}` : null;
+  const at = {setup: "starting: the worktree and the tracker are being set up", waiting: "waiting for your answer", finishing: "ending: push, pull request, summary",
+              stages: position.next_stage ? `next stage: ${position.next_stage}` : "all stages done"}[position.phase] || position.phase;
+  return `${at}${resumed ? `; resumed after a restart${resumed > 1 ? ` (${resumed} times)` : ""}` : ""}`;
+}
+
+/**
  * How a run in a task's chain began, in words: who started it, and the outcome of the run before it, which is why there is one more (a run only starts
  * after another when the owner or the scheduler started the task again). The first run has nothing before it.
  * @param {{id: string, outcome: string | null, status: string, trigger: string | null}[]} chain the runs of one task, oldest first

@@ -141,6 +141,8 @@ STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from ..core.model import WORKFLOW_STATES  # noqa: E402
 WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
+RUN_PHASES = ("setup", "stages", "waiting", "finishing", "done")         # where a run is (docs/designs/durable-runs.md R1)
+RUN_POSITION_COLUMNS = {"phase": "TEXT", "next_stage": "INTEGER"}       # the stored position; a run made before them has neither (null)
 RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
 
@@ -203,6 +205,9 @@ class Store:
         for column in RUN_COLUMNS_ADDED:
             if column not in have:
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
+        for column, kind in RUN_POSITION_COLUMNS.items():
+            if column not in have:
+                self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
 
     @contextlib.contextmanager
     def transaction(self):
@@ -237,8 +242,8 @@ class Store:
         """Insert the run, which is the claim on the task; ActiveRun when the task already has an active one."""
         try:
             with self.transaction():
-                self.db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at)"
-                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                self.db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at, phase)"
+                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'setup')",
                                 (run_id, project, task_ref, json.dumps(task_snapshot, sort_keys=True), author, worktree, branch,
                                  base_commit, self.now()))
                 if workflow_id:
@@ -250,12 +255,25 @@ class Store:
                 raise ActiveRun(f"{project}/{task_ref} already has an active run") from None
             raise
 
+    def set_position(self, run_id, phase, next_stage=None):
+        """Where the run is now: its phase and, in `stages`, the index into its pipeline of the stage to run next (`finishing` keeps the
+        index it had). Called inside the transaction of the fact that moves it, so a restart finds both or neither."""
+        if phase not in RUN_PHASES:
+            raise StoreError(f"phase must be one of {RUN_PHASES}, not {phase!r}")
+        if next_stage is None:
+            cur = self.db.execute("UPDATE runs SET phase = ? WHERE id = ? AND ended_at IS NULL", (phase, run_id))
+        else:
+            cur = self.db.execute("UPDATE runs SET phase = ?, next_stage = ? WHERE id = ? AND ended_at IS NULL", (phase, next_stage, run_id))
+        if cur.rowcount != 1:
+            raise StoreError(f"run {run_id!r} does not exist or has ended")
+        self.changed()
+
     def end_run(self, run_id, outcome):
         """Set the outcome once. A run that has ended keeps its first outcome: a second call raises."""
         if outcome not in OUTCOMES:
             raise StoreError(f"outcome must be one of {OUTCOMES}, not {outcome!r}")
         with self.transaction():
-            cur = self.db.execute("UPDATE runs SET outcome = ?, ended_at = ? WHERE id = ? AND ended_at IS NULL",
+            cur = self.db.execute("UPDATE runs SET outcome = ?, ended_at = ?, phase = 'done' WHERE id = ? AND ended_at IS NULL",
                                   (outcome, self.now(), run_id))
             if cur.rowcount != 1:
                 raise StoreError(f"run {run_id!r} does not exist or has already ended")

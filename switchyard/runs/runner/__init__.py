@@ -122,6 +122,11 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             self.event("run_error", summary, run_id)
         finally:
             try:
+                if outcome != "needs_input":
+                    self.store.set_position(run_id, "finishing")
+            except Exception as err:           # the position is a record; a run that cannot be recorded still ends
+                self.event("run_error", {"error": f"position: {type(err).__name__}: {err}"}, run_id)
+            try:
                 self.finish(run, project, task, pipeline, outcome, summary)
             except Exception as err:           # nothing may leave a run half ended with its claim held for ever
                 self.event("run_error", {"error": f"finish: {type(err).__name__}: {err}"}, run_id)
@@ -161,6 +166,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
                 return "stopped", {}
             if problem:
                 return "failed", {"error": f"worktree_setup {' '.join(command)}: {problem}"}
+        self.store.set_position(run_id, "stages", 0)
         return self.run_stages(run, project, task, pipeline, active, start_index=0)
 
     def run_setup(self, command, cwd, active):
@@ -197,6 +203,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         for index in range(start_index, len(pipeline.stages)):
             spec = pipeline.stages[index]
             if not self.stage_applies(pipeline, spec, run_id):
+                self.store.set_position(run_id, "stages", index + 1)              # a stage that does not apply is passed, and the position says so
                 continue
             if active.stop.is_set():
                 return "stopped", {}
@@ -215,6 +222,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         rows = self.store.stages(run["id"])
         asking = rows[-1]
         spec = self.spec_of(pipeline, asking)
+        self.store.set_position(run["id"], "stages", pipeline.stages.index(spec))      # the answer stage is the asking stage's turn again
         left = self.run_caps_left(run["id"], pipeline)
         if left:
             return "capped", {"error": left}
@@ -412,9 +420,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             status, output = self.stage_status(spec, read, code, active)
             if status == "succeeded" and spec.role == "read":
                 status, output = self.score_stage(run, seq, status, output)
-            self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=code, output=output,
-                                    cli_version=read.cli_version, model_seen=read.model,
-                                    **({"session_id": read.session_id} if read.session_id else {}))
+            with self.store.transaction():             # the stage's end and the run's new position together: a restart finds both or neither
+                self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=code, output=output,
+                                        cli_version=read.cli_version, model_seen=read.model,
+                                        **({"session_id": read.session_id} if read.session_id else {}))
+                index = pipeline.stages.index(spec)
+                self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
             self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": code}, run_id)
             return {"status": status, "output": output}
         except Exception as err:                                   # never leave the stage row `running`

@@ -34,11 +34,15 @@ class Recovery(RunnerBase):
     END_WORK_EVENTS = ("pr_created", "run_summary", "run_audit")       # written by `finish`: once one exists the end of the run had begun
 
     def resume_point(self, run, pipeline):
-        """The index of the stage a run goes on with after the server that ran it died, or None when it cannot be told safely: the
-        stages that ran are all stored and finished, and the next one never started (the last row is `queued` with no start time, or the
-        last stage succeeded and a later one remains). A stage that was `running` left a partial session, and once `finish` has begun
-        (a pull request, summary or audit event) its push and comments would be done twice: those runs are ended as failed."""
+        """The index of the stage a run goes on with after the server that ran it died: the position the run stored (docs/designs/durable-runs.md R1),
+        checked against what the rows say, or None when it cannot be told safely. Refused: a run with no stored position (made before it), a position
+        past the pipeline, a stage that was `running` (a partial session: R7 until the spike), a stage row that does not agree with the position, an
+        end of the run that had begun (a pull request, summary or audit event: its push and comments would be done twice), an answer that was on
+        its way, and a pipeline the owner changed meanwhile."""
+        index = run["next_stage"]
         stages = self.store.stages(run["id"])
+        if run["phase"] not in ("stages", "finishing") or index is None or not 0 <= index <= len(pipeline.stages):
+            return None
         if not stages or any(self.store.events(run["id"], kind) for kind in self.END_WORK_EVENTS):
             return None
         *done, last = stages
@@ -47,24 +51,23 @@ class Recovery(RunnerBase):
         if last["name"].startswith("answer:") and last["status"] != "succeeded":
             return None           # the owner's answer was on its way to the asking stage's session: a fresh stage would lose it
         try:
-            index = pipeline.stages.index(self.spec_of(pipeline, last))
+            last_index = pipeline.stages.index(self.spec_of(pipeline, last))
         except (StopIteration, ValueError):
             return None
         if last["status"] == "queued" and last["started_at"] is None:
-            resume_index = index
-        elif last["status"] == "succeeded":
-            resume_index = index + 1      # the length of the pipeline when it was the last stage: the run goes straight to its end
-        else:
+            if last_index != index:
+                return None
+        elif last["status"] != "succeeded" or last_index >= index:                   # the stored position must be after the stage that last succeeded
             return None
-        names = iter(s.name for s in pipeline.stages[:resume_index])            # the stages that ran are, in order, stages the pipeline has before it:
-        ran = [s["name"].split(":", 1)[-1] for s in done]                       # a pipeline the owner changed meanwhile is not resumed into
+        names = iter(s.name for s in pipeline.stages[:index])                       # the stages that ran are, in order, stages the pipeline has before it:
+        ran = [s["name"].split(":", 1)[-1] for s in done]                           # a pipeline the owner changed meanwhile is not resumed into
         if last["status"] == "succeeded":
             ran.append(last["name"].split(":", 1)[-1])
         if not all(any(n == want for n in names) for want in ran):
             return None
-        if any(s.when == "always" and s.name not in ran for s in pipeline.stages[:resume_index]):          # a stage added before the point never ran
+        if any(s.when == "always" and s.name not in ran for s in pipeline.stages[:index]):          # a stage added before the point never ran
             return None
-        return resume_index
+        return index
 
     @staticmethod
     def worktree_busy(path):
