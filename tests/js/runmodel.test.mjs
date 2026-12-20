@@ -1,7 +1,7 @@
 // The rules of runmodel.js: what waits for the owner, and which runs fold into which. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsRuns, chainNote, needsOwner, silentFor, stalled, taskKey} from "../../switchyard/static/js/runmodel.js";
+import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey} from "../../switchyard/static/js/runmodel.js";
 
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
@@ -97,3 +97,16 @@ test("a running stage is quiet for the time since its last output, and flagged p
   assert.equal(silentFor(run({status: "ended", stage: {last_output_at: 1000}}), 5000), null);          // an ended run is never quiet
   assert.equal(silentFor(running(null), 5000), null);                  // a stage that has written nothing yet
 });
+
+test("a run's stored position is said in words, and a resume is said once it happened", () => {
+  assert.equal(positionText({phase: "setup", next_stage: null}), "starting: the worktree and the tracker are being set up");
+  assert.equal(positionText({phase: "stages", next_stage: "review"}), "next stage: review");
+  assert.equal(positionText({phase: "stages", next_stage: null}), "all stages done");
+  assert.equal(positionText({phase: "waiting", next_stage: null}), "waiting for your answer");
+  assert.equal(positionText({phase: "finishing", next_stage: null}, 1), "ending: push, pull request, summary; resumed after a restart");
+  assert.equal(positionText({phase: "done", next_stage: null}), null);                                   // an ended run has no position to show
+  assert.equal(positionText({phase: "done", next_stage: null}, 2), "resumed after a restart (2 times)");
+  assert.equal(positionText({phase: null, next_stage: null}), null);                                     // a run made before the position was stored
+  assert.equal(positionText(undefined), null);
+});
+

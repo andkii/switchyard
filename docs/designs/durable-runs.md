@@ -63,7 +63,7 @@ END_STEPS = ("push", "pull_request", "proposals", "summary", "state_in_review", 
 
 A pipeline step list is code, not config: the end steps depend on `pipeline.output` (`pr` runs all of them; `report` has no `push` or `pull_request`; `design` replaces them with `finish_design`'s), and a step that does not apply is not written. Each of those three lists is one declared tuple; the code that runs a step is a table from the step name to a function, so a fourth step is a row, not another `if`.
 
-**Migration.** The columns are added at open (`Store.__init__`, next to `STAGE_COLUMNS_ADDED` and `RUN_COLUMNS_ADDED`); `run_steps` is `CREATE TABLE IF NOT EXISTS` in `SCHEMA`. A run with `phase` null (made by an older server and still active) gets its position **once**, at the first start-up of the new server, by the old `resume_point` logic, which is kept until then and deleted in the same piece (R1): after that no run has a null phase. Ended runs are never touched.
+**Migration.** The columns are added at open (`Store.__init__`, next to `STAGE_COLUMNS_ADDED` and `RUN_COLUMNS_ADDED`); `run_steps` is `CREATE TABLE IF NOT EXISTS` in `SCHEMA`. A run with `phase` null (made by an older server and still active) has no stored position and is ended failed at the first start-up, as every run lost by a restart was before SWYD-37 (D1's deviation: no backfill by the old inference). Ended runs are never touched.
 
 ## 4. The advance function
 
@@ -125,7 +125,7 @@ Each piece leaves the server working and ends with its own tests, a CHANGELOG en
 
 | Piece | What | Depends on |
 |---|---|---|
-| D1 | The columns, `run_steps`, `RUN_PHASES`, the one-time backfill, `advance` for `stages` only (between-stages resume replaces `resume_point`), the position in the run view and the drawer (R1, R2, R10). | none |
+| D1 (built) | `runs.phase` and `runs.next_stage`, `RUN_PHASES`, `Store.set_position`, the position moved in the transaction of each stage's end (`run_stage`), a stage that does not apply, the answer stage and the end of the run; `resume_point` reads the stored position and checks it against the rows instead of inferring it; the position and "resumed" in the run view and the drawer (R1, R10). **Deviations from the plan above, each for a reason:** `run_steps`, `pending_answer` and `pending_outcome` are added by the pieces that use them (D2 to D4), not here, since a table or column nothing reads is dead weight; there is **no backfill**: a run with no stored position (active across the upgrade, which `begin_restart` makes a crash and nothing else) is ended failed as every such run was before SWYD-37, and `resume_point`'s old inference is deleted rather than kept for one start; `advance` as one function is not built yet: the loop is still `run_stages`, and D2 and D3 give it its setup and end units, so R2 is completed there; `END_WORK_EVENTS` stays until D2 replaces it with the step rows. | none |
 | D2 | The end steps as rows, the step table, the failure-after-each-step test (R3 to R5). | D1 |
 | D3 | The setup steps as rows (R4). | D1 |
 | D4 | The answer stored before its stage starts (R9). | D1 |

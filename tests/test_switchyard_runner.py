@@ -842,6 +842,7 @@ class Resume(Base):
         if keep < 2:                                                            # the review's row and scores go with the lost stage
             r.store.db.execute("DELETE FROM scores WHERE run_id = ?", (run_id,))
             r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))
+        r.store.db.execute("UPDATE runs SET phase = 'stages', next_stage = ? WHERE id = ?", (1 if keep < 2 else 2, run_id))        # the position the dead server stored
         forge(run_id)
         r2 = runner.Runner(config.parse(copy.deepcopy(self.raw)), store.Store(os.path.join(self.dir, f"s{self.runners.index(r)}.db")),
                            gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02)
@@ -870,6 +871,8 @@ class Resume(Base):
         self.assertEqual([s["name"] for s in r2.store.stages(run_id)], ["author", "review"])
         self.assertEqual(len(self.records("author")), 1)
         self.assertEqual([e["data"]["stage"] for e in r2.store.events(run_id, "run_resumed")], ["review"])
+        detail = r2.run_detail(run_id)
+        self.assertEqual((detail["resumed"], detail["position"]), (1, {"phase": "done", "next_stage": None}))          # the drawer says it was resumed
 
     def test_a_run_whose_last_stage_succeeded_with_none_after_it_goes_to_its_end(self):
         r = self.make()
@@ -906,6 +909,7 @@ class Resume(Base):
         run_id = r.dispatch("ex", "1", wait=True)["run_id"]
         r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind IN ('pr_created', 'run_summary', 'run_audit')", (run_id,))
         r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))
+        r.store.db.execute("UPDATE runs SET phase = 'stages', next_stage = 1 WHERE id = ?", (run_id,))
         pipeline = r.config.pipelines["deliver"]
         author, review = pipeline.stages[0], pipeline.stages[1]
 
@@ -928,6 +932,22 @@ class Resume(Base):
         self.assertIsNotNone(r2.store.run(run_id)["ended_at"])
         self.assertNotIn(run_id, r2.active)
         self.assertEqual(self.task_state("1"), "Review")
+
+    def test_a_run_made_before_the_position_was_stored_is_not_resumed(self):
+        self.still_fails(lambda r, run_id: r.store.db.execute("UPDATE runs SET phase = NULL, next_stage = NULL WHERE id = ?", (run_id,)))
+
+    def test_a_stored_position_that_disagrees_with_the_stage_rows_is_not_resumed(self):
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        pipeline = r.config.pipelines["deliver"]
+        r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind IN ('pr_created', 'run_summary', 'run_audit')", (run_id,))
+        r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))          # only the author ran
+        for phase, index, expected in (("stages", 1, 1), ("finishing", 1, 1), ("setup", 1, None), ("waiting", 1, None), ("done", 1, None),
+                                       ("stages", 0, None),                                       # not after the stage that succeeded
+                                       ("stages", len(pipeline.stages) + 1, None), ("stages", -1, None), ("stages", None, None)):
+            with self.subTest(phase=phase, index=index):
+                r.store.db.execute("UPDATE runs SET phase = ?, next_stage = ? WHERE id = ?", (phase, index, run_id))
+                self.assertEqual(r.resume_point(r.store.run(run_id), pipeline), expected)
 
     def still_fails(self, forge, **kw):
         r = self.make()
@@ -970,6 +990,46 @@ class Resume(Base):
         self.assertFalse(r.store.drop_unstarted_stage(run_id, 1))               # it ran
         r.store.add_stage(run_id, 9, "review", "claude", "queued", str(uuid.uuid4()))
         self.assertTrue(r.store.drop_unstarted_stage(run_id, 9))
+
+
+class Position(Base):
+    """The run's stored position (docs/designs/durable-runs.md R1): where it is, kept in step with the stage rows."""
+
+    def position(self, r, run_id):
+        run = r.store.run(run_id)
+        return run["phase"], run["next_stage"]
+
+    def test_a_run_stores_where_it_is_from_its_claim_to_its_end(self):
+        self.behavior({"author": {"sleep": 1.5}, "review": {"text": PASS}})
+        r = self.make()
+        run_id = r.dispatch("ex", "1")["run_id"]
+        self.assertEqual(self.position(r, run_id)[0], "setup")                      # the claim: nothing has run yet
+        seen = []
+        deadline = time.monotonic() + 30
+        while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
+            seen.append((self.position(r, run_id), [s["status"] for s in r.store.stages(run_id)]))
+            time.sleep(0.02)
+        self.assertIn((("stages", 0), ["running"]), seen)                           # the author runs: the next stage is still its own
+        self.assertTrue(any(position == ("stages", 1) and statuses[:1] == ["succeeded"] for position, statuses in seen))        # it ended: the position moved with its row
+        self.assertEqual(self.position(r, run_id), ("done", len(r.config.pipelines["deliver"].stages)))
+        for position, statuses in seen:                                             # never a position that the rows do not agree with:
+            if position[0] == "stages" and position[1]:                              # past the stage at index i means that stage's row succeeded
+                self.assertEqual(statuses[min(position[1], len(statuses)) - 1], "succeeded", (position, statuses))          # (a stage that does not apply has no row)
+
+    def test_a_stage_that_asks_leaves_the_run_waiting_and_the_answer_moves_it_on(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(self.position(r, run_id)[0], "waiting")
+        self.behavior({"answer": {"text": "done"}, "review": {"text": PASS}})
+        r.answer(run_id, "this one", wait=True)
+        self.assertEqual(self.position(r, run_id)[0], "done")
+
+    def test_a_stage_that_does_not_apply_is_passed_in_the_position(self):
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]                          # the fix stage has when = on_findings and there are none
+        pipeline = r.config.pipelines["deliver"]
+        self.assertEqual(self.position(r, run_id), ("done", len(pipeline.stages)))
 
 
 class Audit(Base):

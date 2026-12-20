@@ -66,7 +66,9 @@ class RunViews(RunnerBase):
                 "turns": sum(s["turns"] or 0 for s in stages),
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
-                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed}
+                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed,
+                "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
+                             and run["next_stage"] < len(pipeline.stages) else None}}
 
     def runs_state(self, ended=10):
         """For `/api/state`: every active run and the newest `ended` that ended. Kept until the store changes again, since every
@@ -102,7 +104,7 @@ class RunViews(RunnerBase):
             return None
         events = [e for e in self.store.events(run_id) if e["kind"] != "usage"]
         summary = next((e["data"]["body"] for e in reversed(events) if e["kind"] == "run_summary"), None)
-        return dict(self.run_view(run), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
+        return dict(self.run_view(run), resumed=len(self.store.events(run_id, "run_resumed")), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
                     stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output",
                                                   "model", "effort", "model_seen", "model_reason", "plugins")}
                             for s in self.store.stages(run_id)],
