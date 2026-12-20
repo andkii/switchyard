@@ -823,6 +823,7 @@ class Worktrees(Base):
         waiting = r.dispatch("ex", "1", wait=True)["run_id"]
         task_json = json.dumps(__import__("dataclasses").asdict(tracker.fetch_task(r.tracker_command(r.projects["ex"]), "P", "2")))
         r.store.start_run("dead", "ex", "2", json.loads(task_json), "claude", os.path.join(self.dir, "nope"), "agent/x-dead", "0" * 40)
+        r.store.db.execute("UPDATE runs SET phase = NULL WHERE id = 'dead'")         # made by a server before the position was stored: nothing says where it was
         r.recover()
         self.assertEqual(r.store.run("dead")["outcome"], "failed")
         self.assertIsNone(r.store.run(waiting)["outcome"])
@@ -994,8 +995,8 @@ class Died(BaseException):
     """The server's death, simulated: not an Exception, so nothing in the runner catches it and the run's thread just stops."""
 
 
-class EndSteps(Base):
-    """The end of a run is steps, each recorded when done (docs/designs/durable-runs.md R4, R5): a server that dies between two goes on at the next."""
+class Dying(Base):
+    """A first runner whose thread dies at a chosen point, and a second one on the same database that recovers."""
 
     def setUp(self):
         super().setUp()
@@ -1008,12 +1009,17 @@ class EndSteps(Base):
         """Make the first runner's thread die right after `step` is recorded as done (or right before it is, with `before_record`)."""
         original = r.store.done_step
 
+        def die():
+            r.finish = lambda *args, **kw: None                      # a killed process runs no `finally`: what `execute` would still write on its way out
+            r.store.set_position = lambda *args, **kw: None          # is not written
+            raise Died()
+
         def done(run_id, name, data=None):
             if before_record and name == step:
-                raise Died()
+                die()
             original(run_id, name, data)
             if not before_record and name == step:
-                raise Died()
+                die()
         r.store.done_step = done
 
     def reopen(self, r, run_id):
@@ -1025,6 +1031,10 @@ class EndSteps(Base):
         r2.join(run_id, 30)
         return r2
 
+
+class EndSteps(Dying):
+    """The end of a run is steps, each recorded when done (docs/designs/durable-runs.md R4, R5): a server that dies between two goes on at the next."""
+
     def counts(self, r, run_id):
         summaries = [c for c in self.comments("1") if "ended review_ready" in c]
         return {"pull requests": len([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]]), "summaries": len(summaries),
@@ -1034,7 +1044,7 @@ class EndSteps(Base):
         r = self.make()
         run, run_id = self.run_to_end(r)
         done = [row["step"] for row in r.store.db.execute("SELECT step FROM run_steps WHERE run_id = ? AND done_at IS NOT NULL ORDER BY done_at, rowid", (run_id,))]
-        self.assertEqual(done, list(runner.finish.END_STEPS))
+        self.assertEqual(done, [*runner.SETUP_STEPS, *runner.finish.END_STEPS])
         self.assertEqual(r.store.step_data(run_id, "publish")["outcome"], "review_ready")
         self.assertEqual((run["phase"], run["outcome"]), ("done", "review_ready"))
 
@@ -1113,6 +1123,69 @@ class EndSteps(Base):
         self.assertEqual(json.loads(r.store.run(run_id)["pending_outcome"])["outcome"], "stopped")
         r2 = self.reopen(r, run_id)
         self.assertEqual(r2.store.run(run_id)["outcome"], "stopped")            # not resumed into the stages it was stopped out of
+
+
+class SetupSteps(Dying):
+    """The setup of a run is steps too (R4): a server that dies in the middle of it goes on at the first step with no record."""
+
+    def starts(self):
+        return [c for c in self.comments("1") if "started on branch" in c]
+
+    def test_a_death_after_any_setup_step_goes_on_with_the_next_and_runs_the_stages_once(self):
+        for step in runner.SETUP_STEPS:
+            with self.subTest(died_after=step):
+                for name in ("gh.jsonl", "record.jsonl"):
+                    if os.path.exists(os.path.join(self.bin, name)):
+                        os.unlink(os.path.join(self.bin, name))
+                data = self.tracker_data()
+                data.get("comments", {}).pop("1", None)
+                for t in data["tasks"]:
+                    if t["ref"] == "1":
+                        t["state"] = "Todo"
+                with open(self.tracker_file, "w") as f:
+                    json.dump(data, f)
+                r = self.make()
+                self.die_at(r, step)
+                run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+                dead = r.store.run(run_id)
+                self.assertEqual((dead["ended_at"], dead["phase"]), (None, "setup"))
+                self.assertEqual(self.records("author"), [])                       # no stage had started
+                r2 = self.reopen(r, run_id)
+                run = r2.store.run(run_id)
+                self.assertEqual((run["outcome"], run["phase"]), ("review_ready", "done"))
+                self.assertEqual(len(self.starts()), 1)                            # one start comment
+                self.assertEqual(len(self.records("author")), 1)                   # the author ran once
+                self.assertEqual([e["data"]["setup"] for e in r2.store.events(run_id, "run_resumed")], [True])
+                self.assertEqual(self.task_state("1"), "Review")
+
+    def test_a_death_inside_the_start_comment_does_not_post_it_again(self):
+        r = self.make()
+        self.die_at(r, "start_comment", before_record=True)           # the comment was posted, the record was not
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(len(self.starts()), 1)
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(len(self.starts()), 1)                       # at-most-once (Q2)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_worktree_that_is_already_there_is_used_not_made_again(self):
+        r = self.make()
+        self.die_at(r, "worktree")
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        worktree = r.store.run(run_id)["worktree"]
+        self.assertTrue(os.path.isdir(worktree))
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(r2.store.run(run_id)["worktree"], worktree)
+
+    def test_a_setup_command_runs_once_when_its_step_is_recorded(self):
+        def with_setup(raw):
+            raw["projects"][0]["worktree_setup"] = [["sh", "-c", "echo ran >> setup.log"]]
+        r = self.make(with_setup)
+        self.die_at(r, "worktree_setup")
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        r2 = self.reopen(r, run_id)
+        with open(os.path.join(r2.store.run(run_id)["worktree"], "setup.log")) as f:
+            self.assertEqual(f.read().count("ran"), 1)
 
 
 class Position(Base):

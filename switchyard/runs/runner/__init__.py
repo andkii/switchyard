@@ -32,6 +32,7 @@ from ..store import StoreError
 from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 
 PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note")
+SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 
 
@@ -148,29 +149,55 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             return self.run_answer(run, project, task, pipeline, active, answer)
         if resume_at is not None:
             return self.run_stages(run, project, task, pipeline, active, start_index=resume_at)
+        for step in SETUP_STEPS:
+            if not self.store.step_done(run_id, step):
+                stopped = getattr(self, "setup_" + step)(run, project, task, active)
+                if stopped:
+                    return stopped
+                self.store.done_step(run_id, step)
+        self.store.set_position(run_id, "stages", 0)
+        return self.run_stages(run, project, task, pipeline, active, start_index=0)
+
+    # The setup steps of a run (docs/designs/durable-runs.md R4): each returns None when it worked, or the (outcome, summary) the run ends with.
+    # A server that dies in the middle of the setup goes on at the first step with no record.
+
+    def setup_start_comment(self, run, project, task, active):
+        """At-most-once (Q2): the comment adds nothing the run row does not say, so a repeat after a restart does not post it again."""
+        run_id = run["id"]
+        if self.store.begin_step(run_id, "start_comment"):
+            return None
         if not self.tracker_step(project, run_id, "comment run started", tracker.comment, task.ref,
                                  f"Switchyard: run {run_id[:8]} started on branch {run['branch']}"):
             return "failed", {"error": "the tracker refused the start comment; the run stopped"}
-        if not self.set_state(project, run_id, project.state_in_progress, task.ref, "in_progress"):
+        return None
+
+    def setup_state_in_progress(self, run, project, task, active):
+        if not self.set_state(project, run["id"], project.state_in_progress, task.ref, "in_progress"):
             return "failed", {"error": "the tracker refused to set the in-progress state; the run stopped"}
+        return None
+
+    def setup_worktree(self, run, project, task, active):
+        """The worktree on the run's branch. A directory that is already there is the one an earlier start of this step made (or a design
+        revision's, which finds its worktree where it was): it is used, not made again."""
         try:
             wf = self.store.workflow(run["workflow_id"]) if run["workflow_id"] and not run["plan_id"] else None      # the design run's, not a child's
-            if wf and os.path.isdir(run["worktree"]):
-                pass                                     # a revision on the design branch finds its worktree where it was
-            else:
+            if not os.path.isdir(run["worktree"]):
                 githost.add_worktree(project.repo, run["worktree"], run["branch"], run["base_commit"], existing=bool(wf and wf["design_branch"]))
             if wf and wf["design_branch"]:               # start from what the PR holds: a commit of an earlier run that was never pushed is dropped
                 githost.reset_hard(run["worktree"], run["base_commit"])
         except githost.GitHostError as err:
             return "failed", {"error": f"worktree: {err}"}
+        return None
+
+    def setup_worktree_setup(self, run, project, task, active):
+        """The project's `worktree_setup` commands; run again on a repeat (they are installs and builds, which are repeatable)."""
         for command in project.worktree_setup:
             problem = self.run_setup(command, run["worktree"], active)
             if active.stop.is_set():
                 return "stopped", {}
             if problem:
                 return "failed", {"error": f"worktree_setup {' '.join(command)}: {problem}"}
-        self.store.set_position(run_id, "stages", 0)
-        return self.run_stages(run, project, task, pipeline, active, start_index=0)
+        return None
 
     def run_setup(self, command, cwd, active):
         """One `worktree_setup` command in its own process group, with a timeout and the owner's stop; None when it worked."""
