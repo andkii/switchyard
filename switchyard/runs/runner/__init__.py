@@ -112,18 +112,21 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         name = row["name"].split(":", 1)[1] if row["name"].startswith("answer:") else row["name"]
         return next(s for s in pipeline.stages if s.name == name)
 
-    def execute(self, run, project, task, pipeline, answer=None, resume_at=None):
+    def execute(self, run, project, task, pipeline, answer=None, resume_at=None, ending=None):
         run_id = run["id"]
         outcome, summary = "failed", {}
         try:
-            outcome, summary = self.run_pipeline(run, project, task, pipeline, answer, resume_at)
+            if ending is not None:             # a run that had begun to end: it goes on with its end, no stage runs
+                outcome, summary = ending
+            else:
+                outcome, summary = self.run_pipeline(run, project, task, pipeline, answer, resume_at)
         except Exception as err:               # a bug in the runner must still end the run and tell the owner
             summary = {"error": f"{type(err).__name__}: {err}"}
             self.event("run_error", summary, run_id)
         finally:
             try:
                 if outcome != "needs_input":
-                    self.store.set_position(run_id, "finishing")
+                    self.store.set_position(run_id, "finishing", pending=(outcome, summary))
             except Exception as err:           # the position is a record; a run that cannot be recorded still ends
                 self.event("run_error", {"error": f"position: {type(err).__name__}: {err}"}, run_id)
             try:

@@ -839,6 +839,7 @@ class Resume(Base):
         for kind in ("run_ended", "run_summary", "run_audit", "pr_created"):
             r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind = ?", (run_id, kind))
         r.store.db.execute("UPDATE runs SET ended_at = NULL, outcome = NULL WHERE id = ?", (run_id,))
+        r.store.db.execute("DELETE FROM run_steps WHERE run_id = ?", (run_id,))                  # the end of the run had not begun
         if keep < 2:                                                            # the review's row and scores go with the lost stage
             r.store.db.execute("DELETE FROM scores WHERE run_id = ?", (run_id,))
             r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))
@@ -942,7 +943,7 @@ class Resume(Base):
         pipeline = r.config.pipelines["deliver"]
         r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind IN ('pr_created', 'run_summary', 'run_audit')", (run_id,))
         r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND seq > 1", (run_id,))          # only the author ran
-        for phase, index, expected in (("stages", 1, 1), ("finishing", 1, 1), ("setup", 1, None), ("waiting", 1, None), ("done", 1, None),
+        for phase, index, expected in (("stages", 1, 1), ("finishing", 1, None), ("setup", 1, None), ("waiting", 1, None), ("done", 1, None),
                                        ("stages", 0, None),                                       # not after the stage that succeeded
                                        ("stages", len(pipeline.stages) + 1, None), ("stages", -1, None), ("stages", None, None)):
             with self.subTest(phase=phase, index=index):
@@ -961,9 +962,6 @@ class Resume(Base):
             r.store.add_stage(run_id, 2, "review", "claude", "queued", str(uuid.uuid4()))
             r.store.update_stage(run_id, 2, status="running", started_at=r.store.now())
         self.still_fails(running)
-
-    def test_a_run_whose_end_had_begun_still_fails(self):
-        self.still_fails(lambda r, run_id: r.store.event("pr_created", {"url": "x"}, run_id))
 
     def test_a_stale_selftest_marker_still_fails_the_run(self):
         self.still_fails(lambda r, run_id: None, marker=False)
@@ -990,6 +988,131 @@ class Resume(Base):
         self.assertFalse(r.store.drop_unstarted_stage(run_id, 1))               # it ran
         r.store.add_stage(run_id, 9, "review", "claude", "queued", str(uuid.uuid4()))
         self.assertTrue(r.store.drop_unstarted_stage(run_id, 9))
+
+
+class Died(BaseException):
+    """The server's death, simulated: not an Exception, so nothing in the runner catches it and the run's thread just stops."""
+
+
+class EndSteps(Base):
+    """The end of a run is steps, each recorded when done (docs/designs/durable-runs.md R4, R5): a server that dies between two goes on at the next."""
+
+    def setUp(self):
+        super().setUp()
+        self.behavior({"review": {"text": PASS}})
+        hook = threading.excepthook
+        threading.excepthook = lambda args: None if issubclass(args.exc_type, Died) else hook(args)        # a simulated death is not a traceback
+        self.addCleanup(setattr, threading, "excepthook", hook)
+
+    def die_at(self, r, step, before_record=False):
+        """Make the first runner's thread die right after `step` is recorded as done (or right before it is, with `before_record`)."""
+        original = r.store.done_step
+
+        def done(run_id, name, data=None):
+            if before_record and name == step:
+                raise Died()
+            original(run_id, name, data)
+            if not before_record and name == step:
+                raise Died()
+        r.store.done_step = done
+
+    def reopen(self, r, run_id):
+        """A second runner on the first one's database, which recovers: the next server."""
+        r2 = runner.Runner(config.parse(copy.deepcopy(self.raw)), store.Store(os.path.join(self.dir, f"s{self.runners.index(r)}.db")),
+                           gh=os.path.join(self.bin, "gh"), marker_current=lambda: True, usage_wait_s=0.05, poll_s=0.02)
+        self.runners.append(r2)
+        r2.recover()
+        r2.join(run_id, 30)
+        return r2
+
+    def counts(self, r, run_id):
+        summaries = [c for c in self.comments("1") if "ended review_ready" in c]
+        return {"pull requests": len([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]]), "summaries": len(summaries),
+                "pr_created": len(r.store.events(run_id, "pr_created")), "audits": len(r.store.events(run_id, "run_audit"))}
+
+    def test_a_finished_run_has_every_step_recorded_in_order(self):
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        done = [row["step"] for row in r.store.db.execute("SELECT step FROM run_steps WHERE run_id = ? AND done_at IS NOT NULL ORDER BY done_at, rowid", (run_id,))]
+        self.assertEqual(done, list(runner.finish.END_STEPS))
+        self.assertEqual(r.store.step_data(run_id, "publish")["outcome"], "review_ready")
+        self.assertEqual((run["phase"], run["outcome"]), ("done", "review_ready"))
+
+    def test_a_death_after_any_step_of_the_end_finishes_it_once(self):
+        for step in runner.finish.END_STEPS:
+            with self.subTest(died_after=step):
+                for path in ("gh.jsonl",):
+                    if os.path.exists(os.path.join(self.bin, path)):
+                        os.unlink(os.path.join(self.bin, path))
+                data = self.tracker_data()
+                data.get("comments", {}).pop("1", None)
+                for t in data["tasks"]:
+                    if t["ref"] == "1":
+                        t["state"] = "Todo"
+                with open(self.tracker_file, "w") as f:
+                    json.dump(data, f)
+                r = self.make()
+                self.die_at(r, step)
+                out = r.dispatch("ex", "1", wait=True)
+                run_id = out["run_id"]
+                ended_first = r.store.run(run_id)["ended_at"] is not None
+                self.assertEqual(ended_first, step == "end")                           # the thread stopped where it was told to
+                if step != "end":
+                    self.assertEqual(r.store.run(run_id)["phase"], "finishing")
+                r2 = self.reopen(r, run_id)
+                run = r2.store.run(run_id)
+                self.assertEqual((run["outcome"], run["phase"]), ("review_ready", "done"))
+                self.assertEqual(self.counts(r2, run_id), {"pull requests": 1, "summaries": 1, "pr_created": 1, "audits": 1})
+                self.assertEqual(self.task_state("1"), "Review")
+
+    def test_a_death_inside_the_summary_repeats_it_and_says_so(self):
+        r = self.make()
+        self.die_at(r, "summary", before_record=True)               # the comment was posted, the record was not
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        r2 = self.reopen(r, run_id)
+        summaries = [c for c in self.comments("1") if "ended review_ready" in c]
+        self.assertEqual(len(summaries), 2)                         # at-least-once (Q2): a repeat, never a gap
+        self.assertNotIn("Repeated after a restart", summaries[0])
+        self.assertIn("Repeated after a restart", summaries[1])
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(self.counts(r2, run_id)["pull requests"], 1)
+
+    def test_a_pull_request_that_exists_is_reused_not_made_again(self):
+        r = self.make()
+        self.die_at(r, "publish", before_record=True)                # the pull request was made, the step was not recorded
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(len(r.store.events(run_id, "pr_created")), 1)
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(self.counts(r2, run_id)["pull requests"], 1)      # this run's own pr_created event is the record
+        self.assertEqual(r2.store.step_data(run_id, "publish")["pr_url"], "https://github.com/example/repo/pull/7")
+
+    def test_an_open_pull_request_of_the_branch_is_used_instead_of_a_new_one(self):
+        r = self.make()
+        self.die_at(r, "publish", before_record=True)
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        r.store.db.execute("DELETE FROM events WHERE run_id = ? AND kind = 'pr_created'", (run_id,))          # the event was not written either
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 9, "state": "OPEN", "url": "https://github.com/example/repo/pull/9"}], f)
+        before = len([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(len([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]]), before)       # none made by the recovery
+        self.assertEqual(r2.store.step_data(run_id, "publish")["pr_url"], "https://github.com/example/repo/pull/9")
+
+    def test_a_run_that_stopped_before_its_end_ends_as_it_was_going_to(self):
+        r = self.make()
+        self.behavior({"review": {"text": PASS, "sleep": 30}})
+        run_id = r.dispatch("ex", "1")["run_id"]
+        for _ in range(200):
+            if any(s["name"] == "review" and s["status"] == "running" for s in r.store.stages(run_id)):
+                break
+            time.sleep(0.05)
+        self.die_at(r, "publish")
+        r.stop(run_id)
+        r.join(run_id, 30)
+        self.assertEqual(r.store.run(run_id)["phase"], "finishing")
+        self.assertEqual(json.loads(r.store.run(run_id)["pending_outcome"])["outcome"], "stopped")
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "stopped")            # not resumed into the stages it was stopped out of
 
 
 class Position(Base):

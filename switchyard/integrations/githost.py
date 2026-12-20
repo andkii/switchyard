@@ -159,9 +159,9 @@ def create_pr(repo, branch, base, title, body, command="gh", draft=False):
 
 
 def prs_of_branch(repo, branch, command="gh"):
-    """[{number, state, mergedAt, closedAt}] of every PR, open or not, whose head is `branch`."""
+    """[{number, state, mergedAt, closedAt, url}] of every PR, open or not, whose head is `branch`."""
     try:
-        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt,closedAt,baseRefName"],
+        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt,closedAt,baseRefName,url"],
                               cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise GitHostError(f"gh pr list: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
