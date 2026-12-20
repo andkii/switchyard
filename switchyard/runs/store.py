@@ -150,7 +150,7 @@ PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from ..core.model import WORKFLOW_STATES  # noqa: E402
 WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
 RUN_PHASES = ("setup", "stages", "waiting", "finishing", "done")         # where a run is (docs/designs/durable-runs.md R1)
-RUN_POSITION_COLUMNS = {"phase": "TEXT", "next_stage": "INTEGER", "pending_outcome": "TEXT"}       # the stored position; a run made before them has neither (null)
+RUN_POSITION_COLUMNS = {"phase": "TEXT", "next_stage": "INTEGER", "pending_outcome": "TEXT", "pending_answer": "TEXT"}       # the stored position; a run made before them has neither (null)
 RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
 
@@ -279,6 +279,26 @@ class Store:
         cur = self.db.execute(f"UPDATE runs SET {', '.join(sets)} WHERE id = ? AND ended_at IS NULL", (*values, run_id))
         if cur.rowcount != 1:
             raise StoreError(f"run {run_id!r} does not exist or has ended")
+        self.changed()
+
+    def begin_answer(self, run_id, next_stage, text):
+        """The owner's answer, stored with the run's move from `waiting` back to `stages` (the asking stage's turn again), so that a restart before
+        the answer's stage has a row still has the text. False when the run is not waiting (a run that began waiting before positions were stored has none and counts as waiting: its rows say so)."""
+        with self.transaction():
+            cur = self.db.execute("UPDATE runs SET phase = 'stages', next_stage = ?, pending_answer = ? WHERE id = ? AND ended_at IS NULL AND (phase = 'waiting' OR phase IS NULL)",
+                                  (next_stage, text, run_id))
+        self.changed()
+        return cur.rowcount == 1
+
+    def clear_answer(self, run_id):
+        """The answer's stage has its row: the text is not needed any more."""
+        self.db.execute("UPDATE runs SET pending_answer = NULL WHERE id = ?", (run_id,))
+        self.changed()
+
+    def cancel_answer(self, run_id):
+        """An answer that cannot be used (the run cannot be resumed): the run waits again, and the owner can answer again."""
+        with self.transaction():
+            self.db.execute("UPDATE runs SET phase = 'waiting', pending_answer = NULL WHERE id = ? AND ended_at IS NULL", (run_id,))
         self.changed()
 
     def begin_step(self, run_id, step):

@@ -20,6 +20,8 @@ class Recovery(RunnerBase):
                 continue
             if self.resume(run):
                 continue
+            if run["pending_answer"] is not None and self.answer_unusable(run):
+                continue
             self.event("run_error", {"error": "the server stopped while this run was active"}, run["id"])
             for stage in self.store.stages(run["id"]):         # a stage row left `running` lost its process too
                 if stage["status"] in ("queued", "running"):
@@ -104,16 +106,27 @@ class Recovery(RunnerBase):
         except (ValueError, KeyError, TypeError):
             return None
 
+    def answer_unusable(self, run):
+        """The owner's answer was stored and its stage never got a row, and the run cannot be resumed now (the server's config or marker changed):
+        the run waits again and the owner can answer again, instead of the answer, and the run, being lost. True when it was put back."""
+        self.event("run_error", {"error": "the owner's answer could not be used after the restart: the run waits for it again"}, run["id"])
+        self.store.cancel_answer(run["id"])
+        return True
+
     def try_resume(self, run):
         run_id = run["id"]
+        answering = run["pending_answer"]
         try:
             project, task, pipeline = self.context(run)
             ending = self.ending_of(run)
             setting_up = run["phase"] == "setup" and not ending
-            index = None if ending or setting_up else self.resume_point(run, pipeline)
+            index = None if ending or setting_up or answering is not None else self.resume_point(run, pipeline)
         except (KeyError, ValueError, TypeError, StopIteration):
             return False
-        if ending:             # the end of the run goes on from its first step with no record: no stage runs, so no marker and no worktree are needed
+        if answering is not None:        # the answer goes to the asking stage's session, as it would have: the stage resumes, nothing runs again
+            if not os.path.isdir(run["worktree"]) or not self.marker_current() or self.worktree_busy(run["worktree"]):
+                return False
+        elif ending:             # the end of the run goes on from its first step with no record: no stage runs, so no marker and no worktree are needed
             if self.worktree_busy(run["worktree"]):
                 return False
         elif setting_up:       # the setup goes on from its first step with no record, then the stages run: the marker is needed, the worktree may not exist yet
@@ -121,7 +134,7 @@ class Recovery(RunnerBase):
                 return False
         elif index is None or not os.path.isdir(run["worktree"]) or not self.marker_current() or self.worktree_busy(run["worktree"]):
             return False
-        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, None, index, ending), daemon=True, name=f"resume-{run_id[:8]}")
+        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, answering, index, ending), daemon=True, name=f"resume-{run_id[:8]}")
         stages = self.store.stages(run_id)
         if stages and stages[-1]["status"] == "queued":
             self.store.drop_unstarted_stage(run_id, stages[-1]["seq"])
@@ -136,7 +149,7 @@ class Recovery(RunnerBase):
                 self.threads.pop(run_id, None)
             return False
         self.event("run_resumed", {"stage": pipeline.stages[index].name if index is not None and index < len(pipeline.stages) else None,
-                                   "stages_kept": len(self.store.stages(run_id)), **({"ending": True} if ending else {"setup": True} if setting_up else {})}, run_id)
+                                   "stages_kept": len(self.store.stages(run_id)), **({"ending": True} if ending else {"setup": True} if setting_up else {"answer": True} if answering is not None else {})}, run_id)
         return True
 
     def begin_restart(self):
