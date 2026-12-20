@@ -1022,10 +1022,10 @@ class Dying(Base):
                 die()
         r.store.done_step = done
 
-    def reopen(self, r, run_id):
+    def reopen(self, r, run_id, marker=True):
         """A second runner on the first one's database, which recovers: the next server."""
         r2 = runner.Runner(config.parse(copy.deepcopy(self.raw)), store.Store(os.path.join(self.dir, f"s{self.runners.index(r)}.db")),
-                           gh=os.path.join(self.bin, "gh"), marker_current=lambda: True, usage_wait_s=0.05, poll_s=0.02)
+                           gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02)
         self.runners.append(r2)
         r2.recover()
         r2.join(run_id, 30)
@@ -1123,6 +1123,67 @@ class EndSteps(Dying):
         self.assertEqual(json.loads(r.store.run(run_id)["pending_outcome"])["outcome"], "stopped")
         r2 = self.reopen(r, run_id)
         self.assertEqual(r2.store.run(run_id)["outcome"], "stopped")            # not resumed into the stages it was stopped out of
+
+
+class AnswerLoss(Dying):
+    """The owner's answer is stored before its stage has a row (R9): a server that dies in between loses nothing."""
+
+    def asked(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(r.store.run(run_id)["phase"], "waiting")
+        self.behavior({"author": {"text": "done"}, "answer": {"text": "done"}, "review": {"text": PASS}})
+        return r, run_id
+
+    def die_before_the_answer_stage(self, r):
+        original = r.store.add_stage
+
+        def add(run_id, seq, name, *args, **kw):
+            if name.startswith("answer:"):
+                r.finish = lambda *a, **k: None                          # a killed process runs no `finally`
+                r.store.set_position = lambda *a, **k: None
+                raise Died()
+            return original(run_id, seq, name, *args, **kw)
+        r.store.add_stage = add
+
+    def test_an_answer_lost_before_its_stage_started_is_used_after_the_restart(self):
+        r, run_id = self.asked()
+        self.die_before_the_answer_stage(r)
+        self.assertEqual(r.answer(run_id, "take the second one", wait=True), {"run_id": run_id})
+        dead = r.store.run(run_id)
+        self.assertEqual((dead["ended_at"], dead["phase"], dead["pending_answer"]), (None, "stages", "take the second one"))
+        self.assertEqual(self.records("answer"), [])                                  # the stage never started
+        r2 = self.reopen(r, run_id)
+        run = r2.store.run(run_id)
+        self.assertEqual((run["outcome"], run["pending_answer"]), ("review_ready", None))
+        answer = self.records("answer")
+        self.assertEqual(len(answer), 1)
+        self.assertEqual(answer[0]["prompt"], "take the second one")                  # the owner's own words reached the agent
+        self.assertEqual(len(self.records("author")), 1)                              # the asking stage did not run again
+        self.assertEqual([e["data"].get("answer") for e in r2.store.events(run_id, "run_resumed")], [True])
+
+    def test_an_answer_that_cannot_be_used_puts_the_run_back_to_waiting(self):
+        r, run_id = self.asked()
+        self.die_before_the_answer_stage(r)
+        r.answer(run_id, "take the second one", wait=True)
+        r2 = self.reopen(r, run_id, marker=False)                                     # the selftest marker is stale: no stage may start
+        run = r2.store.run(run_id)
+        self.assertEqual((run["ended_at"], run["phase"], run["pending_answer"]), (None, "waiting", None))
+        self.assertIsNotNone(r2.waiting_run(run_id))                                  # the owner can answer again
+        self.assertEqual(self.records("answer"), [])
+
+    def test_an_answer_that_has_its_stage_leaves_no_text_behind(self):
+        r, run_id = self.asked()
+        r.answer(run_id, "take the second one", wait=True)
+        run = r.store.run(run_id)
+        self.assertEqual((run["outcome"], run["pending_answer"]), ("review_ready", None))
+
+    def test_a_run_that_waits_cannot_be_answered_twice(self):
+        r, run_id = self.asked()
+        self.die_before_the_answer_stage(r)
+        r.answer(run_id, "first", wait=True)
+        self.assertIn("not waiting", r.answer(run_id, "second", wait=True)["error"])          # the first answer is on its way
 
 
 class SetupSteps(Dying):

@@ -395,7 +395,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         plugins = claude.resolved_plugins(agent.plugins, row.plugins if row else None)
         if before is not None and before["plugins"] is not None:      # a resumed session keeps the plugins it started with, whatever the config says now
             plugins = json.loads(before["plugins"])
-        self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason, plugins=plugins)
+        with self.store.transaction():             # the answer's stage has its row: the stored text is not needed any more
+            self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason, plugins=plugins)
+            if resume:
+                self.store.clear_answer(run_id)
         settings_path = os.path.join(self.config.server.state_dir, f"stage-settings-{run_id[:8]}-{seq}.json")
 
         def fail(message):
@@ -565,7 +568,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
     def waiting_run(self, run_id):
         """The run row when it waits for an answer (active in the store, last stage `needs_input`, no thread of ours), else None."""
         run = self.store.run(run_id)
-        if not run or run["ended_at"] or run_id in self.active:
+        if not run or run["ended_at"] or run_id in self.active or run["pending_answer"] is not None:       # an answer is on its way: it does not wait
             return None
         stages = self.store.stages(run_id)
         return run if stages and stages[-1]["status"] == "needs_input" else None
