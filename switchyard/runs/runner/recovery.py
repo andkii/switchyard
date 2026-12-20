@@ -3,6 +3,7 @@
 A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
+import json
 import os
 import threading
 
@@ -31,19 +32,14 @@ class Recovery(RunnerBase):
                 if not self.store.run(run["id"])["ended_at"]:
                     self.store.end_run(run["id"], "failed")
 
-    END_WORK_EVENTS = ("pr_created", "run_summary", "run_audit")       # written by `finish`: once one exists the end of the run had begun
-
     def resume_point(self, run, pipeline):
         """The index of the stage a run goes on with after the server that ran it died: the position the run stored (docs/designs/durable-runs.md R1),
         checked against what the rows say, or None when it cannot be told safely. Refused: a run with no stored position (made before it), a position
         past the pipeline, a stage that was `running` (a partial session: R7 until the spike), a stage row that does not agree with the position, an
-        end of the run that had begun (a pull request, summary or audit event: its push and comments would be done twice), an answer that was on
-        its way, and a pipeline the owner changed meanwhile."""
+        answer that was on its way, and a pipeline the owner changed meanwhile. A run that had begun to end is not here: `ending_of` finishes it."""
         index = run["next_stage"]
         stages = self.store.stages(run["id"])
-        if run["phase"] not in ("stages", "finishing") or index is None or not 0 <= index <= len(pipeline.stages):
-            return None
-        if not stages or any(self.store.events(run["id"], kind) for kind in self.END_WORK_EVENTS):
+        if run["phase"] != "stages" or index is None or not 0 <= index <= len(pipeline.stages) or not stages:
             return None
         *done, last = stages
         if any(s["status"] not in ("succeeded", "needs_input") for s in done):      # a `needs_input` row is the one an answer stage followed
@@ -100,18 +96,30 @@ class Recovery(RunnerBase):
                 self.threads.pop(run_id, None)
             return False
 
+    def ending_of(self, run):
+        """(outcome, summary) a run that had begun to end was going to end with, from what it stored; None when it stored none."""
+        try:
+            stored = json.loads(run["pending_outcome"]) if run["phase"] == "finishing" and run["pending_outcome"] else None
+            return (stored["outcome"], stored["summary"]) if stored else None
+        except (ValueError, KeyError, TypeError):
+            return None
+
     def try_resume(self, run):
         run_id = run["id"]
         try:
             project, task, pipeline = self.context(run)
-            index = self.resume_point(run, pipeline)
+            ending = self.ending_of(run)
+            index = None if ending else self.resume_point(run, pipeline)
         except (KeyError, ValueError, TypeError, StopIteration):
             return False
-        if index is None or not os.path.isdir(run["worktree"]) or not self.marker_current() or self.worktree_busy(run["worktree"]):
+        if ending:             # the end of the run goes on from its first step with no record: no stage runs, so no marker and no worktree are needed
+            if self.worktree_busy(run["worktree"]):
+                return False
+        elif index is None or not os.path.isdir(run["worktree"]) or not self.marker_current() or self.worktree_busy(run["worktree"]):
             return False
-        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, None, index), daemon=True, name=f"resume-{run_id[:8]}")
+        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, None, index, ending), daemon=True, name=f"resume-{run_id[:8]}")
         stages = self.store.stages(run_id)
-        if stages[-1]["status"] == "queued":
+        if stages and stages[-1]["status"] == "queued":
             self.store.drop_unstarted_stage(run_id, stages[-1]["seq"])
         with self.lock:
             self.active[run_id] = Active(project.author)
@@ -123,8 +131,8 @@ class Recovery(RunnerBase):
                 self.active.pop(run_id, None)
                 self.threads.pop(run_id, None)
             return False
-        self.event("run_resumed", {"stage": pipeline.stages[index].name if index < len(pipeline.stages) else None,
-                                   "stages_kept": len(self.store.stages(run_id))}, run_id)
+        self.event("run_resumed", {"stage": pipeline.stages[index].name if index is not None and index < len(pipeline.stages) else None,
+                                   "stages_kept": len(self.store.stages(run_id)), **({"ending": True} if ending else {})}, run_id)
         return True
 
     def begin_restart(self):

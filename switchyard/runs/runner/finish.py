@@ -11,14 +11,34 @@ from .. import verdict
 from .base import RunnerBase
 
 
+# The steps of the end of a run, in order (docs/designs/durable-runs.md R4). Each is recorded in `run_steps` when it is done and skipped when
+# it is recorded: a restart in the middle of the end goes on from the first step with no record. A step does what its name says and, for a
+# step that does not apply to the run's output, nothing; `step_<name>` is its method.
+END_STEPS = ("publish", "reviews", "proposals", "summary", "state_in_review", "audit", "end")
+
+
 class Finishing(RunnerBase):
     def finish(self, run, project, task, pipeline, outcome, summary):
-        """Push and PR, the summary comment, in_review, run_audit, end the run (S§7.4). Never raises: a failure here is an event."""
+        """The end of a run (S§7.4): push and PR, the review comments, proposals, the summary comment, in_review, run_audit, end the run, each as a
+        recorded step (END_STEPS). Never raises: a failure here is an event."""
         run_id = run["id"]
         if outcome == "needs_input":
             self.event("tracker_call", {"what": "waiting for the owner's answer"}, run_id)
             self.post_questions(run, project, task, summary)
             return
+        for step in END_STEPS:
+            if not self.store.step_done(run_id, step):
+                getattr(self, "step_" + step)(run, project, task, pipeline, outcome, summary)
+
+    def published(self, run_id):
+        """What the `publish` step found: {outcome, pr_url, notes, design, change}; the outcome the run ends with is `published(...)["outcome"]`."""
+        return self.store.step_data(run_id, "publish")
+
+    def step_publish(self, run, project, task, pipeline, outcome, summary):
+        """Decide the end of the work and push it: the design change of a child, the one design file, the push and the pull request. Repeatable:
+        the push is the same commit to the same branch, and a pull request that exists (an event of this run, or an open one of the branch) is
+        reused, never made twice."""
+        run_id = run["id"]
         pr_url, notes = None, []
         stages = self.store.stages(run_id)
         try:
@@ -46,35 +66,75 @@ class Finishing(RunnerBase):
         if pipeline.output == "pr" and outcome in ("review_ready", "checks_failed") and commits:
             try:
                 githost.push_branch(project.repo, run["branch"], project.default_branch)
-                pr_url = githost.create_pr(project.repo, run["branch"], project.default_branch, f"{task.title} [{task.key}]",
-                                           self.pr_body(run, project, task, pipeline, stages, outcome), command=self.gh)
-                self.event("pr_created", {"url": pr_url}, run_id)
+                pr_url = self.ensure_pr(project, run, f"{task.title} [{task.key}]", self.pr_body(run, project, task, pipeline, stages, outcome))
             except githost.GitHostError as err:
                 notes.append(f"push or pull request failed: {err}")
                 outcome = "failed"
                 self.event("tracker_error", {"what": "push or pr create", "error": str(err)}, run_id)
         elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed"):
             notes.append("the run made no commits: no branch pushed, no pull request")
-        if outcome == "review_ready":
+        self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
+
+    def ensure_pr(self, project, run, title, body, draft=False):
+        """The pull request of the run's branch: the one this run already made (its `pr_created` event), an open one of the branch, or a new one;
+        `pr_created` is written once, when it is made or first found."""
+        run_id = run["id"]
+        made = self.store.events(run_id, "pr_created")
+        if made:
+            return made[-1]["data"]["url"]
+        existing = next((p for p in githost.prs_of_branch(project.repo, run["branch"], self.gh) if p.get("state") == "OPEN" and p.get("url")), None)
+        url = existing["url"] if existing else githost.create_pr(project.repo, run["branch"], project.default_branch, title, body, command=self.gh, draft=draft)
+        self.event("pr_created", {"url": url}, run_id)
+        return url
+
+    def step_reviews(self, run, project, task, pipeline, outcome, summary):
+        """A design run's review stages as comments of its pull request (workflow.md 6.4): at-least-once, a repeat after a restart may post them again."""
+        done = self.published(run["id"])
+        design = done["design"]
+        if pipeline.output == "design" and design.get("pr") and done["outcome"] in ("review_ready", "checks_failed"):
+            self.post_reviews(project, design["pr"], self.store.stages(run["id"]), run["id"], pipeline)
+        self.store.done_step(run["id"], "reviews")
+
+    def step_proposals(self, run, project, task, pipeline, outcome, summary):
+        if self.published(run["id"])["outcome"] == "review_ready":
             try:
-                self.proposals.record(run, pipeline, stages)
+                self.proposals.record(run, pipeline, self.store.stages(run["id"]))
             except Exception as err:               # the report stands whatever happened to the proposals
-                self.event("run_error", {"error": f"proposals: {type(err).__name__}: {err}"}, run_id)
-        body = self.summary_comment(run, project, task, pipeline, stages, outcome, pr_url, notes, summary)
+                self.event("run_error", {"error": f"proposals: {type(err).__name__}: {err}"}, run["id"])
+        self.store.done_step(run["id"], "proposals")
+
+    def step_summary(self, run, project, task, pipeline, outcome, summary):
+        """The summary as an event and a tracker comment: at-least-once. A repeat after a restart says so in the comment, since the first may have been posted."""
+        run_id, done = run["id"], self.published(run["id"])
+        repeated = self.store.begin_step(run_id, "summary")
+        body = self.summary_comment(run, project, task, pipeline, self.store.stages(run_id), done["outcome"], done["pr_url"], done["notes"], summary)
+        if repeated:
+            body += "\n(Repeated after a restart of Switchyard: the first copy of this comment may also be there.)"
         self.event("run_summary", {"body": body}, run_id)
         self.tracker_step(project, run_id, "comment summary", tracker.comment, task.ref, body)
-        if outcome != "design_change":               # nothing is up for review: the ticket stays in progress until the design is settled
-            self.set_state(project, run_id, project.state_in_review, task.ref, "in_review")
+        self.store.done_step(run_id, "summary")
+
+    def step_state_in_review(self, run, project, task, pipeline, outcome, summary):
+        if self.published(run["id"])["outcome"] != "design_change":        # nothing is up for review: the ticket stays in progress until the design is settled
+            self.set_state(project, run["id"], project.state_in_review, task.ref, "in_review")
+        self.store.done_step(run["id"], "state_in_review")
+
+    def step_audit(self, run, project, task, pipeline, outcome, summary):
         self.audit(run, project, task)
-        self.store.end_run(run_id, outcome)
+        self.store.done_step(run["id"], "audit")
+
+    def step_end(self, run, project, task, pipeline, outcome, summary):
+        run_id, done = run["id"], self.published(run["id"])
+        self.store.end_run(run_id, done["outcome"])
+        self.store.done_step(run_id, "end")
         if run["workflow_id"] and run["plan_id"]:
             try:
-                self.workflows.on_child_end(run, outcome, change)
+                self.workflows.on_child_end(run, done["outcome"], done["change"])
             except Exception as err:
                 self.event("run_error", {"error": f"workflow: {type(err).__name__}: {err}"}, run_id)
         if run["workflow_id"] and not run["plan_id"]:
             try:
-                self.workflows.on_design_end(run, outcome, design)
+                self.workflows.on_design_end(run, done["outcome"], done["design"])
             except Exception as err:               # the run has ended; a workflow left behind is shown and can be stopped or retried
                 self.event("run_error", {"error": f"workflow: {type(err).__name__}: {err}"}, run_id)
 
@@ -107,9 +167,8 @@ class Finishing(RunnerBase):
             githost.push_branch(project.repo, run["branch"], project.default_branch)
             url = None
             if known["pr"] is None:
-                url = githost.create_pr(project.repo, run["branch"], project.default_branch, f"design: {task.title} [{task.key}]",
-                                        f"Design for {task.key}: {task.title}\n\nThe design is `{path}`; the plan is its `switchyard-plan` block.",
-                                        command=self.gh, draft=True)
+                url = self.ensure_pr(project, run, f"design: {task.title} [{task.key}]",
+                                     f"Design for {task.key}: {task.title}\n\nThe design is `{path}`; the plan is its `switchyard-plan` block.", draft=True)
                 match = re.search(r"/pull/(\d+)", url)
                 if match:
                     known["pr"] = int(match.group(1))
@@ -118,8 +177,6 @@ class Finishing(RunnerBase):
                     if not found:
                         raise githost.GitHostError(f"gh pr create printed no pull request URL ({url!r}) and none was found for the branch")
                     known["pr"] = found[0]["number"]
-                self.event("pr_created", {"url": url}, run["id"])
-            self.post_reviews(project, known["pr"], stages, run["id"], pipeline)
         except githost.GitHostError as err:
             self.event("tracker_error", {"what": "push or design pr", "error": str(err)}, run["id"])
             return "failed", None, known, [f"push or pull request failed: {err}"]

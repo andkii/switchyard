@@ -29,6 +29,14 @@ CREATE TABLE IF NOT EXISTS runs (
   outcome       TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs(project, task_ref) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS run_steps (
+  run_id   TEXT NOT NULL REFERENCES runs(id),
+  step     TEXT NOT NULL,
+  begun_at INTEGER NOT NULL,
+  done_at  INTEGER,
+  data     TEXT,
+  PRIMARY KEY (run_id, step)
+);
 CREATE TABLE IF NOT EXISTS stages (
   run_id      TEXT NOT NULL REFERENCES runs(id),
   seq         INTEGER NOT NULL,
@@ -142,7 +150,7 @@ PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from ..core.model import WORKFLOW_STATES  # noqa: E402
 WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
 RUN_PHASES = ("setup", "stages", "waiting", "finishing", "done")         # where a run is (docs/designs/durable-runs.md R1)
-RUN_POSITION_COLUMNS = {"phase": "TEXT", "next_stage": "INTEGER"}       # the stored position; a run made before them has neither (null)
+RUN_POSITION_COLUMNS = {"phase": "TEXT", "next_stage": "INTEGER", "pending_outcome": "TEXT"}       # the stored position; a run made before them has neither (null)
 RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
 
@@ -255,18 +263,47 @@ class Store:
                 raise ActiveRun(f"{project}/{task_ref} already has an active run") from None
             raise
 
-    def set_position(self, run_id, phase, next_stage=None):
+    def set_position(self, run_id, phase, next_stage=None, pending=None):
         """Where the run is now: its phase and, in `stages`, the index into its pipeline of the stage to run next (`finishing` keeps the
-        index it had). Called inside the transaction of the fact that moves it, so a restart finds both or neither."""
+        index it had). `pending` is (outcome, summary), stored when the run starts to end, so that a restart finishes it as it was going to end.
+        Called inside the transaction of the fact that moves it, so a restart finds both or neither."""
         if phase not in RUN_PHASES:
             raise StoreError(f"phase must be one of {RUN_PHASES}, not {phase!r}")
-        if next_stage is None:
-            cur = self.db.execute("UPDATE runs SET phase = ? WHERE id = ? AND ended_at IS NULL", (phase, run_id))
-        else:
-            cur = self.db.execute("UPDATE runs SET phase = ?, next_stage = ? WHERE id = ? AND ended_at IS NULL", (phase, next_stage, run_id))
+        sets, values = ["phase = ?"], [phase]
+        if next_stage is not None:
+            sets.append("next_stage = ?")
+            values.append(next_stage)
+        if pending is not None:
+            sets.append("pending_outcome = ?")
+            values.append(json.dumps({"outcome": pending[0], "summary": pending[1]}, sort_keys=True, default=str))
+        cur = self.db.execute(f"UPDATE runs SET {', '.join(sets)} WHERE id = ? AND ended_at IS NULL", (*values, run_id))
         if cur.rowcount != 1:
             raise StoreError(f"run {run_id!r} does not exist or has ended")
         self.changed()
+
+    def begin_step(self, run_id, step):
+        """Record that a step of the run's end has started; True when it had started before (a repeat after a restart), so a step that talks to
+        the tracker can say so."""
+        with self.transaction():
+            cur = self.db.execute("INSERT OR IGNORE INTO run_steps (run_id, step, begun_at) VALUES (?, ?, ?)", (run_id, step, self.now()))
+        return cur.rowcount == 0
+
+    def done_step(self, run_id, step, data=None):
+        """Record that a step is done, with what a later step needs of it (JSON)."""
+        with self.transaction():
+            self.db.execute("INSERT INTO run_steps (run_id, step, begun_at, done_at, data) VALUES (?, ?, ?, ?, ?)"
+                            " ON CONFLICT (run_id, step) DO UPDATE SET done_at = excluded.done_at, data = excluded.data",
+                            (run_id, step, self.now(), self.now(), json.dumps(data, sort_keys=True, default=str)))
+        self.changed()
+
+    def step_data(self, run_id, step):
+        """The data of a done step, or None when it is not done."""
+        row = self.db.execute("SELECT done_at, data FROM run_steps WHERE run_id = ? AND step = ?", (run_id, step)).fetchone()
+        return json.loads(row["data"]) if row and row["done_at"] is not None and row["data"] is not None else None
+
+    def step_done(self, run_id, step):
+        row = self.db.execute("SELECT done_at FROM run_steps WHERE run_id = ? AND step = ?", (run_id, step)).fetchone()
+        return bool(row and row["done_at"] is not None)
 
     def end_run(self, run_id, outcome):
         """Set the outcome once. A run that has ended keeps its first outcome: a second call raises."""
