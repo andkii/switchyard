@@ -133,3 +133,9 @@ const isFinished = (r, st) => r.status === "ended" && r.outcome === "review_read
  * @param {string} status the run's status
  */
 export const costText = (t, status) => t.cost_usd > 0 ? `USD ${t.cost_usd.toFixed(2)}${status === "ended" ? "" : " so far"}` : "";
+
+/**
+ * What a running stage has used so far, from its stream: the tokens in and in the cache. No output or dollars: those come only with the stage's last line.
+ * @param {{input: number, cache_write: number, cache_read: number} | null | undefined} t
+ */
+export const liveTokensText = t => t ? `${tokenText(t.input)} in, cache ${tokenText(t.cache_write)} written, ${tokenText(t.cache_read)} read so far` : "";

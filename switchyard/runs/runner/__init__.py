@@ -511,6 +511,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         what is shown; the result line's own number replaces it when the stage ends."""
         checked = False
         user_lines = 0
+        messages = {}                           # message id -> its counts: the last line of an id says the most
         for line in proc.stdout:
             try:
                 log.write(line)
@@ -520,6 +521,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             lines.append(line)
             if seq is not None and line.startswith('{"type":"assistant"'):
                 active.tool = claude.tool_in_use(line) or active.tool       # a line with no tool call (thinking, text) leaves the last one as it was
+                counted = claude.message_tokens(line)
+                if counted:
+                    messages[counted[0]] = counted[1:]
+                    active.tokens = tuple(sum(m[i] for m in messages.values()) for i in range(3))
             if seq is not None and line.startswith('{"type":"user"'):
                 active.tool = None                                        # a tool result: the call is over
                 user_lines += 1

@@ -18,7 +18,7 @@ interface Pr { number: number; title: string; url: string; branch: string; draft
 interface Usage { agent: string; window: string; used_pct: number; resets_at: number; source: string; observed_at: number }
 
 interface RunStage { seq: number; name: string; agent: string; status: string; started_at: number | null; turns: number | null;
-                     last_output_at: number | null; tool: string | null; stall_after: number; caps: {turns: number; seconds: number} | null }
+                     last_output_at: number | null; tool: string | null; tokens: {input: number; cache_write: number; cache_read: number} | null; stall_after: number; caps: {turns: number; seconds: number} | null }
 
 interface Run { id: string; project: string; task_ref: string | null; key: string | null; title: string | null; author: string; branch: string;
                 worktree: string; started_at: number; ended_at: number | null; outcome: string | null; status: string; workflow_id: string | null;
