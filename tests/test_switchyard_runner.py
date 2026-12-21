@@ -689,16 +689,9 @@ class Caps(Base):
             time.sleep(0.05)
         free, real_stat, mine = [], os.stat, threading.get_ident()
 
-        def free_of(lock):                                    # another thread can take it, so this one does not hold it
-            got = []
-            thread = threading.Thread(target=lambda: got.append(lock.acquire(blocking=False)) or (got[0] and lock.release()))
-            thread.start()
-            thread.join()
-            return got[0]
-
         def watching(path, *args, **kwargs):
             if str(path).endswith(".jsonl") and threading.get_ident() == mine:         # the stage's own threads stat their files too, and may hold a lock for it
-                free.append((free_of(r.lock), free_of(r.store.lock)))
+                free.append((r.lock._is_owned(), r.store.lock._is_owned()))             # whether this thread holds the lock (RLock's own check: another thread taking it for a moment says nothing)
             return real_stat(path, *args, **kwargs)
 
         with mock.patch.object(os, "stat", watching):
@@ -706,7 +699,7 @@ class Caps(Base):
             r.runs_state()
             r.run_view(r.store.run(run_id))
         self.assertTrue(free, "the log's time was never read")
-        self.assertEqual(set(free), {(True, True)})
+        self.assertEqual(set(free), {(False, False)})
         r.stop(run_id)
         deadline = time.monotonic() + 15
         while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
