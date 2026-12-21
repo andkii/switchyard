@@ -116,7 +116,7 @@ class OwnerActions(RunnerBase):
                 return {"error": "that run is not waiting for an answer"}
             self.active[run_id] = Active(project.author)
         self.event("owner_action", {"action": "answer"}, run_id)
-        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, text), daemon=True, name=f"answer-{run_id[:8]}")
+        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), daemon=True, name=f"answer-{run_id[:8]}")
         self.threads[run_id] = thread
         thread.start()
         if wait:

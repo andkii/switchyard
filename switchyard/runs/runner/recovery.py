@@ -180,7 +180,7 @@ class Recovery(RunnerBase):
                 return False
         elif index is None or not os.path.isdir(run["worktree"]) or not self.marker_current() or self.worktree_busy(run["worktree"]):
             return False
-        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, answering, index, ending), daemon=True, name=f"resume-{run_id[:8]}")
+        thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline, ending), daemon=True, name=f"resume-{run_id[:8]}")
         stages = self.store.stages(run_id)
         if stages and stages[-1]["status"] == "queued":
             self.store.drop_unstarted_stage(run_id, stages[-1]["seq"])

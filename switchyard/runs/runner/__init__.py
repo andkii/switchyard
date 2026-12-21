@@ -113,14 +113,20 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         name = row["name"].split(":", 1)[1] if row["name"].startswith("answer:") else row["name"]
         return next(s for s in pipeline.stages if s.name == name)
 
-    def execute(self, run, project, task, pipeline, answer=None, resume_at=None, ending=None):
+    def execute(self, run, project, task, pipeline, ending=None):
+        """The thread of a run, for a start, an answer and a restart alike (docs/designs/durable-runs.md R2): `advance` until it says how the
+        run ends, then `finish`. Where the run is comes from its stored row, not from arguments. `ending` is the (outcome, summary) of a run
+        that had begun to end."""
         run_id = run["id"]
         outcome, summary = "failed", {}
         try:
             if ending is not None:             # a run that had begun to end: it goes on with its end, no stage runs
                 outcome, summary = ending
             else:
-                outcome, summary = self.run_pipeline(run, project, task, pipeline, answer, resume_at)
+                active, ended = self.active[run_id], None
+                while ended is None:
+                    ended = self.advance(run, project, task, pipeline, active)
+                outcome, summary = ended
         except Exception as err:               # a bug in the runner must still end the run and tell the owner
             summary = {"error": f"{type(err).__name__}: {err}"}
             self.event("run_error", summary, run_id)
@@ -140,23 +146,47 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
                 with self.lock:
                     self.active.pop(run_id, None)
 
-    def run_pipeline(self, run, project, task, pipeline, answer=None, resume_at=None):
-        """(outcome, summary) for the run, or ("needs_input", summary) when a stage asked. The tracker's end-of-run update is
-        `finish`'s. `resume_at` is the index of the stage a recovered run goes on with: its start-up work was done by the server
-        that died."""
-        run_id, active = run["id"], self.active[run["id"]]
-        if answer is not None:
-            return self.run_answer(run, project, task, pipeline, active, answer)
-        if resume_at is not None:
-            return self.run_stages(run, project, task, pipeline, active, start_index=resume_at)
-        for step in SETUP_STEPS:
-            if not self.store.step_done(run_id, step):
-                stopped = getattr(self, "setup_" + step)(run, project, task, active)
-                if stopped:
-                    return stopped
-                self.store.done_step(run_id, step)
-        self.store.set_position(run_id, "stages", 0)
-        return self.run_stages(run, project, task, pipeline, active, start_index=0)
+    def advance(self, run, project, task, pipeline, active):
+        """The next unit of work of a run, read from what the run stored (docs/designs/durable-runs.md R2): the first setup step with no record, the
+        owner's answer waiting for its stage, or the stage at the stored position (one that does not apply is passed). None while the run has more to
+        do, else the (outcome, summary) it ends with, which is ("needs_input", summary) when a stage asked. The tracker's end-of-run update is
+        `finish`'s."""
+        run_id = run["id"]
+        row = self.store.run(run_id)
+        if row["phase"] == "setup":
+            step = next((name for name in SETUP_STEPS if not self.store.step_done(run_id, name)), None)
+            if step is None:
+                self.store.set_position(run_id, "stages", 0)
+                return None
+            stopped = getattr(self, "setup_" + step)(run, project, task, active)
+            if stopped:
+                return stopped
+            self.store.done_step(run_id, step)
+            return None
+        if row["pending_answer"] is not None:
+            return self.answer_unit(run, project, task, pipeline, active, row["pending_answer"])
+        index = row["next_stage"]
+        if index >= len(pipeline.stages):
+            return self.outcome_of(pipeline, self.store.stages(run_id)), {}
+        spec = pipeline.stages[index]
+        if not self.stage_applies(pipeline, spec, run_id):
+            self.store.set_position(run_id, "stages", index + 1)              # a stage that does not apply is passed, and the position says so
+            return None
+        if active.stop.is_set():
+            return "stopped", {}
+        left = self.run_caps_left(run_id, pipeline)
+        if left:
+            return "capped", {"error": left}
+        return self.after_stage(spec, self.run_stage(run, project, task, pipeline, spec, active))
+
+    @staticmethod
+    def after_stage(spec, result):
+        """None when the stage succeeded and the run goes on, else the (outcome, summary) the run ends or waits with."""
+        if result["status"] == "needs_input":
+            return "needs_input", {"stage": spec.name, "questions": verdict.questions(result["output"])}
+        if result["status"] != "succeeded":
+            return {"capped": "capped", "stopped": "stopped"}.get(result["status"], "failed"), {"stage": spec.name, "status": result["status"]}
+        return None
 
     # The setup steps of a run (docs/designs/durable-runs.md R4): each returns None when it worked, or the (outcome, summary) the run ends with.
     # A server that dies in the middle of the setup goes on at the first step with no record.
@@ -228,27 +258,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             return problem
         return None if proc.returncode == 0 or active.stop.is_set() else f"exit {proc.returncode}: {err.strip()}"
 
-    def run_stages(self, run, project, task, pipeline, active, start_index):
-        run_id = run["id"]
-        for index in range(start_index, len(pipeline.stages)):
-            spec = pipeline.stages[index]
-            if not self.stage_applies(pipeline, spec, run_id):
-                self.store.set_position(run_id, "stages", index + 1)              # a stage that does not apply is passed, and the position says so
-                continue
-            if active.stop.is_set():
-                return "stopped", {}
-            left = self.run_caps_left(run_id, pipeline)
-            if left:
-                return "capped", {"error": left}
-            result = self.run_stage(run, project, task, pipeline, spec, active)
-            if result["status"] == "needs_input":
-                return "needs_input", {"stage": spec.name, "questions": verdict.questions(result["output"])}
-            if result["status"] != "succeeded":
-                return {"capped": "capped", "stopped": "stopped"}.get(result["status"], "failed"), {"stage": spec.name, "status": result["status"]}
-        return self.outcome_of(pipeline, self.store.stages(run_id)), {}
-
-    def run_answer(self, run, project, task, pipeline, active, text):
-        """One extra stage of the asking stage's agent with `--resume` and the owner's text, then the pipeline goes on (S§7.5)."""
+    def answer_unit(self, run, project, task, pipeline, active, text):
+        """One extra stage of the asking stage's agent with `--resume` and the owner's text (S§7.5); the pipeline goes on after it."""
         rows = self.store.stages(run["id"])
         asking = rows[-1]
         spec = self.spec_of(pipeline, asking)
@@ -256,12 +267,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         left = self.run_caps_left(run["id"], pipeline)
         if left:
             return "capped", {"error": left}
-        result = self.run_stage(run, project, task, pipeline, spec, active, resume=(asking["session_id"], text))
-        if result["status"] == "needs_input":
-            return "needs_input", {"stage": spec.name, "questions": verdict.questions(result["output"])}
-        if result["status"] != "succeeded":
-            return {"capped": "capped", "stopped": "stopped"}.get(result["status"], "failed"), {"stage": spec.name, "status": result["status"]}
-        return self.run_stages(run, project, task, pipeline, active, start_index=pipeline.stages.index(spec) + 1)
+        return self.after_stage(spec, self.run_stage(run, project, task, pipeline, spec, active, resume=(asking["session_id"], text)))
 
     # --- stages -------------------------------------------------------------------------------------------------
 
