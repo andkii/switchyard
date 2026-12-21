@@ -405,7 +405,7 @@ One page, four panels, live through SSE:
 3. **Ready for review**: runs `review_ready` with PR link, checks state (from `gh`), review outcomes; plus other open PRs per project.
 4. **Usage**: per agent and window, percent used, reset time, source and age.
 
-Secondary views: project task list from the tracker (`ready`, `in_progress`, `in_review`) with a Run button; run detail (stages, outputs, log tail); laws (section 9.3).
+Secondary views: project task list from the tracker (`ready`, `in_progress`, `in_review`) with a Run button; run detail (stages, outputs, log tail); laws (section 9.3). The task list nests a task's children under it (SWYD-50): a task whose `parent_ref` names a task that is in the list in a state that is shown hangs under it, drawn once, with a line "N under it: <count per state>" that opens the children (collapsed by default, so no child is hidden without a count); a child keeps its own state tag, what it waits for, and its Run button and refusals. A task whose parent is not above it in the list (the parent is in a state that is not shown, is not in the list, or is in another project) is listed on its own and says where it belongs (the parent's key when the list has it, else the start of the parent's reference). The pieces of a design are also ordered by what they depend on, with what blocks each, in the design's drawer (workflow.md 6.7). Measured at 1440x900 with a design of ten pieces, a parent and twelve other tasks: the page does not scroll; at 800 px the panels stack and nothing overflows sideways.
 
 Layout rules (SWYD-8), so the page reads at a glance:
 

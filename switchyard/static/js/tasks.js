@@ -5,7 +5,7 @@ import {openDrawer} from "./drawer.js";
 import {act, notice} from "./notice.js";
 import {redraw} from "./redraw.js";
 import {now, show, state} from "./state.js";
-import {afterText, approvable, approvalText, groupOf, taskTree} from "./taskmodel.js";
+import {afterText, approvable, approvalText, groupOf, parentNote, taskTree} from "./taskmodel.js";
 import {openTaskView} from "./taskview.js";
 
 function startRun(project, task) {
@@ -129,7 +129,7 @@ export function renderTasks(st) {
     const tree = taskTree(tasks, groups), {kids} = tree;
     for (const name of groups) {
       const {here, under} = groupOf(tasks, name, tree);
-      const rows = here.map(t => taskBranch(p.id, t, kids));
+      const rows = here.map(t => taskBranch(p.id, t, kids, parentNote(tasks, t) ? [el("span", {class: "muted", title: "Its parent is not shown above it in this list"}, parentNote(tasks, t))] : []));
       total += here.length + under;
       out.push(el("h4", null, name, el("span", null, under ? `${here.length} +${under}` : here.length)), ...(rows.length ? rows : [empty("None.")]));
     }

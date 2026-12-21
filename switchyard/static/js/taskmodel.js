@@ -141,3 +141,16 @@ export function groupOf(tasks, name, {kids, nested}) {
   const below = t => (kids.get(t.ref) || []).reduce((n, c) => counted.has(c.ref) ? n : (counted.add(c.ref), n + 1 + below(c)), 0);
   return {here, under: here.reduce((n, t) => n + below(t), 0)};
 }
+
+/**
+ * Where a task shown on its own belongs when it has a parent that is not above it in the list (SWYD-50): the parent's key when the list has it
+ * (in a state the list does not show), else the start of the parent's reference, which is all the page has for a parent that is not in the list or
+ * is in another project. Empty for a task with no parent.
+ * @param {Task[]} tasks
+ * @param {Task} t
+ */
+export function parentNote(tasks, t) {
+  if (!t.parent_ref) return "";
+  const parent = tasks.find(x => x.ref === t.parent_ref);
+  return parent ? `under ${parent.key} (${parent.state})` : `under a task not in this list (${t.parent_ref.slice(0, 8)})`;
+}
