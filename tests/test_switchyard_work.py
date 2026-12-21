@@ -266,10 +266,10 @@ class Migration(unittest.TestCase):
                 opened = store.Store(path)
                 try:
                     have = [r["name"] for r in opened.db.execute("PRAGMA table_info(stages)")]
-                    for column in ("model", "effort", "model_seen", "model_reason"):
+                    for column in ("model", "effort", "model_seen", "model_reason", *store.STAGE_FIGURE_COLUMNS):
                         self.assertEqual(have.count(column), 1)
                     [row] = opened.stages("r1")
-                    self.assertEqual((row["output"], row["model"], row["model_seen"]), ("kept", None, None))
+                    self.assertEqual((row["output"], row["model"], row["model_seen"], row["cost_usd"], row["input_tokens"]), ("kept", None, None, None, None))        # an old row has no figures
                 finally:
                     opened.close()
 

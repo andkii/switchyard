@@ -95,6 +95,31 @@ export function chainNote(chain, i) {
   return `${by} ${after}`;
 }
 
+/** A count of tokens as the page writes it: 842, 12.3k, 1.2M. @param {number} n */
+export const tokenText = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+
+/**
+ * What a stage or a run cost, from the figures of its result line (SWYD-36): the tokens in, out and in the cache, and the CLI's own cost in dollars. Empty when
+ * nothing was recorded (a stage that has not ended, or one made before the figures were stored).
+ * @param {{input_tokens?: number | null, output_tokens?: number | null, cache_write_tokens?: number | null, cache_read_tokens?: number | null, cost_usd?: number | null}} f
+ */
+export function figureText(f) {
+  if (f.input_tokens == null && f.cost_usd == null) return "";
+  const tokens = f.input_tokens == null ? "" : `${tokenText(f.input_tokens)} in, ${tokenText(f.output_tokens ?? 0)} out, cache ${tokenText(f.cache_write_tokens ?? 0)} written, ${tokenText(f.cache_read_tokens ?? 0)} read`;
+  const cost = f.cost_usd == null ? "" : "USD " + f.cost_usd.toFixed(2);
+  return [tokens, cost].filter(Boolean).join(", ");
+}
+
+/**
+ * The figures of a whole run (`run_view.figures`), with how many of its stages they are from when that is not all of them.
+ * @param {{input: number, output: number, cache_write: number, cache_read: number, cost_usd: number, stages: number, of: number} | null | undefined} t
+ */
+export function totalText(t) {
+  if (!t) return "";
+  const text = figureText({input_tokens: t.input, output_tokens: t.output, cache_write_tokens: t.cache_write, cache_read_tokens: t.cache_read, cost_usd: t.cost_usd});
+  return t.stages < t.of ? `${text} (from ${t.stages} of ${t.of} stages)` : text;
+}
+
 
 /**
  * @param {Run} r

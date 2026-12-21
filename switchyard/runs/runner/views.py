@@ -8,6 +8,7 @@ import json
 import os
 
 from .. import verdict
+from ..store import STAGE_FIGURE_COLUMNS
 from .base import RunnerBase
 
 
@@ -40,6 +41,17 @@ class RunViews(RunnerBase):
         active = self.active.get(run_id)
         return active.tool if active is not None and stage["status"] == "running" else None
 
+    @staticmethod
+    def figures_of(stages):
+        """The run's tokens and cost: the sum over every stage row that has them, an answer or a continuation stage being a stage of its own (SWYD-36).
+        None for a run none of whose stages has any (rows made before they were recorded)."""
+        have = [s for s in stages if s["cost_usd"] is not None or s["input_tokens"] is not None]
+        if not have:
+            return None
+        add = lambda key: sum(s[key] or 0 for s in have)
+        return {"input": add("input_tokens"), "output": add("output_tokens"), "cache_write": add("cache_write_tokens"), "cache_read": add("cache_read_tokens"),
+                "cost_usd": round(add("cost_usd"), 6), "stages": len(have), "of": len(stages)}
+
     def run_view(self, run, reviewed=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
@@ -64,6 +76,7 @@ class RunViews(RunnerBase):
                           "tool": self.tool_in_use(run_id, current), "stall_after": self.config.limits.stall_seconds,
                           "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
                 "turns": sum(s["turns"] or 0 for s in stages),
+                "figures": self.figures_of(stages),
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
                 "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed,
@@ -106,7 +119,7 @@ class RunViews(RunnerBase):
         summary = next((e["data"]["body"] for e in reversed(events) if e["kind"] == "run_summary"), None)
         return dict(self.run_view(run), resumed=len(self.store.events(run_id, "run_resumed")), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
                     stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output",
-                                                  "model", "effort", "model_seen", "model_reason", "plugins")}
+                                                  "model", "effort", "model_seen", "model_reason", "plugins", *STAGE_FIGURE_COLUMNS)}
                             for s in self.store.stages(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
                     proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events), chain=self.chain_of(run))
