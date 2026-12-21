@@ -13,6 +13,10 @@ from ...agents.drivers import claude
 from .types import Active, process_start
 from .base import RunnerBase
 
+INTERRUPTED = "interrupted by a restart of the server; its session was continued"          # the output of a stage row the server's death cut off
+CONTINUE_PROMPT = ("The server that runs this session restarted while you were working, and your last step may have been cut off. Before you repeat any step, "
+                   "check whether it already took effect (the files, `git status`, `git log`), and go on from there. Do not repeat a step that did take effect.")
+
 
 class Recovery(RunnerBase):
     def recover(self):
@@ -21,12 +25,15 @@ class Recovery(RunnerBase):
         for run in self.store.runs(active_only=True):
             self.kill_orphans(run)
             run = self.finalise_from_log(run)
+            run = self.continue_interrupted(run)
             if self.waiting_run(run["id"]) is not None:
                 continue
             if self.resume(run):
                 continue
-            if run["pending_answer"] is not None and self.answer_unusable(run):
-                continue
+            if run["pending_answer"] is not None:
+                if (self.store.stages(run["id"]) or [{}])[-1].get("status") == "needs_input" and self.answer_unusable(run):
+                    continue
+                self.store.clear_answer(run["id"])           # a continuation that cannot be used: the run fails below, as a lost stage did before
             self.event("run_error", {"error": "the server stopped while this run was active"}, run["id"])
             for stage in self.store.stages(run["id"]):         # a stage row left `running` lost its process too
                 if stage["status"] in ("queued", "running"):
@@ -80,6 +87,25 @@ class Recovery(RunnerBase):
             self.event("run_error", {"error": f"finalise from log: {type(err).__name__}: {err}"}, run_id)
         return self.store.run(run_id)
 
+    def continue_interrupted(self, run):
+        """A stage row still `running` whose process is gone and whose log has no `result` line was cut off by the death of the server. Its agent session is
+        continued (docs/designs/durable-runs.md R7, measured by spike S1 in docs/unverified.md): the row ends `failed` with INTERRUPTED, and the run goes back to
+        the stage as an owner's answer would, with CONTINUE_PROMPT as the text, so the same recovery as for an answer resumes it. A run that cannot be
+        resumed is failed as before. Returns the run row, read again."""
+        run_id = run["id"]
+        stages = self.store.stages(run_id)
+        last = stages[-1] if stages else None
+        if last is None or last["status"] != "running" or run["phase"] != "stages" or not last["session_id"] or (last["pid"] and process_start(last["pid"]) == last["pid_started"]):
+            return run
+        try:
+            _, _, pipeline = self.context(run)
+            index = pipeline.stages.index(self.spec_of(pipeline, last))
+        except (KeyError, ValueError, TypeError, StopIteration):
+            return run
+        if self.store.interrupt_stage(run_id, last["seq"], index, INTERRUPTED, CONTINUE_PROMPT):
+            self.event("stage_interrupted", {"seq": last["seq"], "name": last["name"]}, run_id)
+        return self.store.run(run_id)
+
     def resume_point(self, run, pipeline):
         """The index of the stage a run goes on with after the server that ran it died: the position the run stored (docs/designs/durable-runs.md R1),
         checked against what the rows say, or None when it cannot be told safely. Refused: a run with no stored position (made before it), a position
@@ -90,7 +116,7 @@ class Recovery(RunnerBase):
         if run["phase"] != "stages" or index is None or not 0 <= index <= len(pipeline.stages) or not stages:
             return None
         *done, last = stages
-        if any(s["status"] not in ("succeeded", "needs_input") for s in done):      # a `needs_input` row is the one an answer stage followed
+        if any(s["status"] not in ("succeeded", "needs_input") and not (s["status"] == "failed" and s["output"] == INTERRUPTED) for s in done):      # a `needs_input` or interrupted row is the one an answer stage followed
             return None
         if last["name"].startswith("answer:") and last["status"] != "succeeded":
             return None           # the owner's answer was on its way to the asking stage's session: a fresh stage would lose it
@@ -104,7 +130,8 @@ class Recovery(RunnerBase):
         elif last["status"] != "succeeded" or last_index >= index:                   # the stored position must be after the stage that last succeeded
             return None
         names = iter(s.name for s in pipeline.stages[:index])                       # the stages that ran are, in order, stages the pipeline has before it:
-        ran = [s["name"].split(":", 1)[-1] for s in done]                           # a pipeline the owner changed meanwhile is not resumed into
+        ran = [s["name"].split(":", 1)[-1] for s in done if s["output"] != INTERRUPTED]      # a pipeline the owner changed meanwhile is not resumed into
+                                                                                    # (a cut-off stage is the one its continuation, which follows, ran)
         if last["status"] == "succeeded":
             ran.append(last["name"].split(":", 1)[-1])
         if not all(any(n == want for n in names) for want in ran):
