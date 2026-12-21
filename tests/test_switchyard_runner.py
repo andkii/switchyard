@@ -23,6 +23,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.runs import collector, runner, store, verdict
+from switchyard.runs.runner import recovery
 from switchyard.configuration import config
 from switchyard.integrations import githost, tracker
 from switchyard.agents import selftest
@@ -960,13 +961,6 @@ class Resume(Base):
         self.assertEqual(r2.store.events(run_id, "run_resumed"), [])
         self.assertEqual(len(self.records("review")), 1)                       # only the first server's review ran
 
-    def test_a_stage_that_was_running_still_fails_the_run(self):
-        def running(r, run_id):
-            r.store.add_stage(run_id, 2, "review", "claude", "queued", str(uuid.uuid4()))
-            r.store.update_stage(run_id, 2, status="running", started_at=r.store.now())
-            os.unlink(os.path.join(self.dir, "state", "logs", run_id, "2.jsonl"))       # the process died before it wrote a result: a log with one is finalised (FromLog)
-        self.still_fails(running)
-
     def test_a_stale_selftest_marker_still_fails_the_run(self):
         self.still_fails(lambda r, run_id: None, marker=False)
 
@@ -1081,7 +1075,7 @@ class FromLog(Base):
         self.assertEqual(len(self.records("author")), 1)                         # the author did not run again
         self.assertEqual([e["data"]["status"] for e in r2.store.events(run_id, "stage_finalised_from_log")], ["succeeded"])
 
-    def test_a_running_stage_with_no_result_line_still_fails_the_run(self):
+    def test_a_running_stage_with_no_result_line_is_not_finalised_but_interrupted(self):
         r = self.make()
         def forge(run_id):
             self.running(r)(run_id)
@@ -1091,8 +1085,8 @@ class FromLog(Base):
             with open(path, "w") as f:
                 f.writelines(kept)
         r2, run_id = self.lost(r, forge)
-        self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
         self.assertEqual(r2.store.events(run_id, "stage_finalised_from_log"), [])
+        self.assertEqual([e["data"]["name"] for e in r2.store.events(run_id, "stage_interrupted")], ["author"])          # continued: ContinueStage tests the rest
         self.assertEqual(len(self.records("author")), 1)
 
     def test_a_stage_that_asked_questions_while_the_server_was_down_leaves_the_run_waiting(self):
@@ -1102,6 +1096,52 @@ class FromLog(Base):
         self.assertEqual(r2.store.stages(run_id)[0]["status"], "needs_input")
         self.assertEqual(r2.store.run(run_id)["phase"], "waiting")
         self.assertIsNotNone(r2.waiting_run(run_id))
+
+
+class ContinueStage(Base):
+    """A stage whose process died with the server, with no result in its log, is continued from its session (docs/designs/durable-runs.md R7)."""
+
+    lost = Resume.lost
+
+    def setUp(self):
+        super().setUp()
+        self.behavior({"review": {"text": PASS}, "answer": {"text": PASS}})
+
+    def running(self, r, log=False):
+        def forge(run_id):
+            r.store.add_stage(run_id, 2, "review", "claude", "queued", str(uuid.uuid4()))
+            r.store.update_stage(run_id, 2, status="running", started_at=r.store.now())
+            if not log:
+                os.unlink(os.path.join(self.dir, "state", "logs", run_id, "2.jsonl"))       # the process died before it wrote a result
+        return forge
+
+    def test_an_interrupted_stage_is_continued_from_its_session_and_the_run_goes_on(self):
+        r = self.make()
+        r2, run_id = self.lost(r, self.running(r))
+        rows = [(s["name"], s["status"]) for s in r2.store.stages(run_id)]
+        self.assertEqual(rows, [("author", "succeeded"), ("review", "failed"), ("answer:review", "succeeded")])
+        self.assertEqual(r2.store.stages(run_id)[1]["output"], recovery.INTERRUPTED)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        resumed = self.records("answer")[0]
+        self.assertEqual(resumed["prompt"], recovery.CONTINUE_PROMPT)               # the session got the prompt that says to check first
+        self.assertIn("--resume", resumed["argv"])
+        self.assertEqual(len(self.records("author")), 1)
+        self.assertEqual([e["data"]["name"] for e in r2.store.events(run_id, "stage_interrupted")], ["review"])
+        self.assertIsNone(r2.store.run(run_id)["pending_answer"])
+
+    def test_a_second_death_after_the_continuation_can_still_be_resumed(self):
+        r = self.make()
+        r2, run_id = self.lost(r, self.running(r))
+        run = r2.store.run(run_id)
+        pipeline = r2.context(run)[2]
+        self.assertEqual(r2.resume_point(dict(run, phase="stages", next_stage=2), pipeline), 2)
+
+    def test_an_interrupted_stage_that_cannot_be_continued_fails_the_run(self):
+        r = self.make()
+        r2, run_id = self.lost(r, self.running(r), marker=False)            # the selftest marker is stale: no stage may start
+        run = r2.store.run(run_id)
+        self.assertEqual((run["outcome"], run["pending_answer"]), ("failed", None))
+        self.assertEqual(len(self.records("review")), 1)
 
 
 class Dying(Base):
