@@ -9,6 +9,7 @@ import json
 import os
 import threading
 import time
+from typing import Any, Callable
 
 from ..core import credentials, logs
 from ..integrations import githost
@@ -38,7 +39,9 @@ class Scheduler:
         self.state_lock = threading.Lock()   # one read-modify-write of scheduler.json at a time: a crossing's pause and the owner's click
         self.stopped = threading.Event()
         self.thread = None
-        self.last_tick = self.last_error = self.observer_error = None
+        self.last_tick: float | None = None
+        self.last_error: str | None = None
+        self.observer_error: str | None = None
         self.waiting = {}                  # "<project>/<ref>" -> {gate, message}: current, for /api/state
         self.last_gate = {}                # "<project>/<ref>" -> gate last recorded as a dispatch_refused event
         self.attempted = {}                # "<project>/<ref>" -> time of the last attempt
@@ -104,15 +107,18 @@ class Scheduler:
         self.last_tick = now
         failed = False
         # check_crossings is first and its failure stops the dispatch of this tick: a pause that could not be written fails closed
-        for duty in (self.check_crossings, self.rearm, self.observe_prs, self.dispatch_ready):
+        duties: tuple[Callable[..., Any], ...] = (self.check_crossings, self.rearm, self.observe_prs, self.dispatch_ready)
+        for duty in duties:
             if self.stopped.is_set():
                 return
             if duty == self.dispatch_ready and self.crossings_failed:
                 continue
             try:
-                duty(now) if duty != self.check_crossings else duty()
                 if duty == self.check_crossings:
+                    self.check_crossings()
                     self.crossings_failed = False
+                else:
+                    duty(now)
             except Exception as err:            # a bug in one duty must not end the thread or the other duties
                 failed = True
                 if duty == self.check_crossings:

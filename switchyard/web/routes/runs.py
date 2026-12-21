@@ -109,7 +109,7 @@ class RunRoutes(RouteBase):
         code, message = self.check_start(body, proposing=False)
         if code:
             return code, {"error": message}
-        out = self.server.runner.dispatch(body["project"], body["task_ref"])
+        out = self.runner.dispatch(body["project"], body["task_ref"])
         self.log_message("run %s/%s: %s", body["project"], body["task_ref"], out.get("run_id") or f"refused at {out['refused']}")
         return (409 if "refused" in out else 200), out
 
@@ -132,8 +132,8 @@ class RunRoutes(RouteBase):
         return None, None
 
     def run_summary(self, run_id, action, body):
-        run = self.server.runner.store.run(run_id)
-        label = f"run {run_id[:8]} ({run['project']}/{run['task_ref']})"
+        run = self.runner.store.run(run_id) or {}                    # the run is there: `check_run_action` found it
+        label = f"run {run_id[:8]} ({run.get('project')}/{run.get('task_ref')})"
         if action == "answer":
             return f"Answer {label}, in full:\n" + self.plain(body["text"].strip(), keep_newlines=True)     # all of it: it is what the agent will read
         return f"Stop {label}"
@@ -147,7 +147,7 @@ class RunRoutes(RouteBase):
         code, message = self.check_run_action(run_id, action, body)
         if code:
             return code, {"error": message}
-        runner = self.server.runner
+        runner = self.runner
         if action == "answer":
             out = runner.answer(run_id, body["text"])
         else:

@@ -32,7 +32,10 @@ class Finishing(RunnerBase):
 
     def published(self, run_id):
         """What the `publish` step found: {outcome, pr_url, notes, design, change}; the outcome the run ends with is `published(...)["outcome"]`."""
-        return self.store.step_data(run_id, "publish")
+        done = self.store.step_data(run_id, "publish")
+        if done is None:                        # the steps after `publish` run only once it is done
+            raise RuntimeError(f"run {run_id}: the publish step is not done")
+        return done
 
     def step_publish(self, run, project, task, pipeline, outcome, summary):
         """Decide the end of the work and push it: the design change of a child, the one design file, the push and the pull request. Repeatable:

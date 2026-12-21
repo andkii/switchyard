@@ -111,8 +111,8 @@ def parse_followups(text, kinds):
         if fence is not None:
             if closes(line, fence):
                 fence = None
-        elif FENCE.match(line):
-            fence = FENCE.match(line).group(1)
+        elif opening := FENCE.match(line):
+            fence = opening.group(1)
         elif FOLLOWUPS_HEADING.match(line.strip()):
             heading = i
     if heading is None:

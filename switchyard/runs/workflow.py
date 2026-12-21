@@ -6,6 +6,7 @@ import json
 import subprocess
 import threading
 import uuid
+from typing import Any
 
 from ..integrations import githost, tracker
 from . import plan
@@ -568,7 +569,7 @@ class Workflows:
     def document(self, row):
         """The design as the page shows it: {head_sha, text, plan, plan_error, comments}. Each part that cannot be read is null, with its reason
         in `problems`, so a failing `gh` still lets the owner Stop."""
-        out = {"head_sha": None, "text": None, "plan": None, "plan_error": None, "comments": [], "problems": []}
+        out: dict[str, Any] = {"head_sha": None, "text": None, "plan": None, "plan_error": None, "comments": [], "problems": []}
         if not row["design_pr"] or not row["design_path"]:
             return out
         project = self.project_of(row)
