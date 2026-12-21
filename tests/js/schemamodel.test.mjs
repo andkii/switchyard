@@ -1,7 +1,7 @@
 // The rules of schemamodel.js: what the server's schema says of a setting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {fieldAt, orderOf, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
+import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
 
 const schema = {properties: {
   usage: {title: "Usage", properties: {
@@ -101,4 +101,30 @@ test("the settings of a table sort in the order its model declares them, whateve
   const inTables = path => orderOf(tables, path);
   assert.ok(inTables(["projects", "ex", "id"]) < inTables(["projects", "ex", "repo"]));          // through the id of a project
   assert.ok(inTables(["agents", "claude", "command"]) < inTables(["agents", "claude", "roles", "write", "allow"]));          // through the name of an agent
+});
+
+const stageSchema = {properties: {pipelines: {additionalProperties: {title: "Pipeline", properties: {
+  proposals_from: {title: "Follow-ups read from", anyOf: [{type: "string", refers_to: "stages", here: true}, {type: "null"}]},
+  stages: {title: "Stages", type: "array", items: {title: "Stage", type: "object", required: ["name", "role", "caps"], properties: {
+    name: {title: "Name", type: "string", identity: true},
+    role: {title: "Role", enum: ["write", "read"]},
+    caps: {title: "Caps", type: "object", required: ["turns", "seconds"], properties: {
+      turns: {title: "Turns", type: "integer", exclusiveMinimum: 0}, seconds: {title: "Seconds", type: "integer", exclusiveMinimum: 0}}},
+    when: {title: "Runs", enum: ["always"]}}}}}}}}};
+
+test("a new entry is asked for the fields its model requires, a nested group flattened", () => {
+  const item = stageSchema.properties.pipelines.additionalProperties.properties.stages.items;
+  const fields = newEntryFields(item);
+  assert.deepEqual(fields.map(f => [f.path.join("."), f.initial]), [["name", ""], ["role", "write"], ["caps.turns", ""], ["caps.seconds", ""]]);     // a choice starts at its first value; the optional `when` is not asked
+  const values = {name: "review", role: "read", "caps.turns": "30", "caps.seconds": "600"};
+  assert.equal(entryReady(fields, values), true);
+  assert.equal(entryReady(fields, {...values, "caps.turns": "0"}), false);          // the schema's bound
+  assert.equal(entryReady(fields, {...values, name: ""}), false);
+  assert.deepEqual(entryOf(fields, values), {name: "review", role: "read", caps: {turns: 30, seconds: 600}});
+});
+
+test("the settings that name an entry are found, a reference to the stages of the same pipeline only inside it", () => {
+  const rows = [[["pipelines", "a", "proposals_from"], "fix"], [["pipelines", "b", "proposals_from"], "fix"], [["pipelines", "a", "stages", "fix", "role"], "fix"]];
+  assert.deepEqual(referrers(stageSchema, rows, "stages", "fix", ["pipelines", "a"]), [["pipelines", "a", "proposals_from"]]);
+  assert.deepEqual(referrers(stageSchema, rows, "stages", "other", ["pipelines", "a"]), []);
 });

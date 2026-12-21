@@ -8,7 +8,7 @@ const FREE_TOP = ["usage", "limits", "ask", "term", "work"];
 
 const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
 
-const keyOfList = path => path.length === 1 && path[0] === "projects" ? "id"
+export const keyOfList = path => path.length === 1 && path[0] === "projects" ? "id"
                         : path.length === 3 && path[0] === "pipelines" && path[2] === "stages" ? "name" : null;          // settings.KEYED; a test compares the two
 
 export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -158,3 +158,30 @@ export const valueText = value => value == null ? "" : typeof value === "string"
 
 /** The mark on a setting row that says where its value comes from: only an overlay value is marked, since every other value is the file's and the mark said nothing. */
 export const sourceMark = fromOverlay => fromOverlay ? "overlay" : null;
+
+/**
+ * The config with an entry added to, or taken out of, the keyed list at `listPath` (copies; the argument is not changed). The tables above a keyed list are
+ * tables of names (`pipelines.<name>`), so the list's parent is reached by plain keys. An entry that is already there is replaced.
+ * @param {any} root
+ * @param {string[]} listPath
+ * @param {string} key the name of the list's identity field
+ * @param {any} entry
+ */
+export function withEntry(root, listPath, key, entry) {
+  const out = JSON.parse(JSON.stringify(root));
+  const parent = listPath.slice(0, -1).reduce((node, step) => node[step], out);
+  const name = listPath[listPath.length - 1];
+  const list = Array.isArray(parent[name]) ? parent[name] : (parent[name] = []);
+  const at = list.findIndex(e => e[key] === entry[key]);
+  if (at >= 0) list[at] = entry; else list.push(entry);
+  return out;
+}
+
+/** @param {any} root @param {string[]} listPath @param {string} key @param {string} identity the identity of the entry to take out */
+export function withoutEntry(root, listPath, key, identity) {
+  const out = JSON.parse(JSON.stringify(root));
+  const parent = listPath.slice(0, -1).reduce((node, step) => node[step], out);
+  const name = listPath[listPath.length - 1];
+  parent[name] = parent[name].filter(e => e[key] !== identity);
+  return out;
+}

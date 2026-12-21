@@ -349,6 +349,29 @@ class SettingsRoutes(Fixture):
             self.assertEqual(out["refused"], "selftest", out)
 
 
+class RemoveEntry(Fixture):
+    """The page removes a project or a stage with `_remove` in the overlay (design S12); what still names it makes the save fail."""
+
+    def test_a_stage_that_the_pipeline_names_cannot_be_removed(self):
+        raw = copy.deepcopy(self.raw)
+        name = next(iter(raw["pipelines"]))
+        last = raw["pipelines"][name]["stages"][-1]["name"]
+        raw["pipelines"][name]["proposals_from"] = last
+        merged = settings.merge(raw, {"pipelines": {name: {"stages": [{"name": last, "_remove": True}]}}})
+        with self.assertRaises(config.ConfigError) as caught:
+            config.parse(merged)
+        self.assertEqual(caught.exception.problems[0]["path"], ["pipelines", name])
+        self.assertIn("proposals_from", caught.exception.problems[0]["message"])
+
+    def test_a_stage_nothing_names_is_removed_and_a_new_one_is_added(self):
+        raw = copy.deepcopy(self.raw)
+        name = next(iter(raw["pipelines"]))
+        stages = [s["name"] for s in raw["pipelines"][name]["stages"]]
+        new = {"name": "extra", "role": "read", "agent": "author", "prompt": raw["pipelines"][name]["stages"][-1]["prompt"], "caps": {"turns": 5, "seconds": 60}}
+        merged = settings.merge(raw, {"pipelines": {name: {"stages": [{"name": stages[-1], "_remove": True}, new]}}})
+        self.assertEqual([s.name for s in config.parse(merged).pipelines[name].stages], [*stages[:-1], "extra"])
+
+
 class Startup(Fixture):
     def test_an_overlay_that_stops_the_config_parsing_is_named_with_the_way_out(self):
         with open(settings.path(self.state_dir), "w") as f:
