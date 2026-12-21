@@ -677,6 +677,41 @@ class Caps(Base):
             time.sleep(0.05)
         self.assertIsNone(r.run_view(r.store.run(run_id))["stage"]["tool"])             # a stage that is not running has no tool
 
+    def test_reading_a_running_stage_holds_neither_the_runner_lock_nor_the_stores_across_the_file_read(self):
+        """SWYD-35: the log's modified time is read with no lock held, so a slow disk cannot stall the runner or the web server behind a lock."""
+        self.behavior({"author": {"rounds": 1, "sleep": 6}})
+        r = self.make()
+        out = r.dispatch("ex", "1")
+        self.assertIn("run_id", out, out)
+        run_id = out["run_id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (r.store.stages(run_id) and r.store.stages(run_id)[0]["status"] == "running"):
+            time.sleep(0.05)
+        free, real_stat, mine = [], os.stat, threading.get_ident()
+
+        def free_of(lock):                                    # another thread can take it, so this one does not hold it
+            got = []
+            thread = threading.Thread(target=lambda: got.append(lock.acquire(blocking=False)) or (got[0] and lock.release()))
+            thread.start()
+            thread.join()
+            return got[0]
+
+        def watching(path, *args, **kwargs):
+            if str(path).endswith(".jsonl") and threading.get_ident() == mine:         # the stage's own threads stat their files too, and may hold a lock for it
+                free.append((free_of(r.lock), free_of(r.store.lock)))
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(os, "stat", watching):
+            r.runs_cache = None
+            r.runs_state()
+            r.run_view(r.store.run(run_id))
+        self.assertTrue(free, "the log's time was never read")
+        self.assertEqual(set(free), {(True, True)})
+        r.stop(run_id)
+        deadline = time.monotonic() + 15
+        while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+
     def test_a_stage_over_its_turn_cap_ends_capped(self):
         self.behavior({"author": {"subtype": "error_max_turns", "is_error": True, "exit": 1, "turns": 51, "text": ""}})
         r = self.make()
