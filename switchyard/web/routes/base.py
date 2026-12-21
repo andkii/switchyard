@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from .. import Server
+    from ...runs.runner import Runner
 
 
 class RouteBase(BaseHTTPRequestHandler):
@@ -15,6 +16,14 @@ class RouteBase(BaseHTTPRequestHandler):
     query: dict[str, list[str]]
     MAX_FIELD: int
     MAX_ANSWER: int
+
+    @property
+    def runner(self) -> "Runner":
+        """The server's runner, for the routes that are answered with `no_runner()` before they get here when there is none."""
+        runner = self.server.runner
+        if runner is None:
+            raise RuntimeError("this route needs a runner and the server has none")
+        return runner
 
     if TYPE_CHECKING:
         def send_json(self, code: int, value: Any) -> None: ...

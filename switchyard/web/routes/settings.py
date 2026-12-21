@@ -97,7 +97,7 @@ class SettingsRoutes(RouteBase):
         except config_module.ConfigError as err:
             return f"the saved config is not valid: {err}"
         projects = {p.id: p for p in saved.projects}
-        for run in self.server.runner.store.runs(active_only=True):
+        for run in self.runner.store.runs(active_only=True):
             project = projects.get(run["project"])
             kind = (json.loads(run["task_snapshot"]).get("kind") or project.default_kind) if project else None
             if project is None or kind not in saved.pipelines:

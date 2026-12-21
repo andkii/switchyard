@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+from typing import Any, Callable
 from dataclasses import asdict
 
 from ..integrations import githost, tracker
@@ -62,7 +63,7 @@ class Collector:
 
     def default_sources(self):
         agents, projects, usage = self.config.agents, self.config.projects, self.config.usage
-        sources = {"tasks": self.read_tasks, "prs": self.read_prs}
+        sources: dict[str, Callable[[], Any]] = {"tasks": self.read_tasks, "prs": self.read_prs}
         if "claude" in agents:
             sources["hand_sessions"] = lambda: [dict(asdict(s), project=project_of(s.cwd, projects),
                                                       activity=claude.session_activity(s))
@@ -74,7 +75,7 @@ class Collector:
         return sources
 
     def read_tasks(self):
-        out = {}
+        out: dict[str, Any] = {}
         for project in self.config.projects:
             command = self.config.trackers[project.tracker]
             try:
@@ -92,7 +93,7 @@ class Collector:
         return out
 
     def read_prs(self):
-        out = {}
+        out: dict[str, Any] = {}
         for project in self.config.projects:
             try:
                 out[project.id] = [asdict(pr) for pr in githost.open_prs(project.repo)]

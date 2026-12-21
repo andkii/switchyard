@@ -353,7 +353,7 @@ class Server(ThreadingHTTPServer):
         """The type of the failure only: a traceback can carry request text, and a settings request carries a secret."""
         kind, _, tb = sys.exc_info()
         where = traceback.extract_tb(tb)[-1] if tb else None      # file and line only, never the source text or the message
-        print(time.strftime("%H:%M:%S"), f"request error: {kind.__name__}" + (f" at {os.path.basename(where.filename)}:{where.lineno}" if where else ""),
+        print(time.strftime("%H:%M:%S"), f"request error: {kind.__name__ if kind else 'unknown'}" + (f" at {os.path.basename(where.filename)}:{where.lineno}" if where else ""),
               file=sys.stderr, flush=True)
 
     def restart_blocker(self):
@@ -391,12 +391,12 @@ class Server(ThreadingHTTPServer):
     def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.selftest_job = preflight.SelftestJob()
-        self.scheduler = None
+        self.scheduler: Scheduler | None = None
         if runner is not None:
             runner.hold = lambda: "a selftest is running from the page: it replaces the marker" if self.selftest_job.running else None
         self.setup, self.draft_error = setup, draft_error        # draft_error: the draft was not usable at start, and is ignored until discarded
         self.collector = collector
-        self.runner = runner
+        self.runner: Runner | None = runner
         self.config_path, self.running, self.execv = config_path, running, execv      # `running`: the merged raw config the server started with
         self.restarting = self.restart_requested = False
         self.settings_lock = threading.Lock()
@@ -425,7 +425,7 @@ class Server(ThreadingHTTPServer):
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)
                       if "claude" in config.agents else None)
-        self.terminals = (term.Terminals(config.term_max_open, config.agents["claude"].command, self.token)
+        self.terminals: term.Terminals | None = (term.Terminals(config.term_max_open, config.agents["claude"].command, self.token)
                           if "claude" in config.agents else None)
 
 
