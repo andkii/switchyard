@@ -24,3 +24,9 @@ switchyard = ["static/*", "static/js/*", "static/vendor/*", "prompts/*", "hooks/
 [tool.coverage.run]
 source = ["switchyard"]
 parallel = true          # one data file per process: the test files run in several
+
+[tool.pyrefly]
+project-includes = ["switchyard"]       # the tests are checked only where a change needs it
+python-version = "3.11"                 # the minimum in requires-python: the same answer on every Python that runs the check
+preset = "default"                      # the checker's own default; `basic` is what it falls back to with no configuration
+baseline = "pyrefly-baseline.json"      # the errors there were when the check began; a new one fails the check, and the file only shrinks

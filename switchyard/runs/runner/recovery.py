@@ -87,7 +87,7 @@ class Recovery(RunnerBase):
             self.event("stage_finalised_from_log", {"seq": last["seq"], "name": last["name"], "status": status}, run_id)
         except (OSError, KeyError, ValueError, TypeError, StopIteration) as err:          # a log or a config that cannot be read: the run is decided as before
             self.event("run_error", {"error": f"finalise from log: {type(err).__name__}: {err}"}, run_id)
-        return self.store.run(run_id)
+        return self.store.run(run_id) or run                  # the row is there: it was just read
 
     def continue_interrupted(self, run):
         """A stage row still `running` whose process is gone and whose log has no `result` line was cut off by the death of the server. Its agent session is
@@ -106,7 +106,7 @@ class Recovery(RunnerBase):
             return run
         if self.store.interrupt_stage(run_id, last["seq"], index, INTERRUPTED, CONTINUE_PROMPT):
             self.event("stage_interrupted", {"seq": last["seq"], "name": last["name"]}, run_id)
-        return self.store.run(run_id)
+        return self.store.run(run_id) or run                  # the row is there: it was just read
 
     def resume_point(self, run, pipeline):
         """The index of the stage a run goes on with after the server that ran it died: the position the run stored (docs/designs/durable-runs.md R1),

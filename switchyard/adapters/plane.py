@@ -212,6 +212,8 @@ class Plane:
             except (OSError, http.client.HTTPException) as err:     # timeouts, refused connections, bad responses
                 self.local.conn = None
                 raise RuntimeError(f"{method} {path}: {type(err).__name__}: {err}") from None
+        else:                                   # not reached: the second attempt either breaks or raises; this says so to the type checker
+            raise RuntimeError(f"{method} {path}: no response")
         if resp.status >= 400:
             raise RuntimeError(f"{method} {path}: HTTP {resp.status}")
         return json.loads(raw) if raw else {}

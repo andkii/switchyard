@@ -1,0 +1,634 @@
+{
+  "errors": [
+    {
+      "column": 52,
+      "path": "switchyard/cli/doctor.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `str.join` called with arguments: (list[bool | list[Unknown] | Any])",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "switchyard/cli/doctor.py",
+      "name": "unsupported-operation",
+      "concise_description": "`+=` is not supported between `int` and `str`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "switchyard/cli/doctor.py",
+      "name": "unsupported-operation",
+      "concise_description": "`+=` is not supported between `int` and `None`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "switchyard/cli/doctor.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of type `dict[@_, @_] | str | Unknown | None` has no attribute `items`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "switchyard/cli/preflight.py",
+      "name": "bad-assignment",
+      "concise_description": "`Literal[1] | Unknown` is not assignable to attribute `code` with type `None`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `name` with type `str` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `role` with type `Literal['read', 'write']` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `agent` with type `str` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `prompt` with type `str` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `when` with type `Literal['after_fix', 'always', 'on_findings']` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `asks` with type `bool` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `model` with type `str | None` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `effort` with type `str | None` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `Caps | Unknown` is not assignable to parameter `work` with type `str | None` in function `switchyard.core.model.StageSpec.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "switchyard/configuration/config.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Command` has no attribute `env`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "switchyard/configuration/config.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Command` has no attribute `secrets`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/configuration/config.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Command` has no attribute `state_dir`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "switchyard/configuration/defaults.py",
+      "name": "unsupported-operation",
+      "concise_description": "Cannot set item in `dict[str, dict[str, dict[str, list[dict[str, bool | str | dict[str, int]] | dict[str, str | dict[str, int]]] | str | dict[str, int]]]]`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "switchyard/configuration/defaults.py",
+      "name": "unsupported-operation",
+      "concise_description": "Cannot set item in `dict[str, dict[str, dict[str, list[dict[str, bool | str | dict[str, int]] | dict[str, str | dict[str, int]]] | str | dict[str, int]]]]`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "switchyard/configuration/schema.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `pydantic.fields.Field` called with arguments: (title=Literal['Id'], description=Literal['Other settings and the run history refer to a project by this; it cannot be changed once saved.'], json_schema_extra=dict[str, bool])",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "switchyard/configuration/schema.py",
+      "name": "bad-assignment",
+      "concise_description": "`_MISSING_TYPE | Any` is not assignable to `Literal['claude', 'codex']`",
+      "severity": "error"
+    },
+    {
+      "column": 65,
+      "path": "switchyard/configuration/schema.py",
+      "name": "bad-assignment",
+      "concise_description": "`_MISSING_TYPE | Any` is not assignable to `str`",
+      "severity": "error"
+    },
+    {
+      "column": 81,
+      "path": "switchyard/configuration/schema.py",
+      "name": "bad-assignment",
+      "concise_description": "`_MISSING_TYPE | Any` is not assignable to `str`",
+      "severity": "error"
+    },
+    {
+      "column": 69,
+      "path": "switchyard/configuration/schema.py",
+      "name": "bad-assignment",
+      "concise_description": "`_MISSING_TYPE | Any` is not assignable to `str`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "switchyard/configuration/schema.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `pydantic.fields.Field` called with arguments: (title=Literal['Name'], description=Literal['Run history and other settings refer to a stage by its name (a stage named fix decides whether an after_fix stage runs); it cannot be changed once saved.'], json_schema_extra=dict[str, bool])",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "switchyard/configuration/schema.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `pydantic.fields.Field` called with arguments: (title=Literal['Output'], description=Literal['pr and design: must contain a write stage, and Switchyard pushes and opens the pull request; report: read stages only. It is what the pipeline is for, so it is chosen when the pipeline is made and not changed after.'], json_schema_extra=dict[str, bool])",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "switchyard/configuration/schema.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `pydantic.fields.Field` called with arguments: (title=Literal['Id'], description=Literal['Lower-case letters, digits and _. Scores are recorded under it, so it cannot be changed once saved.'], json_schema_extra=dict[str, bool])",
+      "severity": "error"
+    },
+    {
+      "column": 49,
+      "path": "switchyard/configuration/schema.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `pydantic.fields.Field` called with arguments: (title=Literal['Phase'], description=Literal['design first when present, then implement once per child task; a phase is added or removed, not renamed.'], json_schema_extra=dict[str, bool])",
+      "severity": "error"
+    },
+    {
+      "column": 101,
+      "path": "switchyard/configuration/setup.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `str.join` called with arguments: (dict[list[Unknown] | Any, dict[str | Any, list[Unknown] | Any]])",
+      "severity": "error"
+    },
+    {
+      "column": 40,
+      "path": "switchyard/runs/collector.py",
+      "name": "bad-assignment",
+      "concise_description": "`() -> list[dict[str, Unknown | None]]` is not assignable to dict key `hand_sessions` with type `(() -> dict[Unknown, dict[str, list[dict[str, Unknown]] | list[Unknown]]]) | (() -> dict[Unknown, list[dict[str, bool | int | str | Unknown]]])`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "switchyard/runs/collector.py",
+      "name": "bad-assignment",
+      "concise_description": "`() -> list[dict[str, Any]]` is not assignable to dict key `claude_usage` with type `(() -> dict[Unknown, dict[str, list[dict[str, Unknown]] | list[Unknown]]]) | (() -> dict[Unknown, list[dict[str, bool | int | str | Unknown]]])`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "switchyard/runs/collector.py",
+      "name": "bad-assignment",
+      "concise_description": "`() -> list[dict[str, Literal['claude', 'claude_rate_limit_event', 'claude_statusline', 'codex', 'codex_app_server', 'five_hour', 'seven_day'] | float | int]]` is not assignable to dict key `codex_usage` with type `(() -> dict[Unknown, dict[str, list[dict[str, Unknown]] | list[Unknown]]]) | (() -> dict[Unknown, list[dict[str, bool | int | str | Unknown]]])`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "switchyard/runs/collector.py",
+      "name": "bad-assignment",
+      "concise_description": "`str` is not assignable to dict value type `list[dict[str, bool | Unknown]] | list[dict[str, Literal['backlog', 'cancelled', 'completed', 'started', 'unstarted'] | str]]`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "switchyard/runs/collector.py",
+      "name": "unsupported-operation",
+      "concise_description": "Cannot set item in `dict[Unknown, list[dict[str, Literal['failing', 'none', 'passing', 'pending'] | bool | int | str]]]`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "switchyard/runs/runner/__init__.py",
+      "name": "bad-assignment",
+      "concise_description": "`None` is not assignable to attribute `runs_cache` with type `tuple[int, float, list[dict[str, Unknown]]]`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "switchyard/runs/runner/__init__.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "switchyard/runs/runner/__init__.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "switchyard/runs/runner/__init__.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "switchyard/runs/runner/__init__.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 56,
+      "path": "switchyard/runs/runner/__init__.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 59,
+      "path": "switchyard/runs/runner/__init__.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 65,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 94,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 111,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 127,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 50,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 67,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 51,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 44,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 16,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 63,
+      "path": "switchyard/runs/runner/finish.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 105,
+      "path": "switchyard/runs/runner/gates.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "switchyard/runs/runner/gates.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 88,
+      "path": "switchyard/runs/runner/gates.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "switchyard/runs/runner/gates.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "switchyard/runs/runner/gates.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "switchyard/runs/runner/gates.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 86,
+      "path": "switchyard/runs/runner/gates.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "switchyard/runs/runner/owner.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "switchyard/runs/runner/recovery.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "switchyard/runs/runner/recovery.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Recovery` has no attribute `end_stage`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "switchyard/runs/scheduler.py",
+      "name": "bad-argument-count",
+      "concise_description": "Expected 0 positional arguments, got 1 in function `Scheduler.check_crossings`",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "switchyard/runs/scheduler.py",
+      "name": "missing-argument",
+      "concise_description": "Missing argument `now` in function `Scheduler.rearm`",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "switchyard/runs/scheduler.py",
+      "name": "missing-argument",
+      "concise_description": "Missing argument `now` in function `Scheduler.observe_prs`",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "switchyard/runs/scheduler.py",
+      "name": "missing-argument",
+      "concise_description": "Missing argument `now` in function `Scheduler.dispatch_ready`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "switchyard/runs/scheduler.py",
+      "name": "bad-assignment",
+      "concise_description": "`str` is not assignable to attribute `last_error` with type `None`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "switchyard/runs/scheduler.py",
+      "name": "bad-assignment",
+      "concise_description": "`str | None` is not assignable to attribute `observer_error` with type `None`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "switchyard/runs/scheduler.py",
+      "name": "bad-assignment",
+      "concise_description": "`str` is not assignable to attribute `last_error` with type `None`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "switchyard/runs/verdict.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `group`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "switchyard/runs/workflow.py",
+      "name": "bad-assignment",
+      "concise_description": "`str` is not assignable to dict key `text` with type `None`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "switchyard/runs/workflow.py",
+      "name": "bad-assignment",
+      "concise_description": "`list[dict[str, list[str] | str]]` is not assignable to dict key `plan` with type `None`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "switchyard/runs/workflow.py",
+      "name": "bad-assignment",
+      "concise_description": "`str` is not assignable to dict key `plan_error` with type `None`",
+      "severity": "error"
+    },
+    {
+      "column": 60,
+      "path": "switchyard/web/__init__.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `__name__`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "switchyard/web/routes/runs.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `dispatch`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "switchyard/web/routes/runs.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `store`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "switchyard/web/routes/runs.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `answer`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "switchyard/web/routes/runs.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `stop`",
+      "severity": "error"
+    },
+    {
+      "column": 64,
+      "path": "switchyard/web/routes/runs.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `remove_worktree`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "switchyard/web/routes/runs.py",
+      "name": "unsupported-operation",
+      "concise_description": "`None` is not subscriptable",
+      "severity": "error"
+    },
+    {
+      "column": 16,
+      "path": "switchyard/web/routes/sessions.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `reserve`",
+      "severity": "error"
+    },
+    {
+      "column": 84,
+      "path": "switchyard/web/routes/sessions.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `max_open`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "switchyard/web/routes/sessions.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `max_open`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "switchyard/web/routes/sessions.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `serve`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "switchyard/web/routes/settings.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `NoneType` has no attribute `store`",
+      "severity": "error"
+    }
+  ]
+}

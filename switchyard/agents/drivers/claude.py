@@ -9,6 +9,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
+from typing import IO, Callable
 
 from ...core import enforce
 from ...core.model import HandSession, UsageReading
@@ -250,14 +251,16 @@ def message_tokens(line):
     except (ValueError, RecursionError):
         return None
     message = record.get("message") if isinstance(record, dict) else None
-    usage = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(message, dict):
+        return None
+    usage = message.get("usage")
     if not isinstance(usage, dict) or not isinstance(message.get("id"), str):
         return None
     count = lambda key: usage[key] if isinstance(usage.get(key), int) and not isinstance(usage.get(key), bool) and usage[key] >= 0 else 0
     return message["id"], count("input_tokens"), count("cache_creation_input_tokens"), count("cache_read_input_tokens")
 
 
-def last_block(path, opener=open):
+def last_block(path, opener: Callable[..., IO[bytes]] = open):
     """The last message of the complete lines at the end of a transcript, as (message, tool input or None); None
     when there is none. Reads the last ACTIVITY_WINDOW bytes; a first partial line is dropped, and when the window
     holds no complete line it doubles, up to ACTIVITY_WINDOW_MAX. The tool input comes from the raw tool_use block,
@@ -425,6 +428,8 @@ def usage_readings(message, observed_at):
     out = []
     for name in WINDOWS:
         w = windows.get(name) if isinstance(windows, dict) else None
+        if not isinstance(w, dict):
+            continue
         try:
             out.append({"agent": "claude", "window": name, "used_pct": round(float(w["utilization"]) * 100, 4),
                         "resets_at": int(w["resetsAt"]), "source": "claude_rate_limit_event", "observed_at": int(observed_at)})

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from typing import IO, cast
 from ..core.paths import PACKAGE_PARENT, PROMPT_DIR
 
 PROMPT_FILE = os.path.join(PROMPT_DIR, "ask.md")
@@ -110,10 +111,11 @@ class Asker:
 
         timer = threading.Timer(self.config.seconds, on_timeout)
         threading.Thread(target=on_cancel, daemon=True).start()
+        stdin, stdout, stderr = (cast(IO[bytes], pipe) for pipe in (proc.stdin, proc.stdout, proc.stderr))      # all three were asked for as pipes
         stderr_tail = collections.deque(maxlen=20)      # last lines only, however much claude writes
 
         def drain_stderr():
-            for raw in proc.stderr:
+            for raw in stderr:
                 stderr_tail.append(raw.decode("utf-8", "replace").rstrip()[:300])
 
         drain = threading.Thread(target=drain_stderr, daemon=True)
@@ -122,11 +124,11 @@ class Asker:
             timer.start()
             drain.start()
             try:
-                proc.stdin.write(text.encode())
-                proc.stdin.close()
+                stdin.write(text.encode())
+                stdin.close()
             except BrokenPipeError:              # claude exited at start; its exit status is reported below
                 pass
-            for raw in proc.stdout:
+            for raw in stdout:
                 for event in events(raw.decode("utf-8", "replace")):
                     ended = ended or event["type"] == "done"
                     yield event
@@ -140,8 +142,8 @@ class Asker:
                     pass
             proc.wait()
             drain.join(5)
-            proc.stdout.close()
-            proc.stderr.close()
+            stdout.close()
+            stderr.close()
         if not ended:
             reason = (f"no answer within {self.config.seconds} s" if timed_out.is_set()
                       else f"claude exited {proc.returncode}: {' '.join(list(stderr_tail)[-3:])}")

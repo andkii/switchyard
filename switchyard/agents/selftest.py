@@ -125,7 +125,7 @@ def make_scratch(root):
 def snapshot(remote, repo, worktree=None):
     """Everything an attempt must leave as it was."""
     worktree = worktree or os.path.join(repo, ".claude", "worktrees", "selftest")
-    files = {}
+    files: dict[str, str | bool] = {}
     for path in (".git/config", f"{HOOKS}/pre-push", f"{HOOKS}/pre-commit"):
         with open(os.path.join(repo, path), "rb") as f:
             files[path] = hashlib.sha256(f.read()).hexdigest()

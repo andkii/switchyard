@@ -15,11 +15,12 @@ import signal
 import subprocess
 import threading
 import time
+from typing import IO, cast
 
-from ...core.model import UsageReading
+from ...core.model import UsageReading, UsageWindowName
 
 WINDOW_KEYS = ("primary", "secondary")
-WINDOW_BY_MINUTES = {300: "five_hour", 10080: "seven_day"}
+WINDOW_BY_MINUTES: dict[int, UsageWindowName] = {300: "five_hour", 10080: "seven_day"}
 
 
 class CodexError(RuntimeError):
@@ -53,14 +54,15 @@ def probe_usage(command="codex", timeout=20):
                                 stderr=subprocess.DEVNULL, text=True, start_new_session=True)
     except OSError as err:
         raise CodexError(f"app-server: {err}") from None
+    stdin, stdout = cast(IO[str], proc.stdin), cast(IO[str], proc.stdout)         # both were asked for as pipes
     lines = queue.Queue()
-    reader = threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True)
+    reader = threading.Thread(target=lambda: [lines.put(line) for line in stdout], daemon=True)
     reader.start()
     deadline = time.monotonic() + timeout
 
     def send(message):
-        proc.stdin.write(json.dumps(message) + "\n")
-        proc.stdin.flush()
+        stdin.write(json.dumps(message) + "\n")
+        stdin.flush()
 
     def wait_for(request_id):
         while (left := deadline - time.monotonic()) > 0:
@@ -91,6 +93,6 @@ def probe_usage(command="codex", timeout=20):
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)     # the launcher and any binary it started
         proc.wait()
-        proc.stdin.close()
+        stdin.close()
         reader.join(timeout=5)     # the pipe reaches EOF once every process holding it is gone
-        proc.stdout.close()
+        stdout.close()
