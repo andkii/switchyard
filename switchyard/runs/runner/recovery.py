@@ -9,6 +9,7 @@ import signal
 import threading
 import time
 
+from ...agents.drivers import claude
 from .types import Active, process_start
 from .base import RunnerBase
 
@@ -19,6 +20,7 @@ class Recovery(RunnerBase):
         so its claim is released, and tell the ticket. A run waiting for an answer is left alone."""
         for run in self.store.runs(active_only=True):
             self.kill_orphans(run)
+            run = self.finalise_from_log(run)
             if self.waiting_run(run["id"]) is not None:
                 continue
             if self.resume(run):
@@ -54,6 +56,29 @@ class Recovery(RunnerBase):
             while process_start(pid) == started and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.event("orphan_killed", {"seq": stage["seq"], "pid": pid, "gone": process_start(pid) != started}, run["id"])
+
+    def finalise_from_log(self, run):
+        """A stage row left `running` whose process is gone and whose log holds the `result` line ended while the server was down: it is finalised
+        as if the process had just ended (docs/designs/durable-runs.md R6), read back through `claude.read_stage` like a live stage. Its exit code is
+        unknown, stored as null, and judged as 0 because the CLI wrote its result. A log with no `result` line leaves the row as it is. Returns the
+        run row, read again."""
+        run_id = run["id"]
+        stages = self.store.stages(run_id)
+        last = stages[-1] if stages else None
+        if last is None or last["status"] != "running" or (last["pid"] and process_start(last["pid"]) == last["pid_started"]):
+            return run
+        try:
+            with open(os.path.join(self.config.server.state_dir, "logs", run_id, f"{last['seq']}.jsonl")) as log:
+                read = claude.read_stage(log.readlines(), observed_at=self.clock())
+            if not read.saw_result:
+                return run
+            project, task, pipeline = self.context(run)
+            spec = self.spec_of(pipeline, last)
+            status, _ = self.end_stage(run, pipeline, spec, last["seq"], last["name"], read, 0, Active(project.author), None)
+            self.event("stage_finalised_from_log", {"seq": last["seq"], "name": last["name"], "status": status}, run_id)
+        except (OSError, KeyError, ValueError, TypeError, StopIteration) as err:          # a log or a config that cannot be read: the run is decided as before
+            self.event("run_error", {"error": f"finalise from log: {type(err).__name__}: {err}"}, run_id)
+        return self.store.run(run_id)
 
     def resume_point(self, run, pipeline):
         """The index of the stage a run goes on with after the server that ran it died: the position the run stored (docs/designs/durable-runs.md R1),
