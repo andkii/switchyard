@@ -59,6 +59,10 @@ class RunViews(RunnerBase):
         return {"input": add("input_tokens"), "output": add("output_tokens"), "cache_write": add("cache_write_tokens"), "cache_read": add("cache_read_tokens"),
                 "cost_usd": round(add("cost_usd"), 6), "stages": len(have), "of": len(stages)}
 
+    def figures_for(self, runs):
+        """`figures_of` over every stage of the given run rows: what a task or a design has cost over all its runs (SWYD-35, SWYD-54)."""
+        return self.figures_of([s for r in runs for s in self.store.stages(r["id"])])
+
     def run_view(self, run, reviewed=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
@@ -129,7 +133,8 @@ class RunViews(RunnerBase):
                                                   "model", "effort", "model_seen", "model_reason", "plugins", *STAGE_FIGURE_COLUMNS)}
                             for s in self.store.stages(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
-                    proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events), chain=self.chain_of(run))
+                    proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events), chain=self.chain_of(run),
+                    task_figures=self.figures_for(self.store.runs_of(run["project"], run["task_ref"])))
 
     INTERVENTIONS = ("answer", "stop", "stop (waiting run)", "remove worktree")
 

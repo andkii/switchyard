@@ -17,6 +17,8 @@ interface Pr { number: number; title: string; url: string; branch: string; draft
 
 interface Usage { agent: string; window: string; used_pct: number; resets_at: number; source: string; observed_at: number }
 
+interface Figures { input: number; output: number; cache_write: number; cache_read: number; cost_usd: number; stages: number; of: number }
+
 interface RunStage { seq: number; name: string; agent: string; status: string; started_at: number | null; turns: number | null;
                      last_output_at: number | null; tool: string | null; tokens: {input: number; cache_write: number; cache_read: number} | null; stall_after: number; caps: {turns: number; seconds: number} | null }
 
@@ -25,7 +27,7 @@ interface Run { id: string; project: string; task_ref: string | null; key: strin
                 plan_id: string | null; workflow_state: string | null; stage: RunStage | null; turns: number; seconds: number;
                 run_caps: {turns: number; seconds: number} | null; pr_url: string | null; questions: string[] | null; reviewed: boolean;
                 position: {phase: string | null; next_stage: string | null};
-                figures: {input: number; output: number; cache_write: number; cache_read: number; cost_usd: number; stages: number; of: number} | null }
+                figures: Figures | null; task_figures?: Figures | null }
 
 interface WorkflowChild { plan_id: string; task_ref: string; task_key: string; depends_on: string[]; dropped: boolean }
 

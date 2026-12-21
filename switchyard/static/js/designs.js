@@ -4,6 +4,7 @@ import {el, empty, fold, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act, notice} from "./notice.js";
 import {capsText, openRun} from "./runs.js";
+import {totalText} from "./runmodel.js";
 import {show, state} from "./state.js";
 import {designPrOpen, designPrText, piecesByDependency} from "./taskmodel.js";
 
@@ -86,6 +87,7 @@ function workflowNodes(d) {
   /** @type {any[]} */
   const nodes = [el("div", {class: "meta"}, ...[d.project, d.task_ref, d.kind, FLOW_STATE[d.state] || d.state, `${d.revisions}/${d.max_revisions} revisions`,
     designPrText(state.snapshot, d)].filter(Boolean).map(m => el("span", null, m)))];
+  if (totalText(d.figures)) nodes.push(el("p", {class: "muted"}, "All its runs: " + totalText(d.figures)));          // the design's and its pieces' runs together (SWYD-36)
   for (const problem of doc.problems || []) nodes.push(el("div", {class: "err"}, problem));
   if (d.graph && d.graph.nodes.length) nodes.push(el("div", {class: "flowwrap"}, flowGraph(d.graph)));
   // The runs of the graph that are working now, with the live fields of the Running panel (SWYD-35): the stage, its time and turns against the caps, the tool in use, the last output.

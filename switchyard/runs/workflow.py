@@ -614,7 +614,7 @@ class Workflows:
         children = self.store.children_of(workflow_id)
         reviews = [{"run_id": r["id"], "stage": s["name"], "seq": s["seq"], "output": s["output"]}
                    for r in runs for s in self.store.stages(r["id"]) if any(x["seq"] == s["seq"] for x in scores[r["id"]])]
-        return dict(self.view(row), design_branch=row["design_branch"], transitions=self.store.transitions_of(workflow_id),
+        return dict(self.view(row), figures=self.runner.figures_for(self.store.runs_of_workflow(workflow_id)), design_branch=row["design_branch"], transitions=self.store.transitions_of(workflow_id),
                     runs=run_rows, scores=scores, max_revisions=self.definition(row).max_revisions,
                     children=children, design_changes=self.design_changes(row) if row["state"] == "rework" else [],
                     reviews=reviews, graph=graph(row["state"], run_rows, reviews, children), document=self.document(row))

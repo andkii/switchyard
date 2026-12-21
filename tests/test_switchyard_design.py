@@ -310,6 +310,18 @@ class Design(DesignBase):
         with self.assertRaisesRegex(workflow.WorkflowError, "only a design that awaits you"):
             self.flows.approve(wid, sha)
 
+    def test_the_detail_sums_what_every_run_of_the_design_cost(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        self.assertIsNone(self.flows.detail(wid)["figures"])                          # nothing recorded yet
+        runs = self.r.store.runs_of_workflow(wid)
+        for run in runs:
+            for stage in self.r.store.stages(run["id"]):
+                self.r.store.update_stage(run["id"], stage["seq"], input_tokens=10, output_tokens=20, cache_write_tokens=30, cache_read_tokens=40, cost_usd=0.5)
+        total = sum(len(self.r.store.stages(run["id"])) for run in runs)
+        figures = self.flows.detail(wid)["figures"]
+        self.assertEqual((figures["input"], figures["output"], figures["cost_usd"], figures["stages"]), (10 * total, 20 * total, 0.5 * total, total))
+
     def test_the_detail_carries_the_document_the_plan_the_reviews_and_the_owners_comments(self):
         out = self.start()
         wid = out["workflow_id"]
