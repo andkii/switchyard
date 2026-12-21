@@ -964,6 +964,7 @@ class Resume(Base):
         def running(r, run_id):
             r.store.add_stage(run_id, 2, "review", "claude", "queued", str(uuid.uuid4()))
             r.store.update_stage(run_id, 2, status="running", started_at=r.store.now())
+            os.unlink(os.path.join(self.dir, "state", "logs", run_id, "2.jsonl"))       # the process died before it wrote a result: a log with one is finalised (FromLog)
         self.still_fails(running)
 
     def test_a_stale_selftest_marker_still_fails_the_run(self):
@@ -1050,6 +1051,57 @@ class OrphanStage(Base):
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
         self.assertIsNone(runner.process_start(proc.pid))                                # gone: no such process
+
+
+class FromLog(Base):
+    """A stage that ended while the server was down is finalised from its log (docs/designs/durable-runs.md R6)."""
+
+    lost = Resume.lost
+
+    def setUp(self):
+        super().setUp()
+        self.behavior({"review": {"text": PASS}})
+
+    def running(self, r, nolog=False):
+        def forge(run_id):
+            r.store.db.execute("UPDATE stages SET status = 'running', ended_at = NULL, exit_code = NULL, output = NULL, turns = NULL, pid = NULL, pid_started = NULL "
+                               "WHERE run_id = ? AND seq = 1", (run_id,))
+            r.store.db.execute("UPDATE runs SET phase = 'stages', next_stage = 0 WHERE id = ?", (run_id,))
+            if nolog:
+                os.unlink(os.path.join(self.dir, "state", "logs", run_id, "1.jsonl"))
+        return forge
+
+    def test_a_running_stage_with_a_result_line_in_its_log_is_finalised_and_the_run_goes_on(self):
+        r = self.make()
+        r2, run_id = self.lost(r, self.running(r))
+        first = r2.store.stages(run_id)[0]
+        self.assertEqual((first["status"], first["exit_code"], first["output"]), ("succeeded", None, "done"))
+        self.assertEqual([s["name"] for s in r2.store.stages(run_id)], ["author", "review"])
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(len(self.records("author")), 1)                         # the author did not run again
+        self.assertEqual([e["data"]["status"] for e in r2.store.events(run_id, "stage_finalised_from_log")], ["succeeded"])
+
+    def test_a_running_stage_with_no_result_line_still_fails_the_run(self):
+        r = self.make()
+        def forge(run_id):
+            self.running(r)(run_id)
+            path = os.path.join(self.dir, "state", "logs", run_id, "1.jsonl")
+            with open(path) as f:
+                kept = [line for line in f if '"type":"result"' not in line.replace(" ", "")]
+            with open(path, "w") as f:
+                f.writelines(kept)
+        r2, run_id = self.lost(r, forge)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
+        self.assertEqual(r2.store.events(run_id, "stage_finalised_from_log"), [])
+        self.assertEqual(len(self.records("author")), 1)
+
+    def test_a_stage_that_asked_questions_while_the_server_was_down_leaves_the_run_waiting(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make()
+        r2, run_id = self.lost(r, self.running(r))
+        self.assertEqual(r2.store.stages(run_id)[0]["status"], "needs_input")
+        self.assertEqual(r2.store.run(run_id)["phase"], "waiting")
+        self.assertIsNotNone(r2.waiting_run(run_id))
 
 
 class Dying(Base):

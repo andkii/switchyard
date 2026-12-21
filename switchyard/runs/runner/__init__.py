@@ -450,16 +450,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             read = claude.read_stage(list(lines), observed_at=self.clock())
             for r in read.readings:
                 self.event("usage", r, run_id)
-            status, output = self.stage_status(spec, read, code, active)
-            if status == "succeeded" and spec.role == "read":
-                status, output = self.score_stage(run, seq, status, output)
-            with self.store.transaction():             # the stage's end and the run's new position together: a restart finds both or neither
-                self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=code, output=output,
-                                        cli_version=read.cli_version, model_seen=read.model,
-                                        **({"session_id": read.session_id} if read.session_id else {}))
-                index = pipeline.stages.index(spec)
-                self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
-            self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": code}, run_id)
+            status, output = self.end_stage(run, pipeline, spec, seq, name, read, code, active, code)
             return {"status": status, "output": output}
         except Exception as err:                                   # never leave the stage row `running`
             if proc is not None:
@@ -479,6 +470,23 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
                 os.unlink(settings_path)
             except OSError:
                 pass
+
+    def end_stage(self, run, pipeline, spec, seq, name, read, code, active, exit_code):
+        """What a stage's end writes, for a stage that ended in this server and for one finalised from its log after a restart: its status and
+        output from what it said (`code` is the exit code the status is judged by, `exit_code` the one stored), the scores of a review, and the
+        row and the run's new position in one transaction. Returns (status, output)."""
+        run_id = run["id"]
+        status, output = self.stage_status(spec, read, code, active)
+        if status == "succeeded" and spec.role == "read":
+            status, output = self.score_stage(run, seq, status, output)
+        with self.store.transaction():             # the stage's end and the run's new position together: a restart finds both or neither
+            self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=exit_code, output=output,
+                                    cli_version=read.cli_version, model_seen=read.model,
+                                    **({"session_id": read.session_id} if read.session_id else {}))
+            index = pipeline.stages.index(spec)
+            self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
+        self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": exit_code}, run_id)
+        return status, output
 
     @staticmethod
     def write_prompt(proc, prompt):
