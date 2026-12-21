@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
-import {BAD_OUTCOME, chainNote, costText, figureText, needsRuns, positionText, silentFor, stalled, taskKey, totalText} from "./runmodel.js";
+import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, silentFor, stalled, taskKey, totalText} from "./runmodel.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
@@ -18,6 +18,7 @@ export function capsText(r) {
   const quiet = silentFor(r, now());
   return [st.name, `${mmss(sec)}${c ? "/" + mmss(c.seconds) : ""}`, `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`,
           ...(r.status === "running" && st.tool ? [`· ${st.tool}`] : []),
+          ...(r.status === "running" && st.tokens ? [`· ${liveTokensText(st.tokens)}`] : []),
           ...(quiet === null ? [] : [`· output ${quiet < 5 ? "now" : mmss(quiet) + " ago"}${stalled(r, now()) ? " (quiet: may be stuck)" : ""}`])].join(" ");
 }
 

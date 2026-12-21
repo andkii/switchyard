@@ -241,6 +241,22 @@ def tool_in_use(line):
     return names[-1][:TOOL_NAME_MAX] if names else None
 
 
+def message_tokens(line):
+    """(message id, input, cache write, cache read) of one `assistant` line of the stage stream, or None (not JSON, no id, or no counts). Numbers only. A message
+    is written once per content block with the same id, so the caller keeps the last of each id; the counts of the messages then add up to the `result`
+    line's, which measured exactly on a real log. The output count of these lines is not used: it was 26 against 2574 on the same log (SWYD-35)."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    message = record.get("message") if isinstance(record, dict) else None
+    usage = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(usage, dict) or not isinstance(message.get("id"), str):
+        return None
+    count = lambda key: usage[key] if isinstance(usage.get(key), int) and not isinstance(usage.get(key), bool) and usage[key] >= 0 else 0
+    return message["id"], count("input_tokens"), count("cache_creation_input_tokens"), count("cache_read_input_tokens")
+
+
 def last_block(path, opener=open):
     """The last message of the complete lines at the end of a transcript, as (message, tool input or None); None
     when there is none. Reads the last ACTIVITY_WINDOW bytes; a first partial line is dropped, and when the window

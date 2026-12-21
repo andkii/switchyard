@@ -1,7 +1,7 @@
 // The rules of runmodel.js: what waits for the owner, and which runs fold into which. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey, costText, figureText, tokenText, totalText} from "../../switchyard/static/js/runmodel.js";
+import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey, costText, liveTokensText, figureText, tokenText, totalText} from "../../switchyard/static/js/runmodel.js";
 
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
@@ -126,4 +126,9 @@ test("a run row says what the run has cost so far, nothing when no cost was reco
   assert.equal(costText({cost_usd: 0.2119}, "running"), "USD 0.21 so far");
   assert.equal(costText({cost_usd: 0.2119}, "ended"), "USD 0.21");
   assert.equal(costText({cost_usd: 0}, "ended"), "");
+});
+
+test("a running stage says the tokens it has used so far", () => {
+  assert.equal(liveTokensText({input: 5, cache_write: 1234, cache_read: 210000}), "5 in, cache 1.2k written, 210.0k read so far");
+  assert.equal(liveTokensText(null), "");
 });

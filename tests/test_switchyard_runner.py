@@ -62,6 +62,9 @@ print(json.dumps(dict({"type": "system", "subtype": "init", "session_id": sessio
 for _ in range(b.get("rounds", 0)):                            # tool rounds before the sleep: an assistant line, then its tool result
     print(json.dumps({"type": "assistant", "message": {"id": "m", "content": []}}), flush=True)
     print(json.dumps({"type": "user", "message": {"role": "user", "content": []}}, separators=(",", ":")), flush=True)
+for i, u in enumerate(b.get("usage_rounds", [])):              # a message that says its counts, written twice (a text block and a tool block) with one id
+    for _ in range(2):
+        print(json.dumps({"type": "assistant", "message": {"id": "msg" + str(i), "content": [], "usage": dict(u, output_tokens=7)}}, separators=(",", ":")), flush=True)
 if b.get("open_tool"):                                         # a call whose result has not come: the stage is in the middle of this tool
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "x"}, {"type": "tool_use", "id": "t", "name": b["open_tool"],
                       "input": {"command": b["secret"]}}]}}, separators=(",", ":")), flush=True)
@@ -704,6 +707,35 @@ class Caps(Base):
         deadline = time.monotonic() + 15
         while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
             time.sleep(0.05)
+
+    def test_a_running_stage_counts_its_tokens_from_the_stream_once_per_message(self):
+        """SWYD-35: the page shows the input and cache tokens of a running stage; a message written twice counts once, and nothing but numbers is kept."""
+        secret = "sk-test-NOT-A-REAL-SECRET"
+        self.behavior({"author": {"sleep": 6, "usage_rounds": [{"input_tokens": 2, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 10, "note": secret},
+                                                              {"input_tokens": 3, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 200}]}})
+        r = self.make()
+        out = r.dispatch("ex", "1")
+        self.assertIn("run_id", out, out)
+        run_id = out["run_id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (r.run_view(r.store.run(run_id))["stage"] or {}).get("tokens"):
+            time.sleep(0.05)
+        view = r.run_view(r.store.run(run_id))
+        self.assertEqual(view["stage"]["tokens"], {"input": 5, "cache_write": 105, "cache_read": 210})
+        self.assertNotIn(secret, json.dumps(view))
+        r.stop(run_id)
+        deadline = time.monotonic() + 15
+        while r.store.run(run_id)["ended_at"] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNone(r.run_view(r.store.run(run_id))["stage"]["tokens"])                    # a stage that is not running has none; its row has the result line's figures
+
+    def test_message_tokens_reads_numbers_of_one_line_only(self):
+        line = lambda **m: json.dumps({"type": "assistant", "message": m})
+        self.assertEqual(claude.message_tokens(line(id="a", usage={"input_tokens": 2, "cache_read_input_tokens": 9})), ("a", 2, 0, 9))
+        self.assertIsNone(claude.message_tokens(line(usage={"input_tokens": 2})))                  # no id
+        self.assertIsNone(claude.message_tokens(line(id="a")))                                      # no counts
+        self.assertIsNone(claude.message_tokens("not json"))
+        self.assertEqual(claude.message_tokens(line(id="a", usage={"input_tokens": True, "cache_read_input_tokens": -1})), ("a", 0, 0, 0))
 
     def test_a_stage_over_its_turn_cap_ends_capped(self):
         self.behavior({"author": {"subtype": "error_max_turns", "is_error": True, "exit": 1, "turns": 51, "text": ""}})

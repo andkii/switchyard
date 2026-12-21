@@ -41,6 +41,13 @@ class RunViews(RunnerBase):
         active = self.active.get(run_id)
         return active.tool if active is not None and stage["status"] == "running" else None
 
+    def tokens_so_far(self, run_id, stage):
+        """The input, cache-write and cache-read tokens a running stage has used so far, counted from its stream as it is read (None when it is not running or has
+        said none). Not stored: the result line's figures replace them when the stage ends. No output count, no dollars: the stream has neither before its end (SWYD-35)."""
+        active = self.active.get(run_id)
+        got = active.tokens if active is not None and stage["status"] == "running" else None
+        return {"input": got[0], "cache_write": got[1], "cache_read": got[2]} if got else None
+
     @staticmethod
     def figures_of(stages):
         """The run's tokens and cost: the sum over every stage row that has them, an answer or a continuation stage being a stage of its own (SWYD-36).
@@ -73,7 +80,7 @@ class RunViews(RunnerBase):
                 "outcome": run["outcome"], "status": status, "workflow_id": run["workflow_id"], "plan_id": run["plan_id"], "workflow_state": flow["state"] if flow else None,
                 "stage": {"seq": current["seq"], "name": current["name"], "agent": current["agent"], "status": current["status"],
                           "started_at": current["started_at"], "turns": current["turns"], "last_output_at": self.last_output_at(run_id, current),
-                          "tool": self.tool_in_use(run_id, current), "stall_after": self.config.limits.stall_seconds,
+                          "tool": self.tool_in_use(run_id, current), "tokens": self.tokens_so_far(run_id, current), "stall_after": self.config.limits.stall_seconds,
                           "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
                 "turns": sum(s["turns"] or 0 for s in stages),
                 "figures": self.figures_of(stages),
