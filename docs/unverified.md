@@ -40,6 +40,12 @@ Checked: the flow graph for one design with two children and a node click, Desig
 | `design_change` from a real child agent | Needs a child whose task contradicts the design |
 | `switchyard selftest` after the design workflow is added | Owner runs it |
 
+## Resuming a killed session (spike S1 of SWYD-38, measured 2026-12-21)
+
+Claude Code 2.1.353, model `haiku`, one scratch repository, one run. A `claude -p --session-id <id>` stage was told to run `sleep 40` in Bash and reply DONE; its process group was killed with SIGKILL 5 s after the `tool_use` line appeared in the stream (no `result` line). The session file then held 33 lines and ended with an `assistant` line whose content is the `tool_use`, with no tool result after it. `claude -p --resume <id>` with the prompt `continue` (same allowed tools) exited 0 and: kept the same session id; said "The earlier `sleep 40` was interrupted, so I'm running it again"; ran the tool call again; replied DONE; `result` subtype `success`, 2 turns, cost 0.00078 USD.
+
+What this shows: for a tool call that is repeatable, the interrupted call is run again, and the session continues to its end. What it does not show: a call that is not repeatable (a commit, a push, an install, a write that is half done) was not tried, so whether the agent checks before repeating it is not known; one sample on one model; the same behaviour for a stage killed while the model was writing text. A first attempt with a command Bash refused for approval ended in a normal `result` and told nothing. D7 of `docs/designs/durable-runs.md` (Q1) rests on this.
+
 ## Known gaps, decided not to fix yet
 
 Recovery after a restart (SWYD-37) resumes a run only between stages. A stage that was `running` when the server died still fails the run, and Retry reruns the pipeline: its agent session is partial and whether `--resume` of it is safe is not decided. Resume refuses a worktree that a process is using only on Linux (`/proc`), and a death inside `finish` between the push or pull request and its event can still repeat the push and the comments on a resumed run (a second `gh pr create` then fails and the run ends failed, as before). The orphan stage of a server that was killed without SIGTERM is found only by that working-directory check. A usage ceiling saved from the page still needs a restart to apply, and the page refuses a restart while a run is active (the other half of SWYD-37).
