@@ -1028,6 +1028,43 @@ class OrphanStage(Base):
         killed = r2.store.events(run_id, "orphan_killed")
         self.assertEqual([(e["data"]["pid"], e["data"]["gone"]) for e in killed], [(proc.pid, True)])
 
+    def stage_with_a_tool_child(self):
+        """A process in its own session (the stage) that has started a child in a session of its own (what the Bash tool does); (stage, child pid)."""
+        pidfile = os.path.join(self.dir, "child.pid")
+        code = ("import subprocess, sys, time\n"
+                "c = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
+                f"open({pidfile!r}, 'w').write(str(c.pid))\n"
+                "time.sleep(60)\n")
+        proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+        for _ in range(100):
+            if os.path.exists(pidfile) and open(pidfile).read():
+                break
+            time.sleep(0.05)
+        child = int(open(pidfile).read())
+        self.addCleanup(lambda: [os.kill(p, signal.SIGKILL) for p in (child, proc.pid) if runner.process_start(p) is not None])
+        return proc, child
+
+    def test_killing_a_stage_also_kills_what_its_tools_started_in_their_own_session(self):
+        proc, child = self.stage_with_a_tool_child()
+        self.assertIsNotNone(runner.process_start(child))
+        runner.Active.kill_group(proc)
+        proc.wait(5)
+        for _ in range(100):
+            if runner.process_start(child) is None:
+                break
+            time.sleep(0.05)
+        self.assertIsNone(runner.process_start(child))                                   # it is not in the stage's group: only the tree finds it
+
+    def test_the_orphan_kill_at_start_up_also_reaches_the_tool_child(self):
+        r = self.make()
+        proc, child = self.stage_with_a_tool_child()
+        self.lost(r, self.running(r, proc, runner.process_start(proc.pid)))
+        for _ in range(100):
+            if runner.process_start(child) is None:
+                break
+            time.sleep(0.05)
+        self.assertIsNone(runner.process_start(child))
+
     def test_a_process_with_the_pid_but_another_start_time_is_left_alone(self):
         r = self.make()
         proc = self.orphan()

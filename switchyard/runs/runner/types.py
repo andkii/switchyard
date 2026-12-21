@@ -16,6 +16,43 @@ def process_start(pid):
         return None
 
 
+def descendants(pid):
+    """(pid, start time) of every process below `pid` in the process tree (Linux, /proc), found before `pid` is killed: a process the agent's Bash tool
+    started is in a session of its own, so the kill of the stage's process group does not reach it (measured, docs/unverified.md). Empty without /proc."""
+    parents = {}
+    try:
+        names = [n for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return []
+    for name in names:
+        try:
+            with open(f"/proc/{name}/stat") as stat:
+                text = stat.read()
+            parents[int(name)] = int(text[text.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+    found, frontier = [], [int(pid)]
+    while frontier:
+        parent = frontier.pop()
+        for child, ppid in parents.items():
+            if ppid == parent and child not in (p for p, _ in found):
+                started = process_start(child)
+                if started is not None:
+                    found.append((child, started))
+                    frontier.append(child)
+    return found
+
+
+def kill_descendants(found):
+    """SIGKILL what `descendants` found that is still the same process (a pid given out again started later)."""
+    for pid, started in found:
+        if process_start(pid) == started:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 class Refused(Exception):
     def __init__(self, gate, message):
         super().__init__(message)
@@ -39,8 +76,11 @@ class Active:
 
     @staticmethod
     def kill_group(proc):
-        """SIGKILL the stage's whole process group: the agent's own children (a dev server, a watcher) die with it."""
+        """SIGKILL the stage's whole process group, and the processes below it that are not in the group (a tool's own session): the agent's own
+        children (a dev server, a watcher) die with it."""
+        below = descendants(proc.pid)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
             pass
+        kill_descendants(below)
