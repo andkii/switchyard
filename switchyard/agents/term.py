@@ -145,7 +145,9 @@ class Viewer:
     def __init__(self, session_id, sock, log):
         self.session_id, self.sock, self.log = session_id, sock, log
         self.lock = threading.Lock()   # the PTY pump and the reader both send frames
-        self.pid = self.fd = self.pumper = None
+        self.pid: int | None = None
+        self.fd = -1                   # the PTY's descriptor once `start` has run
+        self.pumper: threading.Thread | None = None
         self.done = threading.Event()  # set when the PTY process is gone
         # The PTY fd is closed by whichever of its two users ends last: the pump (reads) or the reader of the
         # socket (writes keystrokes and resizes). Closing it earlier would let the other use a reused fd number.

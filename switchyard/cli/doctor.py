@@ -11,7 +11,7 @@ import subprocess
 import sys
 import urllib.request
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 from ..configuration import config as config_module
 from ..core import credentials, endpoint
@@ -179,7 +179,7 @@ def results(config, config_error, scratch_hooks=True):
     """Every check as {name, status, problem, fix, required, ...}: status is ok, fail, warn or skip. `doctor` prints from this and
     the setup page shows it, so the two cannot disagree (workflow.md 5C.3). `credentials` also carries each name's source."""
     for check in CHECKS:
-        row = {"name": check.name, "fix": check.fix, "required": check.required, "problem": None}
+        row: dict[str, Any] = {"name": check.name, "fix": check.fix, "required": check.required, "problem": None}
         if check.name == "config":
             problem = config_error
         elif (check.needs_config or check.needs) and config is None:
@@ -192,7 +192,7 @@ def results(config, config_error, scratch_hooks=True):
                 problem = "no [agents.claude] in the config"
             else:
                 continue
-        elif check.name == "git hooks":
+        elif check.name == "git hooks" and check.test:
             problem = check.test(config, scratch=scratch_hooks)
         elif check.test:
             problem = check.test(config)
