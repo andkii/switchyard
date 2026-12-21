@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act, notice} from "./notice.js";
-import {openRun} from "./runs.js";
+import {capsText, openRun} from "./runs.js";
 import {show, state} from "./state.js";
 import {designPrOpen, designPrText, piecesByDependency} from "./taskmodel.js";
 
@@ -88,6 +88,9 @@ function workflowNodes(d) {
     designPrText(state.snapshot, d)].filter(Boolean).map(m => el("span", null, m)))];
   for (const problem of doc.problems || []) nodes.push(el("div", {class: "err"}, problem));
   if (d.graph && d.graph.nodes.length) nodes.push(el("div", {class: "flowwrap"}, flowGraph(d.graph)));
+  // The runs of the graph that are working now, with the live fields of the Running panel (SWYD-35): the stage, its time and turns against the caps, the tool in use, the last output.
+  const live = ((state.snapshot && state.snapshot.runs) || []).filter(r => r.status === "running" && d.graph && d.graph.nodes.some(n => n.run_id === r.id));
+  for (const r of live) nodes.push(el("p", {class: "muted"}, `${r.key || r.id.slice(0, 8)}: `, el("span", {"data-run-id": r.id}, capsText(r))));
   const buttons = [];
   if (d.state === "awaiting_owner") {
     const text = el("textarea", {rows: 4, placeholder: "What should change (also add comments on the pull request)", maxlength: 20000});
