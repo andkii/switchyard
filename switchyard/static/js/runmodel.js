@@ -126,3 +126,10 @@ export function totalText(t) {
  * @param {Snapshot} st
  */
 const isFinished = (r, st) => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r) && !(r.pr_url && taskMerged(r, st));
+
+/**
+ * The cost on a run's row (SWYD-54): the dollars of the stages that have ended; "so far" while the run is not over, because a stage still running has recorded none yet. Empty when no cost was recorded.
+ * @param {{cost_usd: number}} t `run_view.figures`
+ * @param {string} status the run's status
+ */
+export const costText = (t, status) => t.cost_usd > 0 ? `USD ${t.cost_usd.toFixed(2)}${status === "ended" ? "" : " so far"}` : "";

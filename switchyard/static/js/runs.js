@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
-import {BAD_OUTCOME, chainNote, figureText, needsRuns, positionText, silentFor, stalled, taskKey, totalText} from "./runmodel.js";
+import {BAD_OUTCOME, chainNote, costText, figureText, needsRuns, positionText, silentFor, stalled, taskKey, totalText} from "./runmodel.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
@@ -44,7 +44,8 @@ export function runRow(r, earlier) {
   const lampKind = r.status === "running" ? (stalled(r, now()) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
   const side = [r.status === "ended" ? [OUTCOME_LABEL[r.outcome] || r.outcome, r.turns ? ` · ${r.turns} turns, ${mmss(r.seconds)}` : ""].join("") : r.status === "waiting" ? "waiting for your answer" :
                 el("span", {"data-run-id": r.id}, capsText(r)),
-                earlier ? el("span", {class: "muted"}, earlier) : null, r.pr_url ? link(r.pr_url, "pull request") : null];
+                earlier ? el("span", {class: "muted"}, earlier) : null, r.figures ? el("span", {class: "muted", title: totalText(r.figures)}, costText(r.figures, r.status)) : null,
+                r.pr_url ? link(r.pr_url, "pull request") : null];
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
   return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side);
