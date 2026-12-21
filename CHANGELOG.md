@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- What a task and a design have cost over all their runs is shown (SWYD-35, SWYD-36): the run drawer adds a line "All runs of this task" when the task has more than this run, and a design's drawer "All its runs", the sum of the stored figures of every stage of every run, with how many stages they are from. Sessions are not summed separately: a stage row is its session's figures.
 - A running stage shows the tokens it has used so far (SWYD-35): the input and cache counts, taken from the `usage` of each message of the stream (a message written twice counts once; on a real log they added up to the result line's counts exactly), in the Running panel, the run drawer and a design's live lines. Kept in memory and not stored; the result line's figures replace them when the stage ends. Output tokens and dollars are not shown while it runs, because the stream's lines undercount the output (26 against 2574 on the same log) and carry no cost before the result line.
 - A design's drawer shows the live line of each of its pieces that is running (SWYD-35): the stage, its time and turns against the caps, the tool in use and the time of the last output, the same line as the Running panel, kept current once a second while the drawer is open.
 - A run's row shows what it has cost so far (SWYD-54): the dollars of its stages that have ended, from the figures SWYD-36 records; nothing for a run that has none.

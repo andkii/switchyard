@@ -1272,6 +1272,20 @@ class StageFigures(Base):
         figures = r.run_detail(run_id)["figures"]
         self.assertEqual((figures["output"], figures["cost_usd"], figures["stages"]), (2574 + 100, 0.75, 2))
 
+    def test_a_task_total_adds_every_run_of_the_task(self):
+        self.behavior({"author": {"text": "done", "usage": self.FIGURES, "cost": 0.25}, "review": {"text": PASS}})
+        r = self.make()
+        first = r.dispatch("ex", "1", wait=True)["run_id"]
+        data = self.tracker_data()
+        for t in data["tasks"]:
+            t["state"] = "Todo"                                                      # the owner put the task back to run it again
+        self.write_tracker(data["tasks"])
+        second = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertNotEqual(first, second)
+        detail = r.run_detail(second)
+        self.assertEqual((detail["figures"]["cost_usd"], detail["task_figures"]["cost_usd"]), (0.25, 0.5))          # this run, and the task's runs together
+        self.assertEqual(detail["task_figures"]["stages"], 2)
+
     def test_figures_are_numbers_only(self):
         read = lambda usage, cost: claude.read_stage([json.dumps({"type": "result", "subtype": "success", "usage": usage, "total_cost_usd": cost, "result": "x"})])
         got = read({"input_tokens": True, "output_tokens": -1, "cache_read_input_tokens": "9"}, "1.0")

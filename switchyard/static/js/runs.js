@@ -107,6 +107,7 @@ function stageModelNote(s) {
 function runDetailNodes(d) {
   const meta = [d.project, d.key, d.branch, d.status === "ended" ? (OUTCOME_LABEL[d.outcome] || d.outcome) : d.status];
   const caps = (d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`) + (totalText(d.figures) ? " · " + totalText(d.figures) : "");
+  const task = d.task_figures && d.task_figures.of > (d.figures ? d.figures.of : 0) ? el("p", {class: "muted"}, "All runs of this task: " + totalText(d.task_figures)) : null;      // only when there is more than this run to add
   const stage = s => fold("stage:" + d.id + ":" + s.seq,
     [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
        (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : "") + (figureText(s) ? " · " + figureText(s) : ""))],
@@ -118,6 +119,7 @@ function runDetailNodes(d) {
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
   const where = positionText(d.position, d.resumed);
   if (where) nodes.push(el("p", {class: "muted"}, where));
+  if (task) nodes.push(task);
   if (d.status === "running" && d.stage) nodes.push(el("p", {class: "muted", "data-run-id": d.id}, capsText(d)));          // the stage now, as the Running panel shows it
   if (d.chain && d.chain.length > 1)          // the runs of this task, oldest first, each saying how it began
     nodes.push(el("h3", null, "Runs of this task", el("span", null, d.chain.length)),
