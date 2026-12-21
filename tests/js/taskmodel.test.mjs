@@ -1,7 +1,7 @@
 // The rules of taskmodel.js: approval, pieces of a design and their order, the tree of tasks. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {piecesByDependency, afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, taskTree} from "../../switchyard/static/js/taskmodel.js";
+import {piecesByDependency, afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, parentNote, taskTree} from "../../switchyard/static/js/taskmodel.js";
 
 const task = (ref, over = {}) => ({ref, key: "K-" + ref, title: ref, state: "Todo", category: "unstarted", ready: false, parent_ref: null, plan_approved: false, approval: null, ...over});
 const child = (plan_id, ref, depends_on = [], dropped = false) => ({plan_id, task_ref: ref, task_key: "K-" + ref, depends_on, dropped});
@@ -117,3 +117,10 @@ test("a loop in the dependencies does not hang the order", () => {
   assert.equal(piecesByDependency({merged: {}, workflows: [w]}, w).length, 2);
 });
 
+
+test("a task whose parent is not above it names its parent", () => {
+  const tasks = [{ref: "p1", key: "SWYD-33", state: "Done"}, {ref: "c1", key: "SWYD-40", state: "Todo", parent_ref: "p1"}, {ref: "c2", key: "SWYD-41", state: "Todo", parent_ref: "0123456789abcdef"}, {ref: "x", key: "SWYD-1", state: "Todo"}];
+  assert.equal(parentNote(tasks, tasks[1]), "under SWYD-33 (Done)");          // the parent is in the list, in a state that is not shown
+  assert.equal(parentNote(tasks, tasks[2]), "under a task not in this list (01234567)");
+  assert.equal(parentNote(tasks, tasks[3]), "");
+});
