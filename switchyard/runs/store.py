@@ -144,13 +144,14 @@ STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed",
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
                "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
-               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed", "run_resumed")
+               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed", "run_resumed", "orphan_killed")
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from ..core.model import WORKFLOW_STATES  # noqa: E402
 WORKFLOW_ENDED = ("ready", "stopped", "failed")        # a workflow in one of these has ended (workflow.md 6.3, End)
 RUN_PHASES = ("setup", "stages", "waiting", "finishing", "done")         # where a run is (docs/designs/durable-runs.md R1)
 RUN_POSITION_COLUMNS = {"phase": "TEXT", "next_stage": "INTEGER", "pending_outcome": "TEXT", "pending_answer": "TEXT"}       # the stored position; a run made before them has neither (null)
+STAGE_PROCESS_COLUMNS = ("pid", "pid_started")        # the stage's process and its start time (docs/designs/durable-runs.md R8)
 RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
 
 
@@ -209,6 +210,9 @@ class Store:
         for column in STAGE_COLUMNS_ADDED:               # a store made before these columns existed gains them (workflow.md 5E.1)
             if column not in have:
                 self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} TEXT")
+        for column in STAGE_PROCESS_COLUMNS:
+            if column not in have:
+                self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} INTEGER")
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
         for column in RUN_COLUMNS_ADDED:
             if column not in have:
@@ -374,7 +378,7 @@ class Store:
         return cur.rowcount == 1
 
     def update_stage(self, run_id, seq, **fields):
-        allowed = {"status", "session_id", "started_at", "ended_at", "turns", "exit_code", "output", "cli_version", "model_seen"}
+        allowed = {"status", "session_id", "started_at", "ended_at", "turns", "exit_code", "output", "cli_version", "model_seen", "pid", "pid_started"}
         if not fields or set(fields) - allowed:
             raise StoreError(f"a stage update sets some of {sorted(allowed)}")
         if "status" in fields and fields["status"] not in STATUSES:

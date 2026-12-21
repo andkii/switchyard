@@ -27,7 +27,7 @@ from .gates import Gates
 from .owner import OwnerActions
 from .recovery import Recovery
 from .views import RunViews
-from .types import Active, Refused  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
+from .types import Active, Refused, process_start  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
 from ..store import StoreError
 from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 
@@ -429,7 +429,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             if proc is None:
                 self.store.update_stage(run_id, seq, status="stopped", ended_at=self.store.now())
                 return {"status": "stopped", "output": ""}
-            self.store.update_stage(run_id, seq, status="running", started_at=self.store.now())
+            self.store.update_stage(run_id, seq, status="running", started_at=self.store.now(), pid=proc.pid, pid_started=process_start(proc.pid))
             self.event("stage_started", {"seq": seq, "name": name, "agent": agent_name, "session_id": session_id}, run_id)
             reader = threading.Thread(target=self.read_lines, args=(proc, lines, log, agent.guard_plugin, active, run_id, seq), daemon=True)
             reader.start()
