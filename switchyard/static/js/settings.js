@@ -2,8 +2,8 @@
 import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
-import {WORK_KINDS, changeCount, deleteIn, isGuarded, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, valueText} from "./configmodel.js";
-import {fieldAt, orderOf, violation, widgetFor} from "./schemamodel.js";
+import {WORK_KINDS, changeCount, deleteIn, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, valueText, withEntry, withoutEntry} from "./configmodel.js";
+import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
 import {tableList} from "./tablelist.js";
 import {sizeOf, treeOf} from "./settingstree.js";
@@ -104,7 +104,8 @@ let restarting = false;
 const seenSections = new Set();         // the sections the drawer has already opened by default, so the owner's closing one is kept
 
 function configNodes(data) {
-  const draft = JSON.parse(JSON.stringify(data.overlay));
+  let draft = JSON.parse(JSON.stringify(data.overlay));
+  let merged = data.merged;                     // the config with the entries added or removed in this edit, so the cards show them before they are saved
   const status = el("div", {class: "note", role: "status"}, settingsNote);
   settingsNote = "";
   const review = el("div", {class: "guarded", hidden: true});
@@ -118,12 +119,15 @@ function configNodes(data) {
     for (const {under, span} of counters) { const here = changeCount(draft, data.overlay, under); span.textContent = here ? ` · ${here} changed` : ""; }
   };
   const namesIn = (table, inside) => {          // the entries of a table of the config, or of the one inside the entry at `inside` (a pipeline's own stages)
-    const t = inside ? inside.reduce((node, key) => (node == null ? node : Array.isArray(node) ? node.find(e => e.id === key || e.name === key) : node[key]), data.merged)?.[table] : data.merged[table];
+    const t = inside ? inside.reduce((node, key) => (node == null ? node : Array.isArray(node) ? node.find(e => e.id === key || e.name === key) : node[key]), merged)?.[table] : merged[table];
     return Array.isArray(t) ? t.map(e => e.name ?? e.id) : t && typeof t === "object" ? Object.keys(t) : [];
   };
   refreshCount();
   let restartBtn = null;
   const say = (text, bad) => { status.textContent = text; status.className = "note " + (bad ? "bad" : "good"); };
+
+  /** Whether the path is inside an entry of a keyed list that the saved config does not have: one added in this edit, whose values are all the overlay's. */
+  const inAddedEntry = path => path.some((_, k) => keyOfList(path.slice(0, k)) && k < path.length && !leaves(data.merged).some(([p]) => path.slice(0, k + 1).every((x, i) => p[i] === x)));
 
   const row = ([path, original]) => {
     const found = fieldAt(data.schema, path);          // what the server's schema says of this setting; null for a table that has no model yet
@@ -136,7 +140,7 @@ function configNodes(data) {
     const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
     const setValue = value => {
       current = value;
-      if (sameJson(value, fileValue)) deleteIn(draft, path);
+      if (sameJson(value, fileValue) && !inAddedEntry(path)) deleteIn(draft, path);          // back to the file's value; an entry added in this edit has none
       else if (value === "" && ((found && found.field.nullable) || path[0] === "work")) setIn(draft, path, null);          // a cleared model or effort takes the value away (null), it is not an empty one
       else setIn(draft, path, value);
       say("Not saved yet.");
@@ -149,23 +153,82 @@ function configNodes(data) {
               el("div", {class: "setting-edit"}, input), el("div", {class: "setting-marks"}, back, note, guard));
   };
 
-  const all = leaves(data.merged).filter(([path]) => path[0] !== "server");
-  for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
-    if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
   const folded = (key, title, under, size, children, open) => {
     if (open && !seenSections.has(key)) { seenSections.add(key); openFolds.add(key); }       // opened once; after that the owner's choice stands
     const changed = el("span", {class: "changed"});
     counters.push({under, span: changed});
     return fold(key, [`${title} (${size})`, changed], children);
   };
+
+  /** The form that adds an entry to a keyed list (design S12): the fields its model requires, with the choices as selects, and Add once they are all filled in. */
+  const addForm = (listPath, key) => {
+    const item = fieldAt(data.schema, [...listPath, "_"]);
+    if (!item) return null;
+    const fields = newEntryFields(item.field);
+    const values = Object.fromEntries(fields.map(f => [f.path.join("."), f.initial]));
+    const sample = f => f.type === "integer" || f.type === "number" ? 0 : f.type === "boolean" ? false : "";
+    const holder = el("div", {class: "add-entry"});
+    const taken = () => leaves(merged).some(([path]) => path.length === listPath.length + 2 && path[listPath.length + 1] === key && listPath.every((k, i) => path[i] === k) && sameJson(path[listPath.length], values[key]));
+    const draw = () => {
+      const add = el("button", {type: "button", class: "list-add"}, `Add ${(item.field.title || "entry").toLowerCase()}`);
+      const refresh = () => { add.disabled = !entryReady(fields, values) || taken(); add.title = taken() ? `There is already one named ${values[key]}.` : ""; };
+      add.onclick = () => {
+        const entry = entryOf(fields, values);
+        merged = withEntry(merged, listPath, key, entry);
+        for (const [path, value] of leaves(entry)) if (path.join(".") !== key) setIn(draft, [...listPath, entry[key], ...path], value);
+        say(`${entry[key]} is added; not saved yet.`);
+        drawParts();
+      };
+      holder.replaceChildren(el("div", {class: "muted"}, `New ${(item.field.title || "entry").toLowerCase()}:`),
+        ...fields.map(f => el("div", {class: "setting"}, el("label", {class: "setting-name", title: f.field.description || f.path.join(".")}, f.field.title || f.path.join(".")),
+          el("div", {class: "setting-edit"}, valueInput([...listPath, "new", ...f.path], sample(f.field), values[f.path.join(".")], value => { values[f.path.join(".")] = value; refresh(); },
+                                                       {...f.field, identity: false}, namesIn)))),
+        add);
+      refresh();
+    };
+    draw();
+    return holder;
+  };
+
+  /** The button that takes an entry out of a keyed list; one that other settings name is refused with their names (design S12). */
+  const removeButton = (listPath, key, name) => el("button", {type: "button", class: "list-btn", title: `Remove ${name}`, "aria-label": `Remove ${listPath.join(".")}.${name}`, onclick: () => {
+    const refs = referrers(data.schema, leaves(merged), listPath[listPath.length - 1], name, listPath.slice(0, -1));
+    if (refs.length) { say(`${name} is named by ${refs.map(p => p.join(".")).join(", ")}: change those first.`, true); return; }
+    if (!confirm(`Remove ${name} from ${listPath.join(".")}? It is taken out when you save.`)) return;
+    merged = withoutEntry(merged, listPath, key, name);
+    const saved = leaves(data.merged).some(([path]) => listPath.every((k, i) => path[i] === k) && path[listPath.length] === name);
+    if (saved) setIn(draft, [...listPath, name, "_remove"], true);          // an entry of the file or the overlay is removed by the overlay
+    else draft = withoutEntry(draft, listPath, key, name);                  // one added in this edit is just not added
+    say(`${name} is removed; not saved yet.`);
+    drawParts();
+  }}, "Remove");
+
+  const entryTools = path => {          // the controls of the group at `path`: remove it when it is an entry of a keyed list, add to a list it holds
+    const nodes = [];
+    const parentKey = path.length >= 2 ? keyOfList(path.slice(0, -1)) : null;
+    if (parentKey) nodes.push(removeButton(path.slice(0, -1), parentKey, path[path.length - 1]));
+    const ownKey = keyOfList([...path, "stages"]);
+    if (ownKey) nodes.push(addForm([...path, "stages"], ownKey));
+    return nodes;
+  };
   const group = (section, g, depth) => folded(`config:${section.id}:${g.id.join("\u0000")}`, g.title, [section.id, ...g.id], sizeOf(g),
-                                              [...g.rows.map(row), ...g.groups.map(child => group(section, child, depth + 1))], depth === 0 && section.open);
-  const parts = sectionsOf(all, path => orderOf(data.schema, path)).map(section => {
-    const root = treeOf(section.settings, data.schema);          // a project, an agent, a tracker and the groups in it are folds; what has no model yet stays flat
-    return folded("config:" + section.id, section.title, [section.id], sizeOf(root), [...root.rows.map(row), ...root.groups.map(g => group(section, g, 0))], section.open);
-  });
-  refreshCount();
-  const server = leaves(data.merged).filter(([path]) => path[0] === "server");
+                                              [...entryTools([section.id, ...g.id]), ...g.rows.map(row), ...g.groups.map(child => group(section, child, depth + 1))], depth === 0 && section.open);
+  const parts = el("div", {class: "settings-parts"});
+  const drawParts = () => {
+    counters.length = 0;
+    const all = leaves(merged).filter(([path]) => path[0] !== "server");
+    for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
+      if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
+    parts.replaceChildren(...sectionsOf(all, path => orderOf(data.schema, path)).map(section => {
+      const root = treeOf(section.settings, data.schema);          // a project, an agent, a tracker and the groups in it are folds; what has no model yet stays flat
+      const listKey = keyOfList([section.id]);                       // the projects: a new one is added under them
+      return folded("config:" + section.id, section.title, [section.id], sizeOf(root),
+                    [...root.rows.map(row), ...root.groups.map(g => group(section, g, 0)), ...(listKey ? [addForm([section.id], listKey)] : [])], section.open);
+    }));
+    refreshCount();
+  };
+  drawParts();
+  const server = leaves(merged).filter(([path]) => path[0] === "server");
 
   /** Marks each setting a refused save names (`problems`: [{path, message}] from the server) with what is wrong; a mark goes when the value is edited. Returns how many were found on the page. */
   function markProblems(problems) {
@@ -234,10 +297,10 @@ function configNodes(data) {
   return [actions,                       // the bar stays in view while the list scrolls (app.css .settings-bar)
           el("h3", null, "Configuration"),
           el("div", {class: "muted"}, "Values come from your switchyard.toml unless marked overlay. Edits are saved to an overlay beside the state; your file is never changed. " +
-                                     "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Adding or removing projects, stages or agents is done in the file."),
+                                     "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Projects and stages are added and removed here; agents, trackers and pipelines are added in the file."),
           data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
           data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
-          ...parts,
+          parts,
           el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", "))];
 }
 

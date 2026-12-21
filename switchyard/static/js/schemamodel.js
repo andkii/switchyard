@@ -4,7 +4,7 @@
 /**
  * @typedef {{title?: string, description?: string, type?: string, enum?: string[], minimum?: number, maximum?: number, exclusiveMinimum?: number,
  *            exclusiveMaximum?: number, properties?: Record<string, Field>, additionalProperties?: Field | boolean, items?: Field, anyOf?: Field[],
- *            refers_to?: string, also?: string[], here?: boolean, identity?: boolean, nullable?: boolean}} Field
+ *            refers_to?: string, also?: string[], here?: boolean, identity?: boolean, nullable?: boolean, required?: string[]}} Field
  */
 
 /**
@@ -112,4 +112,66 @@ export function orderOf(schema, path) {
     order += digit * 64 ** (8 - depth);
   });
   return Math.max(order, 0);
+}
+
+/**
+ * What a new entry of a list of tables must be given (design S12): the fields its model requires, one level of nested groups (a stage's caps) flattened to
+ * a path, each with the first of its choices as the start and nothing for a name, a path or a number, which the owner types.
+ * @param {Field} item the schema of one entry
+ * @returns {{path: string[], field: Field, initial: any}[]}
+ */
+export function newEntryFields(item) {
+  const entry = plain(item);
+  /** @type {{path: string[], field: Field, initial: any}[]} */
+  const out = [];
+  const leaf = (path, field) => out.push({path, field, initial: field.enum && !field.identity ? field.enum[0] : field.type === "boolean" ? false : ""});
+  for (const key of (entry && entry.required) || []) {
+    const field = plain(entry.properties && entry.properties[key]);
+    if (!field) continue;
+    if (field.properties) for (const sub of field.required || []) { const inner = plain(field.properties[sub]); if (inner) leaf([key, sub], inner); }
+    else leaf([key], field);
+  }
+  return out;
+}
+
+/** The entry a form has filled in: nested groups rebuilt from the paths, a number as a number. @param {{path: string[], field: Field}[]} fields @param {Record<string, any>} values by path joined with a dot */
+export function entryOf(fields, values) {
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const {path, field} of fields) {
+    const raw = values[path.join(".")];
+    let node = out;
+    for (const step of path.slice(0, -1)) node = node[step] = node[step] || {};
+    node[path[path.length - 1]] = field.type === "integer" || field.type === "number" ? Number(raw) : raw;
+  }
+  return out;
+}
+
+/** Whether every field the form asks for has a value that its schema allows. @param {{path: string[], field: Field}[]} fields @param {Record<string, any>} values */
+export function entryReady(fields, values) {
+  return fields.every(({path, field}) => {
+    const raw = values[path.join(".")];
+    if (field.type === "boolean") return true;
+    if (raw === undefined || raw === "" || raw === null) return false;
+    return field.type === "integer" || field.type === "number" ? Number.isFinite(Number(raw)) && !violation(field, Number(raw)) : true;
+  });
+}
+
+/**
+ * The settings that name an entry of a table (design S12), for refusing to remove one that is in use: every value equal to `name` whose schema says it refers
+ * to `table`, inside `scope` when the reference is to a table of the same entry (`here`: a stage named by `proposals_from` of its own pipeline).
+ * @param {Field | undefined} schema
+ * @param {[string[], any][]} rows the settings, as `leaves` makes them
+ * @param {string} table
+ * @param {string} name
+ * @param {string[]} scope
+ * @returns {string[][]} the paths
+ */
+export function referrers(schema, rows, table, name, scope) {
+  return rows.filter(([path, value]) => {
+    if (value !== name) return false;
+    const found = fieldAt(schema, path);
+    if (!found || found.field.refers_to !== table) return false;
+    return !found.field.here || scope.every((k, i) => path[i] === k);
+  }).map(([path]) => path);
 }
