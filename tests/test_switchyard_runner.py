@@ -687,7 +687,7 @@ class Caps(Base):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and not (r.store.stages(run_id) and r.store.stages(run_id)[0]["status"] == "running"):
             time.sleep(0.05)
-        free, real_stat = [], os.stat
+        free, real_stat, mine = [], os.stat, threading.get_ident()
 
         def free_of(lock):                                    # another thread can take it, so this one does not hold it
             got = []
@@ -697,7 +697,7 @@ class Caps(Base):
             return got[0]
 
         def watching(path, *args, **kwargs):
-            if str(path).endswith(".jsonl"):
+            if str(path).endswith(".jsonl") and threading.get_ident() == mine:         # the stage's own threads stat their files too, and may hold a lock for it
                 free.append((free_of(r.lock), free_of(r.store.lock)))
             return real_stat(path, *args, **kwargs)
 
