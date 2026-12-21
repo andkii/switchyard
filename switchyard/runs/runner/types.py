@@ -4,6 +4,18 @@ import signal
 import threading
 
 
+def process_start(pid):
+    """The start time of process `pid` in clock ticks since boot (field 22 of /proc/<pid>/stat), or None when there is no such process, it is a
+    zombie, or there is no /proc. With the pid it names one process for good: a pid that is given out again starts later (docs/designs/durable-runs.md R8)."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as stat:
+            text = stat.read()
+        rest = text[text.rindex(")") + 2:].split()         # the name in field 2 may hold spaces and brackets: count from its closing bracket
+        return None if rest[0] == "Z" else int(rest[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 class Refused(Exception):
     def __init__(self, gate, message):
         super().__init__(message)

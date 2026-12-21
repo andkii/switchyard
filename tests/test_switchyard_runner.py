@@ -7,6 +7,8 @@ import dataclasses
 import http.client
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -993,6 +995,61 @@ class Resume(Base):
 
 class Died(BaseException):
     """The server's death, simulated: not an Exception, so nothing in the runner catches it and the run's thread just stops."""
+
+
+class OrphanStage(Base):
+    """A stage process that outlived the dead server is killed at the next start (docs/designs/durable-runs.md R8): found by the pid and
+    start time its row stored, never by the pid alone."""
+
+    lost = Resume.lost                    # a run forged into what a dead server leaves, recovered by a second runner
+
+    def setUp(self):
+        super().setUp()
+        self.behavior({"review": {"text": PASS}})
+
+    def orphan(self):
+        proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(lambda: (proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL), proc.wait()))
+        return proc
+
+    def running(self, r, proc, started):
+        def forge(run_id):
+            r.store.db.execute("UPDATE stages SET status = 'running', ended_at = NULL, pid = ?, pid_started = ? WHERE run_id = ? AND seq = 1",
+                               (proc.pid, started, run_id))
+        return forge
+
+    def test_a_stage_row_records_its_process_and_start_time(self):
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        stage = r.store.stages(run_id)[0]
+        self.assertTrue(stage["pid"] > 0)
+        self.assertEqual(type(stage["pid_started"]), int)
+
+    def test_the_process_of_a_running_stage_is_killed_at_start_up(self):
+        r = self.make()
+        proc = self.orphan()
+        r2, run_id = self.lost(r, self.running(r, proc, runner.process_start(proc.pid)))
+        self.assertIsNotNone(proc.wait(5))                                              # it died: wait() would time out otherwise
+        killed = r2.store.events(run_id, "orphan_killed")
+        self.assertEqual([(e["data"]["pid"], e["data"]["gone"]) for e in killed], [(proc.pid, True)])
+
+    def test_a_process_with_the_pid_but_another_start_time_is_left_alone(self):
+        r = self.make()
+        proc = self.orphan()
+        r2, run_id = self.lost(r, self.running(r, proc, runner.process_start(proc.pid) - 1))       # the pid was given out again
+        self.assertIsNone(proc.poll())
+        self.assertEqual(r2.store.events(run_id, "orphan_killed"), [])
+
+    def test_the_start_time_of_a_process_is_read_past_a_name_with_brackets(self):
+        link = os.path.join(self.dir, "a b) c")
+        shutil.copy(shutil.which("sleep"), link)
+        proc = subprocess.Popen([link, "5"], start_new_session=True)
+        self.addCleanup(lambda: (proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL), proc.wait()))
+        self.assertEqual(type(runner.process_start(proc.pid)), int)
+        self.assertEqual(runner.process_start(proc.pid), runner.process_start(proc.pid))
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        self.assertIsNone(runner.process_start(proc.pid))                                # gone: no such process
 
 
 class Dying(Base):

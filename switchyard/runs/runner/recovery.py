@@ -5,9 +5,11 @@ A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (sto
 
 import json
 import os
+import signal
 import threading
+import time
 
-from .types import Active
+from .types import Active, process_start
 from .base import RunnerBase
 
 
@@ -16,6 +18,7 @@ class Recovery(RunnerBase):
         """At start: a run still active in the store with no waiting stage lost its process with the last server; end it `failed`
         so its claim is released, and tell the ticket. A run waiting for an answer is left alone."""
         for run in self.store.runs(active_only=True):
+            self.kill_orphans(run)
             if self.waiting_run(run["id"]) is not None:
                 continue
             if self.resume(run):
@@ -33,6 +36,24 @@ class Recovery(RunnerBase):
                 self.event("run_error", {"error": f"recover: {type(err).__name__}: {err}"}, run["id"])
                 if not self.store.run(run["id"])["ended_at"]:
                     self.store.end_run(run["id"], "failed")
+
+    def kill_orphans(self, run, wait_s=3.0):
+        """Kill the stage process of a run whose server died, when it is still there (docs/designs/durable-runs.md R8): a stage row `running` that stored
+        a pid and its start time, and a process with that pid that started at that time (a pid given out again started later, so it is left alone). The
+        whole group goes, as at a stop. Without /proc nothing can be told and nothing is killed; `worktree_busy` is the guard then."""
+        for stage in self.store.stages(run["id"]):
+            pid, started = stage["pid"], stage["pid_started"]
+            if stage["status"] != "running" or not pid or started is None or process_start(pid) != started:
+                continue
+            try:
+                os.killpg(pid, signal.SIGKILL)         # the stage was started in its own session: its pid is its group
+            except OSError as err:
+                self.event("run_error", {"error": f"orphan stage process {pid} of stage {stage['seq']} could not be killed: {err}"}, run["id"])
+                continue
+            deadline = time.monotonic() + wait_s
+            while process_start(pid) == started and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.event("orphan_killed", {"seq": stage["seq"], "pid": pid, "gone": process_start(pid) != started}, run["id"])
 
     def resume_point(self, run, pipeline):
         """The index of the stage a run goes on with after the server that ran it died: the position the run stored (docs/designs/durable-runs.md R1),
