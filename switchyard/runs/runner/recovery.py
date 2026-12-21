@@ -10,7 +10,7 @@ import threading
 import time
 
 from ...agents.drivers import claude
-from .types import Active, process_start
+from .types import Active, descendants, kill_descendants, process_start
 from .base import RunnerBase
 
 INTERRUPTED = "interrupted by a restart of the server; its session was continued"          # the output of a stage row the server's death cut off
@@ -54,8 +54,10 @@ class Recovery(RunnerBase):
             pid, started = stage["pid"], stage["pid_started"]
             if stage["status"] != "running" or not pid or started is None or process_start(pid) != started:
                 continue
+            below = descendants(pid)
             try:
                 os.killpg(pid, signal.SIGKILL)         # the stage was started in its own session: its pid is its group
+                kill_descendants(below)                # what its tools started, in sessions of their own
             except OSError as err:
                 self.event("run_error", {"error": f"orphan stage process {pid} of stage {stage['seq']} could not be killed: {err}"}, run["id"])
                 continue
