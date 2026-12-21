@@ -488,7 +488,9 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         with self.store.transaction():             # the stage's end and the run's new position together: a restart finds both or neither
             self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=exit_code, output=output,
                                     cli_version=read.cli_version, model_seen=read.model,
-                                    **({"session_id": read.session_id} if read.session_id else {}))
+                                    **({"session_id": read.session_id} if read.session_id else {}),
+                                    **{k: v for k, v in (("input_tokens", read.input_tokens), ("output_tokens", read.output_tokens), ("cache_write_tokens", read.cache_write_tokens),
+                                                         ("cache_read_tokens", read.cache_read_tokens), ("cost_usd", read.cost_usd)) if v is not None})
             index = pipeline.stages.index(spec)
             self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
         self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": exit_code}, run_id)

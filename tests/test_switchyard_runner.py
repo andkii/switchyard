@@ -85,6 +85,8 @@ print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": b.ge
 texts = b.get("texts")
 text = texts[min(count, len(texts) - 1)] if texts else b.get("text", "done")
 result = {"type": "result", "subtype": b.get("subtype", "success"), "is_error": bool(b.get("is_error")), "num_turns": b.get("turns", 3), "result": text}
+if "usage" in b:
+    result["usage"], result["total_cost_usd"] = b["usage"], b.get("cost")
 print(json.dumps(result), flush=True)
 sys.exit(b.get("exit", 0))
 '''
@@ -1179,6 +1181,43 @@ class ContinueStage(Base):
         run = r2.store.run(run_id)
         self.assertEqual((run["outcome"], run["pending_answer"]), ("failed", None))
         self.assertEqual(len(self.records("review")), 1)
+
+
+class StageFigures(Base):
+    """The counts and the cost of a stage's result line are stored on its row and summed for the run (SWYD-36)."""
+
+    SECRET = "sk-fake-0123456789"
+    FIGURES = {"input_tokens": 6, "output_tokens": 2574, "cache_creation_input_tokens": 43477, "cache_read_input_tokens": 122565, "note": SECRET}
+
+    def test_a_stage_stores_the_figures_of_its_result_line_and_nothing_else_of_it(self):
+        self.behavior({"author": {"text": "done", "usage": self.FIGURES, "cost": 0.25}, "review": {"text": PASS}})
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        author, review = r.store.stages(run_id)
+        self.assertEqual((author["input_tokens"], author["output_tokens"], author["cache_write_tokens"], author["cache_read_tokens"], author["cost_usd"]), (6, 2574, 43477, 122565, 0.25))
+        self.assertEqual((review["input_tokens"], review["cost_usd"]), (None, None))              # a stream whose result line says nothing stores nothing and the stage still ends
+        self.assertEqual(review["status"], "succeeded")
+        detail = r.run_detail(run_id)
+        self.assertEqual(detail["figures"], {"input": 6, "output": 2574, "cache_write": 43477, "cache_read": 122565, "cost_usd": 0.25, "stages": 1, "of": 2})
+        self.assertEqual(detail["stages"][0]["cost_usd"], 0.25)
+        stored = json.dumps([[row[k] for k in store.STAGE_FIGURE_COLUMNS] for row in r.store.stages(run_id)] + [detail["figures"]])
+        self.assertNotIn(self.SECRET, stored)                                                       # only the numbers are taken from the line
+
+    def test_an_answer_stage_is_a_stage_of_its_own_in_the_total(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n", "usage": self.FIGURES, "cost": 0.25},
+                       "answer": {"text": "done", "usage": dict(self.FIGURES, output_tokens=100), "cost": 0.5}, "review": {"text": PASS}})
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        r.answer(run_id, "the second", wait=True)
+        figures = r.run_detail(run_id)["figures"]
+        self.assertEqual((figures["output"], figures["cost_usd"], figures["stages"]), (2574 + 100, 0.75, 2))
+
+    def test_figures_are_numbers_only(self):
+        read = lambda usage, cost: claude.read_stage([json.dumps({"type": "result", "subtype": "success", "usage": usage, "total_cost_usd": cost, "result": "x"})])
+        got = read({"input_tokens": True, "output_tokens": -1, "cache_read_input_tokens": "9"}, "1.0")
+        self.assertEqual((got.input_tokens, got.output_tokens, got.cache_read_tokens, got.cost_usd), (None, None, None, None))
+        self.assertEqual(read({}, None).input_tokens, None)
+        self.assertEqual(claude.read_stage([]).cost_usd, None)
 
 
 class Dying(Base):

@@ -395,6 +395,11 @@ class StageRead:
     text: str = ""
     limited: bool = False                # a rate_limit_event refused the call (see rate_limited below)
     readings: tuple = ()                 # UsageReading dicts from the newest rate_limit_event
+    input_tokens: int | None = None      # the counts and the cost of the result line (SWYD-36); None when the line does not say
+    output_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cost_usd: float | None = None
 
 
 def usage_readings(message, observed_at):
@@ -450,6 +455,12 @@ def read_stage(lines, observed_at=None):
             read.is_error = bool(message.get("is_error"))
             read.turns = message.get("num_turns") if isinstance(message.get("num_turns"), int) else None
             read.text = message.get("result") if isinstance(message.get("result"), str) else ""
+            usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+            count = lambda key: usage[key] if isinstance(usage.get(key), int) and not isinstance(usage.get(key), bool) and usage[key] >= 0 else None      # only numbers are taken, nothing else of the line
+            read.input_tokens, read.output_tokens = count("input_tokens"), count("output_tokens")
+            read.cache_write_tokens, read.cache_read_tokens = count("cache_creation_input_tokens"), count("cache_read_input_tokens")
+            cost = message.get("total_cost_usd")
+            read.cost_usd = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0 else None
     return read
 
 

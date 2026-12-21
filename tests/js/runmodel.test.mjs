@@ -1,7 +1,7 @@
 // The rules of runmodel.js: what waits for the owner, and which runs fold into which. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey} from "../../switchyard/static/js/runmodel.js";
+import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey, figureText, tokenText, totalText} from "../../switchyard/static/js/runmodel.js";
 
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
@@ -110,3 +110,14 @@ test("a run's stored position is said in words, and a resume is said once it hap
   assert.equal(positionText(undefined), null);
 });
 
+
+test("what a stage and a run cost is written from the figures of the result line", () => {
+  assert.equal(tokenText(842), "842");
+  assert.equal(tokenText(12345), "12.3k");
+  assert.equal(tokenText(1234567), "1.2M");
+  assert.equal(figureText({input_tokens: 6, output_tokens: 2574, cache_write_tokens: 43477, cache_read_tokens: 122565, cost_usd: 0.2119165}), "6 in, 2.6k out, cache 43.5k written, 122.6k read, USD 0.21");
+  assert.equal(figureText({}), "");                                   // a stage with nothing recorded says nothing
+  assert.equal(figureText({cost_usd: 0.5}), "USD 0.50");
+  assert.match(totalText({input: 10, output: 20, cache_write: 0, cache_read: 5, cost_usd: 1.5, stages: 2, of: 3}), /\(from 2 of 3 stages\)$/);     // not all stages have figures
+  assert.equal(totalText(null), "");
+});

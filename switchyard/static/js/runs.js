@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
-import {BAD_OUTCOME, chainNote, needsRuns, positionText, silentFor, stalled, taskKey} from "./runmodel.js";
+import {BAD_OUTCOME, chainNote, figureText, needsRuns, positionText, silentFor, stalled, taskKey, totalText} from "./runmodel.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
@@ -104,10 +104,10 @@ function stageModelNote(s) {
 
 function runDetailNodes(d) {
   const meta = [d.project, d.key, d.branch, d.status === "ended" ? (OUTCOME_LABEL[d.outcome] || d.outcome) : d.status];
-  const caps = d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`;
+  const caps = (d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`) + (totalText(d.figures) ? " · " + totalText(d.figures) : "");
   const stage = s => fold("stage:" + d.id + ":" + s.seq,
     [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
-       (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : ""))],
+       (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : "") + (figureText(s) ? " · " + figureText(s) : ""))],
     el("div", null, stageModelNote(s), s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)")));
   /** @type {any[]} */
   const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
