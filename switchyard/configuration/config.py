@@ -7,6 +7,7 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -217,7 +218,8 @@ def parse_pipelines(raw, agents):
         if not PIPELINE_NAME.fullmatch(kind):
             raise ConfigError(f"{where}: a pipeline name may use only letters, digits, _ and -")
         entry = validate(schema.Pipeline, table, where, ("pipelines", kind))
-        specs = tuple(StageSpec(**{**stage.model_dump(), "caps": Caps(**stage.caps.model_dump())}) for stage in entry.stages)
+        stage_fields: list[dict[str, Any]] = [{**stage.model_dump(), "caps": Caps(**stage.caps.model_dump())} for stage in entry.stages]
+        specs = tuple(StageSpec(**fields) for fields in stage_fields)
         for spec in specs:
             if spec.agent != "author" and spec.agent not in ARGV_AGENTS:
                 raise ConfigError(f"{where}.stages {spec.name!r}.agent {spec.agent!r} has a driver without argv: it runs no stages yet")
@@ -232,6 +234,10 @@ def parse_pipelines(raw, agents):
 class Command(tuple):
     """A tracker's command, still a tuple of strings for every caller, with the names of the variables it is declared to take
     (design workflow.md 5C.1). `tracker.run` reads the attributes with `getattr`, so a bare tuple works too."""
+
+    env: tuple
+    secrets: tuple
+    state_dir: str | None
 
     def __new__(cls, parts, env=(), secrets=(), state_dir=None):
         self = super().__new__(cls, parts)

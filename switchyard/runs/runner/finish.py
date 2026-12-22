@@ -146,7 +146,7 @@ class Finishing(RunnerBase):
         reviews as one comment. (outcome, pr url, {path, branch, pr}, notes)."""
         if outcome not in ("review_ready", "checks_failed"):
             return outcome, None, {}, []
-        wf = self.store.workflow(run["workflow_id"])
+        wf = self.store.require_workflow(run["workflow_id"])
         design_dir = self.config.workflows[wf["kind"]].design_dir
         notes = []
         if dirty:

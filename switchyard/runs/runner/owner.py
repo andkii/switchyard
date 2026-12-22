@@ -90,7 +90,7 @@ class OwnerActions(RunnerBase):
                 self.finish(run, project, task, pipeline, "stopped", {})
             except Exception as err:
                 self.event("run_error", {"error": f"stop: {type(err).__name__}: {err}"}, run_id)
-                if not self.store.run(run_id)["ended_at"]:
+                if not self.store.require_run(run_id)["ended_at"]:
                     self.store.end_run(run_id, "stopped")
             return {"stopped": run_id}
 

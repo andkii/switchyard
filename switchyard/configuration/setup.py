@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from typing import Any
 
 from .. import adapters as adapters_package
 from . import config as config_module
@@ -77,7 +78,7 @@ def well_formed(description, module):
 def shipped():
     """The tracker adapters of this package that describe themselves: [{name, env, secrets, arguments}]. The description is
     data in the adapter's module (`DESCRIPTION`), not an op: a command may need its arguments before it can run at all."""
-    found = []
+    found: list[dict[str, Any]] = []
     for info in pkgutil.iter_modules(adapters_package.__path__):
         description = description_of(info.name)
         if description:

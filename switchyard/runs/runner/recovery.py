@@ -43,7 +43,7 @@ class Recovery(RunnerBase):
                 self.finish(run, project, task, pipeline, "failed", {"error": "the server stopped while this run was active"})
             except Exception as err:                           # a config that changed must not stop the server from starting
                 self.event("run_error", {"error": f"recover: {type(err).__name__}: {err}"}, run["id"])
-                if not self.store.run(run["id"])["ended_at"]:
+                if not self.store.require_run(run["id"])["ended_at"]:
                     self.store.end_run(run["id"], "failed")
 
     def kill_orphans(self, run, wait_s=3.0):

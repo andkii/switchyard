@@ -42,7 +42,7 @@ jobs:
           TEST_COVERAGE=1 python tests/timing_run.py
           coverage combine --quiet
           { echo '### Coverage (code run in the test processes; adapters and fake CLIs run as subprocesses of a test are not counted)'; echo; echo '```'; coverage report --skip-empty; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Types (Pyrefly; errors in pyrefly-baseline.json are the ones there were when the check began, a new one fails)
+      - name: Types (Pyrefly)
         if: matrix.python-version == '3.x'
         run: |
           python -m pip install --quiet pyrefly==1.5.3
