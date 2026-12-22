@@ -10,6 +10,7 @@ import re
 import secrets as token_source
 import threading
 import urllib.parse
+from typing import Any
 
 NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 MAX_VALUE_BYTES = 4096
@@ -172,7 +173,7 @@ def listing(config):
         error = None
     except CredentialsError as err:
         stored, error = {}, str(err)
-    out = []
+    out: list[dict[str, Any]] = []
     for entry in declared(config):
         name = entry["name"]
         source = "stored" if name in stored else "environment" if os.environ.get(name) else "unset"

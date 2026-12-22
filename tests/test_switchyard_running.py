@@ -200,6 +200,13 @@ class Rejections(Fixture):
         self.assertEqual(self.call("POST", "/api/worktrees/x/remove", headers={"X-Switchyard-Origin": "mcp"})[0], 403)
         self.assertEqual(self.call("POST", "/api/pending/nope/confirm")[0], 404)
 
+    def test_a_pending_action_whose_path_names_no_action_is_answered_not_crashed(self):
+        self.serve()
+        action = self.server.pending.propose("start_run", "POST", "/api/nothing", {}, "x")
+        status, out = self.call("POST", f"/api/pending/{action.id}/confirm")
+        self.assertEqual(status, 404, out)
+        self.assertIn("no action", out["error"])
+
 
 class PendingActions(Fixture):
     MCP = {"X-Switchyard-Origin": "mcp"}

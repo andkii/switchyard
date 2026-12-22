@@ -140,7 +140,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
                 self.finish(run, project, task, pipeline, outcome, summary)
             except Exception as err:           # nothing may leave a run half ended with its claim held for ever
                 self.event("run_error", {"error": f"finish: {type(err).__name__}: {err}"}, run_id)
-                if not self.store.run(run_id)["ended_at"] and outcome != "needs_input":
+                if not self.store.require_run(run_id)["ended_at"] and outcome != "needs_input":
                     self.store.end_run(run_id, "failed")
             finally:
                 with self.lock:
@@ -152,7 +152,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         do, else the (outcome, summary) it ends with, which is ("needs_input", summary) when a stage asked. The tracker's end-of-run update is
         `finish`'s."""
         run_id = run["id"]
-        row = self.store.run(run_id)
+        row = self.store.require_run(run_id)
         if row["phase"] == "setup":
             step = next((name for name in SETUP_STEPS if not self.store.step_done(run_id, name)), None)
             if step is None:
@@ -366,7 +366,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
         """The rubric the review stages of this run score against: the design phase of its workflow names it (workflow.md 6.4)."""
         if not run["workflow_id"] or run["plan_id"]:
             return None
-        row = self.store.workflow(run["workflow_id"])
+        row = self.store.require_workflow(run["workflow_id"])
         phase = next((p for p in self.config.workflows[row["kind"]].phases if p.name == "design"), None)
         return self.config.rubrics.get(phase.rubric) if phase and phase.rubric else None
 
@@ -602,7 +602,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
     def pipeline_name(self, run, project, task):
         """The pipeline of a run: a workflow's design run names the design phase's, any other the task's kind (or the project's)."""
         if run["workflow_id"]:
-            row = self.store.workflow(run["workflow_id"])
+            row = self.store.require_workflow(run["workflow_id"])
             name = "implement" if run["plan_id"] else "design"
             phase = next(p for p in self.config.workflows[row["kind"]].phases if p.name == name)
             return phase.pipeline

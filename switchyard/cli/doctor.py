@@ -11,7 +11,7 @@ import subprocess
 import sys
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from ..configuration import config as config_module
 from ..core import credentials, endpoint
@@ -175,7 +175,7 @@ def run_command(argv):
     return None
 
 
-def results(config, config_error, scratch_hooks=True):
+def results(config, config_error, scratch_hooks=True) -> Iterator[dict[str, Any]]:
     """Every check as {name, status, problem, fix, required, ...}: status is ok, fail, warn or skip. `doctor` prints from this and
     the setup page shows it, so the two cannot disagree (workflow.md 5C.3). `credentials` also carries each name's source."""
     for check in CHECKS:

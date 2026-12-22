@@ -4,6 +4,7 @@ Setup from the page adds them to the draft with one button, so a first run needs
 guarded values: the save that writes them shows them to the owner first (workflow.md 5C.2).
 """
 import copy
+from typing import Any
 
 GUARD_PLUGIN = "eng-laws@eng-laws"
 
@@ -91,7 +92,7 @@ def built_in(file_raw, merged):
     if not {"write", "read"} <= set(roles) or "deliver" not in pipelines or "feature" in pipelines:
         return {}
     mine = lambda table: file_raw.get(table) or {}
-    out = {}
+    out: dict[str, Any] = {}
     if "design" not in mine("pipelines"):
         out["pipelines"] = {"design": copy.deepcopy(PIPELINES["design"])}
     if "design" not in mine("rubrics"):

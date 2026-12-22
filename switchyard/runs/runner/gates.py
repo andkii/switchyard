@@ -187,6 +187,7 @@ class Gates(RunnerBase):
             branch = project.branch.format(key=task.key, run8=run_id[:8])
             worktree = os.path.join(project.repo, project.worktree_dir, f"run-{task.key}-{run_id[:8]}")
             child = workflow.get("plan_id") if workflow else None          # a child's run is an ordinary run on its own branch
+            workflow_id = workflow["row"]["id"] if workflow else None
             reuse = workflow["row"]["design_branch"] if workflow and not child and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
             try:
                 if reuse:          # a revision or a retry goes on the design branch, so the PR keeps one history (workflow.md 6.3)
@@ -196,7 +197,7 @@ class Gates(RunnerBase):
                     except githost.GitHostError:
                         base = githost.rev(project.repo, f"refs/heads/{reuse}")
                     last = self.store.runs_of(project.id, task.ref)
-                    prior = next((r["worktree"] for r in last if r["workflow_id"] == workflow["row"]["id"] and os.path.isdir(r["worktree"])), None)
+                    prior = next((r["worktree"] for r in last if r["workflow_id"] == workflow_id and os.path.isdir(r["worktree"])), None)
                     worktree = prior or worktree
                 else:
                     base = githost.rev(project.repo, f"origin/{project.default_branch}")
@@ -204,8 +205,8 @@ class Gates(RunnerBase):
                 raise Refused("fetch", f"origin/{project.default_branch} or the design branch cannot be resolved: {err}") from None
             try:
                 self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base, trigger,
-                                     workflow_id=workflow["row"]["id"] if workflow else None, plan_id=child)
+                                     workflow_id=workflow_id, plan_id=child)
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author)
-        return self.store.run(run_id)
+        return self.store.require_run(run_id)

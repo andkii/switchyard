@@ -320,6 +320,12 @@ class Terminal(unittest.TestCase):
         again.close()
         c.close()
 
+    def test_a_server_with_no_claude_agent_has_no_terminals(self):
+        self.server.terminals = None                       # what a config without [agents.claude] gives
+        refused = self.connect("live1")
+        self.assertEqual(refused.status, 404)
+        refused.close()
+
     def test_max_open_counts_connections_waiting_for_the_token(self):
         self.server.shutdown()
         self.server.server_close()

@@ -11,6 +11,7 @@ import string
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic.json_schema import JsonDict
 
 from ..core import enforce
 from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults
@@ -163,16 +164,16 @@ class ExtraAllow(Model):
     read: list[ReadToolPattern] = Field([], title="Read role")
 
 
-_PROJECT = {f.name: f.default for f in dataclasses.fields(ProjectDefaults)}      # the dataclass in core/model.py holds the defaults
+_PROJECT: dict[str, Any] = {f.name: f.default for f in dataclasses.fields(ProjectDefaults)}      # the dataclass in core/model.py holds the defaults
 
 
-def refers_to(table: str, *also: str, here: bool = False) -> dict[str, Any]:
+def refers_to(table: str, *also: str, here: bool = False) -> JsonDict:
     """The kind of a setting that names an entry of another table: the page offers the entries that exist (and `also`, fixed names) instead of a box.
     `here`: the table is the one inside the same entry (a pipeline's own stages), not a table of the config."""
     return {"refers_to": table, **({"also": list(also)} if also else {}), **({"here": True} if here else {})}
 
 
-IDENTITY = {"identity": True}          # a name that other settings and the program refer to: chosen when the entry is made, read-only after (design S10)
+IDENTITY: JsonDict = {"identity": True}          # a name that other settings and the program refer to: chosen when the entry is made, read-only after (design S10)
 
 
 class Project(Model):

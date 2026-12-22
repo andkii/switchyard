@@ -357,6 +357,13 @@ class Store:
         row = self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         return dict(row) if row else None
 
+    def require_run(self, run_id):
+        """The run row, for a caller that has just made or read it: LookupError when it is not there."""
+        row = self.run(run_id)
+        if row is None:
+            raise LookupError(f"no run {run_id}")
+        return row
+
     def active_run(self, project, task_ref):
         row = self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? AND ended_at IS NULL",
                               (project, task_ref)).fetchone()
@@ -424,6 +431,13 @@ class Store:
     def workflow(self, workflow_id):
         row = self.db.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
         return dict(row) if row else None
+
+    def require_workflow(self, workflow_id):
+        """The workflow row of a run that names it: LookupError when it is not there."""
+        row = self.workflow(workflow_id)
+        if row is None:
+            raise LookupError(f"no workflow {workflow_id}")
+        return row
 
     def child_by_task(self, project, task_ref):
         """The child row whose tracker item is `task_ref` of `project`, or None: a task that belongs to a workflow's plan."""

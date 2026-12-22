@@ -168,6 +168,9 @@ class RunRoutes(RouteBase):
             return self.send_json(200, {"cancelled": action.id})
         parts = [urllib.parse.unquote(p) for p in action.path.split("/")[3:]]
         found = self.action_for(action.path, parts)
+        if found is None:
+            self.log_message("action %s: no action for %s", action.id, action.path)
+            return self.send_json(404, {"error": f"no action for {action.path}"})
         code, value = found["perform"](action.body)          # the action is spent either way; the audit says what came of it
         self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
         return self.send_json(code, dict(value, confirmed=action.id))

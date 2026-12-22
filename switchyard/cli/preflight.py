@@ -142,7 +142,9 @@ class SelftestJob:
     def __init__(self):
         self.lock = threading.Lock()
         self.running = False
-        self.lines, self.code, self.partial = [], None, ""
+        self.lines: list[str] = []
+        self.code: int | None = None
+        self.partial = ""
 
     class Out:
         def __init__(self, job):

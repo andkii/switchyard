@@ -115,16 +115,20 @@ class SessionRoutes(RouteBase):
             return self.send_json(400, {"error": "not a WebSocket version 13 upgrade"})
         if self.session(lambda s: s.get("id") == session_id and s.get("status") is not None) is None:
             return self.send_json(404, {"error": f"no running background session {session_id!r}"})
-        if not self.server.terminals.reserve(session_id):
-            self.log_message("terminal %s refused: %d terminals open", session_id, self.server.terminals.max_open)
-            return self.send_json(429, {"error": f"{self.server.terminals.max_open} terminals are open already"})
+        terminals = self.server.terminals
+        if terminals is None:
+            self.log_message("terminal %s refused: no claude agent is configured", session_id)
+            return self.send_json(404, {"error": "no claude agent is configured, so there are no terminals"})
+        if not terminals.reserve(session_id):
+            self.log_message("terminal %s refused: %d terminals open", session_id, terminals.max_open)
+            return self.send_json(429, {"error": f"{terminals.max_open} terminals are open already"})
         self.send_response(101)
         self.send_header("Upgrade", "websocket")
         self.send_header("Connection", "Upgrade")
         self.send_header("Sec-WebSocket-Accept", term.accept_key(key))
         self.end_headers()
         self.close_connection = True
-        self.server.terminals.serve(session_id, self.connection, self.rfile, self.log_message)
+        terminals.serve(session_id, self.connection, self.rfile, self.log_message)
 
     def check_session(self, session_id):
         if self.session(lambda s: s.get("id") == session_id) is None:
