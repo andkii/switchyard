@@ -70,7 +70,7 @@ class Finishing(RunnerBase):
         if pipeline.output == "pr" and outcome in ("review_ready", "checks_failed") and commits:
             try:
                 githost.push_branch(project.repo, run["branch"], project.default_branch)
-                pr_url = self.ensure_pr(project, run, f"{task.title} [{task.key}]", self.pr_body(run, project, task, pipeline, stages, outcome))
+                pr_url = self.ensure_pr(project, run, self.pr_title(project, run, task), self.pr_body(run, project, task, pipeline, stages, outcome))
             except githost.GitHostError as err:
                 notes.append(f"push or pull request failed: {err}")
                 outcome = "failed"
@@ -78,6 +78,19 @@ class Finishing(RunnerBase):
         elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed"):
             notes.append("the run made no commits: no branch pushed, no pull request")
         self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
+
+    def pr_title(self, project, run, task):
+        """The title of a run's pull request, which becomes the squash commit: the subject of the branch's oldest commit when that is a Conventional
+        Commit, ending with the task's key; otherwise, and when the subject cannot be read (an event says why), "task title [key]"."""
+        suffix = f"[{task.key}]"
+        try:
+            subject = githost.oldest_subject(project.repo, run["base_commit"], f"refs/heads/{run['branch']}")
+        except githost.GitHostError as err:
+            self.event("run_error", {"error": f"pull request title: the oldest commit's subject could not be read, the task's title is used: {err}"}, run["id"])
+            subject = ""
+        if not githost.is_conventional(subject):
+            return f"{task.title} {suffix}"
+        return subject if subject.endswith(suffix) else f"{subject} {suffix}"
 
     def ensure_pr(self, project, run, title, body, draft=False):
         """The pull request of the run's branch: the one this run already made (its `pr_created` event), an open one of the branch, or a new one;
