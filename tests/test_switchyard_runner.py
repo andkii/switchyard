@@ -418,7 +418,51 @@ class Runs(Base):
         for subject in ("", "y", "Fix the thing: y", "fix:y", "fix: ", "fix(): y", "fix (x): y", "design: ", "Merge branch 'main'"):
             self.assertFalse(githost.is_conventional(subject), subject)
         with self.assertRaises(githost.GitHostError):
-            githost.oldest_subject(self.repo, "no-such-commit", "HEAD")
+            githost.oldest_subject(self.repo, "no-such-commit", "HEAD", "refs/remotes/origin/main")
+
+    def test_a_pr_title_is_not_taken_from_an_upstream_commit_of_a_rebased_branch(self):
+        self.behavior({"author": {"message": "fix(x): y"}, "review": {"text": PASS}})
+        r = self.make()
+        push = githost.push_branch
+
+        def git(path, *args):
+            return subprocess.run(["git", "-C", path, "-c", "user.name=o", "-c", "user.email=o@example.test", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        def rebased_then_pushed(repo, branch, default_branch):         # the default branch moves on and the run's branch is rebased onto it
+            upstream = git(repo, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "feat: another ticket [L-9]")
+            git(repo, "update-ref", "refs/remotes/origin/main", upstream)
+            git(r.store.runs()[0]["worktree"], "rebase", "-q", upstream)
+            push(repo, branch, default_branch)
+
+        with mock.patch.object(githost, "push_branch", side_effect=rebased_then_pushed):
+            run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        argv = next(c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
+        self.assertEqual(argv[argv.index("--title") + 1], "fix(x): y [L-1]")
+
+    def test_a_subject_that_is_not_text_leaves_the_task_title_and_says_why(self):
+        # git writes the subject in Latin-1, which does not decode as UTF-8
+        subprocess.run(["git", "-C", self.repo, "config", "i18n.logOutputEncoding", "ISO-8859-1"], check=True)
+        title, r, run_id = self.pr_title_of_a_run("fix(x): caf\u00e9")
+        self.assertEqual(title, "Task 1 [L-1]")
+        errors = [e["data"]["error"] for e in r.store.events(run_id, "run_error")]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("git log:", errors[0])
+
+    def test_the_subject_is_not_read_when_the_pull_request_already_exists(self):
+        self.behavior({"review": {"text": PASS}})
+        url = "https://github.com/example/repo/pull/7"
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": "OPEN", "url": url}], f)
+        r = self.make()
+        with mock.patch.object(githost, "oldest_subject", side_effect=githost.GitHostError("git log: boom")) as read:
+            run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        read.assert_not_called()                                    # an open pull request of the branch
+        self.assertEqual(r.store.events(run_id, "run_error"), [])
+        self.assertEqual([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]], [])
+        self.assertEqual(r.ensure_pr(None, run, self.fail, ""), url)        # a repeated publish: the run's own event answers
 
     def test_an_investigate_task_ends_with_a_report_and_no_pr(self):
         self.behavior({"investigate": {"text": "Q1: PASS found in a.py\nQ2: PASS because b\n## Findings\n"},
