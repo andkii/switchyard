@@ -158,6 +158,7 @@ class Collector:
         write holds the store's lock and calls `poke`, which takes `cond` (holding both here in the other order is a deadlock)."""
         with self.cond:
             values, errors, refreshed = dict(self.values), dict(self.errors), dict(self.refreshed_at)
+        usage = self.config.usage                  # read once: a save can swap the config between two reads
         return {
             "server_time": int(time.time()),
             "projects": [{"id": p.id, "repo": p.repo, "default_branch": p.default_branch, "tracker": p.tracker,
@@ -168,7 +169,7 @@ class Collector:
             "task_states": {pid: v["states"] for pid, v in (values.get("tasks") or {}).items() if "states" in v},
             "prs": values.get("prs") or {},
             "usage": (values.get("claude_usage") or []) + (values.get("codex_usage") or []),
-            "usage_limits": {"ceiling_pct": self.config.usage.ceiling_pct, "max_age_s": self.config.usage.max_age_s},
+            "usage_limits": {"ceiling_pct": usage.ceiling_pct, "max_age_s": usage.max_age_s},
             "errors": errors,
             "refreshed_at": refreshed,
         }

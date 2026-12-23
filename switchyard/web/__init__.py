@@ -5,6 +5,7 @@ the token as its first message (workflow.md section 4.2); every request needs a 
 localhost:<port>; a POST or WebSocket upgrade whose Origin is present must be this server's own (section 9.2).
 Every response is logged by http.server (send_response calls log_request).
 """
+import dataclasses
 import hmac
 import json
 import os
@@ -382,6 +383,25 @@ class Server(ThreadingHTTPServer):
         sys.stderr.flush()
         self.execv(sys.executable, sys.orig_argv)
 
+    def apply_live(self, merged, saved):
+        """Put the usage gate's settings of a saved config (`merged` raw, `saved` parsed) into the running one (S§6.1), so the next gate
+        check reads them; `running` takes them too, so they are not reported as waiting for a restart. The paths of the values that changed."""
+        old = self.collector.config.usage
+        changed = []
+        for name in settings.LIVE_USAGE:
+            was, new = getattr(old, name), getattr(saved.usage, name)
+            if isinstance(new, dict):                        # ceiling_pct: a path for each window, as `settings.changes` names them
+                changed += [f"usage.{name}.{key}" for key in sorted({*was, *new}) if was.get(key) != new.get(key)]
+            elif was != new:
+                changed.append(f"usage.{name}")
+        usage = dataclasses.replace(old, **{name: getattr(saved.usage, name) for name in settings.LIVE_USAGE})
+        for holder in (self.collector, self.runner):         # the config is frozen: each holder gets a new one, in one assignment
+            if holder is not None:
+                holder.config = dataclasses.replace(holder.config, usage=usage)
+        running = self.running or {}
+        self.running = {**running, "usage": {**running.get("usage", {}), **{name: merged["usage"][name] for name in settings.LIVE_USAGE}}}
+        return changed
+
     def refresh_setup(self):
         """Setup mode: the running config is what the file and overlay hold with the draft over it (workflow.md 5C.3), so the
         credential routes know a tracker the moment it is in the draft. A ConfigError leaves the config as it was."""
@@ -397,7 +417,7 @@ class Server(ThreadingHTTPServer):
         self.setup, self.draft_error = setup, draft_error        # draft_error: the draft was not usable at start, and is ignored until discarded
         self.collector = collector
         self.runner: Runner | None = runner
-        self.config_path, self.running, self.execv = config_path, running, execv      # `running`: the merged raw config the server started with
+        self.config_path, self.running, self.execv = config_path, running, execv      # `running`: the merged raw config the server started with, and what a save has applied since (apply_live)
         self.restarting = self.restart_requested = False
         self.settings_lock = threading.Lock()
         self.started = secrets.token_hex(8)                          # told to the page, which waits for another after a restart

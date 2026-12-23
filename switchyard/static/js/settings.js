@@ -50,7 +50,8 @@ function checkButton(tracker) {
 }
 
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
-// guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart.
+// guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart, except the usage
+// ceilings and the oldest reading used, which the server applies at the save (the response's restart_pending says which).
 
 /** A select of `options`; a value that is not among them is kept as the first, so a name that is wrong stays visible. A setting that may be unset has an empty choice. */
 function chooser(label, options, current, onChange, nullable) {
