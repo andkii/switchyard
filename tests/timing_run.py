@@ -1,7 +1,8 @@
 """Run the whole suite, verbosely, and say where the time went: the slowest tests and the time per test file, printed and, in CI,
 written to the job summary ($GITHUB_STEP_SUMMARY). Unlike `python -m unittest discover -s tests`, which runs a class that other
 files import once more for each of them, this runs every class once (see `units`), so the two can report different test counts.
-When a unit fails, the failing units are printed again after the report, last: Switchyard's test step keeps only the end of the output.
+When a unit fails, the failing units are printed again after the report, last and cut to fit what Switchyard's test step keeps: it keeps
+only the end of the output (see `failures_last`).
 Standard library only. Not collected as a test (its name does not start with `test`)."""
 import collections
 import concurrent.futures
@@ -15,6 +16,9 @@ import time
 import unittest
 
 SLOWEST = 15
+KEPT = 20000                # the bytes of output Switchyard's test step keeps by default (tests.max_output_bytes)
+SMALLEST = 2000             # the share of KEPT a failing unit needs to be printed again: less may not hold its traceback
+CUT = "\n[... cut: the whole output is above ...]\n"
 
 
 class Timed(unittest.TextTestResult):
@@ -50,6 +54,31 @@ def failure_blocks(stdout, stderr):
     """A failed unit's output from unittest's first failure header on. A unit with none (it crashed or exited early) gives all of it."""
     found = FAILURE.search(stderr)
     return stderr[found.start():] if found else stdout + stderr
+
+
+def shorten(text, limit):
+    """`text` in at most `limit` bytes of UTF-8: its start (where unittest puts the first traceback) and its end (where a crash
+    says why), with the cut marked."""
+    data = text.encode()
+    if len(data) <= limit:
+        return text
+    half = (limit - len(CUT)) // 2
+    return data[:half].decode(errors="ignore") + CUT + data[-half:].decode(errors="ignore")
+
+
+def failures_last(failed):
+    """The end of a failed run's output, in at most KEPT bytes: each failing unit's block (`failed`, name to text), then the names.
+    The blocks share the room, so a long one cannot push another out. With too many units for that, the rest are only named."""
+    names = sorted(failed)
+    last = f"Failed: {', '.join(names)}\n"
+    shown = names[:max(1, (KEPT - len(last.encode())) // SMALLEST)]
+    note = f"{len(names) - len(shown)} more failing units are only named here\n" if len(names) > len(shown) else ""
+    blocks = {name: f"===== {name} FAILED\n{failed[name]}\n" for name in shown}
+    room = KEPT - len((note + last).encode())
+    for done, name in enumerate(sorted(shown, key=lambda n: len(blocks[n].encode()))):     # shortest first: what it
+        blocks[name] = shorten(blocks[name], room // (len(shown) - done))                  # leaves goes to the longer ones
+        room -= len(blocks[name].encode())
+    return "".join(blocks[name] for name in shown) + note + last
 
 
 def run_one(unit, times_file):
@@ -125,10 +154,8 @@ def main():
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write(text)
-    for name in sorted(failed):
-        print(f"===== {name} FAILED\n{failed[name]}")
-    if failed:                                         # the names once more: long blocks can push a unit's heading out of the kept end
-        print(f"Failed: {', '.join(sorted(failed))}")
+    if failed:
+        print(failures_last(failed), end="")
     return 1 if failed else 0
 
 
