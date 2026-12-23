@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A design for Switchyard to run a project's tests itself, in a sandbox and outside the agent's session, and give the result to the stages that follow (`docs/designs/test-step.md`, SWYD-51). Nothing is built yet; seven questions wait for the owner.
 - Pipelines, rubrics and workflows can be added and removed on the Settings page (SWYD-56): the form also asks for the first stage, dimension or phase the entry must hold, and a Remove button refuses one that another setting names, a workflow's phase included. Both are guarded changes, so the review at Save lists every setting that is added or removed.
 - The rule that names the run a session is (its working directory is the run's worktree) is a tested function of `runmodel.js`, and S§8 describes the one place per task, design and session (SWYD-54). No change in what the page shows.
 - Agents and trackers can be added and removed on the Settings page (SWYD-56): a form with the name (an agent's is chosen from the drivers not in the config yet) and the command, and a Remove button on each card that refuses one another setting names. Both are guarded changes, so the review at Save shows the command that would run. Pipelines, rubrics and workflows are still edited in the file.
