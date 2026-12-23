@@ -108,7 +108,7 @@ def scrub_values(text, values):
 ### 4.2 Events: registry, columns, queries
 
 ```python
-# switchyard/store.py
+# switchyard/runs/store.py
 @dataclass(frozen=True)
 class EventKind:
     level: str          # default level: info, warn or error
@@ -145,15 +145,21 @@ EVENT_KINDS: dict[str, EventKind] = {...}      # the table below
 | `proposal_approved`, `proposal_dismissed` | info | yes | | audit of an owner decision |
 | `task_rearmed` | info | yes | run | the loop guard reads it for as long as the run row exists (`scheduler.py:153`) |
 | `pr_closed` | info | yes | state | the observer and Mark done read it |
+| `run_resumed` | info | yes | stage | added by SWYD-37; the run drawer counts them |
+| `orphan_killed` | warn | no | seq, pid, gone | added by SWYD-38: Switchyard killed a process by itself |
+| `stage_finalised_from_log` | info | no | name, status | added by SWYD-38 |
+| `stage_interrupted` | warn | no | name | added by SWYD-38: the stage's process died with the server |
+| `tests_ended` | info | no | status, exit_code | added by SWYD-51 |
+| `tests_skipped` | info | no | reason | added by SWYD-51 |
 | **new** `git_error` | error | no | what, error | a failed `git` or `gh` call (`GitHostError`) |
 | **new** `background_error` | error | no | where, error_type, error | an exception caught at a thread or duty boundary, or by an excepthook |
 | **new** `source_error` | error | no | source, error | a collector source (or one project of a source) started failing, or its message changed |
 | **new** `scheduler_paused` | warn | yes | reason | the scheduler paused itself after a gate crossing (A14) |
 | **new** `retention` | info | no | run_files, events | one per sweep that removed anything; its data is the `SweepResult` of 4.4 field for field |
 
-That is 25 existing kinds and 5 new ones. A failed `claude` or `codex` call outside a run (stop, logs, Ask: A82, A84, A86) uses the existing `run_error`, with `data.what` naming the call; no kind is added for it. `tracker_error` and `git_error` replace the misuse of `tracker_error` for failed pushes and pull-request calls (`runner.py:763`, `:832`, `:844`; `workflow.py:116`; `scheduler.py:209`). Rows already stored keep their kind.
+That is 31 existing kinds (25 when this was written, 6 added since) and 5 new ones. A failed `claude` or `codex` call outside a run (stop, logs, Ask: A82, A84, A86) uses the existing `run_error`, with `data.what` naming the call; no kind is added for it. `tracker_error` and `git_error` replace the misuse of `tracker_error` for failed pushes and pull-request calls (`runner.py:763`, `:832`, `:844`; `workflow.py:116`; `scheduler.py:209`). Rows already stored keep their kind.
 
-Schema changes, applied by the same open-time loop as `STAGE_COLUMNS_ADDED`:
+Schema changes, applied when the store is opened, like `STAGE_COLUMNS_ADDED`, and in one transaction with the backfill:
 
 ```sql
 ALTER TABLE events ADD COLUMN level TEXT;         -- backfilled once, in Python, from level_of(kind, data) for rows where it is NULL
@@ -181,7 +187,7 @@ Store.event(kind, data, run_id=None, *, task=None)
 Store.failure(kind, data, run_id=None, *, task=None, throttle=False) -> bool
     # never raises. `task` is passed to Store.event for a failure with a task but no run (A17, A21, A55, A66, A70, A89); there is no
     # level argument, no free-form context and no key argument: callers do not build keys.
-    # 1. logs the failure at ERROR (WARN when level_of is warn) first;
+    # 1. scrubs `data` of the known secrets, then logs the failure at ERROR (WARN when level_of is warn);
     # 2. with throttle=True, holds the event back when one with the same derived key was written less than THROTTLE_S (300) seconds
     #    ago, and counts it;
     # 3. otherwise tries Store.event (with data["suppressed"] = the count held back since the last write, when it is above 0) and,
@@ -190,11 +196,11 @@ Store.failure(kind, data, run_id=None, *, task=None, throttle=False) -> bool
 Store.prune_events(before, protect) -> int   # the only deletion (section 4.4); returns the number of rows deleted
 ```
 
-**Where the throttle lives, and its key.** In memory on the `Store` object: `self._held = {}` mapping `key -> [last_written_at, suppressed_count]`, guarded by a `threading.Lock` of its own (not the database lock, so a held-back event never waits for the database), time from `Store.clock`. It is lost on a restart, so the first failure after a start is always written. The key is built in one function, `throttle_key(kind, data, run_id, task)` in `store.py`: the tuple `(kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"))`. The three data keys are the ones the registry's `show` already names for the kinds that throttle (`source_error`: `source`; `background_error`: `where`; `git_error` and `tracker_error`: `what`), so a caller sets none of it and two sites cannot collide unless their kind, place, run, task and workflow are all equal, which is one failure. The dict is bounded by dropping entries older than `THROTTLE_S` when it passes 500 keys: more than 500 live keys would need 500 distinct failing places, tasks or workflows within five minutes.
+**Where the throttle lives, and its key.** In memory on the `Store` object: `self._held = {}` mapping `key -> [last_written_at, suppressed_count]`, guarded by a `threading.Lock` of its own (not the database lock, so a held-back event never waits for the database), time from `Store.clock`. It is lost on a restart, so the first failure after a start is always written. The key is built in one function, `throttle_key(kind, data, run_id, task)` in `store.py`: the tuple `(kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"))`. The three data keys are the ones the registry's `show` already names for the kinds that throttle (`source_error`: `source`; `background_error`: `where`; `git_error` and `tracker_error`: `what`), so a caller sets none of it and two sites cannot collide unless their kind, place, run, task and workflow are all equal, which is one failure. The dict drops the entries older than `THROTTLE_S` when it passes 500 keys; it is not otherwise capped, since more than 500 live keys would need 500 distinct failing places, tasks or workflows within five minutes. The log line of an event written inside a transaction is held until the commit. A `failure` inside a transaction that does not commit leaves no event, so its key is given back with the count it had, as after a failed write.
 
 The docstring of `Store.event` ("nothing updates or deletes a row") becomes "only `prune_events` deletes".
 
-Reading, shared by all three views (`switchyard/records.py`):
+Reading, shared by all three views (`switchyard/runs/records.py`):
 
 ```python
 query(store, *, run=None, task=None, kind=(), since=None, errors=False, limit=50) -> list[dict]   # newest first, by id
@@ -204,7 +210,7 @@ seen_ids(store) -> set[int]
 runs_listing(store, state_dir, *, task=None, project=None, outcome=None, since=None, limit=20) -> list[dict]   # section 4.7
 ```
 
-`run` matches a full run id or a prefix of at least 4 hexadecimal digits (the `LIKE` pattern is built from the escaped prefix). `task` matches the `task` column exactly, case-insensitively; it holds the key (4.2, `Store.event`), or for a refusal that came before the read the ref the caller gave. `since` is epoch seconds and is compared with `events.at`, which is epoch seconds (`store.py:216`). `message` is `" ".join(f"{k}={data[k]}" ...)` over `EventKind.show` for keys present, cut at 300 characters; kinds with an empty `show` give the kind name. `limit` is at most 500.
+`run` matches a full run id or a prefix of at least 4 hexadecimal digits (hyphens do not count; the `LIKE` pattern is built from the escaped prefix). `task` matches the `task` column exactly, case-insensitively; it holds the key (4.2, `Store.event`), or for a refusal that came before the read the ref the caller gave. `since` is epoch seconds and is compared with `events.at`, which is epoch seconds (`store.py:216`). `message` is `" ".join(f"{k}={data[k]}" ...)` over `EventKind.show` for keys present, cut at 300 characters; kinds with an empty `show` give the kind name. `limit` is at most 500.
 
 ### 4.3 Seen marks
 

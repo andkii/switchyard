@@ -31,6 +31,12 @@ Checked: the flow graph for one design with two children and a node click, Desig
 | `gh pr view --json` fields `headRefOid`, `state`, `comments`, `reviews`, `headRefName`, `isDraft`, `baseRefName` against the `gh` docs | Compare with `gh pr view --help` JSON fields |
 | Owner comments only from the `gh api user` login | A real design PR with an owner comment and a third-party one |
 
+## Events
+
+| Not checked | What settles it |
+|---|---|
+| `runs.task_snapshot` holds a `key` member for every stored run (the `task` backfill of the events table, observability.md 4.2); where it does not, `task` stays NULL | Open a copy of the real store and count rows where `json_extract(task_snapshot, '$.key')` is null |
+
 ## End to end
 
 | Not checked | What settles it |

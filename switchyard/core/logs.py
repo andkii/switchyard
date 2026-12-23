@@ -52,6 +52,11 @@ def _secrets():
     return fresh
 
 
+def known_secrets():
+    """The values to keep out of what is written (the cached provider answer; `()` before `set_secrets`). Never raises."""
+    return _secrets()
+
+
 def _cut(text):
     if len(text) > MAX_MESSAGE:
         text = f"{text[:MAX_MESSAGE]}…(+{len(text) - MAX_MESSAGE})"
