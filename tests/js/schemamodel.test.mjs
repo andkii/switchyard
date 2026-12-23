@@ -138,3 +138,28 @@ test("a tracker's command is a list that needs at least one non-empty word, and 
   assert.equal(entryReady(fields, {command: ["adapter", "--x"]}), true);
   assert.deepEqual(entryOf(fields, {command: ["adapter"]}), {command: ["adapter"]});
 });
+
+test("a pipeline's form asks for its caps and its first stage, and builds the stage as the first of a list", () => {
+  const caps = {type: "object", required: ["turns", "seconds"], properties: {turns: {type: "integer", minimum: 1}, seconds: {type: "integer", minimum: 1}}};
+  const item = {required: ["output", "run_caps", "stages"], properties: {
+    output: {type: "string", enum: ["pr", "report", "design"]},
+    run_caps: caps,
+    stages: {type: "array", minItems: 1, items: {type: "object", required: ["name", "role", "caps"], properties: {name: {type: "string"}, role: {type: "string", enum: ["write", "read"]}, caps}}},
+  }};
+  const fields = newEntryFields(item);
+  assert.deepEqual(fields.map(f => f.path.join(".")), ["output", "run_caps.turns", "run_caps.seconds", "stages.0.name", "stages.0.role", "stages.0.caps.turns", "stages.0.caps.seconds"]);
+  const values = {"output": "pr", "run_caps.turns": "30", "run_caps.seconds": "300", "stages.0.name": "write", "stages.0.role": "write", "stages.0.caps.turns": "10", "stages.0.caps.seconds": "100"};
+  assert.equal(entryReady(fields, values), true);
+  assert.equal(entryReady(fields, {...values, "stages.0.name": ""}), false);
+  assert.deepEqual(entryOf(fields, values), {output: "pr", run_caps: {turns: 30, seconds: 300}, stages: [{name: "write", role: "write", caps: {turns: 10, seconds: 100}}]});
+});
+
+test("a name another setting holds inside a list of tables, such as a workflow's phase, is found as a referrer", () => {
+  const schema = {properties: {
+    pipelines: {additionalProperties: {type: "object", properties: {output: {type: "string"}}}},
+    workflows: {additionalProperties: {type: "object", properties: {phases: {type: "array", items: {type: "object", properties: {name: {type: "string"}, pipeline: {type: "string", refers_to: "pipelines"}}}}}}},
+  }};
+  const rows = [[["pipelines", "docs", "output"], "design"], [["workflows", "flow", "phases"], [{name: "design", pipeline: "docs"}, {name: "implement", pipeline: "deliver"}]]];
+  assert.deepEqual(referrers(schema, rows, "pipelines", "docs", []), [["workflows", "flow", "phases", "0", "pipeline"]]);
+  assert.deepEqual(referrers(schema, rows, "pipelines", "nope", []), []);
+});
