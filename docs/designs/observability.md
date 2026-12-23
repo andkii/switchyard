@@ -497,7 +497,7 @@ Task criteria AC1 to AC10, each with the command or observation that decides it.
 
 ## 8. What this does not do
 
-- It does not update or restart the program, and `[retention]` takes effect at the next restart like every setting.
+- It does not update or restart the program, and `[retention]` takes effect at the next restart like every setting except `usage.ceiling_pct` and `usage.max_age_s` (S§6.1).
 - It does not ship logs anywhere, add metrics or alerts, or make any network call.
 - It does not open, rotate or trim a log file, and it does not trim a journal (journald's own limits apply); for a log that is a file it only warns when the file passes `log_max_mb` (O2). It does not give the other writers of stderr a source: `githost.py`, `term.py` and `approvals.py` have no log line of their own (4.1).
 - It does not recognise a secret it was not told about: scrubbing covers the declared tracker secrets and the server token. A value in an agent's output that is a secret of the owner's (not declared) is not detected; agents are not given the declared ones (S§7.2). The unredacted review text posted on a pull request (`docs/unverified.md`, "Known gaps") is unchanged.

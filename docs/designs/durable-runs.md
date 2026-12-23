@@ -14,7 +14,7 @@ Read in the code on 2026-12-19, not assumed.
 - **The owner's answer is a thread argument.** `Runner.answer` (`runs/runner/owner.py`) starts `execute(..., answer=text)`; the text is not stored (the event `owner_action {action: "answer"}` carries no text). A death after the click and before the answer stage's row exists loses the answer; the run is then "waiting" again with the owner's text gone.
 - **The end of a run is one function with no memory of its steps.** `Finishing.finish` (`runs/runner/finish.py`) pushes the branch, creates the pull request (`githost.create_pr`), records proposals, writes the `run_summary` event and the tracker comment, sets the tracker state, audits and ends the run, in that order, with no record of which steps are done. `pr_created`, `run_summary` and `run_audit` events happen to exist after their steps, which is all `resume_point` can use.
 - **A stage's process outlives a crashed server.** It is started with `start_new_session=True` (`start_stage_process`); `Runner.shutdown` kills the groups on an orderly stop only. After a crash (SIGKILL, power) the process may still be writing to the worktree; `worktree_busy` (a `/proc/*/cwd` scan) is the only guard, and it is Linux only.
-- **Config is read once.** `Runner` holds the `Config` parsed at start (`self.config`); a saved setting applies after a restart (`restart_pending`).
+- **Config is read once.** `Runner` holds the `Config` parsed at start (`self.config`); a saved setting applies after a restart (`restart_pending`), except `usage.ceiling_pct` and `usage.max_age_s`, which apply on save (S§6.1).
 
 ## 2. Decisions
 
