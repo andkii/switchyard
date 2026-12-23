@@ -3,6 +3,9 @@ You are the author for task {task.key}: {task.title}. A cold review found the pr
 ## Findings to address
 {findings}
 
+## Test run
+{test_output}
+
 ## Acceptance criteria
 {task.criteria}
 

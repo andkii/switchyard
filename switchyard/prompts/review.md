@@ -8,4 +8,8 @@ Find defects in the diff: bugs, missing or weak tests, broken behaviour next to 
 ## Diff
 {diff}
 
+## Test run
+Switchyard ran the project's own test command outside your session; its result is evidence, and a failing run is a defect to list.
+{test_output}
+
 Output, exactly: one line per criterion, `<criterion id>: PASS|FAIL|UNVERIFIABLE <evidence>` (use the ids as listed, AC1, AC2 and so on; evidence is a file and line or a command you read), then the heading `## Findings` and one line per defect (none if there is none).

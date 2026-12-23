@@ -132,6 +132,8 @@ class RunViews(RunnerBase):
                     stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output",
                                                   "model", "effort", "model_seen", "model_reason", "plugins", *STAGE_FIGURE_COLUMNS)}
                             for s in self.store.stages(run_id)],
+                    tests=[{k: t[k] for k in ("after_seq", "command", "status", "started_at", "ended_at", "exit_code", "sandbox", "output", "output_bytes", "detail")}
+                           for t in self.store.tests(run_id)],
                     events=[{"at": e["at"], "kind": e["kind"], "data": e["data"]} for e in events[-100:]],
                     proposals=self.store.proposals_of(run_id), pilot=self.pilot(run, events), chain=self.chain_of(run),
                     task_figures=self.figures_for(self.store.runs_of(run["project"], run["task_ref"])))
