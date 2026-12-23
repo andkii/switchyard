@@ -1,6 +1,6 @@
 # The test step (SWYD-51)
 
-Switchyard runs the project's tests itself, outside the agent's session, in the run's worktree, and gives the result to the stages that follow. This document is the design; the build is in pieces (section 8) and none is started until the owner has answered section 9.
+Switchyard runs the project's tests itself, outside the agent's session, in the run's worktree, and gives the result to the stages that follow. This document is the design; the build is in pieces (section 8). On 2026-12-23 the owner accepted the recommendation of every question in section 9 (Q1 to Q8), so the build starts with S1.
 
 Read with: `docs/designs/switchyard.md` S§7.2 (stages), S§10 (enforcement and its known limit), `docs/designs/durable-runs.md` (the stored position and the one advance path), `docs/designs/settings.md` (a model per config table, guarded settings).
 
@@ -198,7 +198,7 @@ Each piece leaves the page and the suite working.
 - **S7. Later.** `container`, `ci` and the agent's `run_tests` tool are not in this build; each is a design of its own (section 11).
 - **S6. The documents.** S§7.2 and S§10 (what an agent still cannot do, and what Switchyard does instead), `workflow.md` for the design workflow's children (T6), `CHANGELOG.md`.
 
-## 9. Questions for the owner (each with a recommendation)
+## 9. Questions for the owner (each with a recommendation; all recommendations accepted 2026-12-23)
 
 - **Q1. The sandbox.** The test run executes code the agent wrote, as the owner's user (section 1). Options: (a) no sandbox, the clean environment only; (b) the `bwrap` sandbox of section 4.3 by default, fail closed; (c) a separate operating-system user. *Recommendation:* (b). It measured as workable here (section 6), it takes away the `gh` login and the network, and `sandbox = "none"` stays available as a named, guarded choice for a project that cannot use it. (a) leaves the hole S§10 documents; (c) is more setup than a local tool should ask.
 - **Q2. When `bwrap` is missing or refused** (a kernel without user namespaces; Linux only, as Switchyard's terminal already is). Options: refuse to run the tests and tell the stages (T4), or run unsandboxed. *Recommendation:* refuse; the owner opts out in the setting.
