@@ -3,6 +3,7 @@ import {api} from "./api.js";
 import {ENDED, OTHER} from "./constants.js";
 import {ago, el, empty, fold, lamp, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
+import {runOfSession} from "./runmodel.js";
 import {openRun} from "./runs.js";
 import {now, show, state} from "./state.js";
 import {openTranscript} from "./transcript.js";
@@ -37,10 +38,10 @@ function copyAttach(button, id) {
 }
 
 // The run a session is: the session of a run's stage works in the run's worktree, which is its cwd.
-const runOfSession = s => ((state.snapshot && state.snapshot.runs) || []).find(r => r.worktree && r.worktree === s.cwd);
+const runOfThis = s => runOfSession(((state.snapshot && state.snapshot.runs) || []), s);
 
 export function sessionRow(s) {
-  const run = runOfSession(s);
+  const run = runOfThis(s);
   const side = [el("span", null, sessionState(s)), ago(now() - s.started_at / 1000)];
   if (s.id) {
     side.push(el("button", {type: "button", title: "Copy claude attach " + s.id,
