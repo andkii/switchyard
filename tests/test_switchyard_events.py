@@ -11,6 +11,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -127,6 +128,39 @@ class Migration(Base):
         s = self.open()
         self.assertEqual(s.db.execute("SELECT count(*) AS n FROM events WHERE task IS NOT NULL").fetchone()["n"], 3)
 
+    def test_a_second_opener_waits_while_the_first_is_migrating(self):
+        self.fixture()
+        migrating, release, opened, errors = threading.Event(), threading.Event(), [], []
+        level_of = store.level_of
+
+        def paused(kind, data):                  # the first opener stops inside its backfill
+            if not migrating.is_set():
+                migrating.set()
+                release.wait(5)
+            return level_of(kind, data)
+
+        def open_one():
+            try:
+                opened.append(self.open())
+            except Exception as err:
+                errors.append(err)
+
+        first, second = threading.Thread(target=open_one), threading.Thread(target=open_one)
+        with mock.patch.object(store, "level_of", side_effect=paused):
+            first.start()
+            self.assertTrue(migrating.wait(5))
+            second.start()
+            second.join(0.5)
+            waiting = second.is_alive()
+            release.set()
+            first.join(15)
+            second.join(15)
+        self.assertTrue(waiting, "the second opener did not wait")
+        self.assertEqual((errors, len(opened)), ([], 2))
+        for s in opened:
+            self.assertEqual(s.db.execute("SELECT count(*) AS n FROM events WHERE level IS NOT NULL").fetchone()["n"], 7)
+            self.assertEqual(s.db.execute("SELECT count(*) AS n FROM events WHERE task IS NOT NULL").fetchone()["n"], 3)
+
     def test_opening_again_changes_nothing_and_a_new_store_has_the_columns(self):
         self.fixture()
         self.open().close()
@@ -208,6 +242,37 @@ class Writing(Base):
             s.event("tracker_error", {"what": "w"})
             self.assertEqual(seen, [1, 2])
 
+    def test_another_threads_log_line_is_not_held_by_an_open_transaction(self):
+        s = self.open()
+        inserted, opened, logged = threading.Event(), threading.Event(), []
+
+        def between():                           # runs after the other thread's insert, before it decides about its log line
+            inserted.set()
+            opened.wait(5)
+
+        s.on_change = between
+        other = threading.Thread(target=s.event, args=("tracker_error", {"what": "other"}))
+        with mock.patch.object(store.Store, "_log_event", side_effect=lambda kind, data, *a: logged.append(data["what"])):
+            other.start()
+            self.assertTrue(inserted.wait(5))
+            with self.assertRaises(RuntimeError):
+                with s.transaction():
+                    opened.set()
+                    other.join(5)
+                    self.assertEqual(logged, ["other"])
+                    raise RuntimeError("rolled back")
+        self.assertEqual(logged, ["other"])
+
+    def test_failure_scrubs_before_the_message_is_cut(self):
+        s = self.open()
+        logs.set_secrets(lambda: [SECRET])
+        error = "x" * (store.MESSAGE_MAX - len("what=push error=") - 10) + SECRET          # the cut falls inside the secret
+        ok, lines = captured(lambda: s.failure("git_error", {"what": "push", "error": error}))
+        self.assertIs(ok, True)
+        self.assertNotIn(SECRET[:10], "\n".join(lines))
+        self.assertIn("***", lines[0])
+        self.assertNotIn(SECRET[:10], s.db.execute("SELECT data FROM events").fetchone()["data"])
+
 
 class Failure(Base):
     def test_a_closed_store_whose_log_raises_still_returns_false(self):
@@ -271,6 +336,86 @@ class Failure(Base):
         self.assertEqual(len(s.events()), 6)
         self.assertEqual(store.throttle_key("source_error", {"source": "s"}, None, None), ("source_error", "s", None, None, None))
         self.assertEqual(store.throttle_key("background_error", {"where": "w"}, None, None)[1], "w")
+
+    def throttled(self, s):
+        return captured(lambda: s.failure("git_error", {"what": "push"}, throttle=True))[0]
+
+    def one_written_and_one_held_back(self, s):
+        self.assertTrue(self.throttled(s))
+        self.assertFalse(self.throttled(s))
+        self.now[0] += store.THROTTLE_S
+
+    def test_the_held_back_count_survives_a_failed_write(self):
+        s = self.open()
+        self.one_written_and_one_held_back(s)
+        with mock.patch.object(store.Store, "_write_event", side_effect=sqlite3.OperationalError("locked")):
+            self.assertFalse(self.throttled(s))
+        self.assertTrue(self.throttled(s))
+        self.assertEqual(s.events(kind="git_error")[-1]["data"]["suppressed"], 1)
+
+    def test_a_rolled_back_failure_holds_nothing_back_and_keeps_the_count(self):
+        s = self.open()
+        self.one_written_and_one_held_back(s)
+        with self.assertRaises(RuntimeError):
+            with s.transaction():
+                self.assertTrue(self.throttled(s))
+                self.assertFalse(self.throttled(s))          # held back inside the transaction: counted too
+                raise RuntimeError("rolled back")
+        self.assertEqual(len(s.events(kind="git_error")), 1)
+        self.assertTrue(self.throttled(s))
+        self.assertEqual(s.events(kind="git_error")[-1]["data"]["suppressed"], 2)
+
+    def test_a_committed_failure_still_holds_its_key(self):
+        s = self.open()
+        with s.transaction():
+            self.assertTrue(self.throttled(s))
+        with self.assertRaises(RuntimeError):
+            with s.transaction():                            # a later rollback does not give back the committed one's key
+                raise RuntimeError("rolled back")
+        self.assertFalse(self.throttled(s))
+
+    def test_two_threads_with_one_key_write_one_event(self):
+        s = self.open()
+        meet = threading.Barrier(2)
+
+        class Meeting(dict):                                 # both readers of a key meet here, unless the lock lets in one at a time
+            def get(self, *args):
+                value = super().get(*args)
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    meet.wait(0.5)
+                return value
+
+        s._held = Meeting()
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(s.failure("git_error", {"what": "push"}, throttle=True))) for _ in range(2)]
+        captured(lambda: [t.start() for t in threads] + [t.join(5) for t in threads])
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(len(s.events(kind="git_error")), 1)
+
+    def test_a_second_caller_during_a_failing_write_is_counted(self):
+        s = self.open()
+        writing, fail, results = threading.Event(), threading.Event(), []
+
+        def failing(*args, **kwargs):
+            writing.set()
+            fail.wait(5)
+            raise sqlite3.OperationalError("locked")
+
+        first = threading.Thread(target=lambda: results.append(s.failure("git_error", {"what": "push"}, throttle=True)))
+
+        def both():
+            with mock.patch.object(store.Store, "_write_event", side_effect=failing):
+                first.start()
+                writing.wait(5)
+                second = s.failure("git_error", {"what": "push"}, throttle=True)
+                fail.set()
+                first.join(5)
+            return second
+
+        second = captured(both)[0]
+        self.assertEqual((results, second), ([False], False))
+        self.assertTrue(self.throttled(s))                   # the failed write holds nothing back
+        self.assertEqual(s.events(kind="git_error")[0]["data"]["suppressed"], 1)
 
     def test_without_throttle_every_failure_is_written(self):
         s = self.open()
@@ -350,7 +495,7 @@ class Query(QueryBase):
         self.assertEqual(self.ids(run="aaaa", kind=("tracker_error",), errors=True, limit=1), [4])
 
     def test_a_run_that_is_not_a_prefix_of_at_least_4_hex_digits_is_refused(self):
-        for bad in ("aaa", "", "zzzz", "aa%a", "aa_a", 1234, b"aaaa", ["aaaa"]):
+        for bad in ("aaa", "", "zzzz", "aa%a", "aa_a", "----", "a-b-", "aaa-", 1234, b"aaaa", ["aaaa"]):
             with self.assertRaises(ValueError, msg=bad):
                 records.query(self.s, run=bad)
 

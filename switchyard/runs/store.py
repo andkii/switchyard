@@ -326,8 +326,8 @@ class Store:
                 self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
         self._held = {}                     # Store.failure's throttle: key -> [last written at, count held back]; empty at every start
         self._held_lock = threading.Lock()  # not the database lock: a held-back event never waits for the database
-        self._unlogged = threading.local()  # .lines: the log lines an open transaction of this thread holds back until its commit
-        self._migrate_events()
+        self._unlogged = threading.local()  # .lines: the log lines an open transaction of this thread holds back until its commit;
+        self._migrate_events()              # .releases: what gives back the throttle keys its failures took, if it does not commit
 
     def _migrate_events(self):
         """The level and task columns, their indexes and the backfill of the rows written before them, in one transaction: a
@@ -367,14 +367,22 @@ class Store:
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             self._unlogged.lines = []       # log lines of the events written inside, written after the commit
+            self._unlogged.releases = releases = []
             try:
                 yield
             except BaseException:
                 self._unlogged.lines = None
                 self.db.execute("ROLLBACK")
+                for release in releases:    # the events are gone, so their keys must not hold the next ones back
+                    release()
                 raise
             lines, self._unlogged.lines = self._unlogged.lines, None
-            self.db.execute("COMMIT")
+            try:
+                self.db.execute("COMMIT")
+            except BaseException:
+                for release in releases:
+                    release()
+                raise
         for line in lines:                  # outside the database lock, after the commit
             self._log_event(*line)
 
@@ -740,8 +748,10 @@ class Store:
         """Log a failure and keep it as an event; never raises. True when an event was written.
         The log line (ERROR, WARN when `level_of` says warn) is written every time. With `throttle`, an event whose key
         (`throttle_key`) was written less than THROTTLE_S seconds ago is held back and counted, and the next one written carries
-        the count in `data["suppressed"]`. When the store cannot take the event, a line says so."""
+        the count in `data["suppressed"]`. When the store cannot take the event, a line says so. Inside a transaction that does
+        not commit the event is gone, and its key is given back with the count, as after a failed write."""
         try:
+            data = _scrubbed(data, logs.known_secrets())    # before the log line: message_of cuts, and half a secret is not recognised
             level = level_of(kind, data)
             self._log_event(kind, data, run_id, task, "warn" if level == "warn" else "error")
             key = throttle_key(kind, data, run_id, task)
@@ -756,14 +766,20 @@ class Store:
                     self._held[key] = [now, 0]
                     if len(self._held) > THROTTLE_KEYS_MAX:
                         self._held = {k: v for k, v in self._held.items() if k == key or now - v[0] < THROTTLE_S}
+
+            def release():                  # not written: the next failure is not held back, and the count is kept
+                with self._held_lock:
+                    current = self._held.get(key)
+                    self._held[key] = [previous[0] if previous else float("-inf"), suppressed + (current[1] if current else 0)]
+
             try:
                 self._write_event(kind, dict(data, suppressed=suppressed) if suppressed else data, run_id, task, mirror=False)
             except BaseException:
-                if throttle:                # not written: the next failure is not held back, and the count is kept
-                    with self._held_lock:
-                        current = self._held.get(key)
-                        self._held[key] = [previous[0] if previous else float("-inf"), suppressed + (current[1] if current else 0)]
+                if throttle:
+                    release()
                 raise
+            if throttle and getattr(self._unlogged, "lines", None) is not None:
+                self._unlogged.releases.append(release)     # written inside a transaction: it may still be rolled back
             return True
         except Exception as err:
             try:

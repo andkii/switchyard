@@ -10,7 +10,7 @@ from datetime import datetime
 from .store import message_of
 
 MAX_LIMIT = 500
-MIN_RUN_PREFIX = 4                      # characters of a run id that `run` must give
+MIN_RUN_PREFIX = 4                      # hexadecimal digits of a run id that `run` must give
 
 
 def _escape(text):
@@ -36,12 +36,12 @@ def seen_ids(store):
 
 
 def query(store, *, run=None, task=None, kind=(), since=None, errors=False, limit=50):
-    """Events newest first (by id). `run`: a full run id or a prefix of at least MIN_RUN_PREFIX characters (ValueError for another
+    """Events newest first (by id). `run`: a full run id or a prefix with at least MIN_RUN_PREFIX hexadecimal digits (ValueError for another
     text); `task`: the task column, whatever the case; `kind`: one kind or several; `since`: epoch seconds, compared with `at`;
     `errors`: level `error` only; `limit`: at most MAX_LIMIT. Each row is {id, at, time, level, kind, run_id, task, message, data, seen}."""
     clauses, args = [], []
     if run is not None:
-        if not isinstance(run, str) or len(run) < MIN_RUN_PREFIX or set(run) - set(string.hexdigits + "-"):
+        if not isinstance(run, str) or len(run.replace("-", "")) < MIN_RUN_PREFIX or set(run) - set(string.hexdigits + "-"):
             raise ValueError(f"a run is given by at least {MIN_RUN_PREFIX} hexadecimal digits of its id, not {run!r}")
         clauses.append("run_id LIKE ? ESCAPE '\\'")
         args.append(_escape(run.lower()) + "%")
