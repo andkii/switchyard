@@ -1,0 +1,397 @@
+"""Events (docs/designs/observability.md 4.2 and 4.3): the registry and level_of, the migration of a store made before the
+level and task columns, Store.event and Store.failure (task, scrubbing, the log mirror, the throttle, never raising),
+prune_events, and records.query, unseen_errors and seen_ids.
+Run: python3 -m unittest tests.test_switchyard_events
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+
+from switchyard.core import logs  # noqa: E402
+from switchyard.runs import records, store  # noqa: E402
+
+RUN_A = "aaaa1111-0000-4000-8000-000000000001"
+RUN_B = "aaaa2222-0000-4000-8000-000000000002"
+SECRET = "sk-live-0123456789abcdef0123"          # 24 characters
+LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[+-]\d{4} (INFO|WARN|ERROR) [a-z][a-z0-9_]{0,11} "
+                  r"(\[(run|wf|task)=\S+( (run|wf|task)=\S+)*\] )?\S.*$")
+
+
+def captured(call):
+    """(the result of call(), the lines it wrote to stderr)"""
+    buffer = io.StringIO()
+    with contextlib.redirect_stderr(buffer):
+        result = call()
+    return result, buffer.getvalue().splitlines()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "s.sqlite3")
+        self.now = [1000]
+        logs.set_secrets(None)
+        self.addCleanup(logs.set_secrets, None)
+
+    def open(self, path=None):
+        s = store.Store(path or self.path, clock=lambda: self.now[0])
+        self.addCleanup(s.close)                 # closing a closed sqlite connection does nothing
+        return s
+
+    def start(self, s, run_id, key):
+        s.start_run(run_id, "p", "ref-" + key, {"key": key, "title": "t"}, "claude", "/w", "b", "c0")
+
+
+class Registry(unittest.TestCase):
+    def test_every_kind_has_level_keep_and_show(self):
+        self.assertEqual(len(store.EVENT_KINDS), 36)             # the 31 the code wrote before and the five new ones
+        for name, entry in store.EVENT_KINDS.items():
+            self.assertIsInstance(entry, store.EventKind, name)
+            self.assertIn(entry.level, ("info", "warn", "error"), name)
+            self.assertIsInstance(entry.keep, bool, name)
+            self.assertIsInstance(entry.show, tuple, name)
+        for name in ("git_error", "background_error", "source_error", "scheduler_paused", "retention", "run_resumed", "orphan_killed",
+                     "stage_finalised_from_log", "stage_interrupted", "tests_ended", "tests_skipped"):
+            self.assertIn(name, store.EVENT_KINDS)
+
+    def test_what_the_code_reads_back_is_kept(self):
+        for name in ("run_started", "owner_action", "pr_created", "run_summary", "run_audit", "run_ended", "task_rearmed", "pr_closed",
+                     "run_resumed", "scheduler_paused", "guard_missing"):
+            self.assertTrue(store.EVENT_KINDS[name].keep, name)
+        for name in ("usage", "tracker_error", "run_error", "git_error", "retention", "tests_ended"):
+            self.assertFalse(store.EVENT_KINDS[name].keep, name)
+
+    def test_level_of(self):
+        self.assertEqual(store.level_of("tracker_error", {}), "error")
+        self.assertEqual(store.level_of("dispatch_refused", {}), "warn")
+        self.assertEqual(store.level_of("usage", {}), "info")
+        self.assertEqual(store.level_of("run_ended", {"outcome": "review_ready"}), "info")
+        self.assertEqual(store.level_of("run_ended", {"outcome": "failed"}), "warn")
+        self.assertEqual(store.level_of("run_audit", {"crossing": False, "reasons": []}), "info")
+        self.assertEqual(store.level_of("run_audit", {"crossing": True}), "warn")
+        self.assertEqual(store.level_of("run_audit", {"crossing": False, "fetch_error": "x"}), "warn")
+        self.assertEqual(store.level_of("run_audit", {"pr_error": "x"}), "warn")
+        self.assertEqual(store.level_of("run_ended", {"crossing": True}), "info")        # the rules are of their kinds only
+
+    def test_message_names_the_show_keys_present_and_is_cut(self):
+        self.assertEqual(store.message_of("tracker_error", {"what": "comment", "error": "boom", "other": 1}), "what=comment error=boom")
+        self.assertEqual(store.message_of("tracker_error", {"error": "boom"}), "error=boom")
+        self.assertEqual(store.message_of("run_summary", {"a": 1}), "run_summary")
+        self.assertEqual(len(store.message_of("tracker_error", {"error": "x" * 1000})), store.MESSAGE_MAX)
+
+
+class Migration(Base):
+    def fixture(self):
+        """A store as it was before the level and task columns: the schema without them, rows in it."""
+        db = sqlite3.connect(self.path)
+        db.executescript(store.SCHEMA)
+        for run_id, snapshot in ((RUN_A, json.dumps({"key": "SW-1"})), (RUN_B, json.dumps({"title": "no key"})), ("c" * 8, "not json")):
+            db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at) "
+                       "VALUES (?, 'p', ?, ?, 'claude', '/w', 'b', 'c0', 1)", (run_id, run_id, snapshot))
+        rows = [(RUN_A, "run_started", {}), (RUN_A, "run_ended", {"outcome": "failed"}), (RUN_A, "run_error", {"error": "x"}),
+                (RUN_B, "run_audit", {"crossing": True}), (None, "dispatch_refused", {"gate": "g"}), (None, "tracker_error", {"what": "w"}),
+                ("c" * 8, "run_started", {})]
+        for i, (run_id, kind, data) in enumerate(rows, 1):
+            db.execute("INSERT INTO events (at, run_id, kind, data) VALUES (?, ?, ?, ?)", (i, run_id, kind, json.dumps(data)))
+        db.commit()
+        db.close()
+
+    def test_a_store_made_before_gains_columns_and_indexes_and_keeps_every_row(self):
+        self.fixture()
+        s = self.open()
+        columns = {r["name"] for r in s.db.execute("PRAGMA table_info(events)")}
+        self.assertTrue({"level", "task"} <= columns)
+        self.assertTrue({"events_run", "events_level"} <= {r["name"] for r in s.db.execute("PRAGMA index_list(events)")})
+        rows = s.db.execute("SELECT * FROM events ORDER BY id").rows
+        self.assertEqual(len(rows), 7)
+        self.assertEqual([r["kind"] for r in rows], ["run_started", "run_ended", "run_error", "run_audit", "dispatch_refused", "tracker_error",
+                                                     "run_started"])
+        self.assertEqual([r["level"] for r in rows], ["info", "warn", "error", "warn", "warn", "error", "info"])
+        self.assertEqual([r["task"] for r in rows], ["SW-1", "SW-1", "SW-1", None, None, None, None])       # where the snapshot has a key
+
+    def test_a_migration_that_dies_half_way_is_done_whole_at_the_next_open(self):
+        self.fixture()
+        with mock.patch.object(store, "level_of", side_effect=RuntimeError("died")), self.assertRaises(RuntimeError):
+            store.Store(self.path)
+        s = self.open()
+        self.assertEqual(s.db.execute("SELECT count(*) AS n FROM events WHERE task IS NOT NULL").fetchone()["n"], 3)
+
+    def test_opening_again_changes_nothing_and_a_new_store_has_the_columns(self):
+        self.fixture()
+        self.open().close()
+        s = self.open()
+        self.assertEqual(s.db.execute("SELECT count(*) AS n FROM events WHERE task IS NOT NULL").fetchone()["n"], 3)
+        fresh = self.open(os.path.join(self.tmp.name, "fresh.sqlite3"))
+        fresh.event("run_error", {"error": "x"})
+        self.assertEqual(fresh.events()[0]["level"], "error")
+
+
+class Writing(Base):
+    def test_event_stores_level_and_the_task_of_the_run_or_the_one_given(self):
+        s = self.open()
+        self.start(s, RUN_A, "SW-1")
+        s.event("run_error", {"error": "x"}, RUN_A)
+        s.event("dispatch_refused", {"gate": "g"}, task="SW-7")
+        s.event("run_error", {"error": "x"}, RUN_A, task="SW-2")
+        s.event("usage", {"agent": "claude"})
+        self.assertEqual([(e["kind"], e["level"], e["task"]) for e in s.events()],
+                         [("run_started", "info", "SW-1"), ("run_error", "error", "SW-1"), ("dispatch_refused", "warn", "SW-7"),
+                          ("run_error", "error", "SW-2"), ("usage", "info", None)])
+
+    def test_an_unknown_kind_still_raises(self):
+        with self.assertRaises(store.StoreError):
+            self.open().event("nope", {})
+
+    def test_warn_and_error_are_mirrored_to_the_log_and_info_is_not(self):
+        s = self.open()
+        self.start(s, RUN_A, "SW-1")
+        _, lines = captured(lambda: s.event("tracker_error", {"what": "comment", "error": "boom", "workflow": "wf123456789"}, RUN_A))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], LINE)
+        self.assertIn(" ERROR store [run=aaaa1111 wf=wf123456 task=SW-1] tracker_error: what=comment error=boom", lines[0])
+        _, lines = captured(lambda: s.event("dispatch_refused", {"gate": "g", "message": "m"}, task="SW-7"))
+        self.assertRegex(lines[0], r" WARN store \[task=SW-7\] dispatch_refused: gate=g message=m$")
+        self.assertEqual(captured(lambda: s.event("run_summary", {}, RUN_A))[1], [])
+
+    def test_data_is_scrubbed_of_the_known_secrets(self):
+        s = self.open()
+        logs.set_secrets(lambda: [SECRET])
+        _, lines = captured(lambda: s.event("tracker_error", {"what": "w", "error": f"bad {SECRET}", "more": [SECRET, {"k": SECRET}]}))
+        row = s.db.execute("SELECT data FROM events").fetchone()["data"]
+        self.assertNotIn(SECRET, row)
+        self.assertNotIn(SECRET, "\n".join(lines))
+        self.assertEqual(json.loads(row)["error"], "bad ***")
+
+    def test_a_log_write_that_raises_does_not_raise_out_of_event_or_failure(self):
+        s = self.open()
+        with mock.patch.object(store.LOG, "error", side_effect=OSError("closed")), mock.patch.object(store.LOG, "warn", side_effect=OSError("closed")):
+            s.event("tracker_error", {"what": "w"})
+            self.assertTrue(s.failure("run_error", {"error": "x"}))
+            self.assertTrue(s.failure("dispatch_refused", {"gate": "g"}))
+        self.assertEqual(len(s.events()), 3)
+        closed = io.StringIO()
+        closed.close()
+        with contextlib.redirect_stderr(closed):
+            s.event("tracker_error", {"what": "w"})
+            self.assertTrue(s.failure("run_error", {"error": "x"}))
+        self.assertEqual(len(s.events()), 5)
+
+    def test_a_snapshot_that_is_null_or_not_an_object_has_no_task_key(self):
+        for snapshot in (None, "null", "[]", "{", '{"key": 5}'):
+            self.assertIsNone(store.Store._snapshot_key(snapshot), snapshot)
+        self.assertEqual(store.Store._snapshot_key('{"key": "SW-1"}'), "SW-1")
+
+    def test_the_log_line_of_an_event_in_a_transaction_comes_after_the_commit(self):
+        s = self.open()
+        seen = []
+        with mock.patch.object(store.Store, "_log_event", side_effect=lambda *a: seen.append(len(s.events()))):
+            with s.transaction():
+                s.event("tracker_error", {"what": "w"})
+                self.assertEqual(seen, [])
+            self.assertEqual(seen, [1])
+            with self.assertRaises(RuntimeError):
+                with s.transaction():
+                    s.event("tracker_error", {"what": "w"})
+                    raise RuntimeError("rolled back")
+            self.assertEqual(seen, [1])
+            s.event("tracker_error", {"what": "w"})
+            self.assertEqual(seen, [1, 2])
+
+
+class Failure(Base):
+    def test_a_closed_store_whose_log_raises_still_returns_false(self):
+        s = self.open()
+        s.close()
+        with mock.patch.object(store.LOG, "error", side_effect=OSError("closed")):
+            self.assertIs(s.failure("git_error", {"what": "push"}), False)
+
+    def test_a_closed_store_returns_false_and_logs_an_error_line(self):
+        s = self.open()
+        s.close()
+        ok, lines = captured(lambda: s.failure("git_error", {"what": "push", "error": "denied"}, RUN_A, task="SW-1"))
+        self.assertIs(ok, False)
+        self.assertTrue(lines and all(re.match(LINE, line) for line in lines), lines)
+        self.assertTrue(all(" ERROR store " in line for line in lines), lines)
+        self.assertTrue(any("git_error: what=push error=denied" in line for line in lines), lines)
+        self.assertTrue(any("event not stored: ProgrammingError" in line for line in lines), lines)
+        self.assertIs(captured(lambda: s.failure("git_error", {"what": "push"}, throttle=True))[0], False)       # also throttled
+
+    def test_an_unknown_kind_is_not_stored_and_does_not_raise(self):
+        s = self.open()
+        ok, lines = captured(lambda: s.failure("nope", {}))
+        self.assertIs(ok, False)
+        self.assertTrue(any("event not stored: StoreError" in line for line in lines), lines)
+
+    def test_failure_writes_one_log_line_and_one_event(self):
+        s = self.open()
+        ok, lines = captured(lambda: s.failure("git_error", {"what": "push", "error": "denied"}, task="SW-1"))
+        self.assertIs(ok, True)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(" ERROR store [task=SW-1] git_error: what=push error=denied", lines[0])
+        self.assertEqual([(e["kind"], e["level"], e["task"]) for e in s.events()], [("git_error", "error", "SW-1")])
+        _, lines = captured(lambda: s.failure("scheduler_paused", {"reason": "crossing"}))
+        self.assertIn(" WARN store ", lines[0])
+
+    def test_two_throttled_calls_write_one_event_and_the_next_carries_the_count(self):
+        s = self.open()
+        data = {"what": "design file read", "error": "x", "workflow": "w1"}
+        self.assertTrue(s.failure("git_error", dict(data), RUN_A, task="SW-1", throttle=True))
+        self.now[0] += 10
+        _, lines = captured(lambda: self.assertFalse(s.failure("git_error", dict(data), RUN_A, task="SW-1", throttle=True)))
+        self.assertEqual(len(lines), 1)                                             # the log line is written every time
+        self.assertEqual(len(s.events(kind="git_error")), 1)
+        self.now[0] += store.THROTTLE_S
+        self.assertTrue(s.failure("git_error", dict(data), RUN_A, task="SW-1", throttle=True))
+        written = s.events(kind="git_error")
+        self.assertEqual(len(written), 2)
+        self.assertNotIn("suppressed", written[0]["data"])
+        self.assertEqual(written[1]["data"]["suppressed"], 1)
+        self.now[0] += store.THROTTLE_S
+        self.assertTrue(s.failure("git_error", dict(data), RUN_A, task="SW-1", throttle=True))
+        self.assertNotIn("suppressed", s.events(kind="git_error")[2]["data"])        # the count was reset by the write
+
+    def test_a_failure_that_differs_in_what_run_task_or_workflow_is_another(self):
+        s = self.open()
+        base = {"what": "a", "error": "x", "workflow": "w1"}
+        for kind, data, run_id, task in (("git_error", base, RUN_A, "SW-1"), ("git_error", dict(base, what="b"), RUN_A, "SW-1"),
+                                         ("git_error", dict(base, workflow="w2"), RUN_A, "SW-1"), ("git_error", base, RUN_B, "SW-1"),
+                                         ("git_error", base, RUN_A, "SW-2"), ("tracker_error", base, RUN_A, "SW-1")):
+            self.assertTrue(s.failure(kind, data, run_id, task=task, throttle=True), (kind, data, run_id, task))
+        self.assertEqual(len(s.events()), 6)
+        self.assertEqual(store.throttle_key("source_error", {"source": "s"}, None, None), ("source_error", "s", None, None, None))
+        self.assertEqual(store.throttle_key("background_error", {"where": "w"}, None, None)[1], "w")
+
+    def test_without_throttle_every_failure_is_written(self):
+        s = self.open()
+        self.assertTrue(s.failure("run_error", {"error": "x"}))
+        self.assertTrue(s.failure("run_error", {"error": "x"}))
+        self.assertEqual(len(s.events(kind="run_error")), 2)
+
+    def test_the_held_keys_start_empty_drop_old_entries_and_a_failed_write_does_not_hold(self):
+        s = self.open()
+        self.assertEqual(s._held, {})
+        captured(lambda: [s.failure("git_error", {"what": f"w{i}"}, throttle=True) for i in range(store.THROTTLE_KEYS_MAX + 1)])
+        self.assertEqual(len(s._held), store.THROTTLE_KEYS_MAX + 1)                  # all inside the window: none may go
+        self.now[0] += store.THROTTLE_S + 1
+        captured(lambda: s.failure("git_error", {"what": "late"}, throttle=True))
+        self.assertEqual(list(s._held), [("git_error", "late", None, None, None)])
+        s.close()
+        self.assertFalse(captured(lambda: s.failure("git_error", {"what": "after close"}, throttle=True))[0])
+        _, lines = captured(lambda: s.failure("git_error", {"what": "after close"}, throttle=True))
+        self.assertTrue(any("event not stored" in line for line in lines), lines)    # the first was not written, so not held
+        reopened = self.open()
+        self.assertEqual(len(reopened.events(kind="git_error")), store.THROTTLE_KEYS_MAX + 2)
+        self.assertEqual(reopened._held, {})
+
+
+class Prune(Base):
+    def test_only_old_rows_of_unprotected_kinds_go(self):
+        s = self.open()
+        for at, kind in ((10, "usage"), (10, "run_started"), (10, "tracker_error"), (500, "usage"), (500, "tracker_error")):
+            self.now[0] = at
+            s.event(kind, {"what": "w"} if kind != "run_started" else {})
+        self.assertEqual(s.prune_events(100, ("run_started",)), 2)
+        self.assertEqual([(e["at"], e["kind"]) for e in s.events()], [(10, "run_started"), (500, "usage"), (500, "tracker_error")])
+        self.assertEqual(s.prune_events(100, ()), 1)
+        self.assertEqual(s.prune_events(100, ()), 0)
+
+
+class QueryBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.now[0] = 1
+        self.s = s = self.open()
+        self.start(s, RUN_A, "SW-1")             # id 1
+        self.start(s, RUN_B, "SW-2")             # id 2
+        for at, kind, data, run_id, task in ((200, "tracker_error", {"what": "w1", "error": "e1"}, RUN_A, None),         # 3
+                                             (300, "tracker_error", {"what": "w2", "error": "e2"}, RUN_B, None),         # 4
+                                             (400, "dispatch_refused", {"gate": "g", "message": "m"}, None, "SW-9"),     # 5
+                                             (500, "run_error", {"error": "e5"}, RUN_A, None),                           # 6
+                                             (600, "run_ended", {"outcome": "failed"}, RUN_A, None)):                    # 7
+            self.now[0] = at
+            captured(lambda: s.event(kind, data, run_id, task=task))
+
+    def ids(self, **kw):
+        return [r["id"] for r in records.query(self.s, **kw)]
+
+
+class Query(QueryBase):
+    def test_newest_first_and_each_filter_alone(self):
+        self.assertEqual(self.ids(), [7, 6, 5, 4, 3, 2, 1])
+        self.assertEqual(self.ids(run=RUN_A), [7, 6, 3, 1])
+        self.assertEqual(self.ids(run="aaaa"), [7, 6, 4, 3, 2, 1])
+        self.assertEqual(self.ids(run="AAAA1"), [7, 6, 3, 1])
+        self.assertEqual(self.ids(run="aaaa9"), [])
+        self.assertEqual(self.ids(task="SW-1"), [7, 6, 3, 1])
+        self.assertEqual(self.ids(task="sw-9"), [5])
+        self.assertEqual(self.ids(kind=("tracker_error",)), [4, 3])
+        self.assertEqual(self.ids(kind="run_error"), [6])
+        self.assertEqual(self.ids(kind=("tracker_error", "run_error")), [6, 4, 3])
+        self.assertEqual(self.ids(since=300), [7, 6, 5, 4])
+        self.assertEqual(self.ids(errors=True), [6, 4, 3])
+        self.assertEqual(self.ids(limit=2), [7, 6])
+
+    def test_filters_combine(self):
+        self.assertEqual(self.ids(run=RUN_A, errors=True), [6, 3])
+        self.assertEqual(self.ids(task="SW-1", kind="run_error", since=500), [6])
+        self.assertEqual(self.ids(errors=True, since=400), [6])
+        self.assertEqual(self.ids(run="aaaa2", task="SW-1"), [])
+        self.assertEqual(self.ids(run="aaaa", kind=("tracker_error",), errors=True, limit=1), [4])
+
+    def test_a_run_that_is_not_a_prefix_of_at_least_4_hex_digits_is_refused(self):
+        for bad in ("aaa", "", "zzzz", "aa%a", "aa_a", 1234, b"aaaa", ["aaaa"]):
+            with self.assertRaises(ValueError, msg=bad):
+                records.query(self.s, run=bad)
+
+    def test_the_row(self):
+        row = records.query(self.s, kind="tracker_error", limit=1)[0]
+        self.assertEqual(sorted(row), ["at", "data", "id", "kind", "level", "message", "run_id", "seen", "task", "time"])
+        self.assertEqual((row["id"], row["at"], row["level"], row["run_id"], row["task"], row["message"], row["seen"]),
+                         (4, 300, "error", RUN_B, "SW-2", "what=w2 error=e2", False))
+        self.assertEqual(row["data"], {"what": "w2", "error": "e2"})
+        self.assertRegex(row["time"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertEqual(records.query(self.s, kind="run_started", limit=1)[0]["message"], "project=p task_ref=ref-SW-2 trigger=owner")
+
+    def test_the_limit_is_at_most_500(self):
+        for _ in range(510):
+            self.s.event("usage", {})
+        self.assertEqual(len(records.query(self.s, limit=10000)), records.MAX_LIMIT)
+
+
+class Seen(QueryBase):
+    def test_a_seen_mark_removes_the_named_errors_and_leaves_the_others(self):
+        self.assertEqual(records.seen_ids(self.s), set())
+        before = records.unseen_errors(self.s)
+        self.assertEqual((before["count"], [r["id"] for r in before["events"]]), (3, [6, 4, 3]))
+        self.s.event("owner_action", {"action": "seen", "events": [4]})
+        self.s.event("owner_action", {"action": "reviewed"}, RUN_A)
+        self.assertEqual(records.seen_ids(self.s), {4})
+        after = records.unseen_errors(self.s)
+        self.assertEqual((after["count"], [r["id"] for r in after["events"]]), (2, [6, 3]))
+        self.assertTrue(records.query(self.s, kind="tracker_error")[0]["seen"])           # id 4
+        self.assertFalse(records.query(self.s, kind="tracker_error")[1]["seen"])
+
+    def test_the_limit_cuts_the_list_and_not_the_count(self):
+        result = records.unseen_errors(self.s, limit=1)
+        self.assertEqual((result["count"], [r["id"] for r in result["events"]]), (3, [6]))
+        self.assertEqual(records.unseen_errors(self.s, limit=0), {"count": 3, "events": []})
+
+    def test_marks_add_up(self):
+        self.s.event("owner_action", {"action": "seen", "events": [3, 6]})
+        self.s.event("owner_action", {"action": "seen", "events": [4]})
+        self.assertEqual(records.unseen_errors(self.s), {"count": 0, "events": []})
+
+
+if __name__ == "__main__":
+    unittest.main()
