@@ -1,5 +1,6 @@
 """The git host: GitHub through the `gh` CLI, as plain functions (design D8)."""
 import json
+import re
 import subprocess
 
 from ..core.model import PullRequest
@@ -73,6 +74,25 @@ def fetch_origin(repo):
 
 def rev(repo, ref):
     return git(repo, "rev-parse", "--verify", "-q", ref).stdout.strip()
+
+
+def oldest_subject(repo, base, head, upstream):
+    """The subject of the oldest commit of `head`'s own line after `base` (first parents: a merged branch's commits are not its own) that is not on
+    `upstream` (a branch rebased onto a newer default branch has that branch's commits after `base` too), or "" when there is none. The subject is the
+    message's first line: `%s` would join a message with no blank line after it into one long subject."""
+    try:
+        out = git(repo, "log", "--first-parent", "--reverse", "--format=%B", f"{base}..{head}", f"^{upstream}", "--").stdout
+    except UnicodeError as err:                    # a subject that is not text in this locale
+        raise GitHostError(f"git log: {err}") from None
+    return out.split("\n", 1)[0].strip()
+
+
+# A Conventional Commit subject by its shape: type, optional scope, optional "!", colon, space, text. The type is any word: no list of them is here.
+CONVENTIONAL = re.compile(r"[A-Za-z]+(\([^()]+\))?!?: \S.*")
+
+
+def is_conventional(subject):
+    return CONVENTIONAL.fullmatch(subject) is not None
 
 
 def add_worktree(repo, path, branch, start, existing=False):

@@ -79,7 +79,7 @@ if kind in ("author", "fix") and b.get("commit", True):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         open(path, "w").write(b.get("content", {}).get(path, f"{kind} {count}\n"))
     subprocess.run(["git", "add", "-A"], check=True)
-    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-q", "-m", f"{kind} {count}"], check=True)
+    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-q", "-m", b.get("message", f"{kind} {count}")], check=True)
 for path in b.get("loose", []):                                # written after the commit: never added
     open(path, "w").write("loose\n")
 util = b.get("util", 0.2)
@@ -380,6 +380,92 @@ class Runs(Base):
         self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review"])
         audit = r.store.events(run_id, "run_audit")[0]["data"]
         self.assertFalse(audit["crossing"])
+
+    def pr_title_of_a_run(self, message, **behavior):
+        self.behavior({"author": {"message": message}, "review": {"text": PASS}, **behavior})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        argv = next(c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
+        return argv[argv.index("--title") + 1], r, run_id
+
+    def test_a_pr_title_is_a_conventional_subject_that_already_ends_with_the_key(self):
+        self.assertEqual(self.pr_title_of_a_run("fix(x): y [L-1]")[0], "fix(x): y [L-1]")
+
+    def test_a_pr_title_is_a_conventional_subject_with_the_key_appended(self):
+        self.assertEqual(self.pr_title_of_a_run("fix(x): y")[0], "fix(x): y [L-1]")
+
+    def test_a_pr_title_is_only_the_first_line_of_a_message_with_no_blank_line_after_it(self):
+        self.assertEqual(self.pr_title_of_a_run("fix(x): y\nbody line\nTrailer: z")[0], "fix(x): y [L-1]")
+
+    def test_a_pr_title_is_the_subject_of_the_oldest_commit_of_the_branch(self):
+        title, _, _ = self.pr_title_of_a_run("feat!: first", review={"text": FAIL}, fix={"message": "docs: later"},
+                                             criteria={"text": PASS})
+        self.assertEqual([r["kind"] for r in self.records()], ["author", "review", "fix", "criteria"])
+        self.assertEqual(title, "feat!: first [L-1]")
+
+    def test_a_pr_title_is_the_task_title_when_the_oldest_subject_is_not_a_conventional_commit(self):
+        self.assertEqual(self.pr_title_of_a_run("added the file")[0], "Task 1 [L-1]")
+
+    def test_a_subject_that_cannot_be_read_leaves_the_task_title_and_says_why(self):
+        with mock.patch.object(githost, "oldest_subject", side_effect=githost.GitHostError("git log: boom")):
+            title, r, run_id = self.pr_title_of_a_run("fix(x): y")
+        self.assertEqual(title, "Task 1 [L-1]")
+        errors = [e["data"]["error"] for e in r.store.events(run_id, "run_error")]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("git log: boom", errors[0])
+
+    def test_the_shape_of_a_conventional_subject(self):
+        for subject in ("fix: y", "fix(x): y", "feat!: y", "refactor(a b)!: y"):
+            self.assertTrue(githost.is_conventional(subject), subject)
+        for subject in ("", "y", "Fix the thing: y", "fix:y", "fix: ", "fix(): y", "fix (x): y", "design: ", "Merge branch 'main'"):
+            self.assertFalse(githost.is_conventional(subject), subject)
+        with self.assertRaises(githost.GitHostError):
+            githost.oldest_subject(self.repo, "no-such-commit", "HEAD", "refs/remotes/origin/main")
+
+    def test_a_pr_title_is_not_taken_from_an_upstream_commit_of_a_rebased_branch(self):
+        self.behavior({"author": {"message": "fix(x): y"}, "review": {"text": PASS}})
+        r = self.make()
+        push = githost.push_branch
+
+        def git(path, *args):
+            return subprocess.run(["git", "-C", path, "-c", "user.name=o", "-c", "user.email=o@example.test", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        def rebased_then_pushed(repo, branch, default_branch):         # the default branch moves on and the run's branch is rebased onto it
+            upstream = git(repo, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "feat: another ticket [L-9]")
+            git(repo, "update-ref", "refs/remotes/origin/main", upstream)
+            git(r.store.runs()[0]["worktree"], "rebase", "-q", upstream)
+            push(repo, branch, default_branch)
+
+        with mock.patch.object(githost, "push_branch", side_effect=rebased_then_pushed):
+            run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        argv = next(c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
+        self.assertEqual(argv[argv.index("--title") + 1], "fix(x): y [L-1]")
+
+    def test_a_subject_that_is_not_text_leaves_the_task_title_and_says_why(self):
+        # git writes the subject in Latin-1, which does not decode as UTF-8
+        subprocess.run(["git", "-C", self.repo, "config", "i18n.logOutputEncoding", "ISO-8859-1"], check=True)
+        title, r, run_id = self.pr_title_of_a_run("fix(x): caf\u00e9")
+        self.assertEqual(title, "Task 1 [L-1]")
+        errors = [e["data"]["error"] for e in r.store.events(run_id, "run_error")]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("git log:", errors[0])
+
+    def test_the_subject_is_not_read_when_the_pull_request_already_exists(self):
+        self.behavior({"review": {"text": PASS}})
+        url = "https://github.com/example/repo/pull/7"
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": "OPEN", "url": url}], f)
+        r = self.make()
+        with mock.patch.object(githost, "oldest_subject", side_effect=githost.GitHostError("git log: boom")) as read:
+            run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        read.assert_not_called()                                    # an open pull request of the branch
+        self.assertEqual(r.store.events(run_id, "run_error"), [])
+        self.assertEqual([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]], [])
+        self.assertEqual(r.ensure_pr(None, run, self.fail, ""), url)        # a repeated publish: the run's own event answers
 
     def test_an_investigate_task_ends_with_a_report_and_no_pr(self):
         self.behavior({"investigate": {"text": "Q1: PASS found in a.py\nQ2: PASS because b\n## Findings\n"},

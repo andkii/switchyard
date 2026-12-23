@@ -70,7 +70,7 @@ class Finishing(RunnerBase):
         if pipeline.output == "pr" and outcome in ("review_ready", "checks_failed") and commits:
             try:
                 githost.push_branch(project.repo, run["branch"], project.default_branch)
-                pr_url = self.ensure_pr(project, run, f"{task.title} [{task.key}]", self.pr_body(run, project, task, pipeline, stages, outcome))
+                pr_url = self.ensure_pr(project, run, lambda: self.pr_title(project, run, task), self.pr_body(run, project, task, pipeline, stages, outcome))
             except githost.GitHostError as err:
                 notes.append(f"push or pull request failed: {err}")
                 outcome = "failed"
@@ -79,15 +79,29 @@ class Finishing(RunnerBase):
             notes.append("the run made no commits: no branch pushed, no pull request")
         self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
 
+    def pr_title(self, project, run, task):
+        """The title of a run's pull request, which becomes the squash commit: the subject of the branch's oldest commit when that is a Conventional
+        Commit, ending with the task's key; otherwise, and when the subject cannot be read (an event says why), "task title [key]"."""
+        suffix = f"[{task.key}]"
+        try:
+            subject = githost.oldest_subject(project.repo, run["base_commit"], f"refs/heads/{run['branch']}",
+                                             f"refs/remotes/origin/{project.default_branch}")
+        except githost.GitHostError as err:
+            self.event("run_error", {"error": f"pull request title: the oldest commit's subject could not be read, the task's title is used: {err}"}, run["id"])
+            subject = ""
+        if not githost.is_conventional(subject):
+            return f"{task.title} {suffix}"
+        return subject if subject.endswith(suffix) else f"{subject} {suffix}"
+
     def ensure_pr(self, project, run, title, body, draft=False):
         """The pull request of the run's branch: the one this run already made (its `pr_created` event), an open one of the branch, or a new one;
-        `pr_created` is written once, when it is made or first found."""
+        `pr_created` is written once, when it is made or first found. `title` is a function, called only when a new one is made."""
         run_id = run["id"]
         made = self.store.events(run_id, "pr_created")
         if made:
             return made[-1]["data"]["url"]
         existing = next((p for p in githost.prs_of_branch(project.repo, run["branch"], self.gh) if p.get("state") == "OPEN" and p.get("url")), None)
-        url = existing["url"] if existing else githost.create_pr(project.repo, run["branch"], project.default_branch, title, body, command=self.gh, draft=draft)
+        url = existing["url"] if existing else githost.create_pr(project.repo, run["branch"], project.default_branch, title(), body, command=self.gh, draft=draft)
         self.event("pr_created", {"url": url}, run_id)
         return url
 
@@ -171,7 +185,7 @@ class Finishing(RunnerBase):
             githost.push_branch(project.repo, run["branch"], project.default_branch)
             url = None
             if known["pr"] is None:
-                url = self.ensure_pr(project, run, f"design: {task.title} [{task.key}]",
+                url = self.ensure_pr(project, run, lambda: f"design: {task.title} [{task.key}]",
                                      f"Design for {task.key}: {task.title}\n\nThe design is `{path}`; the plan is its `switchyard-plan` block.", draft=True)
                 match = re.search(r"/pull/(\d+)", url)
                 if match:
