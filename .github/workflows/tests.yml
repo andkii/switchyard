@@ -30,6 +30,11 @@ jobs:
         run: python -m pip install --quiet -e .
       - name: Node is present (the Markdown tests skip without it)
         run: node --version
+      - name: The sandbox the test step runs commands in (see docs/unverified.md)
+        # bubblewrap is not on the runner, and Ubuntu restricts unprivileged user namespaces
+        run: |
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Unit tests (with timing in the job summary)
         if: matrix.python-version != '3.x'
         run: python tests/timing_run.py

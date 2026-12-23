@@ -37,6 +37,20 @@ CREATE TABLE IF NOT EXISTS run_steps (
   data     TEXT,
   PRIMARY KEY (run_id, step)
 );
+CREATE TABLE IF NOT EXISTS test_runs (
+  run_id       TEXT NOT NULL REFERENCES runs(id),
+  after_seq    INTEGER NOT NULL,
+  command      TEXT NOT NULL,
+  status       TEXT NOT NULL,
+  started_at   INTEGER,
+  ended_at     INTEGER,
+  exit_code    INTEGER,
+  sandbox      TEXT NOT NULL,
+  output       TEXT,
+  output_bytes INTEGER,
+  detail       TEXT,
+  PRIMARY KEY (run_id, after_seq)
+);
 CREATE TABLE IF NOT EXISTS stages (
   run_id      TEXT NOT NULL REFERENCES runs(id),
   seq         INTEGER NOT NULL,
@@ -144,7 +158,8 @@ STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed",
 EVENT_KINDS = ("dispatch_refused", "run_started", "stage_started", "stage_ended", "usage", "tracker_call",
                "tracker_error", "owner_action", "settings_changed", "pr_created", "run_summary", "action_proposed", "action_confirmed",
                "action_cancelled", "action_expired", "guard_missing", "run_audit", "run_ended", "run_error",
-               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed", "run_resumed", "orphan_killed", "stage_finalised_from_log", "stage_interrupted")
+               "proposals_created", "proposals_invalid", "proposal_approved", "proposal_dismissed", "task_rearmed", "pr_closed", "run_resumed", "orphan_killed", "stage_finalised_from_log", "stage_interrupted", "tests_ended")
+TEST_STATUSES = ("passed", "failed", "timeout", "stopped", "not_started")      # docs/designs/test-step.md section 3.2
 STAGE_COLUMNS_ADDED = ("model", "effort", "model_seen", "model_reason", "plugins")      # P2g: not in the first schema
 PROPOSAL_STATUSES = ("proposed", "approved", "dismissed")
 from ..core.model import WORKFLOW_STATES  # noqa: E402
@@ -408,6 +423,26 @@ class Store:
         if cur.rowcount != 1:
             raise StoreError(f"run {run_id!r} has no stage {seq}")
         self.changed()
+
+    def end_test(self, run_id, after_seq, command, status, sandbox, started_at=None, ended_at=None, exit_code=None, output=None, output_bytes=None, detail=None):
+        """The record of one test step, written when it has ended and never while it runs, so a server that dies in the middle leaves none and the
+        step is run again (docs/designs/test-step.md section 5). A repeat replaces what an earlier start wrote."""
+        if status not in TEST_STATUSES:
+            raise StoreError(f"a test run's status must be one of {TEST_STATUSES}, not {status!r}")
+        with self.transaction():
+            self.db.execute("INSERT OR REPLACE INTO test_runs (run_id, after_seq, command, status, started_at, ended_at, exit_code, sandbox, output, output_bytes, detail)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (run_id, after_seq, json.dumps(list(command)), status, started_at, ended_at, exit_code, sandbox, output, output_bytes, detail))
+        self.changed()
+
+    def tests(self, run_id):
+        """The test runs of a run, in the order of the stages they followed; `command` is a list again."""
+        out = []
+        for r in self.db.execute("SELECT * FROM test_runs WHERE run_id = ? ORDER BY after_seq", (run_id,)):
+            row = dict(r)
+            row["command"] = json.loads(row["command"])
+            out.append(row)
+        return out
 
     def stages(self, run_id):
         return [dict(r) for r in self.db.execute("SELECT * FROM stages WHERE run_id = ? ORDER BY seq", (run_id,))]

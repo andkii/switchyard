@@ -32,6 +32,7 @@ class RunnerBase:
     hold: Callable[[], str | None] | None
     runs_cache: tuple[int, float, list[dict]] | None
     restarting: bool
+    poll_s: float
     approvals: Approvals
     workflows: Workflows
     proposals: Proposals
