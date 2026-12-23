@@ -95,6 +95,16 @@ export function chainNote(chain, i) {
   return `${by} ${after}`;
 }
 
+/**
+ * The run a session of the Sessions panel is: the session of a run's stage works in the run's worktree, which is its cwd (workflow.md 4.2). A session that is
+ * in no run's worktree is not Switchyard's (the owner's own, or another tool's) and has none.
+ * @template {{worktree: string | null}} R
+ * @param {R[]} runs
+ * @param {{cwd?: string | null}} session
+ * @returns {R | undefined}
+ */
+export const runOfSession = (runs, session) => (session.cwd ? runs.find(r => r.worktree && r.worktree === session.cwd) : undefined);
+
 /** A count of tokens as the page writes it: 842, 12.3k, 1.2M. @param {number} n */
 export const tokenText = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
 

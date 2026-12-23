@@ -1,7 +1,7 @@
 // The rules of runmodel.js: what waits for the owner, and which runs fold into which. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey, costText, liveTokensText, figureText, tokenText, totalText} from "../../switchyard/static/js/runmodel.js";
+import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey, costText, runOfSession, liveTokensText, figureText, tokenText, totalText} from "../../switchyard/static/js/runmodel.js";
 
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
@@ -131,4 +131,13 @@ test("a run row says what the run has cost so far, nothing when no cost was reco
 test("a running stage says the tokens it has used so far", () => {
   assert.equal(liveTokensText({input: 5, cache_write: 1234, cache_read: 210000}), "5 in, cache 1.2k written, 210.0k read so far");
   assert.equal(liveTokensText(null), "");
+});
+
+test("a session belongs to the run whose worktree it works in, and one elsewhere is not Switchyard's", () => {
+  const runs = [{id: "r1", worktree: "/w/r1"}, {id: "r2", worktree: "/w/r2"}, {id: "r3", worktree: null}];
+  assert.equal(runOfSession(runs, {cwd: "/w/r2"}).id, "r2");
+  assert.equal(runOfSession(runs, {cwd: "/home/owner/project"}), undefined);        // the owner's own session
+  assert.equal(runOfSession(runs, {cwd: "/w/r2/sub"}), undefined);                    // a subdirectory is not the worktree: only the run's own session starts there
+  assert.equal(runOfSession(runs, {cwd: null}), undefined);                           // a run with no worktree never matches a session with no cwd
+  assert.equal(runOfSession(runs, {}), undefined);
 });
