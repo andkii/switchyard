@@ -7,6 +7,7 @@ import dataclasses
 import http.client
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -111,6 +112,9 @@ elif sys.argv[1:3] == ["pr", "list"]:
 '''
 PASS = "AC1: PASS file.txt:1\nAC2: PASS test.py:3\n## Findings\n"
 FAIL = "AC1: PASS file.txt:1\nAC2: FAIL no test for it\n## Findings\nAC2 has no test\n"
+# names a general review question may not use: this repository, languages, frameworks
+NAMES = re.compile(r"\b(switchyard|python|javascript|typescript|java|kotlin|swift|ruby|rust|golang|php|scala|elixir|sqlite|postgres|django|flask|fastapi|rails|"
+                   r"spring|react|vue|angular|node|express|pytest|unittest|asyncio|pydantic)\b", re.I)
 
 
 def pipelines():
@@ -436,6 +440,25 @@ class Runs(Base):
         run, run_id = self.run_to_end(r)
         self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review", "fix", "final_check"])
         self.assertEqual(run["outcome"], "review_ready")                          # the last verdict is the final check's
+
+    def test_a_finding_about_shared_state_reaches_the_fix_stage_as_any_other_does(self):
+        finding = "cache.txt:4 a second caller reads the cache while it is rebuilt"
+        said = PASS.replace("## Findings\n", f"Shared state and failure paths: asked about the new cache\n## Findings\n{finding}\n")
+        parsed = verdict.parse(said)
+        self.assertEqual(parsed, verdict.parse(PASS + finding + "\n"))       # the reviewer line changes nothing the parser reads
+        self.assertEqual(parsed.findings, (finding,))
+        self.behavior({"review": {"text": said}, "criteria": {"text": PASS}})
+        r = self.make()
+        _, run_id = self.run_to_end(r)
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review", "fix", "final_check"])
+        self.assertIn(finding, self.records("fix")[0]["prompt"])
+
+    def test_the_reviewer_line_for_nothing_of_the_kind_is_not_a_finding(self):
+        self.behavior({"review": {"text": PASS.replace("## Findings\n", "Shared state and failure paths: nothing of the kind\n## Findings\nnone\n")}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review"])
+        self.assertEqual(run["outcome"], "review_ready")
 
     def test_checks_failed_when_the_last_verdict_has_a_fail_or_no_pass(self):
         for text in (FAIL, "AC1: UNVERIFIABLE needs a browser\n## Findings\n"):
@@ -1825,6 +1848,18 @@ class Units(unittest.TestCase):
     def test_render_fills_placeholders_once_and_leaves_task_text_alone(self):
         out = runner.render("{task.title} / {diff} / {nope} / {", {"task.title": "has {diff} in it", "diff": "D"})
         self.assertEqual(out, "has {diff} in it / D / {nope} / {")
+
+    def test_the_review_prompt_asks_about_shared_state_and_failure_paths_in_general_words(self):
+        with open(os.path.join(ROOT, "switchyard", "prompts", "review.md"), encoding="utf-8") as f:
+            text = f.read()
+        for words in ("shared state, a cache, a lock, a thread, a timer, a file written by several callers or a handler of an error",
+                      "another caller see while it is updated or rebuilt", "if the refresh or the read fails",
+                      "a second caller do at the same moment", "Does a test cover", "`Shared state and failure paths:`", "`nothing of the kind`"):
+            self.assertIn(words, text)
+        # the test run section is about the tool that ran the tests, and names it; everything else is general
+        general, cut = re.subn(r"^## Test run\n.*?(?=^Output, exactly)", "", text, flags=re.M | re.S)
+        self.assertEqual(cut, 1)
+        self.assertIsNone(NAMES.search(general))
 
     def test_verdict_parsing(self):
         v = verdict.parse("AC1: PASS ok\n- AC2: FAIL no\nAC3: UNVERIFIABLE x\n## Findings\nsomething\n")

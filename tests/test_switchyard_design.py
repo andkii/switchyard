@@ -19,7 +19,7 @@ from switchyard.integrations import tracker
 from switchyard.runs import verdict, workflow
 from switchyard import web  # noqa: E402
 from switchyard.runs.store import StoreError  # noqa: E402
-from test_switchyard_runner import Api, Base, PASS, pipelines, task  # noqa: E402
+from test_switchyard_runner import Api, Base, NAMES, PASS, pipelines, task  # noqa: E402
 
 PLAN = [{"id": "S1", "title": "First", "brief": "Do it.", "criteria": ["a file exists"], "depends_on": []},
         {"id": "S2", "title": "Second", "brief": "Then this.", "criteria": ["a test exists"], "depends_on": ["S1"]}]
@@ -111,6 +111,18 @@ class FixRound(DesignBase):
         # room for an answered question in each asking stage as well (an answer runs the asking stage's caps again)
         asking = sum(s["caps"]["turns"] for s in stages if s.get("asks"))
         self.assertGreaterEqual(defaults.PIPELINES["design"]["run_caps"]["turns"], sum(s["caps"]["turns"] for s in stages) + asking)
+
+    def test_the_design_review_prompt_asks_about_shared_state_and_failure_paths_in_general_words(self):
+        with open(os.path.join(ROOT, "switchyard", "prompts", "design-review.md"), encoding="utf-8") as f:
+            text = f.read()
+        asked = re.search(r"^## Shared state and failure paths\n.*?(?=^## )", text, re.M | re.S)
+        self.assertIsNotNone(asked)
+        for words in ("another caller see while a state is updated or rebuilt", "failure path of each new part",
+                      "a second caller do at the same moment", "the test plan cover"):
+            self.assertIn(words, asked.group(0))
+        self.assertIsNone(NAMES.search(asked.group(0)))        # the rest of the prompt names the plan block of this tool
+        self.assertIn("`Shared state and failure paths:`", text)
+        self.assertIn("`nothing of the kind`", text)
 
     def test_the_fix_prompt_uses_only_placeholders_the_runner_fills(self):
         from switchyard.runs import runner
