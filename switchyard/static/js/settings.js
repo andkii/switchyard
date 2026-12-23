@@ -2,7 +2,7 @@
 import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
-import {WORK_KINDS, changeCount, deleteIn, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, valueText, withEntry, withoutEntry} from "./configmodel.js";
+import {WORK_KINDS, changeCount, deleteIn, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
 import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
 import {tableList} from "./tablelist.js";
@@ -190,6 +190,67 @@ function configNodes(data) {
     return holder;
   };
 
+  /** The tables whose entries are added and removed here (design S12): the ones the schema keys by a name and whose entries have fields to fill in. */
+  const NAMED_TABLES = ["agents", "trackers"];
+
+  /**
+   * The form that adds a named entry to a table (an agent or a tracker): its name, which for an agent is one of the drivers not yet in the config, and the fields its model requires.
+   * What is added is shown in full when the owner confirms the save: every added setting is guarded.
+   */
+  const addTableForm = table => {
+    const item = fieldAt(data.schema, [table, "_"]);
+    const names = fieldAt(data.schema, [table]);
+    if (!item || !names) return null;
+    const taken = () => Object.keys(merged[table] || {});
+    const allowed = names.field.propertyNames && names.field.propertyNames.enum;
+    const free = () => allowed ? allowed.filter(n => !taken().includes(n)) : null;
+    if (free() && !free().length) return null;
+    const fields = newEntryFields(item.field);
+    const values = Object.fromEntries(fields.map(f => [f.path.join("."), f.initial]));
+    let name = free() ? free()[0] : "";
+    const sample = f => f.type === "array" ? [] : "";
+    const holder = el("div", {class: "add-entry"});
+    const draw = () => {
+      const add = el("button", {type: "button", class: "list-add"}, `Add ${table.replace(/s$/, "")}`);
+      const refresh = () => {
+        const clash = taken().includes(name);
+        add.disabled = !name || clash || !entryReady(fields, values);
+        add.title = clash ? `There is already one named ${name}.` : "";
+      };
+      add.onclick = () => {
+        const entry = entryOf(fields, values);
+        merged = withTableEntry(merged, table, name, entry);
+        for (const [path, value] of leaves(entry)) setIn(draft, [table, name, ...path], value);
+        say(`${name} is added to ${table}; not saved yet.`);
+        drawParts();
+      };
+      const nameInput = free() ? chooser(`${table}.new.name`, free(), name, value => { name = value; refresh(); }, false)
+                               : el("input", {type: "text", spellcheck: "false", "aria-label": `${table}.new.name`, value: name, onchange: e => { name = e.target.value.trim(); refresh(); }});
+      holder.replaceChildren(el("div", {class: "muted"}, `New ${table.replace(/s$/, "")}:`),
+        el("div", {class: "setting"}, el("label", {class: "setting-name"}, "Name"), el("div", {class: "setting-edit"}, nameInput)),
+        ...fields.map(f => el("div", {class: "setting"}, el("label", {class: "setting-name", title: f.field.description || f.path.join(".")}, f.field.title || f.path.join(".")),
+          el("div", {class: "setting-edit"}, valueInput([table, "new", ...f.path], sample(f.field), values[f.path.join(".")], value => { values[f.path.join(".")] = value; refresh(); },
+                                                       {...f.field, identity: false}, namesIn)))),
+        add);
+      refresh();
+    };
+    draw();
+    return holder;
+  };
+
+  /** The button that takes an entry out of a table of named entries; one that other settings name is refused with their names. */
+  const removeTableButton = (table, name) => el("button", {type: "button", class: "list-btn", title: `Remove ${name}`, "aria-label": `Remove ${table}.${name}`, onclick: () => {
+    const refs = referrers(data.schema, leaves(merged), table, name, []);
+    if (refs.length) { say(`${name} is named by ${refs.map(p => p.join(".")).join(", ")}: change those first.`, true); return; }
+    if (!confirm(`Remove ${name} from ${table}? It is taken out when you save.`)) return;
+    merged = withoutTableEntry(merged, table, name);
+    const saved = leaves(data.merged).some(([path]) => path[0] === table && path[1] === name);
+    if (saved) setIn(draft, [table, name], null);          // a table entry of the file or the overlay is taken away by a null
+    else delete (draft[table] || {})[name];                  // one added in this edit is just not added
+    say(`${name} is removed; not saved yet.`);
+    drawParts();
+  }}, "Remove");
+
   /** The button that takes an entry out of a keyed list; one that other settings name is refused with their names (design S12). */
   const removeButton = (listPath, key, name) => el("button", {type: "button", class: "list-btn", title: `Remove ${name}`, "aria-label": `Remove ${listPath.join(".")}.${name}`, onclick: () => {
     const refs = referrers(data.schema, leaves(merged), listPath[listPath.length - 1], name, listPath.slice(0, -1));
@@ -207,6 +268,7 @@ function configNodes(data) {
     const nodes = [];
     const parentKey = path.length >= 2 ? keyOfList(path.slice(0, -1)) : null;
     if (parentKey) nodes.push(removeButton(path.slice(0, -1), parentKey, path[path.length - 1]));
+    else if (path.length === 2 && NAMED_TABLES.includes(path[0])) nodes.push(removeTableButton(path[0], path[1]));
     const ownKey = keyOfList([...path, "stages"]);
     if (ownKey) nodes.push(addForm([...path, "stages"], ownKey));
     return nodes;
@@ -223,7 +285,8 @@ function configNodes(data) {
       const root = treeOf(section.settings, data.schema);          // a project, an agent, a tracker and the groups in it are folds; what has no model yet stays flat
       const listKey = keyOfList([section.id]);                       // the projects: a new one is added under them
       return folded("config:" + section.id, section.title, [section.id], sizeOf(root),
-                    [...root.rows.map(row), ...root.groups.map(g => group(section, g, 0)), ...(listKey ? [addForm([section.id], listKey)] : [])], section.open);
+                    [...root.rows.map(row), ...root.groups.map(g => group(section, g, 0)), ...(listKey ? [addForm([section.id], listKey)] : []),
+                       ...(NAMED_TABLES.includes(section.id) ? [addTableForm(section.id)] : [])], section.open);
     }));
     refreshCount();
   };

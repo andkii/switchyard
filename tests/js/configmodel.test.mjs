@@ -1,7 +1,7 @@
 // The rules of configmodel.js: what is guarded, how the config is walked and edited, names, sections and the count of unsaved changes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {changeCount, deleteIn, withEntry, withoutEntry, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, valueText} from "../../switchyard/static/js/configmodel.js";
+import {changeCount, deleteIn, withEntry, withTableEntry, withoutEntry, withoutTableEntry, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, valueText} from "../../switchyard/static/js/configmodel.js";
 
 const config = {usage: {ceiling_pct: {five_hour: 80, seven_day: 85}, max_age_s: 900},
                 work: {design: {model: "opus", effort: null}},
@@ -89,4 +89,14 @@ test("an entry is added to and taken out of a keyed list on a copy", () => {
   assert.deepEqual(withEntry(before, ["projects"], "id", {id: "b"}).projects.map(p => p.id), ["a", "b"]);
   assert.deepEqual(withoutEntry(added, ["pipelines", "deliver", "stages"], "name", "author").pipelines.deliver.stages.map(s => s.name), ["review"]);
   assert.deepEqual(withoutEntry(before, ["projects"], "id", "a").projects, []);
+});
+
+test("a table entry is added and taken out of a copy, the original untouched", () => {
+  const before = {agents: {claude: {command: "claude"}}};
+  const added = withTableEntry(before, "agents", "codex", {command: "codex"});
+  assert.deepEqual(Object.keys(added.agents), ["claude", "codex"]);
+  assert.deepEqual(Object.keys(before.agents), ["claude"]);
+  assert.deepEqual(withTableEntry({}, "trackers", "t", {command: ["x"]}), {trackers: {t: {command: ["x"]}}});
+  assert.deepEqual(Object.keys(withoutTableEntry(added, "agents", "claude").agents), ["codex"]);
+  assert.deepEqual(withoutTableEntry({}, "agents", "claude"), {});
 });

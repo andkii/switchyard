@@ -128,3 +128,13 @@ test("the settings that name an entry are found, a reference to the stages of th
   assert.deepEqual(referrers(stageSchema, rows, "stages", "fix", ["pipelines", "a"]), [["pipelines", "a", "proposals_from"]]);
   assert.deepEqual(referrers(stageSchema, rows, "stages", "other", ["pipelines", "a"]), []);
 });
+
+test("a tracker's command is a list that needs at least one non-empty word, and starts empty", () => {
+  const item = {required: ["command"], properties: {command: {title: "Command", type: "array", minItems: 1, items: {type: "string", minLength: 1}}, env: {type: "array", items: {type: "string"}}}};
+  const fields = newEntryFields(item);
+  assert.deepEqual(fields.map(f => [f.path, f.initial]), [[["command"], []]]);
+  assert.equal(entryReady(fields, {command: []}), false);
+  assert.equal(entryReady(fields, {command: [""]}), false);
+  assert.equal(entryReady(fields, {command: ["adapter", "--x"]}), true);
+  assert.deepEqual(entryOf(fields, {command: ["adapter"]}), {command: ["adapter"]});
+});

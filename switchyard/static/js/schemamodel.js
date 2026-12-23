@@ -4,7 +4,8 @@
 /**
  * @typedef {{title?: string, description?: string, type?: string, enum?: string[], minimum?: number, maximum?: number, exclusiveMinimum?: number,
  *            exclusiveMaximum?: number, properties?: Record<string, Field>, additionalProperties?: Field | boolean, items?: Field, anyOf?: Field[],
- *            refers_to?: string, also?: string[], here?: boolean, identity?: boolean, nullable?: boolean, required?: string[]}} Field
+ *            refers_to?: string, also?: string[], here?: boolean, identity?: boolean, nullable?: boolean, required?: string[], minItems?: number,
+ *            propertyNames?: {enum?: string[], minLength?: number}}} Field
  */
 
 /**
@@ -124,7 +125,7 @@ export function newEntryFields(item) {
   const entry = plain(item);
   /** @type {{path: string[], field: Field, initial: any}[]} */
   const out = [];
-  const leaf = (path, field) => out.push({path, field, initial: field.enum && !field.identity ? field.enum[0] : field.type === "boolean" ? false : ""});
+  const leaf = (path, field) => out.push({path, field, initial: field.enum && !field.identity ? field.enum[0] : field.type === "boolean" ? false : field.type === "array" ? [] : ""});
   for (const key of (entry && entry.required) || []) {
     const field = plain(entry.properties && entry.properties[key]);
     if (!field) continue;
@@ -152,6 +153,7 @@ export function entryReady(fields, values) {
   return fields.every(({path, field}) => {
     const raw = values[path.join(".")];
     if (field.type === "boolean") return true;
+    if (field.type === "array") return Array.isArray(raw) && raw.length >= (field.minItems || 0) && raw.every(/** @param {any} x */ x => x !== "");          // a list of strings: as many as it needs, none empty
     if (raw === undefined || raw === "" || raw === null) return false;
     return field.type === "integer" || field.type === "number" ? Number.isFinite(Number(raw)) && !violation(field, Number(raw)) : true;
   });

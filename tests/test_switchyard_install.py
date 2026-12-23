@@ -162,7 +162,8 @@ class Init(Temp):
                            "")
         with mock.patch("sys.stdout", io.StringIO()) as out:
             self.assertEqual(init.run(self.config, ask=ask, states_of=lambda project: []), 0)
-        cfg = config.load(self.config)
+        with mock.patch.dict(os.environ, {"HOME": self.dir}):          # the config names no state directory: the default one is the owner's, whose settings overlay must not reach this test
+            cfg = config.load(self.config)
         self.assertEqual(cfg.server.port, 8791)
         self.assertEqual([(p.id, p.repo, p.default_branch, p.tracker_project) for p in cfg.projects],
                          [("ex", os.path.normpath(self.dir), "main", "P1"), ("two", repo2, "trunk", "P2")])
