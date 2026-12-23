@@ -9,7 +9,8 @@ MARK = r"[*_`]*"        # Markdown emphasis or code around an id or a status: **
 CRITERION_LINE = re.compile(rf"^[ \t>*_`-]*([A-Za-z0-9][A-Za-z0-9_.\-]*){MARK}[ \t]*:[ \t]*{MARK}(PASS|FAIL|UNVERIFIABLE)\b{MARK}[ \t:-]*(.*)$", re.M)
 HEADING = re.compile(r"^#{1,6}[ \t]")
 FINDINGS_AT = re.compile(r"^#{1,6}[ \t]*findings[ \t]*:?[ \t]*$", re.I | re.M)      # a heading line, not a mention in a sentence
-NOTHING = re.compile(r"^[\s>*_`\-\u2022]*\(?(none|nothing|n/a|nil|no (findings|issues|defects|problems))\)?[\s.*_`]*$", re.I)
+NOTHING = re.compile(r"^[\s>*_`\-\u2022]*(shared state and failure paths[*_`]*:[\s*_`]*)?"      # the review prompts' line, misplaced
+                     r"\(?(none|nothing( of the kind)?|n/a|nil|no (findings|issues|defects|problems))\)?[\s.*_`]*$", re.I)
 
 
 @dataclass(frozen=True)
