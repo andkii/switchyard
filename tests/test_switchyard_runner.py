@@ -1112,7 +1112,7 @@ class OrphanStage(Base):
         try:
             with open(f"/proc/{pid}/stat") as f:
                 text = f.read()
-            return f"/proc/{pid}/stat: state {text[text.rindex(')') + 2:].split()[0]}, parent {text[text.rindex(')') + 2:].split()[1]}"
+            return f"/proc/{pid}/stat: state {text[text.rindex(')') + 2:].split()[0]}, parent {text[text.rindex(')') + 2:].split()[1]}, in full: {text[:160]!r}"
         except OSError as err:
             return f"/proc/{pid}/stat: {err}"
 
@@ -1149,7 +1149,7 @@ class OrphanStage(Base):
         shutil.copy(shutil.which("sleep"), link)
         proc = subprocess.Popen([link, "5"], start_new_session=True)
         self.addCleanup(lambda: (proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL), proc.wait()))
-        self.assertEqual(type(runner.process_start(proc.pid)), int)
+        self.assertEqual(type(runner.process_start(proc.pid)), int, self.proc_state(proc.pid))
         self.assertEqual(runner.process_start(proc.pid), runner.process_start(proc.pid))
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
