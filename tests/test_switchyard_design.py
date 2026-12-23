@@ -118,7 +118,7 @@ class FixRound(DesignBase):
         asked = re.search(r"^## Shared state and failure paths\n.*?(?=^## )", text, re.M | re.S)
         self.assertIsNotNone(asked)
         for words in ("another caller see while a state is updated or rebuilt", "failure path of each new part",
-                      "a second caller do at the same moment", "the test plan cover"):
+                      "a second caller do at the same moment", "the test plan cover", "A question that cannot arise for that item is not a defect"):
             self.assertIn(words, asked.group(0))
         self.assertIsNone(NAMES.search(asked.group(0)))        # the rest of the prompt names the plan block of this tool
         self.assertIn("`Shared state and failure paths:`", text)

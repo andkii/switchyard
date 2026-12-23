@@ -5,10 +5,10 @@ Find defects in the diff: bugs, missing or weak tests, broken behaviour next to 
 ## Shared state and failure paths
 Ask this of any change that adds shared state, a cache, a lock, a thread, a timer, a file written by several callers or a handler of an error. For each one the diff adds:
 - What does another caller see while it is updated or rebuilt?
-- What is left if the refresh or the read fails partway?
+- What is left if it fails, or if the refresh or the read of its state fails partway?
 - What does a second caller do at the same moment?
 - Does a test cover each of these three cases?
-A wrong answer, or a case no test covers, is a defect: list it under `## Findings` like any other, one line each, with no heading of its own.
+A wrong answer, or a case no test covers, is a defect: list it under `## Findings` like any other, one line each, with no heading of its own. A question that cannot arise for that item is not a defect.
 
 ## Acceptance criteria
 {task.criteria}
@@ -17,7 +17,7 @@ A wrong answer, or a case no test covers, is a defect: list it under `## Finding
 {diff}
 
 ## Test run
-Switchyard ran the project's own test command outside your session; its result is evidence, and a failing run is a defect to list.
+The project's own test command was run outside your session; its result is evidence, and a failing run is a defect to list.
 {test_output}
 
 Output, exactly: one line per criterion, `<criterion id>: PASS|FAIL|UNVERIFIABLE <evidence>` (use the ids as listed, AC1, AC2 and so on; evidence is a file and line or a command you read), then one line that starts `Shared state and failure paths:` and says what you asked those questions about, or `nothing of the kind` when the diff adds none (always write this line, and above the findings heading), then the heading `## Findings` and one line per defect (none if there is none).

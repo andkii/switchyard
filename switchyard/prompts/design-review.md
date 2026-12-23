@@ -8,7 +8,7 @@ Ask this of any design that adds shared state, a cache, a lock, a thread, a time
 - What is the failure path of each new part: what is left if it fails, or if the refresh or the read of its state fails partway?
 - What does a second caller do at the same moment?
 - Does an acceptance criterion or the test plan cover each of these three cases?
-A case the design does not answer, or that nothing checks, is a defect: list it under `## Findings` like any other, one line each, with no heading of its own.
+A case the design does not answer, or that nothing checks, is a defect: list it under `## Findings` like any other, one line each, with no heading of its own. A question that cannot arise for that item is not a defect.
 
 ## Acceptance criteria of the task
 {task.criteria}

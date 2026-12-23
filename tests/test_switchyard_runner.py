@@ -460,6 +460,15 @@ class Runs(Base):
         self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review"])
         self.assertEqual(run["outcome"], "review_ready")
 
+    def test_the_reviewer_line_for_nothing_of_the_kind_written_under_findings_is_not_a_finding(self):
+        for line in ("Shared state and failure paths: nothing of the kind", "**Shared state and failure paths:** `nothing of the kind`.",
+                     "- **Shared state and failure paths**: none", "nothing of the kind"):
+            self.assertFalse(verdict.parse(PASS + line + "\n").has_findings, line)
+        # a defect written after the label is still a finding
+        for line in ("Shared state and failure paths: cache.txt:4 a second caller reads half a cache",
+                     "Shared state and failure paths: nothing of the kind is tested"):
+            self.assertEqual(verdict.parse(PASS + line + "\n").findings, (line,))
+
     def test_checks_failed_when_the_last_verdict_has_a_fail_or_no_pass(self):
         for text in (FAIL, "AC1: UNVERIFIABLE needs a browser\n## Findings\n"):
             with self.subTest(text=text):
@@ -1853,13 +1862,11 @@ class Units(unittest.TestCase):
         with open(os.path.join(ROOT, "switchyard", "prompts", "review.md"), encoding="utf-8") as f:
             text = f.read()
         for words in ("shared state, a cache, a lock, a thread, a timer, a file written by several callers or a handler of an error",
-                      "another caller see while it is updated or rebuilt", "if the refresh or the read fails",
-                      "a second caller do at the same moment", "Does a test cover", "`Shared state and failure paths:`", "`nothing of the kind`"):
+                      "another caller see while it is updated or rebuilt", "if it fails, or if the refresh or the read of its state fails partway",
+                      "a second caller do at the same moment", "Does a test cover", "A question that cannot arise for that item is not a defect",
+                      "`Shared state and failure paths:`", "`nothing of the kind`"):
             self.assertIn(words, text)
-        # the test run section is about the tool that ran the tests, and names it; everything else is general
-        general, cut = re.subn(r"^## Test run\n.*?(?=^Output, exactly)", "", text, flags=re.M | re.S)
-        self.assertEqual(cut, 1)
-        self.assertIsNone(NAMES.search(general))
+        self.assertIsNone(NAMES.search(text))
 
     def test_verdict_parsing(self):
         v = verdict.parse("AC1: PASS ok\n- AC2: FAIL no\nAC3: UNVERIFIABLE x\n## Findings\nsomething\n")
