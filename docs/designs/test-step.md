@@ -166,7 +166,7 @@ On this machine, 2026-12-23:
 - This repository's own server tests, which use loopback sockets, ran inside that sandbox with the network unshared: `test_switchyard_settings.py`, 50 tests, OK in 4.6 s. So loopback survives `--unshare-net`.
 - Outside the sandbox the same user's `~/.config/gh/hosts.yml` is readable (section 1).
 
-Not measured, and the reason the first build piece is a spike (section 8, S1): how `bwrap` behaves in the user service (`switchyard service`) as against a login shell, on a kernel with user namespaces disabled, and in CI.
+The spike S1 (2026-12-23, `docs/unverified.md`) added: `bwrap` works from a `systemd-run --user` unit on this machine; on a GitHub-hosted `ubuntu-24.04` runner it is not installed, and once installed it fails with "setting up uid map: Permission denied" until `kernel.apparmor_restrict_unprivileged_userns` is set to 0. So a machine with that restriction gets a `not_started` row, never an unsandboxed run, and the CI test of the sandbox (test 9) sets the sysctl in its own step or is skipped and listed.
 
 ## 7. Tests
 
@@ -191,7 +191,7 @@ Each uses a fake command (a small script the test writes), never a real test fra
 Each piece leaves the page and the suite working.
 
 - **S1. The spike.** On this machine and in CI, run the sandbox argv of section 4.3 for a test command; record in `docs/unverified.md` what was observed under the user service. Output: a decision on Q1 and Q2 with evidence, no code in `switchyard/`.
-- **S2. The setting.** `TestCommand` model, schema, load, guarded, page widget; refusal of a string; no runner change. Test 2.
+- **S2. The setting.** `TestCommand` model, schema, load, guarded; refusal of a string, of a kind other than `process` and of a path outside the worktree; no runner change. Test 2. *Built (SWYD-51 S2):* the page draws and edits a `tests` table a project already has, as guarded settings with no JSON box (checked in a browser); a project with none gets one by the file, because the page's add forms for a project's optional tables are not built (the same gap `extra_allow` has).
 - **S3. The shared runner and the step.** The function of T7 (`run_setup` becomes a call), `test_runs`, `run_tests`, the `advance` unit, the event. Tests 1, 3 to 8, 10, 12.
 - **S4. The sandbox.** The argv of section 4.3 and its fail-closed rule. Tests 8 and 9.
 - **S5. The stages.** `{test_output}`, the four prompts, `on_findings`, `{findings}`, `checks_failed`, the PR body, the run drawer. Tests 3, 13 and the browser check.

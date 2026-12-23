@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A project can declare how its tests are run (SWYD-51, piece S2): a `tests` table with an argv `command`, a working directory inside the worktree, a time limit, an output size, environment names, a sandbox choice and a network choice. It is read and checked at load and drawn on the Settings page as guarded settings; nothing runs it yet.
 - A design for Switchyard to run a project's tests itself, in a sandbox and outside the agent's session, and give the result to the stages that follow (`docs/designs/test-step.md`, SWYD-51). Nothing is built yet; the owner accepted the recommendations of its eight questions.
 - Pipelines, rubrics and workflows can be added and removed on the Settings page (SWYD-56): the form also asks for the first stage, dimension or phase the entry must hold, and a Remove button refuses one that another setting names, a workflow's phase included. Both are guarded changes, so the review at Save lists every setting that is added or removed.
 - The rule that names the run a session is (its working directory is the run's worktree) is a tested function of `runmodel.js`, and S§8 describes the one place per task, design and session (SWYD-54). No change in what the page shows.

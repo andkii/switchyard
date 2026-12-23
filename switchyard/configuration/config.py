@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from . import schema
 from ..core import credentials
-from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec, Workflow, WorkRow
+from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
 
 SECTIONS = {
     "server": None,          # a model in schema.py, as usage, limits, ask and term
@@ -291,12 +291,19 @@ def parse_projects(raw, agents, trackers):
             raise ConfigError(f"{where}.tracker {entry.tracker!r} is not defined in [trackers]")
         if entry.author not in agents:
             raise ConfigError(f"{where}.author {entry.author!r} is not defined in [agents]")
-        values = entry.model_dump(exclude={"extra_allow", "worktree_setup"})
+        values = entry.model_dump(exclude={"extra_allow", "worktree_setup", "tests"})
         extra = entry.extra_allow
         projects.append(Project(**{**values, "repo": os.path.realpath(entry.repo)},
                                 worktree_setup=tuple(tuple(argv) for argv in entry.worktree_setup),
+                                tests=test_command(entry.tests) if entry.tests else None,
                                 extra_allow={role: tuple(tools) for role, tools in extra if tools is not None} if extra else {}))
     return tuple(projects)
+
+
+def test_command(entry):
+    """The runtime form of a project's `tests` table."""
+    return TestCommand(command=tuple(entry.command), cwd=entry.cwd, timeout_s=entry.timeout_s, max_output_bytes=entry.max_output_bytes,
+                       env=tuple(entry.env), kind=entry.kind, sandbox=entry.sandbox, network=entry.network)
 
 
 def check_pipelines_against_projects(projects, pipelines, agents):

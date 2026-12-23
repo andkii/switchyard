@@ -285,6 +285,22 @@ class ProjectsAgentsTrackers(unittest.TestCase):
         self.refused(r"\.worktree_setup\[0\]: List should have at least 1 item", worktree_setup=[[]])
         self.refused(r"\.worktree_setup\[0\]\[1\]: String should have at least 1 character", worktree_setup=[["npm", ""]])
 
+    def test_a_project_declares_its_tests_as_an_argv_and_has_none_by_default(self):
+        self.assertIsNone(self.project().tests)
+        tests = self.project(tests={"command": ["runner", "--all"], "timeout_s": 900}).tests
+        self.assertEqual((tests.command, tests.cwd, tests.timeout_s, tests.max_output_bytes, tests.env, tests.kind, tests.sandbox, tests.network),
+                         (["runner", "--all"], ".", 900, 20000, [], "process", "bwrap", False))
+
+    def test_the_tests_setting_refuses_a_shell_string_an_unbuilt_kind_and_a_path_outside_the_worktree_with_the_fields_path(self):
+        self.refused(r"^\[\[projects\]\] 'p'\.tests\.command: Input should be a valid list", tests={"command": "runner --all"})
+        self.refused(r"\.tests\.command: List should have at least 1 item", tests={"command": []})
+        self.refused(r"\.tests\.command\[1\]: String should have at least 1 character", tests={"command": ["runner", ""]})
+        self.refused(r"\.tests\.kind: Input should be 'process'", tests={"command": ["r"], "kind": "container"})
+        self.refused(r"\.tests\.cwd: must be relative to the repository and stay inside it", tests={"command": ["r"], "cwd": "../out"})
+        self.refused(r"\.tests\.sandbox: Input should be 'bwrap' or 'none'", tests={"command": ["r"], "sandbox": "docker"})
+        self.refused(r"\.tests\.timeout_s: Input should be less than or equal to 3600", tests={"command": ["r"], "timeout_s": 7200})
+        self.refused(r"\.tests\.env\[0\]: String should match pattern", tests={"command": ["r"], "env": ["lower"]})
+
     def test_the_states_of_a_project_agree(self):
         self.refused(r"^\[\[projects\]\] 'p': auto_dispatch needs state_in_progress and state_in_review", auto_dispatch=True)
         self.refused(r": state_in_progress and state_in_review must be different states", state_in_progress="Doing", state_in_review="Doing")
