@@ -21,6 +21,19 @@ CLOSED_CATEGORIES = ("completed", "cancelled")
 
 
 @dataclass(frozen=True)
+class TestCommand:
+    """How a project's tests are run by Switchyard itself, outside the agent's session (docs/designs/test-step.md section 3.1)."""
+    command: tuple[str, ...]                # argv, never a shell string
+    cwd: str = "."                          # relative to the run's worktree, inside it
+    timeout_s: int = 600                    # the process group is killed at the limit
+    max_output_bytes: int = 20000           # the last bytes are kept
+    env: tuple[str, ...] = ()               # names added to the stage environment allow list
+    kind: Literal["process"] = "process"    # how the run is carried out; the only kind built
+    sandbox: Literal["bwrap", "none"] = "bwrap"
+    network: bool = False                   # with the sandbox: true leaves the host network in place
+
+
+@dataclass(frozen=True)
 class Project:
     id: str
     repo: str                      # absolute path of the main checkout
@@ -37,6 +50,7 @@ class Project:
     worktree_dir: str = ".claude/worktrees"  # relative to repo
     branch: str = "agent/{key}-{run8}"       # must contain {run8}: every run, re-runs included, gets a new branch
     extra_allow: dict = field(default_factory=dict)   # {Role: tuple of tool patterns}, added to the role's allow list
+    tests: TestCommand | None = None        # none: no test step, and the stages are told so
 
 
 @dataclass(frozen=True)

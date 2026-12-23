@@ -14,7 +14,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from pydantic.json_schema import JsonDict
 
 from ..core import enforce
-from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults
+from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults, TestCommand as TestDefaults
 
 UNMODELLED = ("laws",)
 NAME_PATTERN = r"[A-Za-z0-9_-]+"          # a pipeline's name, a project's default kind
@@ -159,6 +159,22 @@ class Tracker(Model):
     secrets: list[str] = Field([], title="Secrets", description="Names the adapter reads as secrets; each begins with the tracker's id.")
 
 
+_TESTS: dict[str, Any] = {f.name: f.default for f in dataclasses.fields(TestDefaults) if f.default is not dataclasses.MISSING}
+EnvName = Annotated[str, StringConstraints(pattern=r"^[A-Z_][A-Z0-9_]*$")]
+
+
+class TestCommand(Model):
+    __test__ = False          # a test runner must not take this model for a test case
+    kind: Literal["process"] = Field(_TESTS["kind"], title="Kind", description="How the tests are run. Only a process is built.")
+    command: Annotated[list[NonEmpty], Field(min_length=1)] = Field(title="Command", description="The command, then its arguments; never a shell string. Switchyard runs it in the run's worktree after each stage that writes, outside the agent's session.")
+    cwd: Annotated[NonEmpty, AfterValidator(_inside_the_repository)] = Field(_TESTS["cwd"], title="Working directory", description="Relative to the run's worktree.")
+    timeout_s: int = Field(_TESTS["timeout_s"], title="Time limit (s)", ge=1, le=3600, description="The command and everything it started are killed at this limit.")
+    max_output_bytes: int = Field(_TESTS["max_output_bytes"], title="Output kept (bytes)", ge=1000, le=200000, description="The last bytes of the output go to the stages.")
+    env: list[EnvName] = Field([], title="Environment variables", description="Names passed to the command in addition to HOME, PATH, LANG, TERM and USER.")
+    sandbox: Literal["bwrap", "none"] = Field(_TESTS["sandbox"], title="Sandbox", description="bwrap: the root is read-only, the home is empty and only the worktree is writable. none: the command runs as you, with nothing between it and your files.")
+    network: bool = Field(_TESTS["network"], title="Network", description="With the sandbox: on leaves the host network in place; off gives the command none.")
+
+
 class ExtraAllow(Model):
     write: list[ToolPattern] = Field([], title="Write role")
     read: list[ReadToolPattern] = Field([], title="Read role")
@@ -193,6 +209,7 @@ class Project(Model):
     worktree_dir: Annotated[NonEmpty, AfterValidator(_inside_the_repository)] = Field(_PROJECT["worktree_dir"], title="Worktree directory", description="Relative to the repository.")
     branch: Annotated[NonEmpty, AfterValidator(_branch_template)] = Field(_PROJECT["branch"], title="Branch name", description="Placeholders {key} and {run8}; it must contain {run8} so every run gets a new branch.")
     extra_allow: ExtraAllow | None = Field(None, title="Extra tools", description="Added to the agent's tool list for each role.")
+    tests: TestCommand | None = Field(None, title="Tests", description="How Switchyard runs this project's tests. None: it runs no tests and tells the stages so.")
 
     @model_validator(mode="after")
     def states_are_consistent(self) -> "Project":
