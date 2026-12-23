@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from typing import Any
 from dataclasses import dataclass
 
 from ..core import credentials, logs
@@ -284,7 +285,7 @@ def throttle_key(kind, data, run_id, task):
     return (kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"))
 
 
-def _scrubbed(value, secrets):
+def _scrubbed(value, secrets) -> Any:
     """`value` with every string in it (also inside lists and dicts) cleaned of the known secrets."""
     if isinstance(value, str):
         return credentials.scrub_values(value, secrets)
@@ -773,7 +774,7 @@ class Store:
                     self._held[key] = [previous[0] if previous else float("-inf"), suppressed + (current[1] if current else 0)]
 
             try:
-                self._write_event(kind, dict(data, suppressed=suppressed) if suppressed else data, run_id, task, mirror=False)
+                self._write_event(kind, {**data, "suppressed": suppressed} if suppressed else data, run_id, task, mirror=False)
             except BaseException:
                 if throttle:
                     release()
