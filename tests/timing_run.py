@@ -42,10 +42,11 @@ def report(times, wall):
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def run_one(name, times_file):
-    """One test file in this process; its per-test times go to `times_file` as JSON."""
+def run_one(unit, times_file):
+    """One unit (see `units`) in this process; its per-test times go to `times_file` as JSON."""
     sys.path.insert(0, HERE)
-    suite = unittest.defaultTestLoader.discover(HERE, pattern=name + ".py")
+    loader = unittest.defaultTestLoader
+    suite = loader.loadTestsFromName(unit) if "." in unit else loader.discover(HERE, pattern=unit + ".py")
     result = unittest.TextTestRunner(verbosity=2, resultclass=Timed).run(suite)
     with open(times_file, "w", encoding="utf-8") as f:
         json.dump(Timed.times, f)
@@ -53,18 +54,38 @@ def run_one(name, times_file):
 
 
 def workers():
-    """TEST_WORKERS, else one per CPU up to 4. The test files share nothing: each makes its own temporary directories and binds
-    its servers to free ports."""
+    """TEST_WORKERS, else one per CPU up to 4. The test classes share nothing but their module: each makes its own temporary
+    directories and binds its servers to free ports, and no file has a module or class fixture."""
     try:
         return max(1, int(os.environ["TEST_WORKERS"]))
     except (KeyError, ValueError):
         return max(1, min(4, os.cpu_count() or 1))
 
 
-def names():
-    """Test files, largest first so the long ones start early."""
-    found = [f[:-3] for f in os.listdir(HERE) if f.startswith("test_") and f.endswith(".py")]
-    return sorted(found, key=lambda n: -os.path.getsize(os.path.join(HERE, n + ".py")))
+def units(here=HERE):
+    """What to run, each in a process of its own: every test class ("module.Class") once, under the module that defines it (a
+    file that imports another's class does not run it again), the largest known cost first. Nothing has been timed before the
+    run, so a class's cost is its file's size shared out by its number of tests. A file that cannot be loaded is a unit by
+    itself ("module"), and running it says why."""
+    loader = unittest.TestLoader()
+    tests, broken = collections.defaultdict(set), set()
+    for name in sorted(f[:-3] for f in os.listdir(here) if f.startswith("test_") and f.endswith(".py")):
+        pending = [loader.discover(here, pattern=name + ".py", top_level_dir=here)]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, unittest.TestSuite):
+                pending.extend(item)
+            elif type(item).__module__ == "unittest.loader":          # the loader's stand-in for a file it could not load
+                broken.add(name)
+            else:
+                tests[type(item).__module__, type(item).__qualname__].add(item.id())
+    in_module = collections.Counter()
+    for (module, _), ids in tests.items():
+        in_module[module] += len(ids)
+    costs = {f"{module}.{cls}": os.path.getsize(sys.modules[module].__file__) * len(ids) / in_module[module]
+             for (module, cls), ids in tests.items()}
+    costs.update({name: os.path.getsize(os.path.join(here, name + ".py")) for name in broken})
+    return sorted(costs, key=lambda unit: (-costs[unit], unit))
 
 
 def main():
@@ -77,7 +98,7 @@ def main():
             proc = subprocess.run(prefix + [os.path.abspath(__file__), "--only", name, times_file], capture_output=True, text=True)
             return name, proc.returncode, proc.stdout + proc.stderr, times_file
         with concurrent.futures.ThreadPoolExecutor(workers()) as pool:
-            for name, code, text, times_file in pool.map(one, names()):
+            for name, code, text, times_file in pool.map(one, units()):
                 output.append(f"===== {name} {'ok' if code == 0 else 'FAILED'}\n{text}")
                 ok = ok and code == 0
                 try:
@@ -85,7 +106,7 @@ def main():
                         times.update(json.load(f))
                 except (OSError, ValueError):
                     ok = False
-    for chunk in output:                               # a file's lines stay together: only failures need reading in full
+    for chunk in sorted(output):                       # a file's lines stay together: only failures need reading in full
         print(chunk)
     text = report(times, time.monotonic() - started)
     print("\n" + text)

@@ -1064,14 +1064,16 @@ class Resume(Base):
 
     def test_a_resumed_run_obeys_the_owners_stop(self):
         r = self.make()
-        self.behavior({"review": {"text": PASS, "sleep": 30}})
-        r2, run_id = self.lost(r, lambda run_id: None, join=False)
+        # the sleep is set once the first server's run is over, so only the recovered run sleeps
+        r2, run_id = self.lost(r, lambda run_id: self.behavior({"review": {"text": PASS, "sleep": 30}}), join=False)
         for _ in range(100):
             if any(s["status"] == "running" for s in r2.store.stages(run_id)):
                 break
             time.sleep(0.05)
+        asked = time.monotonic()
         r2.stop(run_id)
         r2.join(run_id, 30)
+        self.assertLess(time.monotonic() - asked, 10)                          # it did not wait out the stage's 30 s
         self.assertEqual(r2.store.run(run_id)["outcome"], "stopped")
 
     def test_only_a_stage_that_never_started_is_dropped(self):
