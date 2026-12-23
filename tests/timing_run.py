@@ -1,6 +1,7 @@
-"""Run the whole suite like `python -m unittest discover -s tests -v` and say where the time went: the slowest tests and the time
-per test file, printed and, in CI, written to the job summary ($GITHUB_STEP_SUMMARY). Standard library only. Not collected as a
-test (its name does not start with `test`)."""
+"""Run the whole suite, verbosely, and say where the time went: the slowest tests and the time per test file, printed and, in CI,
+written to the job summary ($GITHUB_STEP_SUMMARY). Unlike `python -m unittest discover -s tests`, which runs a class that other
+files import once more for each of them, this runs every class once (see `units`), so the two can report different test counts.
+Standard library only. Not collected as a test (its name does not start with `test`)."""
 import collections
 import concurrent.futures
 import json

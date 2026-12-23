@@ -23,7 +23,7 @@ switchyard = ["static/*", "static/js/*", "static/vendor/*", "prompts/*", "hooks/
 
 [tool.coverage.run]
 source = ["switchyard"]
-parallel = true          # one data file per process: the test files run in several
+parallel = true          # one data file per process: each test class runs in its own
 
 [tool.pyrefly]
 project-includes = ["switchyard"]       # the tests are checked only where a change needs it
