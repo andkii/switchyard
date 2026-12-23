@@ -289,6 +289,35 @@ class SettingsRoutes(Fixture):
         self.assertEqual((status, saved["changed"]), (200, ["projects.ex.worktree_setup"]))
         self.assertEqual(self.overlay_on_disk(), overlay)
 
+    def test_a_new_agent_and_a_new_tracker_are_guarded_with_their_commands_shown_and_saved_once_confirmed(self):
+        self.serve()
+        overlay = {"agents": {"codex": {"command": "/usr/bin/codex"}}, "trackers": {"extra": {"command": ["/usr/bin/adapter", "--flag"]}}}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        shown = {".".join(c["path"]): c["new"] for c in out["guarded"]}
+        self.assertEqual(shown["agents.codex.command"], "/usr/bin/codex")                  # what the owner is asked to confirm is the command itself
+        self.assertEqual(shown["trackers.extra.command"], ["/usr/bin/adapter", "--flag"])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        status, saved = self.save(overlay, out["digest"])
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(self.overlay_on_disk(), overlay)
+
+    def test_an_agent_or_a_tracker_removed_by_a_null_is_guarded_and_one_a_project_names_is_refused(self):
+        self.serve()
+        added = {"trackers": {"extra": {"command": ["x"]}}}
+        self.assertEqual(self.save(added, self.save(added)[1]["digest"])[0], 200)
+        status, out = self.save({"trackers": {"extra": None}})                              # taking it out is shown as well: its command goes
+        self.assertEqual(status, 409, out)
+        self.assertEqual([(c["path"], c["old"], c["new"]) for c in out["guarded"]], [(["trackers", "extra", "command"], ["x"], None)])
+        status, saved = self.save({"trackers": {"extra": None}}, out["digest"])
+        self.assertEqual(status, 200, saved)
+        tracker = self.raw["projects"][0]["tracker"]
+        status, out = self.save({"trackers": {tracker: None}})
+        if status == 409:
+            status, out = self.save({"trackers": {tracker: None}}, out["digest"])
+        self.assertEqual(status, 400, out)                                                  # a project still names it
+        self.assertIn(tracker, json.dumps(out))
+
     def test_the_digest_belongs_to_the_change_it_was_shown_for(self):
         self.serve()
         shown = self.save({"projects": [{"id": "ex", "worktree_setup": [["make"]]}]})[1]["digest"]

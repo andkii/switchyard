@@ -177,6 +177,20 @@ export function withEntry(root, listPath, key, entry) {
   return out;
 }
 
+/** @param {any} root @param {string} table a table of named entries (agents, trackers) @param {string} name @param {any} entry */
+export function withTableEntry(root, table, name, entry) {
+  const out = JSON.parse(JSON.stringify(root));
+  out[table] = Object.assign(out[table] || {}, {[name]: entry});
+  return out;
+}
+
+/** @param {any} root @param {string} table @param {string} name */
+export function withoutTableEntry(root, table, name) {
+  const out = JSON.parse(JSON.stringify(root));
+  if (out[table]) delete out[table][name];
+  return out;
+}
+
 /** @param {any} root @param {string[]} listPath @param {string} key @param {string} identity the identity of the entry to take out */
 export function withoutEntry(root, listPath, key, identity) {
   const out = JSON.parse(JSON.stringify(root));
