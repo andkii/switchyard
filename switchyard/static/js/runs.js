@@ -135,6 +135,13 @@ function runDetailNodes(d) {
   }
   nodes.push(el("h3", null, "Stages", el("span", null, d.stages.length)),
              ...(d.stages.length ? d.stages.map(stage) : [empty("No stage has started.")]));
+  if (d.tests && d.tests.length) {          // the project's tests that Switchyard ran after a stage that writes (docs/designs/test-step.md)
+    const after = seq => (d.stages.find(/** @param {any} s */ s => s.seq === seq) || {name: "stage " + seq}).name;
+    nodes.push(el("h3", null, "Tests", el("span", null, d.tests.length)),
+               ...d.tests.map(/** @param {any} t */ t => fold("tests:" + d.id + ":" + t.after_seq,
+                 [`after ${after(t.after_seq)}: ${t.status}`, el("span", {class: "muted"}, (t.exit_code != null ? ` exit ${t.exit_code}` : "") + (t.started_at && t.ended_at ? `, ${mmss(t.ended_at - t.started_at)}` : "") + `, sandbox ${t.sandbox}`)],
+                 el("div", null, el("div", {class: "muted"}, t.command.join(" ")), t.detail ? el("p", null, t.detail) : null, t.output ? el("pre", {class: "log"}, t.output) : empty("(no output)")))));
+  }
   nodes.push(el("h3", null, "Summary"), d.summary ? el("div", {class: "md"}, ...markdown(d.summary)) : empty(d.status === "ended" ? "No summary was written." : "Written when the run ends."));
   nodes.push(fold("events:" + d.id, d.events.length + " events", d.events.map(e =>
     el("div", {class: "event"}, el("span", {class: "muted"}, new Date(e.at * 1000).toLocaleTimeString() + " "), e.kind + " ", el("span", {class: "muted"}, JSON.stringify(e.data).slice(0, 300))))));

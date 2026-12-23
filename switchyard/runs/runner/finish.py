@@ -5,6 +5,7 @@ A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (sto
 
 import os
 import re
+import shlex
 
 from ...integrations import githost, tracker
 from .. import verdict
@@ -220,6 +221,10 @@ class Finishing(RunnerBase):
                  + (", started by the scheduler." if self.trigger_of(run["id"]) == "auto" else "."),
                  "- Stages: " + "; ".join(f"{s['name']} ({s['status']}, {s['turns'] or 0} turns)" for s in stages),
                  f"- Review outcome: {outcome}"]
+        tests = self.store.tests(run["id"])
+        if project.tests and pipeline.output == "pr":
+            lines.append("- Tests: " + (f"`{shlex.join(project.tests.command)}` {tests[-1]['status']}" + (f" (exit {tests[-1]['exit_code']})" if tests[-1]["exit_code"] is not None else "")
+                                         if tests else "declared but not run"))
         if last:
             lines.append("- Last verdict: " + "; ".join(f"{c} {s}" for c, s, _ in last.lines))
             deferred = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings)
@@ -238,6 +243,9 @@ class Finishing(RunnerBase):
         lines.append(f"Usage: before {before}; after {after}")
         last = self.last_verdict(pipeline, stages)
         open_items = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings) if last else []
+        unverified = self.tests_unverified(run["id"], project, pipeline)
+        if unverified:
+            open_items.append(f"the project's tests did not pass: {unverified['status']}" + (f", exit {unverified['exit_code']}" if unverified["exit_code"] is not None else ""))
         if open_items:
             lines.append("Open items:\n" + "\n".join(f"- {i}" for i in open_items))
         if pipeline.output == "report":

@@ -7,6 +7,7 @@ this module does, after the agents have finished (S§7.4).
 import dataclasses
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -33,7 +34,7 @@ from .types import Active, Refused, process_start  # noqa: F401  (Active and Ref
 from ..store import StoreError
 from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 
-PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note")
+PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output")
 SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 
@@ -172,9 +173,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return self.run_tests(run, project, pipeline, due, active)
         index = row["next_stage"]
         if index >= len(pipeline.stages):
-            return self.outcome_of(pipeline, self.store.stages(run_id)), {}
+            outcome, unverified = self.outcome_of(pipeline, self.store.stages(run_id)), self.tests_unverified(run_id, project, pipeline)
+            if outcome == "review_ready" and unverified:           # a green review is not a pass when the project's own tests did not pass (docs/designs/test-step.md T5)
+                return "checks_failed", {"tests": unverified["status"]}
+            return outcome, {}
         spec = pipeline.stages[index]
-        if not self.stage_applies(pipeline, spec, run_id):
+        if not self.stage_applies(pipeline, spec, run_id, project):
             self.store.set_position(run_id, "stages", index + 1)              # a stage that does not apply is passed, and the position says so
             return None
         if active.stop.is_set():
@@ -256,13 +260,14 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
 
     # --- stages -------------------------------------------------------------------------------------------------
 
-    def stage_applies(self, pipeline, spec, run_id):
-        """`when` of S§6.5, judged on the stages already in the store."""
+    def stage_applies(self, pipeline, spec, run_id, project):
+        """`when` of S§6.5, judged on the stages already in the store, and for `on_findings` on the test run too: a red run is a finding."""
         if spec.when == "always":
             return True
         rows = [(r, self.spec_of(pipeline, r)) for r in self.store.stages(run_id)]
         if spec.when == "on_findings":
-            return any(verdict.parse(r["output"] or "").has_findings for r, sp in rows if sp.role == "read" and r["status"] == "succeeded")
+            return (any(verdict.parse(r["output"] or "").has_findings for r, sp in rows if sp.role == "read" and r["status"] == "succeeded")
+                    or self.tests_failing(run_id, project, pipeline) is not None)
         if spec.when == "after_fix":
             return any(sp.name == "fix" and r["status"] == "succeeded" for r, sp in rows)
         return False
@@ -309,8 +314,11 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         if "{design_change_note}" in template:
             values["design_change_note"] = ("If the design this task belongs to is wrong, or cannot be built as it is written, stop and write what must change "
                                             "under the heading `## Design change needed`: do not work around it." if run["plan_id"] else "")
+        if "{test_output}" in template:
+            values["test_output"] = self.test_text(run["id"], project, pipeline)
         if "{findings}" in template:
-            found = []
+            failed = self.tests_failing(run["id"], project, pipeline)
+            found = [f"tests: `{shlex.join(project.tests.command)}` {'exited ' + str(failed['exit_code']) if failed['status'] == 'failed' else 'was killed at the time limit'}: see the test output"] if failed else []
             for r, sp in rows:
                 if sp.role == "read" and r["status"] == "succeeded":
                     v = verdict.parse(r["output"] or "")
