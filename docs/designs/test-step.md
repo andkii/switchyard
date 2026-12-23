@@ -236,3 +236,10 @@ What is universal is the contract of T10: Switchyard runs an argv the owner wrot
 6. The sandbox is on by default and fails closed: tests 8, 9, and the S1 note in `docs/unverified.md`.
 7. A kind other than `process` is refused at load with the field's path and the words "not built yet", and section 11 says what each later kind needs: test 2 and a read of section 11.
 8. `docs/designs/switchyard.md` S§7 and S§10 and `workflow.md` describe the step and its limits, and `CHANGELOG.md` has an Unreleased entry per piece.
+
+## Known gaps (from the cold review of the first two pieces, 2026-12-23)
+
+- The sandbox hides only the home directory: the root is read-only but readable, so a file outside the home (a state directory or a credentials file kept elsewhere) can be read by the command and printed into the stored output. A project whose secrets live outside the home sets nothing today to hide them; a list of paths to hide is a later setting.
+- The worktree is writable, so the command can change or delete tracked files, and T9 reverts untracked files only. Such a change shows in the diff the reviewers read.
+- `remove_added` also removes a directory the command's removed files left empty, including one that was empty before the run.
+- The `fix` stage's own test row is read as the latest one; a custom prompt that uses `{findings}` without `{test_output}` names a test output it does not show.
