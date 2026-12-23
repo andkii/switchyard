@@ -1866,6 +1866,8 @@ class Units(unittest.TestCase):
                       "a second caller do at the same moment", "Does a test cover", "A question that cannot arise for that item is not a defect",
                       "`Shared state and failure paths:`", "`nothing of the kind`"):
             self.assertIn(words, text)
+        self.assertIn("a defect written on this line is not counted", text)
+        self.assertNotIn("\n## Shared state", text)                  # a heading the reviewer could echo under its findings
         self.assertIsNone(NAMES.search(text))
 
     def test_verdict_parsing(self):

@@ -115,7 +115,7 @@ class FixRound(DesignBase):
     def test_the_design_review_prompt_asks_about_shared_state_and_failure_paths_in_general_words(self):
         with open(os.path.join(ROOT, "switchyard", "prompts", "design-review.md"), encoding="utf-8") as f:
             text = f.read()
-        asked = re.search(r"^## Shared state and failure paths\n.*?(?=^## )", text, re.M | re.S)
+        asked = re.search(r"^\*\*Shared state and failure paths\*\*\n.*?(?=^## )", text, re.M | re.S)
         self.assertIsNotNone(asked)
         for words in ("another caller see while a state is updated or rebuilt", "failure path of each new part",
                       "a second caller do at the same moment", "the test plan cover", "A question that cannot arise for that item is not a defect"):
@@ -123,6 +123,8 @@ class FixRound(DesignBase):
         self.assertIsNone(NAMES.search(asked.group(0)))        # the rest of the prompt names the plan block of this tool
         self.assertIn("`Shared state and failure paths:`", text)
         self.assertIn("`nothing of the kind`", text)
+        self.assertIn("a defect written on this line is not counted", text)
+        self.assertNotIn("\n## Shared state", text)                  # a heading the reviewer could echo under its findings
 
     def test_the_fix_prompt_uses_only_placeholders_the_runner_fills(self):
         from switchyard.runs import runner
