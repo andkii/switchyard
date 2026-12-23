@@ -1,5 +1,7 @@
-"""tests/timing_run.py: what it runs (one process per test class) and its timing report (the CI job summary)."""
+"""tests/timing_run.py: what it runs (one process per test class), the order of its output and its timing report (the CI job summary)."""
+import ast
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -76,6 +78,59 @@ class Units(FakeFiles):
 
 
 class Run(FakeFiles):
+    def run_script(self):
+        script = shutil.copy(timing_run.__file__, self.dir)                     # it runs the files beside itself
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_STEP_SUMMARY", "TEST_COVERAGE")}
+        return subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, timeout=60)
+
+    def test_the_end_of_the_output_holds_the_failing_unit_and_its_traceback(self):
+        self.write("test_zz_tail", """
+            import os
+            import unittest
+
+            class Bad(unittest.TestCase):
+                def test_bad(self): self.fail("the reason it failed")
+
+            class Noisy(unittest.TestCase):
+                def test_noisy(self): print("x" * 30000)
+
+            class Gone(unittest.TestCase):
+                def test_gone(self):
+                    print("left without a word", flush=True)
+                    os._exit(0)
+            """)
+        proc = self.run_script()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        tail = proc.stdout.encode()[-20000:].decode(errors="replace")           # tests.max_output_bytes
+        for expected in ("===== test_zz_tail.Bad FAILED", "FAIL: test_bad", "Traceback (most recent call last)",
+                         "AssertionError: the reason it failed", "===== test_zz_tail.Gone FAILED", "left without a word"):
+            self.assertIn(expected, tail)
+        self.assertTrue(proc.stdout.rstrip().endswith("Failed: test_zz_tail.Bad, test_zz_tail.Gone"), tail)
+        self.assertLess(proc.stdout.index("### Test timing"), proc.stdout.rindex("FAIL: test_bad"))
+
+    def test_the_names_survive_blocks_longer_than_what_is_kept(self):
+        self.write("test_zz_long", """
+            import unittest
+
+            class Long(unittest.TestCase):
+                def test_long(self): raise ValueError("y" * 30000)
+            """)
+        proc = self.run_script()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("test_zz_long.Long", proc.stdout[-20000:])
+
+    def test_a_passing_run_ends_with_the_timing_report(self):
+        self.write("test_zz_pass", """
+            import unittest
+
+            class Good(unittest.TestCase):
+                def test_good(self): pass
+            """)
+        proc = self.run_script()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"\| Good\.test_good \| [\d.]+ \|\s*\Z")
+        self.assertNotIn("Failed:", proc.stdout)
+
     def test_a_failing_class_fails_the_run_and_its_output_is_printed(self):
         self.write("test_zz_run", """
             import unittest
@@ -87,13 +142,50 @@ class Run(FakeFiles):
                 def test_bad(self): self.fail("the reason it failed")
             """)
         self.write("test_zz_broken", "import no_such_module_zz\n")
-        script = shutil.copy(timing_run.__file__, self.dir)                     # it runs the files beside itself
-        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_STEP_SUMMARY", "TEST_COVERAGE")}
-        proc = subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, timeout=60)
+        proc = self.run_script()
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         for expected in ("===== test_zz_run.Bad FAILED", "the reason it failed", "===== test_zz_run.Good ok",
                          "===== test_zz_broken FAILED", "no_such_module_zz", "| test_zz_run |", "| Good.test_good |"):
             self.assertIn(expected, proc.stdout)
+
+
+def fixtures(root):
+    """Where a Python file under `root` defines a class or module fixture, or load_tests: each a "file:line name"."""
+    names = {"setUpClass", "tearDownClass", "setUpModule", "tearDownModule", "load_tests"}
+    found = []
+    for path in sorted(pathlib.Path(root).rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_bytes(), str(path))):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = node.name
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                name = node.id
+            else:
+                continue
+            if name in names:
+                found.append(f"{path.name}:{node.lineno} {name}")
+    return found
+
+
+class Fixtures(FakeFiles):
+    def test_no_test_file_has_one(self):
+        # timing_run.py runs each class in a process of its own: a module or class fixture would run once per class, and
+        # load_tests would not be asked when a class is loaded by name
+        self.assertEqual(fixtures(os.path.dirname(os.path.abspath(__file__))), [])
+
+    def test_each_of_them_is_found(self):
+        self.write("test_zz_fixtures", """
+            def setUpModule(): pass
+            def tearDownModule(): pass
+            load_tests = None
+
+            class C:
+                @classmethod
+                def setUpClass(cls): pass
+                @classmethod
+                def tearDownClass(cls): pass
+            """)
+        self.assertEqual(sorted(found.split()[1] for found in fixtures(self.dir)),
+                         ["load_tests", "setUpClass", "setUpModule", "tearDownClass", "tearDownModule"])
 
 
 if __name__ == "__main__":

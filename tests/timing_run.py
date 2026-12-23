@@ -1,11 +1,13 @@
 """Run the whole suite, verbosely, and say where the time went: the slowest tests and the time per test file, printed and, in CI,
 written to the job summary ($GITHUB_STEP_SUMMARY). Unlike `python -m unittest discover -s tests`, which runs a class that other
 files import once more for each of them, this runs every class once (see `units`), so the two can report different test counts.
+When a unit fails, the failing units are printed again after the report, last: Switchyard's test step keeps only the end of the output.
 Standard library only. Not collected as a test (its name does not start with `test`)."""
 import collections
 import concurrent.futures
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,6 +43,13 @@ def report(times, wall):
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+FAILURE = re.compile(r"^={70}\n(?:ERROR|FAIL|UNEXPECTED SUCCESS)\b", re.MULTILINE)      # how unittest heads each block
+
+
+def failure_blocks(stdout, stderr):
+    """A failed unit's output from unittest's first failure header on. A unit with none (it crashed or exited early) gives all of it."""
+    found = FAILURE.search(stderr)
+    return stderr[found.start():] if found else stdout + stderr
 
 
 def run_one(unit, times_file):
@@ -91,23 +100,24 @@ def units(here=HERE):
 
 def main():
     started = time.monotonic()
-    ok, times, output = True, {}, []
+    times, output, failed = {}, [], {}
     with tempfile.TemporaryDirectory() as tmp:
         def one(name):
             times_file = os.path.join(tmp, name + ".json")
             prefix = [sys.executable, "-m", "coverage", "run"] if os.environ.get("TEST_COVERAGE") else [sys.executable]
             proc = subprocess.run(prefix + [os.path.abspath(__file__), "--only", name, times_file], capture_output=True, text=True)
-            return name, proc.returncode, proc.stdout + proc.stderr, times_file
+            return name, proc.returncode, proc.stdout, proc.stderr, times_file
         with concurrent.futures.ThreadPoolExecutor(workers()) as pool:
-            for name, code, text, times_file in pool.map(one, units()):
-                output.append(f"===== {name} {'ok' if code == 0 else 'FAILED'}\n{text}")
-                ok = ok and code == 0
+            for name, code, stdout, stderr, times_file in pool.map(one, units()):
+                output.append(f"===== {name} {'ok' if code == 0 else 'FAILED'}\n{stdout + stderr}")
+                if code != 0:
+                    failed[name] = failure_blocks(stdout, stderr)
                 try:
                     with open(times_file, encoding="utf-8") as f:
                         times.update(json.load(f))
                 except (OSError, ValueError):
-                    ok = False
-    for chunk in sorted(output):                       # a file's lines stay together: only failures need reading in full
+                    failed[name] = failure_blocks(stdout, stderr)      # it ended before it wrote its times
+    for chunk in sorted(output):                       # a class's lines stay together: only failures need reading in full
         print(chunk)
     text = report(times, time.monotonic() - started)
     print("\n" + text)
@@ -115,7 +125,11 @@ def main():
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write(text)
-    return 0 if ok else 1
+    for name in sorted(failed):
+        print(f"===== {name} FAILED\n{failed[name]}")
+    if failed:                                         # the names once more: long blocks can push a unit's heading out of the kept end
+        print(f"Failed: {', '.join(sorted(failed))}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
