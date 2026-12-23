@@ -221,7 +221,7 @@ class SettingsRoutes(Fixture):
         self.assertEqual(out["overlay"], {"usage": {"max_age_s": 60}})
         self.assertEqual(out["merged"]["usage"]["max_age_s"], 60)
         self.assertEqual(out["from_overlay"], [["usage", "max_age_s"]])
-        self.assertTrue(out["restart_pending"])                             # the running config still has 900
+        self.assertFalse(out["restart_pending"])                            # the usage gate's settings apply at the save
         self.assertTrue(out["restart_possible"])
         self.assertEqual(out["schema"], schema.json_schema())               # the page draws the modelled tables from it
         self.assertEqual(out["schema"]["properties"]["server"]["properties"]["port"]["maximum"], 65535)
@@ -394,6 +394,86 @@ class SettingsRoutes(Fixture):
             self.runners.append(fresh)
             out = fresh.dispatch("ex", "1", wait=True)
             self.assertEqual(out["refused"], "selftest", out)
+
+
+class LiveUsage(Fixture):
+    """The usage gate's settings apply at the save, without a restart (S§6.1); the rest wait for one."""
+
+    def reading(self, pct=85.0, age=0):
+        now = int(time.time())
+        self.runner.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": pct, "resets_at": now + 600,
+                                          "source": "claude_rate_limit_event", "observed_at": now - age})
+
+    def wait_for(self, found):
+        deadline = time.time() + 20
+        while not found():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+
+    def test_a_stage_waiting_at_the_gate_starts_once_a_higher_ceiling_is_saved(self):
+        self.raw["projects"][0]["worktree_setup"] = [["sleep", "1"]]          # time for the reading to arrive between the dispatch and the stage
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1")["run_id"]
+        self.reading(85)
+        self.wait_for(lambda: self.runner.store.events(run_id, "dispatch_refused"))
+        self.assertFalse(self.runner.store.events(run_id, "stage_started"))
+        status, out = self.save({"usage": {"ceiling_pct": {"five_hour": 90}}})
+        self.assertEqual((status, out["restart_pending"]), (200, False), out)
+        self.wait_for(lambda: self.runner.store.events(run_id, "stage_started"))
+        self.runner.join(run_id, 30)
+        self.assertFalse(self.call("GET", "/api/settings")[1]["restart_pending"])
+        self.assertEqual(self.call("GET", "/api/state")[1]["usage_limits"]["ceiling_pct"]["five_hour"], 90)
+
+    def test_a_saved_max_age_is_used_by_the_next_gate_check(self):
+        self.serve()
+        self.reading(85, age=100)
+        self.assertIsNotNone(self.runner.usage_gate("claude"))
+        self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 200)
+        self.assertIsNone(self.runner.usage_gate("claude"))                    # the reading is now too old to count
+        self.assertEqual(self.save({})[0], 200)                                # back to the file's value, live as well
+        self.assertIsNotNone(self.runner.usage_gate("claude"))
+
+    def test_a_ceiling_edited_in_the_file_applies_at_the_next_save(self):
+        self.serve()
+        self.reading(85)
+        self.raw["usage"]["ceiling_pct"]["five_hour"] = 90
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.assertTrue(self.call("GET", "/api/settings")[1]["restart_pending"])
+        self.assertIsNotNone(self.runner.usage_gate("claude"))                 # nothing is read from the file until a save
+        status, out = self.save({})
+        self.assertEqual((status, out["restart_pending"]), (200, False), out)
+        self.assertIsNone(self.runner.usage_gate("claude"))
+
+    def test_a_value_that_is_not_valid_is_refused_and_the_gate_keeps_the_last_valid_one(self):
+        self.serve()
+        self.reading(85)
+        self.assertEqual(self.save({"usage": {"ceiling_pct": {"five_hour": 90}}})[0], 200)
+        for overlay in ({"usage": {"ceiling_pct": {"five_hour": 101}}}, {"usage": {"ceiling_pct": {"five_hour": 70}, "max_age_s": 0}}):
+            with self.subTest(overlay=overlay):
+                self.assertEqual(self.save(overlay)[0], 400)
+                self.assertIsNone(self.runner.usage_gate("claude"))
+                self.assertEqual((self.runner.config.usage.ceiling_pct["five_hour"], self.runner.config.usage.max_age_s), (90, 900))
+
+    def test_a_save_that_waits_for_confirmation_applies_nothing_until_confirmed(self):
+        self.serve()
+        overlay = {"usage": {"ceiling_pct": {"five_hour": 70}}, "agents": {"claude": {"command": "other"}}}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        self.assertEqual(self.runner.config.usage.ceiling_pct["five_hour"], 80)
+        status, saved = self.save(overlay, out["digest"])
+        self.assertEqual((status, saved["restart_pending"]), (200, True), saved)          # the command waits for the restart
+        self.assertEqual(self.runner.config.usage.ceiling_pct["five_hour"], 70)
+
+    def test_a_setting_the_gate_does_not_read_still_needs_a_restart(self):
+        self.serve()
+        before = self.runner.config.limits
+        status, out = self.save({"limits": {"max_parallel": before.max_parallel + 1}})
+        self.assertEqual((status, out["restart_pending"]), (200, True), out)
+        self.assertEqual(self.runner.config.limits, before)
+        self.assertTrue(self.call("GET", "/api/settings")[1]["restart_pending"])
 
 
 class RemoveEntry(Fixture):

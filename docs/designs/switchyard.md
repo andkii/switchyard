@@ -172,6 +172,8 @@ stages = [
 
 Each review stage is a new process with no `--resume`, so it shares no history with the author (D10).
 
+**Which settings apply live (SWYD-37).** The server reads the config at start. A setting saved on the page applies at the next restart, with two exceptions, the ones the usage gate reads: `usage.ceiling_pct` and `usage.max_age_s`. A save puts them into the running config, so the next gate check uses them (a stage waiting at the gate is checked again within 30 s), as do the Ask box's gate, `auto`'s choice of model and the page's usage meters, and they are not reported as waiting for a restart. The values are those of the saved config, the file with the overlay over it: an edit of them in the file takes effect at the next save on the page (or at a restart), not by itself. A save that is refused, or that still waits for its confirmation, changes nothing.
+
 ### 6.2 Types (`switchyard/core/model.py`)
 
 ```python

@@ -64,8 +64,12 @@ class SettingsRoutes(RouteBase):
                 settings.write(plan["state_dir"], body["overlay"])
             except (credentials.CredentialsError, OSError) as err:
                 return self.send_json(500, {"error": str(err)})
+            applied = server.apply_live(plan["new_merged"], plan["config"])        # under the lock: the last save written is the one in use
         paths = [".".join(c["path"]) for c in plan["changes"]]
         self.log_message("settings saved: %s", ", ".join(paths) or "no change")
+        if applied:
+            self.log_message("usage gate now uses the saved: %s", ", ".join(applied))
+            server.collector.poke()                  # the page's usage meters show the new ceiling and age
         if server.runner is not None:
             server.runner.store.event("settings_changed", {"what": "settings", "paths": paths})
         return self.send_json(200, {"saved": True, "changed": paths, "restart_pending": plan["new_merged"] != server.running,
