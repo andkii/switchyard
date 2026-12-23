@@ -1106,6 +1106,16 @@ class OrphanStage(Base):
         self.addCleanup(lambda: [os.kill(p, signal.SIGKILL) for p in (child, proc.pid) if runner.process_start(p) is not None])
         return proc, child
 
+    @staticmethod
+    def proc_state(pid):
+        """What /proc says of a process that should be gone, for the failure message of a test that finds it alive (SWYD-57)."""
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                text = f.read()
+            return f"/proc/{pid}/stat: state {text[text.rindex(')') + 2:].split()[0]}, parent {text[text.rindex(')') + 2:].split()[1]}"
+        except OSError as err:
+            return f"/proc/{pid}/stat: {err}"
+
     def test_killing_a_stage_also_kills_what_its_tools_started_in_their_own_session(self):
         proc, child = self.stage_with_a_tool_child()
         self.assertIsNotNone(runner.process_start(child))
@@ -1115,7 +1125,7 @@ class OrphanStage(Base):
             if runner.process_start(child) is None:
                 break
             time.sleep(0.05)
-        self.assertIsNone(runner.process_start(child))                                   # it is not in the stage's group: only the tree finds it
+        self.assertIsNone(runner.process_start(child), self.proc_state(child))           # it is not in the stage's group: only the tree finds it
 
     def test_the_orphan_kill_at_start_up_also_reaches_the_tool_child(self):
         r = self.make()
@@ -1125,7 +1135,7 @@ class OrphanStage(Base):
             if runner.process_start(child) is None:
                 break
             time.sleep(0.05)
-        self.assertIsNone(runner.process_start(child))
+        self.assertIsNone(runner.process_start(child), self.proc_state(child))
 
     def test_a_process_with_the_pid_but_another_start_time_is_left_alone(self):
         r = self.make()
