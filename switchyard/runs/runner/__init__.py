@@ -25,7 +25,9 @@ from ...core.model import Task
 from .finish import Finishing
 from .gates import Gates
 from .owner import OwnerActions
+from .process import run_argv
 from .recovery import Recovery
+from .testing import Testing
 from .views import RunViews
 from .types import Active, Refused, process_start  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
 from ..store import StoreError
@@ -61,7 +63,7 @@ def criteria_text(task):
     return "\n".join(f"AC{i}: {c}" for i, c in enumerate(task.criteria, 1)) or "(none)"
 
 
-class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
+class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def __init__(self, config, store, collector=None, gh="gh", clock=time.time, marker_current=None, usage_wait_s=30, poll_s=0.1):
         self.config, self.store, self.collector, self.gh, self.clock = config, store, collector, gh, clock
         self.usage_wait_s, self.poll_s = usage_wait_s, poll_s
@@ -165,6 +167,9 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
             return None
         if row["pending_answer"] is not None:
             return self.answer_unit(run, project, task, pipeline, active, row["pending_answer"])
+        due = self.tests_due(run_id, project, pipeline)           # the tests of a write stage that has ended, before anything else is done (docs/designs/test-step.md 4.1)
+        if due is not None:
+            return self.run_tests(run, project, pipeline, due, active)
         index = row["next_stage"]
         if index >= len(pipeline.stages):
             return self.outcome_of(pipeline, self.store.stages(run_id)), {}
@@ -231,32 +236,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery):
 
     def run_setup(self, command, cwd, active):
         """One `worktree_setup` command in its own process group, with a timeout and the owner's stop; None when it worked."""
-        errfile = tempfile.TemporaryFile("w+")             # not a pipe: a chatty install cannot fill it and stall
-        try:
-            proc = subprocess.Popen(list(command), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=errfile, text=True, env=claude.stage_env(os.environ), start_new_session=True)
-        except OSError as err:
-            errfile.close()
-            return str(err)
-        active.proc = proc
-        deadline = time.monotonic() + SETUP_TIMEOUT_S
-        problem = None
-        while proc.poll() is None:
-            if active.stop.is_set():
-                break
-            if time.monotonic() > deadline:
-                problem = f"timed out after {SETUP_TIMEOUT_S} s"
-                break
-            time.sleep(self.poll_s)
-        Active.kill_group(proc)
-        proc.wait()
-        errfile.seek(0)
-        err = errfile.read()[-200:]
-        errfile.close()
-        active.proc = None
-        if problem:
-            return problem
-        return None if proc.returncode == 0 or active.stop.is_set() else f"exit {proc.returncode}: {err.strip()}"
+        ran = run_argv(command, cwd, claude.stage_env(os.environ), SETUP_TIMEOUT_S, active, self.poll_s)
+        if ran.start_error:
+            return ran.start_error
+        if ran.timed_out:
+            return f"timed out after {SETUP_TIMEOUT_S} s"
+        return None if ran.exit_code == 0 or ran.stopped else f"exit {ran.exit_code}: {ran.output.decode('utf-8', 'replace').strip()}"
 
     def answer_unit(self, run, project, task, pipeline, active, text):
         """One extra stage of the asking stage's agent with `--resume` and the owner's text (S§7.5); the pipeline goes on after it."""

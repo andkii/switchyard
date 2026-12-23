@@ -124,6 +124,12 @@ def is_dirty(worktree):
     return bool(git(worktree, "status", "--porcelain").stdout.strip())
 
 
+def untracked_paths(worktree):
+    """The files in the worktree that git does not track and does not ignore, as paths relative to it (what `git status` and `git add -N .` see)."""
+    out = git(worktree, "ls-files", "--others", "--exclude-standard", "-z").stdout
+    return {p for p in out.split("\0") if p}
+
+
 def hooks_path(repo):
     proc = git(repo, "config", "--get", "core.hooksPath", check=False)
     return proc.stdout.strip() if proc.returncode == 0 else None
