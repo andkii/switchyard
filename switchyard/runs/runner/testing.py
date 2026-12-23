@@ -45,12 +45,14 @@ class Testing(RunnerBase):
         rows = self.store.tests(run_id)
         return rows[-1] if rows else None
 
-    def test_text(self, run_id, project, pipeline):
+    def test_text(self, run_id, project, pipeline, writes=True):
         """What `{test_output}` says (design section 4.4): always a sentence that is true, never the empty string."""
         if not project.tests or pipeline.output != "pr":
             return "No test command is configured for this project, so Switchyard ran no tests. Do not report that tests passed."
         command = shlex.join(project.tests.command)
         row = self.latest_test(run_id, project, pipeline)
+        if row is None and not writes:
+            return f"Switchyard has not run the project's tests (`{command}`) yet and does not run them after this stage."
         if row is None:
             return f"Switchyard will run the tests (`{command}`) after this stage ends, outside your session. You cannot run them yourself."
         stage = next((s["name"] for s in self.store.stages(run_id) if s["seq"] == row["after_seq"]), "an earlier stage")
@@ -58,7 +60,7 @@ class Testing(RunnerBase):
         head = {"passed": f"Switchyard ran the tests (`{command}`) after stage `{stage}`: exit 0 in {seconds} s.",
                 "failed": f"Switchyard ran the tests (`{command}`) after stage `{stage}`: exit {row['exit_code']} in {seconds} s.",
                 "timeout": f"Switchyard ran the tests (`{command}`) after stage `{stage}`: they were killed after {project.tests.timeout_s} s, the time limit.",
-                "not_started": f"Switchyard could not run the tests (`{command}`) after stage `{stage}`: {row['detail']}.",
+                "not_started": f"Switchyard could not run the tests (`{command}`) after stage `{stage}`: {row['detail'] or 'no reason was recorded'}.",
                 "stopped": f"The tests (`{command}`) were stopped by the owner before they finished."}[row["status"]]
         if not row["output"]:
             return head
@@ -88,7 +90,12 @@ class Testing(RunnerBase):
     @staticmethod
     def sandbox_failure(argv):
         """What `bwrap` says when it cannot start with these options (a restricted kernel, for one), or None when it ran."""
-        probe = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        try:
+            probe = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        except subprocess.TimeoutExpired:
+            return "the sandbox probe did not finish in 30 s"
+        except OSError as e:                                  # bwrap went away or is not executable after `which` found it
+            return f"the sandbox probe could not start: {e}"
         return None if probe.returncode == 0 else (probe.stderr or probe.stdout).strip()[-200:]
 
     def run_tests(self, run, project, pipeline, seq, active):
@@ -96,6 +103,7 @@ class Testing(RunnerBase):
         (the owner's stop). The worktree is left as it was found (T9)."""
         tests, run_id, worktree = project.tests, run["id"], run["worktree"]
         if active.stop.is_set():
+            self.event("tests_skipped", {"after_seq": seq, "reason": "the owner stopped the run before the tests started"}, run_id)
             return "stopped", {}
         started = self.clock()
 

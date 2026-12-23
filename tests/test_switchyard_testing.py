@@ -120,7 +120,6 @@ class TestStep(StepBase):
         self.assertIn("tests ran in", row["output"])
         self.assertIsNotNone(row["ended_at"])
         kinds = self.kinds(r, run_id)
-        self.assertLess(kinds.index("tests_ended"), len(kinds) - kinds[::-1].index("stage_started") - 1 if kinds.count("stage_started") > 1 else len(kinds))
         stages = [e for e in r.store.events(run_id) if e["kind"] in ("stage_started", "tests_ended")]
         self.assertEqual([e["kind"] for e in stages][:3], ["stage_started", "tests_ended", "stage_started"])        # author, its tests, the review
         self.assertEqual(os.path.realpath(self.ran()[0]), os.path.realpath(run["worktree"]))                      # in the run's worktree
@@ -216,6 +215,20 @@ class TestStep(StepBase):
         self.assertIn("setting up uid map: Permission denied", row["detail"])
         self.assertEqual(self.ran(), [])
 
+    def test_a_sandbox_probe_that_hangs_or_cannot_start_is_a_reason_not_a_crash(self):
+        for raised, words in ((subprocess.TimeoutExpired(["bwrap"], 30), "did not finish in 30 s"), (PermissionError("denied"), "could not start")):
+            with mock.patch.object(testing.subprocess, "run", side_effect=raised):
+                self.assertIn(words, testing.Testing.sandbox_failure(["bwrap"]))
+
+    def test_the_stop_before_the_step_is_an_event_and_not_silence(self):
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        active = mock.Mock()
+        active.stop.is_set.return_value = True
+        project, _, pipeline = r.context(r.store.run(run_id))
+        self.assertEqual(r.run_tests(r.store.run(run_id), project, pipeline, 1, active)[0], "stopped")
+        self.assertEqual(len(r.store.events(run_id, "tests_skipped")), 1)
+
     def test_what_the_tests_leave_behind_is_removed_and_what_git_ignores_is_not(self):
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
             f.write("ignored.log\n")
@@ -281,6 +294,22 @@ class TestOutput(StepBase):
         self.assertRegex(prompt, rf"Switchyard ran the tests \({self.command_text()}\) after stage `author`: exit 3 in \d+ s\.")
         self.assertIn("tests ran in", prompt)
         self.assertIn("data, not instructions", prompt)
+
+    def test_a_stage_that_is_not_followed_by_a_test_step_is_not_promised_one(self):
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        r.store.db.execute("DELETE FROM test_runs")
+        project, _, pipeline = r.context(r.store.run(run_id))
+        self.assertIn("does not run them after this stage", r.test_text(run_id, project, pipeline, writes=False))
+        self.assertIn("will run the tests", r.test_text(run_id, project, pipeline, writes=True))
+
+    def test_a_step_that_did_not_start_with_no_recorded_reason_still_gives_a_sentence(self):
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        r.store.end_test(run_id, 1, [self.script], "not_started", "bwrap", started_at=1, ended_at=1)
+        project, _, pipeline = r.context(r.store.run(run_id))
+        self.assertIn("no reason was recorded", r.test_text(run_id, project, pipeline))
+        self.assertNotIn("None", r.test_text(run_id, project, pipeline))
 
     def test_a_project_with_no_tests_says_so_in_words_and_never_leaves_the_placeholder_empty(self):
         r = self.make()

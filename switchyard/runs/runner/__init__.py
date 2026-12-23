@@ -9,7 +9,6 @@ import json
 import os
 import shlex
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
@@ -315,7 +314,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             values["design_change_note"] = ("If the design this task belongs to is wrong, or cannot be built as it is written, stop and write what must change "
                                             "under the heading `## Design change needed`: do not work around it." if run["plan_id"] else "")
         if "{test_output}" in template:
-            values["test_output"] = self.test_text(run["id"], project, pipeline)
+            values["test_output"] = self.test_text(run["id"], project, pipeline, writes=spec.role == "write")
         if "{findings}" in template:
             failed = self.tests_failing(run["id"], project, pipeline)
             found = [f"tests: `{shlex.join(project.tests.command)}` {'exited ' + str(failed['exit_code']) if failed['status'] == 'failed' else 'was killed at the time limit'}: see the test output"] if failed else []
