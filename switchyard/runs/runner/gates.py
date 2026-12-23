@@ -32,9 +32,9 @@ class Gates(RunnerBase):
                     newest[r["window"]] = r
         return newest
 
-    def fresh_readings(self, agent):
+    def fresh_readings(self, agent, usage=None):
         """The newest reading of each window that is recent enough to count and has not reset (the usage gate and `auto` share it)."""
-        usage, now = self.config.usage, self.clock()
+        usage, now = usage or self.config.usage, self.clock()        # a caller that also reads a ceiling passes its own: a save can swap the config between two reads
         return {w: r for w, r in self.usage_readings(agent).items() if now - r["observed_at"] <= usage.max_age_s and r["resets_at"] >= now}
 
     def choose_model(self, spec, task, agent_name):
@@ -68,7 +68,7 @@ class Gates(RunnerBase):
         """None when a stage of `agent` may start; else the reason. D11: at or over the ceiling refuses; with no reading, or only
         old ones, at most one stage of the agent runs at a time (that stage's own rate_limit_event is the next reading)."""
         usage = self.config.usage
-        fresh = self.fresh_readings(agent)
+        fresh = self.fresh_readings(agent, usage)
         for window, r in fresh.items():
             ceiling = usage.ceiling_pct.get(window)
             if ceiling is not None and r["used_pct"] >= ceiling:

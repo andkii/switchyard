@@ -81,7 +81,7 @@ switchyard serve     # starts the dashboard
 
 **2. Connect your tracker, in the page.** Open Settings and enter your Plane address, workspace and API key under Credentials, then press Check connection. The values are stored in the state directory (`~/.local/state/switchyard`, file mode 0600) and the key is never shown again. You can also set them as environment variables where `serve` runs; a value entered on the page wins.
 
-**3. Change settings, in the page.** The rest of the configuration (limits, usage ceilings, the model, effort and plugins for each kind of work, pipelines and more) is edited in the same Settings drawer. Your `switchyard.toml` is never written: changes go to an overlay beside the state, and anything that affects what agents may do shows its old and new value and waits for your confirmation. A saved change applies when you press Restart now.
+**3. Change settings, in the page.** The rest of the configuration (limits, usage ceilings, the model, effort and plugins for each kind of work, pipelines and more) is edited in the same Settings drawer. Your `switchyard.toml` is never written: changes go to an overlay beside the state, and anything that affects what agents may do shows its old and new value and waits for your confirmation. A saved change applies when you press Restart now, except the usage ceilings and the oldest usage reading used, which apply as soon as they are saved.
 
 **4. Before the first run.** Runs are refused until these hold, and `switchyard doctor` names whichever does not:
 

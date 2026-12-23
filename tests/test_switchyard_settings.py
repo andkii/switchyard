@@ -446,6 +446,8 @@ class LiveUsage(Fixture):
         status, out = self.save({})
         self.assertEqual((status, out["restart_pending"]), (200, False), out)
         self.assertIsNone(self.runner.usage_gate("claude"))
+        self.assertEqual(out["changed"], ["usage.ceiling_pct.five_hour"])      # so the page does not say "Nothing changed."
+        self.assertEqual(self.runner.store.events(kind="settings_changed")[-1]["data"]["paths"], out["changed"])
 
     def test_a_value_that_is_not_valid_is_refused_and_the_gate_keeps_the_last_valid_one(self):
         self.serve()
@@ -474,6 +476,69 @@ class LiveUsage(Fixture):
         self.assertEqual((status, out["restart_pending"]), (200, True), out)
         self.assertEqual(self.runner.config.limits, before)
         self.assertTrue(self.call("GET", "/api/settings")[1]["restart_pending"])
+
+    def test_the_usage_snapshot_path_still_needs_a_restart(self):
+        self.serve()
+        overlay = {"usage": {"ceiling_pct": {"five_hour": 70}, "claude_snapshot": os.path.join(self.dir, "snapshot.json")}}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        status, saved = self.save(overlay, out["digest"])
+        self.assertEqual((status, saved["restart_pending"]), (200, True), saved)
+        for holder in (self.runner, self.collector):
+            self.assertEqual((holder.config.usage.ceiling_pct["five_hour"], holder.config.usage.claude_snapshot), (70, None))
+        self.assertTrue(self.call("GET", "/api/settings")[1]["restart_pending"])
+
+    def test_a_save_whose_write_fails_applies_nothing(self):
+        self.serve()
+        self.reading(85)
+        with mock.patch.object(settings, "write", side_effect=OSError("no space left")):
+            status, out = self.save({"usage": {"ceiling_pct": {"five_hour": 90}, "max_age_s": 60}})
+        self.assertEqual(status, 500, out)
+        self.assertIsNotNone(self.runner.usage_gate("claude"))
+        self.assertEqual((self.runner.config.usage.ceiling_pct["five_hour"], self.runner.config.usage.max_age_s), (80, 900))
+        self.assertFalse(self.call("GET", "/api/settings")[1]["restart_pending"])
+
+    def test_of_two_saves_at_once_the_gate_keeps_the_one_on_disk(self):
+        self.serve()
+        real, inside, release, results = self.server.apply_live, threading.Event(), threading.Event(), []
+
+        def held(*args):                       # the first save stops between its write and its apply
+            if not inside.is_set():
+                inside.set()
+                release.wait(20)
+            return real(*args)
+
+        def start(ceiling):
+            thread = threading.Thread(target=lambda: results.append(self.save({"usage": {"ceiling_pct": {"five_hour": ceiling}}})[0]))
+            thread.start()
+            return thread
+
+        with mock.patch.object(self.server, "apply_live", side_effect=held):
+            first = start(70)
+            self.assertTrue(inside.wait(20))
+            second = start(90)
+            second.join(1)                     # it waits for the first: were the apply outside the lock, it would finish here
+            release.set()
+            first.join(20)
+            second.join(20)
+        self.assertEqual(results, [200, 200])
+        self.assertEqual(self.overlay_on_disk()["usage"]["ceiling_pct"]["five_hour"], 90)
+        self.assertEqual(self.runner.config.usage.ceiling_pct["five_hour"], 90)
+
+    def test_a_save_during_a_gate_check_does_not_mix_the_old_ceiling_with_the_new_age(self):
+        self.serve()
+        self.assertEqual(self.save({"usage": {"ceiling_pct": {"five_hour": 90}, "max_age_s": 60}})[0], 200)
+        self.reading(85, age=100)              # too old for the first config, over the ceiling of the second
+        real = self.runner.fresh_readings
+
+        def saved_meanwhile(*args):
+            self.assertEqual(self.save({"usage": {"ceiling_pct": {"five_hour": 70}, "max_age_s": 900}})[0], 200)
+            return real(*args)
+
+        with mock.patch.object(self.runner, "running_stages", return_value=1):
+            with mock.patch.object(self.runner, "fresh_readings", side_effect=saved_meanwhile):
+                self.assertIn("no fresh usage reading", self.runner.usage_gate("claude") or "")        # all of the old config
+            self.assertIn("at or over the ceiling 70%", self.runner.usage_gate("claude") or "")        # and then all of the new
 
 
 class RemoveEntry(Fixture):

@@ -183,10 +183,10 @@ class Choose(Base):
         r = self.make_work({"implement": {"model": "sonnet", "effort": "high", "auto": AUTO}})
         real = r.fresh_readings
 
-        def broken(agent):                       # the usage gate reads fine; only `auto` hits the unusable reading
+        def broken(agent, usage=None):           # the usage gate reads fine; only `auto` hits the unusable reading
             if sys._getframe(1).f_code.co_name == "choose_model":
                 raise TypeError("a reading without used_pct")
-            return real(agent)
+            return real(agent, usage)
 
         r.fresh_readings = broken
         self.behavior({"review": {"text": PASS}})

@@ -66,6 +66,7 @@ class SettingsRoutes(RouteBase):
                 return self.send_json(500, {"error": str(err)})
             applied = server.apply_live(plan["new_merged"], plan["config"])        # under the lock: the last save written is the one in use
         paths = [".".join(c["path"]) for c in plan["changes"]]
+        paths += [p for p in applied if p not in paths]        # an edit of the file that this save applied is a change too
         self.log_message("settings saved: %s", ", ".join(paths) or "no change")
         if applied:
             self.log_message("usage gate now uses the saved: %s", ", ".join(applied))

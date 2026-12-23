@@ -385,9 +385,15 @@ class Server(ThreadingHTTPServer):
 
     def apply_live(self, merged, saved):
         """Put the usage gate's settings of a saved config (`merged` raw, `saved` parsed) into the running one (S§6.1), so the next gate
-        check reads them; `running` takes them too, so they are not reported as waiting for a restart. The names that changed."""
+        check reads them; `running` takes them too, so they are not reported as waiting for a restart. The paths of the values that changed."""
         old = self.collector.config.usage
-        changed = [name for name in settings.LIVE_USAGE if getattr(old, name) != getattr(saved.usage, name)]
+        changed = []
+        for name in settings.LIVE_USAGE:
+            was, new = getattr(old, name), getattr(saved.usage, name)
+            if isinstance(new, dict):                        # ceiling_pct: a path for each window, as `settings.changes` names them
+                changed += [f"usage.{name}.{key}" for key in sorted({*was, *new}) if was.get(key) != new.get(key)]
+            elif was != new:
+                changed.append(f"usage.{name}")
         usage = dataclasses.replace(old, **{name: getattr(saved.usage, name) for name in settings.LIVE_USAGE})
         for holder in (self.collector, self.runner):         # the config is frozen: each holder gets a new one, in one assignment
             if holder is not None:
