@@ -318,6 +318,24 @@ class SettingsRoutes(Fixture):
         self.assertEqual(status, 400, out)                                                  # a project still names it
         self.assertIn(tracker, json.dumps(out))
 
+    def test_a_new_pipeline_with_its_first_stage_a_rubric_and_a_workflow_are_saved_and_one_a_workflow_names_is_refused(self):
+        self.serve()
+        stage = {"name": "write", "role": "write", "agent": "author", "prompt": "Do {task}", "caps": {"turns": 10, "seconds": 100}}
+        overlay = {"pipelines": {"docs": {"output": "design", "run_caps": {"turns": 30, "seconds": 300}, "stages": [stage]}},
+                   "rubrics": {"fit": {"dimensions": [{"id": "fit", "question": "Fits?", "high_means": "every part maps"}]}},
+                   "workflows": {"flow": {"phases": [{"name": "design", "pipeline": "docs", "rubric": "fit"}]}}}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        status, saved = self.save(overlay, out["digest"])
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(self.overlay_on_disk(), overlay)
+        without = {**overlay, "pipelines": {"docs": None}}                                  # the save carries the whole overlay: the workflow's phase still names the pipeline
+        status, out = self.save(without)
+        if status == 409:
+            status, out = self.save(without, out["digest"])
+        self.assertEqual(status, 400, out)
+        self.assertIn("docs", json.dumps(out))
+
     def test_the_digest_belongs_to_the_change_it_was_shown_for(self):
         self.serve()
         shown = self.save({"projects": [{"id": "ex", "worktree_setup": [["make"]]}]})[1]["digest"]

@@ -129,7 +129,16 @@ export function newEntryFields(item) {
   for (const key of (entry && entry.required) || []) {
     const field = plain(entry.properties && entry.properties[key]);
     if (!field) continue;
-    if (field.properties) for (const sub of field.required || []) { const inner = plain(field.properties[sub]); if (inner) leaf([key, sub], inner); }
+    const element = field.type === "array" && field.items ? plain(field.items) : null;
+    if (element && element.properties && (field.minItems || 0) >= 1) {          // a list that must hold an entry (a pipeline's stages, a rubric's dimensions): its first one is asked for here, as `[key, "0", ...]`
+      for (const sub of element.required || []) {
+        const inner = plain(element.properties[sub]);
+        if (!inner) continue;
+        if (inner.properties) for (const deep of inner.required || []) { const last = plain(inner.properties[deep]); if (last) leaf([key, "0", sub, deep], last); }
+        else leaf([key, "0", sub], inner);
+      }
+    }
+    else if (field.properties) for (const sub of field.required || []) { const inner = plain(field.properties[sub]); if (inner) leaf([key, sub], inner); }
     else leaf([key], field);
   }
   return out;
@@ -142,7 +151,7 @@ export function entryOf(fields, values) {
   for (const {path, field} of fields) {
     const raw = values[path.join(".")];
     let node = out;
-    for (const step of path.slice(0, -1)) node = node[step] = node[step] || {};
+    for (const [i, step] of path.slice(0, -1).entries()) node = node[step] = node[step] || (path[i + 1] === "0" ? [{}] : {});          // a step "0" is the first entry of a list
     node[path[path.length - 1]] = field.type === "integer" || field.type === "number" ? Number(raw) : raw;
   }
   return out;
@@ -170,7 +179,10 @@ export function entryReady(fields, values) {
  * @returns {string[][]} the paths
  */
 export function referrers(schema, rows, table, name, scope) {
-  return rows.filter(([path, value]) => {
+  const inLists = (/** @type {[string[], any][]} */ list) => list.flatMap(/** @returns {[string[], any][]} */ ([path, value]) =>          // a list of tables (a workflow's phases) is one value: its entries' fields are looked at too
+    Array.isArray(value) && value.every(e => e && typeof e === "object" && !Array.isArray(e))
+      ? inLists(value.flatMap((e, i) => Object.entries(e).map(/** @returns {[string[], any]} */ ([k, v]) => [[...path, String(i), k], v]))) : [[path, value]]);
+  return inLists(rows).filter(([path, value]) => {
     if (value !== name) return false;
     const found = fieldAt(schema, path);
     if (!found || found.field.refers_to !== table) return false;

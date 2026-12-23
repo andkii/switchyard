@@ -97,7 +97,7 @@ const SECTIONS = [
 
 // Within a section the settings of one project, pipeline or agent stay together (in the order they came), and inside each the named ones come first.
 const grouped = (list, rank) => {
-  const group = path => (["projects", "pipelines", "agents", "trackers", "work", "workflows"].includes(path[0]) ? path.slice(0, 2) : path.slice(0, 1)).join("\u0000");
+  const group = path => (["projects", "pipelines", "agents", "trackers", "work", "workflows", "rubrics"].includes(path[0]) ? path.slice(0, 2) : path.slice(0, 1)).join("\u0000");
   const first = new Map();
   for (const [path] of list) if (!first.has(group(path))) first.set(group(path), first.size);
   return list.map((e, i) => [e, i]).sort(([a, i], [b, j]) => first.get(group(a[0])) - first.get(group(b[0])) || rank(a[0]) - rank(b[0]) || i - j).map(([e]) => e);

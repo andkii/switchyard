@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pipelines, rubrics and workflows can be added and removed on the Settings page (SWYD-56): the form also asks for the first stage, dimension or phase the entry must hold, and a Remove button refuses one that another setting names, a workflow's phase included. Both are guarded changes, so the review at Save lists every setting that is added or removed.
 - The rule that names the run a session is (its working directory is the run's worktree) is a tested function of `runmodel.js`, and S§8 describes the one place per task, design and session (SWYD-54). No change in what the page shows.
 - Agents and trackers can be added and removed on the Settings page (SWYD-56): a form with the name (an agent's is chosen from the drivers not in the config yet) and the command, and a Remove button on each card that refuses one another setting names. Both are guarded changes, so the review at Save shows the command that would run. Pipelines, rubrics and workflows are still edited in the file.
 - Types are checked by Pyrefly (preset `default`, `switchyard/` only, configured in `pyproject.toml`) and the check runs in CI on the newest Python. It found 132 errors; all are fixed (annotations, narrowing, and a few places where a missing row or value now raises with a message instead of a `TypeError`: the publish step's data, a run or workflow row that a caller has just read, the routes' runner, a terminal request or an action path the server cannot serve now answers 404), and any new error fails the check.

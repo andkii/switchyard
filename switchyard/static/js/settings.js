@@ -191,10 +191,11 @@ function configNodes(data) {
   };
 
   /** The tables whose entries are added and removed here (design S12): the ones the schema keys by a name and whose entries have fields to fill in. */
-  const NAMED_TABLES = ["agents", "trackers"];
+  const NAMED_TABLES = ["agents", "trackers", "pipelines", "rubrics", "workflows"];
 
   /**
-   * The form that adds a named entry to a table (an agent or a tracker): its name, which for an agent is one of the drivers not yet in the config, and the fields its model requires.
+   * The form that adds a named entry to a table (an agent, a tracker, a pipeline, a rubric, a workflow): its name, which for an agent is one of the drivers not yet in the config, and the fields its model requires,
+   * among them the first entry of a list that must hold one (a pipeline's first stage, a rubric's first dimension, a workflow's first phase).
    * What is added is shown in full when the owner confirms the save: every added setting is guarded.
    */
   const addTableForm = table => {
@@ -208,7 +209,7 @@ function configNodes(data) {
     const fields = newEntryFields(item.field);
     const values = Object.fromEntries(fields.map(f => [f.path.join("."), f.initial]));
     let name = free() ? free()[0] : "";
-    const sample = f => f.type === "array" ? [] : "";
+    const sample = f => f.type === "array" ? [] : f.type === "integer" || f.type === "number" ? 0 : f.type === "boolean" ? false : "";
     const holder = el("div", {class: "add-entry"});
     const draw = () => {
       const add = el("button", {type: "button", class: "list-add"}, `Add ${table.replace(/s$/, "")}`);
@@ -220,7 +221,7 @@ function configNodes(data) {
       add.onclick = () => {
         const entry = entryOf(fields, values);
         merged = withTableEntry(merged, table, name, entry);
-        for (const [path, value] of leaves(entry)) setIn(draft, [table, name, ...path], value);
+        for (const [path, value] of leaves(entry, [table, name])) setIn(draft, path, value);          // a pipeline's stages go in by their names, as the overlay keys them
         say(`${name} is added to ${table}; not saved yet.`);
         drawParts();
       };
