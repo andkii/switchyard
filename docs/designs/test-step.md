@@ -21,7 +21,7 @@ Read in the code on 2026-12-23, not assumed.
 
 | # | Decision | Why |
 |---|---|---|
-| T1 | A project declares its tests in a table `tests` with an argv `command`, a `cwd` inside the worktree, a `timeout_s`, an output cap and an environment allow list. A project with no `tests` table has no test step. Nothing in Switchyard names a language, a framework or this repository. | Every project has its own command, setup and time; some have none (SWYD-51). |
+| T1 | A project declares its tests in a table `tests` with a `kind` (`process` is the only one built, section 11), an argv `command`, a `cwd` inside the worktree, a `timeout_s`, an output cap and an environment allow list. A project with no `tests` table has no test step. Nothing in Switchyard names a language, a framework or this repository. | Every project has its own command, setup and time; some have none (SWYD-51). |
 | T2 | The test step is a unit of work of the run, not a stage: no agent, no turns, no prompt. After each successful stage of role `write` in a pipeline whose output is `pr`, `advance` runs the tests once before the next stage. Its result is a row in a new table `test_runs`. | A stage is an agent session; this is a process. The position is derived from the rows, as `advance` already does (durable-runs R2), so a restart finds the step missing and does it. |
 | T3 | The result reaches a stage through one new placeholder, `{test_output}`, which is always filled with a sentence that says what is true: passed, failed, timed out, could not start, no test command configured, or not run yet. It is never the empty string. | The stages must never read "nothing" as "passed" (SWYD-51 acceptance 3). |
 | T4 | The command runs inside a sandbox when the project asks for tests: `bwrap` with the root read-only, an empty `HOME`, a fresh `/tmp`, no network, no other process visible, only the worktree writable. `sandbox = "none"` is a setting the owner sets by name and confirms. When the sandbox is wanted and `bwrap` is missing, the step does not run and says so; it never falls back to running unsandboxed. | The command executes the agent's code as the owner (section 1). Measured: section 6. |
@@ -29,6 +29,7 @@ Read in the code on 2026-12-23, not assumed.
 | T6 | The same command serves every stage and every child of a design: the `deliver` pipeline is the only one with output `pr`, and a design's children are `deliver` runs of the same project. Pipelines with output `design` or `report` have no test step. | One setting; no second place to configure. |
 | T7 | One function runs a project's argv in its own process group with a clean environment, a timeout and the owner's stop; `run_setup` and the test step both call it. The test step asks it to keep the output (a file, not a pipe, capped), the exit code and the duration. | A replacement deletes what it replaces (engineering laws): `run_setup`'s loop is reduced to a call, not copied. |
 | T8 | The command and its sandbox settings are guarded: saving them shows the owner the argv and the sandbox choice first (every project setting outside `FREE_PROJECT` is guarded already: `settings.is_guarded`). | The command is code Switchyard runs. |
+| T10 | The step knows three things apart: the subject (the agent's code in the worktree, untrusted), the harness (how to prepare, start services, run and tear down; owner-written, never interpreted by Switchyard) and the boundary (what the run can touch; Switchyard's, built by it, never taken from the worktree). The contract with the harness is an argv in, an exit code and text out. A kind that reads a harness file to build its boundary (a compose file, a Dockerfile, a CI workflow) reads it from the base commit (`git show <base_commit>:<path>`), never from the worktree. | Universality: everything language- or framework-specific is in the harness, so Switchyard needs no list of ecosystems (section 11). The base-commit rule keeps an agent that edits the harness from editing its own boundary. |
 | T9 | The step leaves the worktree as it found it. Before the run it records `git status --porcelain -z` (the untracked, not ignored paths); after it, it removes the untracked paths that were not there before and records them in the row's `detail`. Ignored files are left (they are in neither the diff nor the status). | Otherwise a test's byproducts reach the reviewers' diff and turn the run `checks_failed` (section 1). Only paths that appeared during the step are removed, and only under the worktree. |
 
 ## 3. Data model
@@ -45,7 +46,8 @@ class TestCommand:
     timeout_s: int = 600                # 1 to 3600; the process group is killed at the limit
     max_output_bytes: int = 20000       # 1000 to 200000; the last bytes are kept, the cut is marked
     env: tuple[str, ...] = ()           # names added to the allow list `claude.STAGE_ENV`; each [A-Z_][A-Z0-9_]*
-    sandbox: Literal["bwrap", "none"] = "bwrap"
+    kind: Literal["process"] = "process"          # how the run is carried out; the only built kind (section 11)
+    sandbox: Literal["bwrap", "none"] = "bwrap"  # kind "process": the boundary of T4
     network: bool = False               # with sandbox "bwrap": true leaves the host network in place
 ```
 
@@ -63,7 +65,7 @@ command = [".venv/bin/python", "-m", "unittest", "discover", "-s", "tests"]
 timeout_s = 900
 ```
 
-(This repository's own configuration is one example; nothing in Switchyard reads it.)
+(This repository's own configuration is one example; nothing in Switchyard reads it.) With `kind = "process"` the command is an argv the run executes inside the boundary of section 4.3, and a script it names in the worktree is the agent's version of that script, run inside that boundary: the boundary does not depend on any file the agent can edit.
 
 ### 3.2 The record
 
@@ -193,6 +195,7 @@ Each piece leaves the page and the suite working.
 - **S3. The shared runner and the step.** The function of T7 (`run_setup` becomes a call), `test_runs`, `run_tests`, the `advance` unit, the event. Tests 1, 3 to 8, 10, 12.
 - **S4. The sandbox.** The argv of section 4.3 and its fail-closed rule. Tests 8 and 9.
 - **S5. The stages.** `{test_output}`, the four prompts, `on_findings`, `{findings}`, `checks_failed`, the PR body, the run drawer. Tests 3, 13 and the browser check.
+- **S7. Later.** `container`, `ci` and the agent's `run_tests` tool are not in this build; each is a design of its own (section 11).
 - **S6. The documents.** S§7.2 and S§10 (what an agent still cannot do, and what Switchyard does instead), `workflow.md` for the design workflow's children (T6), `CHANGELOG.md`.
 
 ## 9. Questions for the owner (each with a recommendation)
@@ -203,7 +206,26 @@ Each piece leaves the page and the suite working.
 - **Q4. Does a failing run end the run `checks_failed`?** (T5) Alternatives: end it `failed` and not push, or never change the outcome. *Recommendation:* `checks_failed`: the work and the output are in the pull request for the owner, which is what the outcome already means.
 - **Q5. Network.** Tests that need a service or the network fail under `--unshare-net`. *Recommendation:* default no network; a project that needs it sets `network = true` (guarded). A service the tests need running is the project's own setup to start from its command, and is out of scope here.
 - **Q6. The seconds of the step against the run's caps** (4.2). *Recommendation:* not counted; `timeout_s` bounds each and there is one per write stage.
+- **Q8. Which kinds, and in what order.** v1 is `kind = "process"` only (section 11). *Recommendation:* build it first and try it on Switchyard's own suite, then design `container` for a project that needs services, and `ci` after it; the agent's `run_tests` tool last, since it changes S§10. Alternative: start with `ci`, which needs no local environment and so serves any project that already has CI, at the price of waiting for it and of pushing mid-run.
 - **Q7. What the test run may write.** `bwrap` 0.9.0 here has no overlay option (`--overlay-src` is refused), so the worktree cannot be made writable-but-discarded. Options: (a) the worktree is writable and the step removes what the run added (T9); (b) the worktree is read-only and the project lists the paths its tests write to, which become scratch directories (`tests.scratch`); (c) the step copies the worktree. *Recommendation:* (a): it needs no setting, it works for a project whose tests write next to the code, and the removal is limited to paths that appeared during the step. (b) breaks every project until its owner has found the paths; (c) copies a `.venv` or `node_modules` per run.
+
+## 11. Other kinds of project (what is universal and what is not)
+
+What is universal is the contract of T10: Switchyard runs an argv the owner wrote, inside a boundary Switchyard builds, and reads an exit code and text. It does not know `pytest`, `cargo test` or `go test`; the owner's argv does. What is not universal is the boundary: a bare process in a `bwrap` sandbox can run a self-contained suite and nothing that needs a service. This section is what the design says of the rest, so that v1 does not close the way.
+
+**A project that needs services.** Take a project whose tests connect to a database and a cache on named hosts, and whose CI starts them with `docker compose up -d`, builds an image, writes an environment file, runs migrations and a lint script, and then runs its test runner inside `docker compose run` in shards (observed in one such project's CI workflow, 2026-12-23). Under `kind = "process"` with `bwrap` none of that works: the network is unshared, there is no `docker` inside, and giving the sandbox the Docker socket would defeat it: "only trusted users should be allowed to control your Docker daemon", and the `docker` group "grants root-level privileges" (Docker Engine security documentation, "Docker daemon attack surface" and the Linux post-installation steps). This machine has Docker 29.1.2 and no Podman.
+
+**What v1 does for such a project.** Nothing is built for it, and the design says so. Such a project can still declare a `tests` command that selects the tests that need no service, when its runner can (a marker or a path), with its install done by `worktree_setup`; *not verified* for any project but this one: how many of its tests that selects, or whether they pass without the services. Switchyard's own suite is the first project the step is tried on (S1).
+
+**The kinds to come, each its own design, each reading its harness from the base commit (T10):**
+
+| Kind | What it is | What it needs that v1 does not have |
+|---|---|---|
+| `process` | The argv in a `bwrap` sandbox (v1). | Nothing more. |
+| `container` | The harness runs in a per-run container, with the project's services on a private network that is removed afterwards. The project supplies an image or compose file from the base commit. | A container runtime driven by Switchyard and never reachable from the test code: Docker's own documentation sets rootless mode as the way to run it without root, and it is not installed here; a design of how the compose file is checked (host mounts, privileged mode, the socket) before it runs. |
+| `ci` | Switchyard pushes the branch and reads the project's own CI result through `gh`. The project's workflow is the harness. | A push before the end of the run (Switchyard already pushes at the end, S§7.4), a wait with a bound, and a rule for a workflow the agent changed (a workflow file differing from the base commit's is not trusted: the run reports it instead of waiting for it). |
+
+**A later improvement, not designed here:** a `run_tests` tool, served by Switchyard to the agent's own session, so the author iterates during its stage and does not see a result only after it. It would put an MCP server in a session that has none (`--strict-mcp-config` with no servers, S§7.2), which S§10 has to be changed to allow, so it needs its own design and the owner's decision.
 
 ## 10. Acceptance criteria
 
@@ -213,4 +235,5 @@ Each piece leaves the page and the suite working.
 4. A failing run feeds the fix stage and shows in the run detail with the command, exit code and output; a command past its timeout is killed with its whole group and recorded: tests 3, 6, and a browser check on a scratch server with a failing fake command, a screenshot in the S5 pull request.
 5. The agent still has no interpreter: the enforcement tests pass unchanged (test 11); a diff that touches `enforce.py` `INTERPRETERS` is a gate crossing as before.
 6. The sandbox is on by default and fails closed: tests 8, 9, and the S1 note in `docs/unverified.md`.
-7. `docs/designs/switchyard.md` S§7 and S§10 and `workflow.md` describe the step and its limits, and `CHANGELOG.md` has an Unreleased entry per piece.
+7. A kind other than `process` is refused at load with the field's path and the words "not built yet", and section 11 says what each later kind needs: test 2 and a read of section 11.
+8. `docs/designs/switchyard.md` S§7 and S§10 and `workflow.md` describe the step and its limits, and `CHANGELOG.md` has an Unreleased entry per piece.
