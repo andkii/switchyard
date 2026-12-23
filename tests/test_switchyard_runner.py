@@ -395,6 +395,9 @@ class Runs(Base):
     def test_a_pr_title_is_a_conventional_subject_with_the_key_appended(self):
         self.assertEqual(self.pr_title_of_a_run("fix(x): y")[0], "fix(x): y [L-1]")
 
+    def test_a_pr_title_is_only_the_first_line_of_a_message_with_no_blank_line_after_it(self):
+        self.assertEqual(self.pr_title_of_a_run("fix(x): y\nbody line\nTrailer: z")[0], "fix(x): y [L-1]")
+
     def test_a_pr_title_is_the_subject_of_the_oldest_commit_of_the_branch(self):
         title, _, _ = self.pr_title_of_a_run("feat!: first", review={"text": FAIL}, fix={"message": "docs: later"},
                                              criteria={"text": PASS})

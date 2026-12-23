@@ -78,9 +78,10 @@ def rev(repo, ref):
 
 def oldest_subject(repo, base, head, upstream):
     """The subject of the oldest commit of `head`'s own line after `base` (first parents: a merged branch's commits are not its own) that is not on
-    `upstream` (a branch rebased onto a newer default branch has that branch's commits after `base` too), or "" when there is none."""
+    `upstream` (a branch rebased onto a newer default branch has that branch's commits after `base` too), or "" when there is none. The subject is the
+    message's first line: `%s` would join a message with no blank line after it into one long subject."""
     try:
-        out = git(repo, "log", "--first-parent", "--reverse", "--format=%s", f"{base}..{head}", f"^{upstream}", "--").stdout
+        out = git(repo, "log", "--first-parent", "--reverse", "--format=%B", f"{base}..{head}", f"^{upstream}", "--").stdout
     except UnicodeError as err:                    # a subject that is not text in this locale
         raise GitHostError(f"git log: {err}") from None
     return out.split("\n", 1)[0].strip()
