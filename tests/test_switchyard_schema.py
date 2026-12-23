@@ -65,6 +65,10 @@ class PipelinesWorkRubricsWorkflows(unittest.TestCase):
             self.pipeline(proposals_from="nope")
         self.assertEqual(self.pipeline(proposals_from="b").proposals_from, "b")
 
+    def test_a_stage_with_an_unknown_role_is_refused_with_its_path(self):
+        with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]\.stages\[0\]\.role: Input should be 'write' or 'read'$"):
+            self.pipeline(stages=[self.stage("a", "root")])
+
     def test_a_stage_takes_its_choices_from_the_declared_values(self):
         with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]\.stages\[1\]\.when: Input should be 'always', 'on_findings' or 'after_fix'$"):
             self.pipeline(stages=[self.stage("a"), self.stage("b", "read", when="never")])
