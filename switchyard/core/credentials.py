@@ -139,12 +139,16 @@ def modify(config, change):
         with open(os.path.join(state_dir, FILE + ".lock"), "a") as lock:
             os.chmod(lock.fileno(), 0o600)
             fcntl.flock(lock, fcntl.LOCK_EX)
+            unreadable = False
             try:
                 data = {k: v for k, v in read(state_dir).items() if k in names}
             except CredentialsError:
-                data = {}
+                data, unreadable = {}, True
             change(data)
             write_all(state_dir, data)
+    if unreadable:                  # the other stored values are lost; after the write, so the line's scrubbing reads a good file
+        from . import logs          # here: logs imports this module
+        logs.logger("web").warn("credentials file unreadable, replaced")
 
 
 def set_value(config, name, value):

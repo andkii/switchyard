@@ -13,12 +13,14 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from switchyard.agents import ask, mcp
-from switchyard.runs import collector
+from switchyard.runs import collector, records
+from switchyard.runs.store import Store
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
 from test_switchyard_web import TASK, TOKEN, write_exe  # noqa: E402
@@ -289,6 +291,35 @@ class AskDisconnect(Fixture):
                     break
                 time.sleep(0.1)
         self.assertEqual(status, 200)
+
+    def test_an_ask_the_client_ended_is_no_failure(self):
+        db = record_events(self)
+        with mock.patch.dict(os.environ, {"FAKE_MODE": "sleep"}):
+            raw = json.dumps({"text": "q"}).encode()
+            sock = socket.create_connection(("127.0.0.1", self.port))
+            sock.sendall(b"POST /api/ask HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%s: %s\r\nContent-Type: application/json\r\n"
+                         b"Content-Length: %d\r\n\r\n" % (self.port, web.TOKEN_HEADER.encode(), TOKEN.encode(), len(raw)) + raw)
+            self.assertIn(b"200", sock.recv(64))
+            sock.close()
+            self.assertTrue(self.server.asker.lock.acquire(timeout=5))     # the route has finished with this Ask
+            self.server.asker.lock.release()
+        self.assertEqual(records.query(db, kind="run_error"), [])
+
+
+class AskFailure(Fixture):
+    def test_an_ask_that_failed_is_a_run_error(self):
+        db = record_events(self)
+        with mock.patch.dict(os.environ, {"FAKE_MODE": "crash"}):
+            error = self.post({"text": "q"})[1][-1]["error"]
+        self.assertEqual([(e["data"]["what"], e["data"]["error"]) for e in records.query(db, kind="run_error")], [("ask", error)])
+
+
+def record_events(test):
+    """Give the server of a Fixture a store, as a runner has it."""
+    db = Store(os.path.join(test.tmp.name, "events.sqlite3"))
+    test.addCleanup(db.close)
+    test.server.runner = SimpleNamespace(store=db)
+    return db
 
 
 class AskStateDir(Fixture):

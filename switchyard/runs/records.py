@@ -1,13 +1,15 @@
-"""Reading the events (docs/designs/observability.md 4.2 and 4.3): one query for every view of them.
+"""Reading the events and the runs (docs/designs/observability.md 4.2, 4.3 and 4.7): one query for every view of the events,
+and the runs table of `switchyard runs`.
 
 `query` is newest first and filtered in SQL; `unseen_errors` is the error events no `seen` mark names. The mark is an
 `owner_action` event `{"action": "seen", "events": [ids]}` (written by the page's route), so nothing here writes.
 """
 import json
+import os
 import string
 from datetime import datetime
 
-from .store import message_of
+from .store import Store, message_of
 
 MAX_LIMIT = 500
 MIN_RUN_PREFIX = 4                      # hexadecimal digits of a run id that `run` must give
@@ -23,6 +25,13 @@ def _row(event, seen):
     return {"id": event["id"], "at": at, "time": datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"),
             "level": event["level"], "kind": event["kind"], "run_id": event["run_id"], "task": event["task"],
             "message": message_of(event["kind"], data), "data": data, "seen": event["id"] in seen}
+
+
+def check_run(run):
+    """`run` when it can name a run (at least MIN_RUN_PREFIX hexadecimal digits, hyphens not counted), else ValueError."""
+    if not isinstance(run, str) or len(run.replace("-", "")) < MIN_RUN_PREFIX or set(run) - set(string.hexdigits + "-"):
+        raise ValueError(f"a run is given by at least {MIN_RUN_PREFIX} hexadecimal digits of its id, not {run!r}")
+    return run
 
 
 def seen_ids(store):
@@ -41,10 +50,8 @@ def query(store, *, run=None, task=None, kind=(), since=None, errors=False, limi
     `errors`: level `error` only; `limit`: at most MAX_LIMIT. Each row is {id, at, time, level, kind, run_id, task, message, data, seen}."""
     clauses, args = [], []
     if run is not None:
-        if not isinstance(run, str) or len(run.replace("-", "")) < MIN_RUN_PREFIX or set(run) - set(string.hexdigits + "-"):
-            raise ValueError(f"a run is given by at least {MIN_RUN_PREFIX} hexadecimal digits of its id, not {run!r}")
         clauses.append("run_id LIKE ? ESCAPE '\\'")
-        args.append(_escape(run.lower()) + "%")
+        args.append(_escape(check_run(run).lower()) + "%")
     if task is not None:
         clauses.append("task = ? COLLATE NOCASE")
         args.append(task)
@@ -58,7 +65,7 @@ def query(store, *, run=None, task=None, kind=(), since=None, errors=False, limi
     if errors:
         clauses.append("level = 'error'")
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = store.db.execute(f"SELECT * FROM events{where} ORDER BY id DESC LIMIT ?", [*args, max(1, min(int(limit), MAX_LIMIT))]).rows
+    rows = store.db.execute(f"SELECT * FROM events{where} ORDER BY id DESC LIMIT ?", [*args, max(0, min(int(limit), MAX_LIMIT))]).rows
     seen = seen_ids(store)
     return [_row(r, seen) for r in rows]
 
@@ -70,3 +77,55 @@ def unseen_errors(store, limit=5):
     newest = unseen[:max(0, min(int(limit), MAX_LIMIT))]
     rows = store.db.execute(f"SELECT * FROM events WHERE id IN ({', '.join('?' for _ in newest)}) ORDER BY id DESC", newest).rows if newest else []
     return {"count": len(unseen), "events": [_row(r, seen) for r in rows]}
+
+
+def run_task(run):
+    """What names the task of a run row: the key in its task snapshot, else the ref it was started with."""
+    return Store._snapshot_key(run["task_snapshot"]) or run["task_ref"]
+
+
+def _directory_bytes(path):
+    total = 0
+    for where, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(where, name)).st_size
+            except OSError:             # gone between the listing and the stat (a run that is writing): it takes no space
+                continue
+    return total
+
+
+def runs_listing(store, state_dir, *, task=None, project=None, outcome=None, since=None, limit=20):
+    """Runs newest first (by start). `task`: the key (`run_task`), whatever the case; `project`: the id; `since`: epoch seconds, compared with
+    `started_at`; `outcome`: matches `status`; `limit`: at most MAX_LIMIT. Each row is the run row's columns plus `status` (the outcome,
+    or for a run without one `waiting` when its last stage is `needs_input` and no answer is on its way, else `running`), `logs_path` and `logs_bytes` (None
+    when `state_dir/logs/<id>` does not exist) and `worktree_exists`."""
+    clauses, args = [], []
+    if project is not None:
+        clauses.append("project = ?")
+        args.append(project)
+    if since is not None:
+        clauses.append("started_at >= ?")
+        args.append(int(since))
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    limit = max(0, min(int(limit), MAX_LIMIT))
+    out = []
+    for row in store.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at DESC, id DESC", args).rows:
+        if len(out) == limit:
+            break
+        run = dict(row)
+        if task is not None and run_task(run).lower() != task.lower():
+            continue
+        status = run["outcome"]
+        if not status:                  # the last stage, as the runner reads it: an answered question leaves its `needs_input` row behind
+            stages = store.stages(run["id"])
+            asked = run["pending_answer"] is None and stages and stages[-1]["status"] == "needs_input"       # an answer on its way: it does not wait
+            status = "waiting" if asked else "running"
+        if outcome is not None and status != outcome:
+            continue
+        logs_path = os.path.join(state_dir, "logs", run["id"])
+        if not os.path.isdir(logs_path):
+            logs_path = None
+        out.append(dict(run, status=status, logs_path=logs_path, logs_bytes=None if logs_path is None else _directory_bytes(logs_path),
+                        worktree_exists=os.path.isdir(run["worktree"])))
+    return out

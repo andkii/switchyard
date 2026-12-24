@@ -64,7 +64,8 @@ def _cut(text):
     return text
 
 
-def _one_line(text):
+def one_line(text):
+    """`text` as one printable line: CR and LF become `\\n`, other unprintable characters `?`, cut at MAX_MESSAGE."""
     text = "".join("\\n" if ch in "\r\n" else ch if ch.isprintable() else "?" for ch in text.strip())
     return _cut(text) or "(no message)"
 
@@ -97,7 +98,7 @@ class Logger:
                                                                                          ("task", task, None))
                                if value)
             stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S%z")
-            line = f"{stamp} {level} {self.source} {f'[{context}] ' if context else ''}{_one_line(text)}\n"
+            line = f"{stamp} {level} {self.source} {f'[{context}] ' if context else ''}{one_line(text)}\n"
             with _write_lock:
                 stream = sys.stderr
                 stream.write(line)

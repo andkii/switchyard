@@ -280,9 +280,14 @@ def message_of(kind, data):
     return text if len(text) <= MESSAGE_MAX else text[:MESSAGE_MAX]
 
 
+def scrubbed_message(kind, data):
+    """`message_of` for a line no store writes: the data is cleaned of the known secrets before the cut, as `Store.failure` does."""
+    return message_of(kind, _scrubbed(data, logs.known_secrets()))
+
+
 def throttle_key(kind, data, run_id, task):
-    """What makes two failures one: the kind, the place (`source`, `where` or `what`), the run, the task and the workflow."""
-    return (kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"))
+    """What makes two failures one: the kind, the place (`source`, `where` or `what`), the run, the task, the workflow and the project."""
+    return (kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"), data.get("project"))
 
 
 def _scrubbed(value, secrets) -> Any:
@@ -308,27 +313,33 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA busy_timeout = 10000")
         self.db.executescript(SCHEMA)
-        have = {r["name"] for r in self.db.execute("PRAGMA table_info(stages)")}
-        for column in STAGE_COLUMNS_ADDED:               # a store made before these columns existed gains them (workflow.md 5E.1)
-            if column not in have:
-                self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} TEXT")
-        for column in STAGE_PROCESS_COLUMNS:
-            if column not in have:
-                self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} INTEGER")
-        for column, kind in STAGE_FIGURE_COLUMNS.items():
-            if column not in have:
-                self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} {kind}")
-        have = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
-        for column in RUN_COLUMNS_ADDED:
-            if column not in have:
-                self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
-        for column, kind in RUN_POSITION_COLUMNS.items():
-            if column not in have:
-                self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
         self._held = {}                     # Store.failure's throttle: key -> [last written at, count held back]; empty at every start
         self._held_lock = threading.Lock()  # not the database lock: a held-back event never waits for the database
         self._unlogged = threading.local()  # .lines: the log lines an open transaction of this thread holds back until its commit;
-        self._migrate_events()              # .releases: what gives back the throttle keys its failures took, if it does not commit
+        self._migrate_columns()             # .releases: what gives back the throttle keys its failures took, if it does not commit
+        self._migrate_events()
+
+    def _migrate_columns(self):
+        """The columns the stages and runs tables have gained, in one transaction: the server and a CLI command may open an older
+        store at once, and the second must wait and then read the columns the first one added."""
+        with self.transaction():
+            have = {r["name"] for r in self.db.execute("PRAGMA table_info(stages)")}
+            for column in STAGE_COLUMNS_ADDED:               # a store made before these columns existed gains them (workflow.md 5E.1)
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} TEXT")
+            for column in STAGE_PROCESS_COLUMNS:
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} INTEGER")
+            for column, kind in STAGE_FIGURE_COLUMNS.items():
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE stages ADD COLUMN {column} {kind}")
+            have = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
+            for column in RUN_COLUMNS_ADDED:
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
+            for column, kind in RUN_POSITION_COLUMNS.items():
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
 
     def _migrate_events(self):
         """The level and task columns, their indexes and the backfill of the rows written before them, in one transaction: a

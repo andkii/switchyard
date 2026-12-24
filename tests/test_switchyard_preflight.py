@@ -1,5 +1,7 @@
 """Tests for the checks as actions on the page (docs/designs/workflow.md 5C.3, P2m-3 AC5 to AC7)."""
+import contextlib
 import http.client
+import io
 import json
 import os
 import subprocess
@@ -14,7 +16,8 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, records
+from switchyard.runs.store import Store
 from switchyard.configuration import config, defaults
 from switchyard.cli import doctor, preflight
 from switchyard import web  # noqa: E402
@@ -34,6 +37,12 @@ def make_config(directory, repo, branch="main", agent_command="/bin/true"):
            "trackers": {"t": {"command": ["x"]}}, "pipelines": defaults.standard()["pipelines"],
            "projects": [{"id": "ex", "repo": repo, "default_branch": branch, "tracker": "t", "tracker_project": "P"}]}
     return config.parse(raw)
+
+
+def wait_for(done):
+    deadline = time.time() + 5
+    while time.time() < deadline and not done():
+        time.sleep(0.01)
 
 
 class Hooks(unittest.TestCase):
@@ -162,6 +171,27 @@ class Job(unittest.TestCase):
         self.assertEqual(job.status()["code"], 1)
         self.assertIn("boom", " ".join(job.status()["lines"]))
 
+    def test_a_selftest_that_raises_is_an_event_with_a_store_and_a_log_line_without(self):
+        def crash(cfg, out):
+            raise RuntimeError("boom")
+
+        def run(job, **kwargs):
+            self.assertTrue(job.start(None, crash, **kwargs))
+            wait_for(lambda: not job.status()["running"])
+
+        with tempfile.TemporaryDirectory() as d:
+            db = Store(os.path.join(d, "events.sqlite3"))
+            self.addCleanup(db.close)
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                run(preflight.SelftestJob(), store=db)
+            self.assertEqual([(e["data"]["where"], e["data"]["error_type"], e["data"]["error"])
+                              for e in records.query(db, kind="background_error")], [("selftest", "RuntimeError", "boom")])
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            run(preflight.SelftestJob())
+        self.assertIn("ERROR web background_error: selftest: RuntimeError: boom", log.getvalue())
+
 
 class Api(unittest.TestCase):
     def setUp(self):
@@ -206,6 +236,37 @@ class Api(unittest.TestCase):
         status, body = self.call("POST", "/api/setup/hooks", {"project": "ex", "confirm": directory})
         self.assertEqual(status, 409)
         self.assertEqual(self.call("POST", "/api/setup/hooks", {"project": "nope"})[0], 400)
+
+    def with_a_store(self):
+        db = Store(os.path.join(self.dir, "events.sqlite3"))
+        self.addCleanup(db.close)
+        self.server.runner = mock.Mock(active=False, store=db)
+        return db
+
+    def test_a_git_config_that_exits_non_zero_is_a_git_error_and_a_refusal_is_not(self):
+        db = self.with_a_store()
+        directory = self.call("POST", "/api/setup/hooks", {"project": "ex"})[1]["plan"]["directory"]
+        lock = os.path.join(self.repo, ".git", "config.lock")
+        with open(lock, "w"):                       # git cannot write its config while the lock file is there
+            pass
+        status, body = self.call("POST", "/api/setup/hooks", {"project": "ex", "confirm": directory})
+        self.assertEqual(status, 400, body)
+        self.assertEqual([(e["data"]["what"], e["data"]["error"]) for e in records.query(db, kind="git_error")],
+                         [("set hooks", body["error"])])
+        os.unlink(lock)
+        subprocess.run(["git", "-C", self.repo, "config", "core.hooksPath", ".githooks"], check=True)
+        self.assertEqual(self.call("POST", "/api/setup/hooks", {"project": "ex", "confirm": directory})[0], 409)
+        self.assertEqual(len(records.query(db, kind="git_error")), 1)
+
+    def test_a_selftest_started_from_the_page_records_what_it_raises(self):
+        db = self.with_a_store()
+
+        def crash(cfg, out):
+            raise RuntimeError("boom")
+        with mock.patch.object(web.preflight.selftest, "run", crash):
+            self.assertEqual(self.call("POST", "/api/setup/selftest", {})[0], 202)
+            wait_for(lambda: not self.server.selftest_job.status()["running"])
+        self.assertEqual([e["data"]["where"] for e in records.query(db, kind="background_error")], ["selftest"])
 
     def test_the_hooks_run_in_a_scratch_repository_only_when_asked_and_a_selftest_blocks_a_dispatch(self):
         subprocess.run(["git", "-C", self.repo, "config", "core.hooksPath", os.path.join(self.dir, "empty")], check=True)

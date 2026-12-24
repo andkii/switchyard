@@ -42,6 +42,12 @@ class Main(unittest.TestCase):
         return subprocess.run([sys.executable, "-m", "switchyard", "serve", "--config", self.path], cwd=ROOT,
                               capture_output=True, text=True, timeout=30)
 
+    def test_help_lists_events_and_runs(self):
+        proc = subprocess.run([sys.executable, "-m", "switchyard", "--help"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0)
+        for command in ("events", "runs"):
+            self.assertRegex(proc.stdout, rf"(?m)^\s+{command}\s")
+
     def test_invalid_config_exits_2(self):
         with open(self.path, "w") as f:
             f.write("[servr]\n")

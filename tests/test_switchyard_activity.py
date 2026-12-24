@@ -1,12 +1,15 @@
 """Tests for the activity line (design workflow.md section 4.5): drivers/claude.py `activity` and the collector.
 Run: python3 -m unittest discover -s tests -v
 """
+import contextlib
+import io
 import json
 import os
 import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -93,6 +96,17 @@ class Activity(unittest.TestCase):
         orig, claude.transcript_path = claude.transcript_path, lambda sid: 1 / 0
         self.addCleanup(setattr, claude, "transcript_path", orig)
         self.assertIsNone(claude.session_activity(session))
+
+    def test_an_unreadable_activity_warns_once_per_exception_type_in_ten_minutes(self):
+        session = claude.HandSession(agent="claude", session_id="s", id=None, kind="interactive", cwd="/", name=None,
+                                     state=None, status="busy", waiting_for=None, started_at=0)
+        log = io.StringIO()
+        with mock.patch.dict(claude._activity_warned, clear=True), mock.patch.object(claude, "transcript_path", lambda sid: 1 / 0), \
+                mock.patch.object(claude.time, "monotonic") as clock, contextlib.redirect_stderr(log):
+            for now, lines_so_far in ((1000, 1), (1000 + claude.ACTIVITY_WARN_S - 1, 1), (1000 + claude.ACTIVITY_WARN_S, 2)):
+                clock.return_value = now
+                self.assertIsNone(claude.session_activity(session))
+                self.assertEqual(log.getvalue().count("WARN collector session activity: ZeroDivisionError"), lines_so_far, now)
 
     def test_first_non_blank_line_and_base_name(self):
         self.assertEqual(self.of(tool("Bash", command="\n  \nls -l\nx")), "running ls -l")
