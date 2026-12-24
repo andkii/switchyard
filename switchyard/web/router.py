@@ -33,7 +33,7 @@ OWNER = "approving and reviewing are for the page only"
 DESIGN = "starting, approving and stopping a design are for the page only"
 PENDING = "a pending action is confirmed on the page only"
 SEEN = "marking events seen is for the page only"
-DESIGN_ACTIONS ="request_changes|approve|stop|retry|run_child|send_back|dismiss"
+DESIGN_ACTIONS = "request_changes|approve|stop|retry|run_child|send_back|dismiss"
 
 ROUTES = [
     route("GET", "/api/state", "show_state"),

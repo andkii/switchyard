@@ -46,7 +46,7 @@ async function eventsView(at) {
   const since = el("select", {"aria-label": "Since", onchange: () => { filters.since = Number(since.value); refresh(); }},
                    ...SINCE.map(([label, seconds]) => el("option", {value: seconds, selected: seconds === filters.since}, label)));
 
-  const line = e => el("div", {class: "event" + (e.id === at ? " at" : "")},
+  const line = e => el("div", {class: "recorded" + (e.id === at ? " at" : "")},
     lamp(LEVEL_LAMP[e.level] || "", e.level), el("span", {class: "muted", title: e.time}, when(e.at)), el("b", null, e.kind),
     el("span", {class: "message"}, e.message),
     e.run_id ? el("a", {href: "#", onclick: ev => { ev.preventDefault(); openRun(e.run_id); }}, "open the run") : null,
@@ -72,11 +72,12 @@ async function eventsView(at) {
     }
     if (mine !== latest) return;
     if (kind.options.length === 1) kind.append(...out.kinds.map(k => el("option", {value: k}, k)));
+    kind.value = filters.kind;                          // a rebuilt view shows the filter it applies
     unseen = out.events.filter(e => e.level === "error" && !e.seen).map(e => e.id);
     markAll.disabled = !unseen.length;
     list.replaceChildren(...(out.events.length ? out.events.map(line) : [empty("No event matches.")]),
       ...(out.events.length === LISTED ? [empty(`These are the newest ${LISTED}; switchyard events reads older ones.`)] : []));
-    const shown = list.querySelector(".event.at");
+    const shown = list.querySelector(".recorded.at");
     if (shown) { at = undefined; setTimeout(() => shown.scrollIntoView({block: "center"}), 0); }     // after the drawer has taken the nodes
   }
 

@@ -36,7 +36,6 @@ Checked: the flow graph for one design with two children and a node click, Desig
 | Not checked | What settles it |
 |---|---|
 | `runs.task_snapshot` holds a `key` member for every stored run (the `task` backfill of the events table, observability.md 4.2); where it does not, `task` stays NULL | Open a copy of the real store and count rows where `json_extract(task_snapshot, '$.key')` is null |
-
 | The Events view, the header button and the error lines of Needs you in a browser (observability.md 4.8): at 1440x900, 800 and 500 px, with 50 and with 500 rows, and no page scroll with the drawer closed | The owner checks of observability.md section 7, with Playwright screenshots |
 
 ## End to end

@@ -131,11 +131,11 @@ details > summary { color: var(--muted); cursor: pointer; padding: .15rem 0; }
 .drawer-body li { margin: .15rem 0; }
 /* The Events view: a line wraps, so that a long message is read whole at any width. */
 .event-filters { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; position: sticky; top: -.5rem; background: var(--panel); padding: .3rem 0; }
-.event { display: flex; gap: .45rem; flex-wrap: wrap; align-items: baseline; padding: .15rem 0; border-bottom: 1px solid var(--line); }
-.event .lamp { align-self: center; }
-.event .message { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
-.event.at { background: color-mix(in srgb, var(--rail) 18%, transparent); }
-.event button, .event-filters button { cursor: pointer; }
+.recorded { display: flex; gap: .45rem; flex-wrap: wrap; align-items: baseline; padding: .15rem 0; border-bottom: 1px solid var(--line); }
+.recorded .lamp { align-self: center; }
+.recorded .message { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.recorded.at { background: color-mix(in srgb, var(--rail) 18%, transparent); }
+.recorded button, .event-filters button { cursor: pointer; }
 .ask input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 3px;
   padding: .1rem .4rem; width: 11rem; max-width: 100%; }
 .ask input:focus { outline: 2px solid var(--rail); outline-offset: -1px; }
