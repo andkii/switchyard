@@ -219,6 +219,14 @@ class Approving(Fixture):
         (event,) = self.runner.store.events(kind="tracker_error")
         self.assertEqual((event["data"]["what"], event["data"]["error"], event["task"]), ("approve: fetch", "plane is down", "1"))
 
+    def test_a_task_that_cannot_be_read_at_withdraw_is_recorded_as_a_withdraw(self):
+        self.unapproved()
+        self.serve()
+        with mock.patch.object(tracker, "fetch_task", side_effect=tracker.TrackerError("plane is down")):
+            self.assertEqual(self.approve(what="withdraw")[0], 502)
+        (event,) = self.runner.store.events(kind="tracker_error")
+        self.assertEqual((event["data"]["what"], event["data"]["error"], event["task"]), ("withdraw: fetch", "plane is down", "1"))
+
     def test_a_retry_thread_that_raises_is_a_throttled_background_error_and_frees_its_lock(self):
         approvals = self.make().approvals
         with mock.patch.object(approvals, "retry", side_effect=RuntimeError("boom")) as retry:

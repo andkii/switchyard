@@ -19,12 +19,22 @@ def _escape(text):
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _data(text):
+    """The stored data of an event, or None when it is not a JSON object (a damaged row, which must not hide the others)."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _row(event, seen):
     at = event["at"]
-    data = json.loads(event["data"])
+    data = _data(event["data"])
+    message = "the stored data is not readable" if data is None else message_of(event["kind"], data)
     return {"id": event["id"], "at": at, "time": datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"),
             "level": event["level"], "kind": event["kind"], "run_id": event["run_id"], "task": event["task"],
-            "message": message_of(event["kind"], data), "data": data, "seen": event["id"] in seen}
+            "message": message, "data": data or {}, "seen": event["id"] in seen}
 
 
 def check_run(run):
@@ -35,12 +45,14 @@ def check_run(run):
 
 
 def seen_ids(store):
-    """The ids named by the `seen` marks (`owner_action` events with the action `seen`)."""
+    """The ids named by the `seen` marks (`owner_action` events with the action `seen`). A mark that cannot be read names none, so
+    its errors count as unseen."""
     ids = set()
     for row in store.db.execute("SELECT data FROM events WHERE kind = 'owner_action' AND data LIKE '%\"seen\"%'").rows:
-        data = json.loads(row["data"])
-        if data.get("action") == "seen":
-            ids.update(i for i in data.get("events", ()) if isinstance(i, int) and not isinstance(i, bool))
+        data = _data(row["data"]) or {}
+        named = data.get("events")
+        if data.get("action") == "seen" and isinstance(named, list):
+            ids.update(i for i in named if isinstance(i, int) and not isinstance(i, bool))
     return ids
 
 
