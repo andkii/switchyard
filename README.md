@@ -37,7 +37,7 @@ Where each part of an engineering lifecycle stands. ✅ built is in the reposito
 | ⚙️ Model and plugins per kind of work | Choose the model, effort and plugins for design, investigation, implementation, review and checks, with an optional rule-based automatic choice | ✅ built |
 | 🚀 Deployment | Release and roll out what you merged, with the same gates and record | 🎯 goal |
 | 📈 Monitoring and feedback | Watch what runs in production and the health of the work itself, and turn what is found into the next tasks | 🎯 goal |
-| 🔭 Observability of Switchyard itself | Switchyard's own log is one format with its source, run and task, and known secrets are replaced; an events view, no lost errors and retention are 📐 designed ([`observability.md`](docs/designs/observability.md)) | 🚧 the log format is built |
+| 🔭 Observability of Switchyard itself | Switchyard's own log is one format with its source, run and task, and known secrets are replaced; old run files and events are removed by a retention rule; an events view and no lost errors are 📐 designed ([`observability.md`](docs/designs/observability.md)) | 🚧 the log format and retention are built |
 
 Deployment, monitoring and what sits between them are the direction of the project, not something it does today. The rule that Switchyard takes no production action on its own stands until it is designed and you decide otherwise.
 

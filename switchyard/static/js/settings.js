@@ -2,7 +2,7 @@
 import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
-import {WORK_KINDS, changeCount, deleteIn, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
+import {WORK_KINDS, changeCount, deleteIn, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
 import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
 import {tableList} from "./tablelist.js";
@@ -138,7 +138,9 @@ function configNodes(data) {
     const note = mark ? el("span", {class: "src stored", title: "Set in the overlay saved beside the state"}, mark) : null;
     const guard = isGuarded(path) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
     const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue, found && found.field, namesIn)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
-    const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : original;
+    // what the setting is without the overlay; a [retention] one the file does not set is the model's default, so typing the saved value again keeps it
+    const unset = path[0] === "retention" && found ? found.field.default : original;
+    const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : unset;
     const setValue = value => {
       current = value;
       if (sameJson(value, fileValue) && !inAddedEntry(path)) deleteIn(draft, path);          // back to the file's value; an entry added in this edit has none
@@ -283,6 +285,7 @@ function configNodes(data) {
     const all = leaves(merged).filter(([path]) => path[0] !== "server");
     for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
       if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
+    all.push(...unsetRetention(all, data.schema));
     parts.replaceChildren(...sectionsOf(all, path => orderOf(data.schema, path)).map(section => {
       const root = treeOf(section.settings, data.schema);          // a project, an agent, a tracker and the groups in it are folds; what has no model yet stays flat
       const listKey = keyOfList([section.id]);                       // the projects: a new one is added under them

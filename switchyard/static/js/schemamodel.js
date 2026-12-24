@@ -5,7 +5,7 @@
  * @typedef {{title?: string, description?: string, type?: string, enum?: string[], minimum?: number, maximum?: number, exclusiveMinimum?: number,
  *            exclusiveMaximum?: number, properties?: Record<string, Field>, additionalProperties?: Field | boolean, items?: Field, anyOf?: Field[],
  *            refers_to?: string, also?: string[], here?: boolean, identity?: boolean, nullable?: boolean, required?: string[], minItems?: number,
- *            propertyNames?: {enum?: string[], minLength?: number}}} Field
+ *            propertyNames?: {enum?: string[], minLength?: number}, default?: any}} Field
  */
 
 /**

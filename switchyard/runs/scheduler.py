@@ -13,8 +13,10 @@ from typing import Any, Callable
 
 from ..core import credentials, logs
 from ..integrations import githost
+from .retention import sweep
 
 FILE = "scheduler.json"
+SWEEP_EVERY_S = 3600            # the retention sweep runs at start, then at most this often
 TICK_S = 60
 PER_TICK = 5                    # candidates attempted per tick
 OBSERVE_PER_TICK = 10           # PRs looked at per tick
@@ -50,6 +52,7 @@ class Scheduler:
         self.dispatch_error = False        # a dispatch raised in the last tick: last_error stays until a tick has none
         self.observed = {}                 # run id -> time of the last look at its PR
         self.observer_failing = False
+        self.swept_at: float | None = None  # the last retention sweep
         self.enabled = [p.id for p in config.projects if p.auto_dispatch]
 
     # --- the state file (5D.3) -----------------------------------------------------------------------------------
@@ -101,6 +104,10 @@ class Scheduler:
             self.thread.start()
 
     def loop(self):
+        try:                            # the sweep also runs at start, without waiting for the first tick
+            self.retention(self.clock())
+        except Exception as err:
+            self.duty_failed("retention", err)
         while not self.stopped.wait(TICK_S):
             self.tick(self.clock())
 
@@ -115,7 +122,7 @@ class Scheduler:
         self.last_tick = now
         failed = False
         # check_crossings is first and its failure stops the dispatch of this tick: a pause that could not be written fails closed
-        duties: tuple[Callable[..., Any], ...] = (self.check_crossings, self.rearm, self.observe_prs, self.dispatch_ready)
+        duties: tuple[Callable[..., Any], ...] = (self.check_crossings, self.rearm, self.observe_prs, self.dispatch_ready, self.retention)
         for duty in duties:
             if self.stopped.is_set():
                 return
@@ -131,12 +138,22 @@ class Scheduler:
                 failed = True
                 if duty == self.check_crossings:
                     self.crossings_failed = True
-                name = getattr(duty, "__name__", "duty")
-                self.last_error = f"{name}: {type(err).__name__}: {err}"
-                LOG.error(self.last_error)
-                self.failed(name, err)
+                self.duty_failed(getattr(duty, "__name__", "duty"), err)
         if not failed and not self.dispatch_error:
             self.last_error = None
+
+    def duty_failed(self, name, err):
+        self.last_error = f"{name}: {type(err).__name__}: {err}"
+        LOG.error(self.last_error)
+        self.failed(name, err)
+
+    def retention(self, now):
+        """The retention sweep (observability.md 4.4), when the last one is SWEEP_EVERY_S old. The time is taken first, so a
+        sweep that raises is tried again in an hour and not at every tick."""
+        if self.swept_at is not None and now - self.swept_at < SWEEP_EVERY_S:
+            return
+        self.swept_at = now
+        sweep(self.config, self.store, self.runner.active, now)
 
     def tasks(self):
         return self.collector.base_state()["tasks"]          # not under the collector's lock: it reads the approvals from the store

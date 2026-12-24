@@ -4,7 +4,7 @@
 
 export const WORK_KINDS = ["design", "investigate", "implement", "fix", "review", "check"];
 
-const FREE_TOP = ["usage", "limits", "ask", "term", "work"];
+const FREE_TOP = ["usage", "limits", "ask", "term", "work", "retention"];
 
 const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
 
@@ -86,6 +86,7 @@ const SECTIONS = [
   {id: "work", title: "Models and effort per kind of work", open: true},
   {id: "projects", title: "Projects", open: true},
   {id: "limits", title: "Concurrency and size limits"},
+  {id: "retention", title: "Retention"},
   {id: "agents", title: "Agents"},
   {id: "pipelines", title: "Pipelines and their stages"},
   {id: "workflows", title: "Design workflow"},
@@ -102,6 +103,19 @@ const grouped = (list, rank) => {
   for (const [path] of list) if (!first.has(group(path))) first.set(group(path), first.size);
   return list.map((e, i) => [e, i]).sort(([a, i], [b, j]) => first.get(group(a[0])) - first.get(group(b[0])) || rank(a[0]) - rank(b[0]) || i - j).map(([e]) => e);
 };
+
+/**
+ * The settings of [retention] that neither the file nor the overlay sets, each at the model's default: they delete although nobody wrote them, so the page
+ * shows them to be changed.
+ * @param {[string[], any][]} all
+ * @param {{properties?: Record<string, any>} | undefined} schema the schema the server sends
+ * @returns {[string[], any][]}
+ */
+export function unsetRetention(all, schema) {
+  const fields = schema?.properties?.retention?.properties || {};
+  return Object.entries(fields).filter(([key]) => !all.some(([path]) => path[0] === "retention" && path[1] === key))
+    .map(([key, field]) => /** @type {[string[], any]} */ ([["retention", key], field.default]));
+}
 
 /**
  * The settings grouped into the sections, in order; a section with no setting is left out.
