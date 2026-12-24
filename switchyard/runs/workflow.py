@@ -11,7 +11,7 @@ from typing import Any
 from ..core import logs
 from ..integrations import githost, tracker
 from . import plan
-from .store import ActiveRun, StoreError
+from .store import PR_OUTCOMES, ActiveRun, StoreError
 
 LOG = logs.logger("workflow")
 
@@ -419,10 +419,10 @@ class Workflows:
             raise WorkflowError(f"the design pull request could not be read: {err}", 502) from None
 
     def child_merged(self, project, child):
-        """Whether a run of this child (a `review_ready` or `checks_failed` one: both push a pull request) has a pull request merged into the
-        default branch."""
+        """Whether a run of this child (a `review_ready`, `checks_failed` or `capped` one: each pushes a pull request) has a pull request merged into
+        the default branch."""
         for run in self.store.runs_of(project.id, child["task_ref"]):
-            if run["plan_id"] == child["plan_id"] and run["workflow_id"] == child["workflow_id"] and run["outcome"] in ("review_ready", "checks_failed"):
+            if run["plan_id"] == child["plan_id"] and run["workflow_id"] == child["workflow_id"] and run["outcome"] in PR_OUTCOMES:
                 try:
                     if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
                            for p in githost.prs_of_branch(project.repo, run["branch"], self.runner.gh)):

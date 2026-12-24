@@ -15,7 +15,7 @@ from switchyard.integrations import githost  # noqa: E402
 from switchyard.runs import runner  # noqa: E402
 from switchyard.runs.runner import testing  # noqa: E402
 from switchyard.runs.runner.process import Ran  # noqa: E402
-from test_switchyard_runner import PASS, Base  # noqa: E402
+from test_switchyard_runner import FAIL, PASS, TURN_CAPPED, Base  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
 FAKE_TESTS = r'''
@@ -355,6 +355,27 @@ class TestOutput(StepBase):
         self.run_to_end(r)
         create = next(c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
         self.assertIn(f"- Tests: {self.command_text()} passed (exit 0)", " ".join(create["argv"]))
+
+    def capped_fix(self, **fix):
+        """The body of the draft pull request of a run whose `fix` stage hit its turn cap, and the ticket comment."""
+        self.behavior({"review": {"text": FAIL}, "fix": dict(TURN_CAPPED, **fix)})
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "capped")
+        self.assertEqual([t["after_seq"] for t in r.store.tests(run_id)], [self.author_seq(r, run_id)])        # none after the capped stage
+        argv = next(c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
+        return argv[argv.index("--body") + 1], self.comments("1")[-1]
+
+    def test_tests_and_a_verdict_older_than_a_capped_fixs_commit_are_said_to_be(self):
+        for text in self.capped_fix():
+            self.assertIn("Cap reached: the turn cap of stage fix (40 turns)", text)
+            self.assertIn("Older than the last commits, and so not about them: the test results", text)
+            self.assertIn("Older than the last commits, and so not about them: the last verdict (stage review)", text)
+
+    def test_tests_and_a_verdict_are_not_called_old_when_the_capped_fix_committed_nothing(self):
+        for text in self.capped_fix(commit=False):
+            self.assertIn("Cap reached: the turn cap of stage fix (40 turns)", text)
+            self.assertNotIn("the last commits", text)
 
     def test_the_run_detail_lists_the_test_runs(self):
         r = self.with_tests()

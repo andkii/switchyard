@@ -117,6 +117,7 @@ elif sys.argv[1:3] == ["pr", "list"]:
 '''
 PASS = "AC1: PASS file.txt:1\nAC2: PASS test.py:3\n## Findings\n"
 FAIL = "AC1: PASS file.txt:1\nAC2: FAIL no test for it\n## Findings\nAC2 has no test\n"
+TURN_CAPPED = {"subtype": "error_max_turns", "is_error": True, "exit": 1, "turns": 51, "text": ""}        # the behavior of a stage over its turn cap (it commits first)
 # names a general review question may not use: this repository, languages, frameworks
 NAMES = re.compile(r"\b(switchyard|python|javascript|typescript|java|kotlin|swift|ruby|rust|golang|php|scala|elixir|sqlite|postgres|django|flask|fastapi|rails|"
                    r"spring|react|vue|angular|node|express|pytest|unittest|asyncio|pydantic)\b", re.I)
@@ -880,6 +881,82 @@ class Caps(Base):
         self.assertEqual(run["outcome"], "capped")
         self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review", "fix"])
         self.assertIn("run turn cap 100", self.comments("1")[-1])
+        body = self.pr_creates()[0][self.pr_creates()[0].index("--body") + 1]
+        for text in (body, self.comments("1")[-1]):
+            self.assertIn("Cap reached: run turn cap 100 reached (115 turns)", text)
+            self.assertIn("Stages that did not run: final_check (runs only after a fix)", text)
+            self.assertIn("Older than the last commits, and so not about them: the last verdict (stage review)", text)
+
+    def pr_creates(self):
+        return [c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]]
+
+    def pushes(self):
+        if not os.path.exists(self.hook_log):
+            return []
+        with open(self.hook_log) as f:
+            return f.read().splitlines()
+
+    def test_a_capped_run_with_commits_is_pushed_once_and_gets_one_draft_pull_request(self):
+        self.behavior({"author": TURN_CAPPED})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual((run["outcome"], len(self.pushes()), len(self.pr_creates())), ("capped", 1, 1))
+        argv = self.pr_creates()[0]
+        self.assertIn("--draft", argv)
+        head = lambda repo: subprocess.run(["git", "-C", repo, "rev-parse", f"refs/heads/{run['branch']}"], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(head(self.remote), head(self.repo))
+        comment = self.comments("1")[-1]
+        self.assertIn("Pull request: https://github.com/example/repo/pull/7", comment)
+        for text in (argv[argv.index("--body") + 1], comment):
+            self.assertIn("Cap reached: the turn cap of stage author (50 turns)", text)
+            self.assertIn("Stages that did not run: review, fix (runs only on findings), final_check (runs only after a fix)", text)
+            self.assertIn("No review gave a verdict.", text)
+        self.assertEqual(self.task_state("1"), "Review")
+
+    def test_a_pull_request_of_a_run_that_was_not_capped_is_no_draft_and_names_no_cap(self):
+        self.behavior({"review": {"text": PASS}})
+        self.run_to_end(self.make())
+        argv = self.pr_creates()[0]
+        self.assertNotIn("--draft", argv)
+        self.assertNotIn("Cap reached", argv[argv.index("--body") + 1])
+
+    def test_a_capped_review_is_named_with_its_time_cap_and_a_refused_stage_with_the_usage_limit(self):
+        self.behavior({"review": {"sleep": 30}})
+        self.run_to_end(self.make(lambda raw: raw["pipelines"]["deliver"]["stages"][1]["caps"].update(seconds=1)))
+        self.assertIn("Cap reached: the time cap of stage review (1 s)", self.comments("1")[-1])
+        self.behavior({"author": {"limit_status": "rejected", "is_error": True, "exit": 1, "text": "limit"}})
+        self.run_to_end(self.make(), "2")
+        self.assertIn("Cap reached: the plan's usage limit, in stage author", self.comments("2")[-1])
+
+    def test_a_failed_push_leaves_a_capped_run_capped_with_a_note_and_a_git_error(self):
+        self.behavior({"author": TURN_CAPPED})
+        r = self.make()
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "--push", "origin", os.path.join(self.dir, "gone.git")], check=True)
+        run, run_id = self.run_to_end(r)
+        self.assertEqual((run["outcome"], self.pr_creates()), ("capped", []))
+        self.assertIn("push or pull request failed", self.comments("1")[-1])
+        self.assertEqual([e["data"]["what"] for e in r.store.events(run_id, "git_error")], ["push or pr create"])
+
+    def test_a_capped_run_with_no_commits_a_failed_run_and_a_stopped_run_push_nothing(self):
+        self.behavior({"author": dict(TURN_CAPPED, commit=False)})
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "capped")
+        self.assertNotIn("Cap reached", self.comments("1")[-1])
+        self.behavior({"author": {"exit": 1, "is_error": True, "text": "boom"}})           # it committed, then failed
+        run, _ = self.run_to_end(r, "2")
+        self.assertEqual(run["outcome"], "failed")
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["x"])])
+        self.behavior({"review": {"sleep": 30}})                                           # stopped after the author committed
+        run_id = r.dispatch("ex", "1")["run_id"]
+        deadline = time.time() + 15
+        while not any(s["name"] == "review" and s["status"] == "running" for s in r.store.stages(run_id)):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        r.stop(run_id)
+        r.join(run_id, 15)
+        self.assertEqual(r.store.run(run_id)["outcome"], "stopped")
+        self.assertEqual((self.pushes(), self.pr_creates()), ([], []))
 
     def test_an_init_line_without_the_guard_plugin_kills_the_stage(self):
         self.behavior({"author": {"no_guard": True, "sleep": 30}})

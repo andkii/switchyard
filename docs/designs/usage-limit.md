@@ -1,6 +1,6 @@
 # A run that hits the usage limit or a cap (SWYD-64)
 
-A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; nothing is built. On 2026-12-24 the owner accepted the recommendation of every question in section 7.
+A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; section 8 says what is built. On 2026-12-24 the owner accepted the recommendation of every question in section 7.
 
 Read with: `docs/designs/switchyard.md` S§6.5 (stage status), S§7.2 (stages, the usage gate), S§7.4 (the end of a run), `docs/designs/durable-runs.md` R7 (a cut-off session is continued).
 
@@ -82,7 +82,7 @@ The turns of a cut-off stage count toward the run's caps, as those of every stag
 
 **A stage that wrote.** An author or fix session may have been cut off between an edit and its commit. The continuation prompt says to check `git status` and `git log` before repeating a step. The test step runs only after a stage that succeeded, so it does not run on the half-made state.
 
-**The end of a capped run.** `step_publish` treats `capped` like `checks_failed` for the design-change check and the push, with `draft=True` (`ensure_pr` has the argument) and without changing the outcome. A dirty worktree is a note. A push that fails is a note and a `git_error`; the outcome stays `capped`, since the cap is what ended the run.
+**The end of a capped run.** `step_publish` treats `capped` like `checks_failed` for the design-change check and the push, with `draft=True` (`ensure_pr` has the argument) and without changing the outcome. A dirty worktree is a note. A push that fails is a note and a `git_error`; the outcome stays `capped`, since the cap is what ended the run. Whether the tests and the last verdict are of the last commits is told by commit, not by time: `stage_ended` carries `head`, the commit the stage left, and the end of the run compares it with the branch. A capped stage's event also carries `cap`, the cap in words. A capped `fix` that does not say `## Design change needed` was cut off, so it settles no such note of the author stage before it: that run is not pushed.
 
 ## 5. A server that stops while a run waits
 
@@ -119,6 +119,6 @@ The waiting stage has a row `queued` and no process. Today its text is gone (`ru
 | L1 | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last three rows) | nothing |
 | L2 | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5) | L1 |
 | L3 | The page line, the ticket comment and Try now (U4, U7) | L2 |
-| L4 | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
+| L4 (built, SWYD-68) | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
 
 Not here: sending findings or a new instruction into a run that has ended (SWYD-59).

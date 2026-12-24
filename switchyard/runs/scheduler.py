@@ -14,6 +14,7 @@ from typing import Any, Callable
 from ..core import credentials, logs
 from ..integrations import githost
 from .retention import sweep
+from .store import PR_OUTCOMES
 
 FILE = "scheduler.json"
 SWEEP_EVERY_S = 3600            # the retention sweep runs at start, then at most this often
@@ -214,7 +215,7 @@ class Scheduler:
         closed = {e["run_id"] for e in self.store.events(kind="pr_closed")}
         opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
         pr_runs = [r for r in self.store.recent_ended(10000)
-                   if r["outcome"] in ("review_ready", "checks_failed") and r["id"] in opened and r["id"] not in closed
+                   if r["outcome"] in PR_OUTCOMES and r["id"] in opened and r["id"] not in closed
                    and now - r["ended_at"] < AWAIT_DAYS * DAY_S]
         return waiting, pr_runs
 

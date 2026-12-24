@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS scores (
 );
 """
 OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped", "design_change")
+PR_OUTCOMES = ("review_ready", "checks_failed", "capped")        # a run with commits that ends so is pushed and gets a pull request (docs/designs/usage-limit.md U9, U11)
 APPROVAL_STATES = ("approved", "withdrawn")
 APPROVAL_BY = ("owner", "policy")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")

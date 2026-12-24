@@ -20,7 +20,7 @@ from switchyard.integrations import githost, tracker
 from switchyard.runs import verdict, workflow
 from switchyard import web  # noqa: E402
 from switchyard.runs.store import StoreError  # noqa: E402
-from test_switchyard_runner import Api, Base, NAMES, PASS, pipelines, task  # noqa: E402
+from test_switchyard_runner import Api, Base, FAIL, NAMES, PASS, TURN_CAPPED, pipelines, task  # noqa: E402
 
 PLAN = [{"id": "S1", "title": "First", "brief": "Do it.", "criteria": ["a file exists"], "depends_on": []},
         {"id": "S2", "title": "Second", "brief": "Then this.", "criteria": ["a test exists"], "depends_on": ["S1"]}]
@@ -200,6 +200,14 @@ class Design(DesignBase):
 
     def git_errors(self, run_id):
         return [e["data"]["what"] for e in self.r.store.events(run_id, "git_error")]
+
+    def test_a_capped_design_run_pushes_nothing_and_fails_the_workflow(self):
+        self.behavior({"author": dict(TURN_CAPPED, touch=[PATH], content={PATH: DOC})})
+        out = self.start()
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "capped")
+        self.assertEqual(self.state(out["workflow_id"])["state"], "failed")
+        self.assertFalse(os.path.exists(self.hook_log))                                  # no push
+        self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
 
     def test_changed_files_that_cannot_be_read_are_a_git_error(self):
         with mock.patch.object(githost, "changed_status", side_effect=githost.GitHostError("boom")):
@@ -645,6 +653,22 @@ class Children(DesignBase):
         out = self.flows.run_child(wid, "S2")
         self.r.join(out["run_id"], 60)
 
+    def test_a_child_can_start_after_the_pull_request_of_a_capped_dependency_is_merged(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        self.behavior({"author": dict(TURN_CAPPED, touch=["child.txt"])})
+        first = self.flows.run_child(wid, "S1")
+        self.r.join(first["run_id"], 60)
+        self.assertEqual(self.r.store.run(first["run_id"])["outcome"], "capped")
+        self.assertEqual(len(self.r.store.events(first["run_id"], "pr_created")), 1)
+        with self.assertRaisesRegex(workflow.WorkflowError, "has no merged pull request yet"):
+            self.flows.run_child(wid, "S2")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}], f)
+        out = self.flows.run_child(wid, "S2")
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(self.r.store.run(out["run_id"])["plan_id"], "S2")
+
     def test_a_design_pr_merged_into_another_branch_does_not_count(self):
         wid, _ = self.approved()
         with open(os.path.join(self.bin, "view.json")) as f:
@@ -731,6 +755,32 @@ class Rework(DesignBase):
         self.r.join(out["run_id"], 60)
         self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
         self.assertEqual(self.state(wid)["state"], "implementing")
+
+    def test_a_capped_child_with_the_heading_stays_capped_and_is_not_pushed(self):
+        cases = {"the capped stage said it": {"author": dict(TURN_CAPPED, touch=["child.txt"], text=CHANGE)},
+                 "the author said it and the capped fix did not settle it": {"author": {"touch": ["child.txt"], "text": CHANGE}, "review": {"text": FAIL}, "fix": TURN_CAPPED}}
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        child = next(c for c in self.r.store.children_of(wid) if c["plan_id"] == "S1")
+        for name, behavior in cases.items():
+            with self.subTest(name):
+                data = self.tracker_data()                     # the owner moves the child back, to run it again
+                for t in data["tasks"]:
+                    if t["ref"] == child["task_ref"]:
+                        t["state"] = "Todo"
+                with open(self.tracker_file, "w") as f:
+                    json.dump(data, f)
+                self.behavior(behavior)
+                out = self.flows.run_child(wid, "S1")
+                self.r.join(out["run_id"], 60)
+                run = self.r.store.run(out["run_id"])
+                self.assertEqual((run["outcome"], self.state(wid)["state"]), ("capped", "implementing"))
+                self.assertEqual(self.r.store.events(run["id"], "pr_created"), [])
+                pushed = subprocess.run(["git", "-C", self.remote, "rev-parse", "--verify", "-q", f"refs/heads/{run['branch']}"], capture_output=True)
+                self.assertNotEqual(pushed.returncode, 0)
+                comment = self.comments(child["task_ref"])[-1]
+                self.assertIn("the table it extends is gone", comment)
+                self.assertIn("Cap reached: the turn cap of stage", comment)
 
     def test_a_second_design_change_adds_its_text(self):
         wid, _ = self.approved()
