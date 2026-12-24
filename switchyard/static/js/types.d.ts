@@ -39,8 +39,13 @@ interface Workflow { id: string; project: string; task_ref: string; kind: string
 interface Session { agent: string; session_id: string; id: string | null; kind: string; cwd: string; name: string; state: string | null;
                     status: string | null; waiting_for: string | null; started_at: number; project: string; activity: string | null }
 
+/** A recorded event (`records.query`); `at` is epoch seconds, `time` the same as ISO 8601. */
+interface EventRow { id: number; at: number; time: string; level: "info" | "warn" | "error"; kind: string; run_id: string | null; task: string | null;
+                     message: string; data: Record<string, any>; seen: boolean }
+
 /** `GET /api/state`, and what the event stream carries. Fields the page does not read are not listed. */
 interface Snapshot { server_time: number; projects: Project[]; hand_sessions: Session[]; tasks: Record<string, Task[]>; prs: Record<string, Pr[]>;
                      usage: Usage[]; errors: Record<string, string>; runs: Run[]; workflows: Workflow[]; merged: Record<string, boolean>;
                      pilot: {runs: number; review_ready: number; crossings: number}; runner: boolean; setup: boolean;
+                     events: {count: number; events: EventRow[]};
                      [field: string]: any }

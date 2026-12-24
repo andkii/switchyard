@@ -25,7 +25,7 @@ export function capsText(r) {
 // How long the running stage's agent has written nothing (runmodel.js silentFor). A display aid only (the stage's wall-clock and turn caps still decide): a model
 // thinking or a long tool call is quiet too, so past the server's `[limits].stall_seconds` it is flagged, not stopped.
 
-const when = t => new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+export const when = t => new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
 
 /**
  * The runs a Needs-you row stands for, folded under it with their count: each with its outcome, when it started and ended and its pull request, and a link

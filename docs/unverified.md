@@ -37,6 +37,7 @@ Checked: the flow graph for one design with two children and a node click, Desig
 |---|---|
 | `runs.task_snapshot` holds a `key` member for every stored run (the `task` backfill of the events table, observability.md 4.2); where it does not, `task` stays NULL | Open a copy of the real store and count rows where `json_extract(task_snapshot, '$.key')` is null |
 | The size of a run's `logs/<id>` directory and of the events table over a month (the `[retention]` defaults are decided in observability.md 4.4 without it; this only says whether to change them) | The sizes of `state_dir/logs/<id>` and of `switchyard.sqlite3` after a week of real runs; then owner questions Q1 and Q2 |
+| The Events view, the header button and the error lines of Needs you in a browser (observability.md 4.8): at 1440x900, 800 and 500 px, with 50 and with 500 rows, and no page scroll with the drawer closed | The owner checks of observability.md section 7, with Playwright screenshots |
 
 ## End to end
 
