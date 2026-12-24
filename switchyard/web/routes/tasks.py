@@ -22,7 +22,8 @@ class TaskRoutes(RouteBase):
     def task_read_failure(self, project, ref, err):
         """The tracker did not give a task: an event under the task's key when the collector's last read has it, else under the ref."""
         key = (self.open_task(project, ref) or {}).get("key") or ref
-        self.failure("tracker_error", {"what": "task view", "error": str(err)}, task=key, throttle=True)
+        # a ref can be the same in two projects, so the project is in the data and, through it, in the throttle's key
+        self.failure("tracker_error", {"what": "task view", "project": project, "error": str(err)}, task=key, throttle=True)
 
     def task_detail(self, project_id, ref):
         """GET /api/tasks/<project>/<ref>[?fresh]: the tracker's `fetch` for one task (brief and criteria included)."""

@@ -25,6 +25,10 @@ TEMPLATES = HOOK_TEMPLATES_DIR
 PLACEHOLDER = "__DEFAULT_BRANCH__"
 
 
+class HooksNotSet(ConfigError):
+    """`git config core.hooksPath` ran and failed. A `ConfigError` like the refusals, told apart so that the failure is recorded."""
+
+
 def hooks_dir(state_dir, project_id):
     return os.path.join(state_dir, "hooks", project_id)
 
@@ -94,7 +98,7 @@ def apply(config, project_id):
     write_hooks(config.server.state_dir, project)
     proc = git("-C", project.repo, "config", "core.hooksPath", what["directory"])
     if proc.returncode != 0:
-        raise ConfigError(f"git config failed: {proc.stderr.strip()[-200:]}")
+        raise HooksNotSet(f"git config failed:{proc.stderr.strip()[-200:]}")
     return what
 
 

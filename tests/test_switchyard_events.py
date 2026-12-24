@@ -351,7 +351,8 @@ class Failure(Base):
                                          ("git_error", base, RUN_A, "SW-2"), ("tracker_error", base, RUN_A, "SW-1")):
             self.assertTrue(s.failure(kind, data, run_id, task=task, throttle=True), (kind, data, run_id, task))
         self.assertEqual(len(s.events()), 6)
-        self.assertEqual(store.throttle_key("source_error", {"source": "s"}, None, None), ("source_error", "s", None, None, None))
+        self.assertEqual(store.throttle_key("source_error", {"source": "s"}, None, None), ("source_error", "s", None, None, None, None))
+        self.assertEqual(store.throttle_key("tracker_error", {"what": "w", "project": "p"}, None, "r1")[-1], "p")
         self.assertEqual(store.throttle_key("background_error", {"where": "w"}, None, None)[1], "w")
 
     def throttled(self, s):

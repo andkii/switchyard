@@ -184,6 +184,8 @@ class SettingsRoutes(RouteBase):
                     return self.send_json(200, {"plan": what_it_does, "confirmed": False})
                 done = preflight.apply(config, body["project"])
             except config_module.ConfigError as err:
+                if isinstance(err, preflight.HooksNotSet):          # git failed; the other ConfigErrors are refusals
+                    self.failure("git_error", {"what": "set hooks", "error": str(err)})
                 return self.send_json(409 if "already set" in str(err) else 400, {"error": str(err)})
             except (OSError, subprocess.SubprocessError) as err:
                 self.failure("git_error", {"what": "set hooks", "error": str(err)})

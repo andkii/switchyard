@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any, Callable
 
 from ...core import logs
-from ...runs.store import message_of
+from ...runs.store import scrubbed_message
 
 LOG = logs.logger("web")
 
@@ -37,7 +37,7 @@ class RouteBase(BaseHTTPRequestHandler):
         if runner is not None:
             runner.store.failure(kind, data, task=task, throttle=throttle)
         else:
-            LOG.error(f"{kind}: {message_of(kind, data)}", task=task)
+            LOG.error(f"{kind}: {scrubbed_message(kind, data)}", task=task)
 
     if TYPE_CHECKING:
         def send_json(self, code: int, value: Any) -> None: ...
