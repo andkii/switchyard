@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, records
 from switchyard.configuration import config
 from switchyard.core import credentials
 from switchyard.cli import doctor
@@ -221,6 +221,19 @@ class Store_(Base):
             self.assertIsNone(repair())
             credentials.read(self.config.server.state_dir)                                 # readable again
             self.assertIsNone(credentials.listing(self.config)["error"])
+
+    def test_replacing_an_unreadable_file_writes_a_line_and_nothing_else_does(self):
+        def written(value):
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                credentials.set_value(self.config, "PLANE_BASE_URL", value)
+            return log.getvalue()
+
+        self.assertEqual(written("http://missing"), "")           # there was no file
+        self.assertEqual(written("http://readable"), "")
+        with open(credentials.path(self.config.server.state_dir), "w") as f:
+            f.write("not json")
+        self.assertIn("WARN web credentials file unreadable, replaced", written("http://repaired"))
 
     def test_concurrent_writes_lose_nothing(self):
         def put(name, value):
@@ -429,6 +442,18 @@ class Api(Base):
         self.assertEqual(self.call("POST", "/api/credentials", {"name": "PLANE_API_KEY"})[0], 400)
         self.assertEqual(self.call("POST", "/api/credentials", b"{not json")[0], 400)
         self.assertEqual(self.call("POST", "/api/credentials/PLANE_NOPE/clear")[0], 404)
+
+    def test_a_credential_that_cannot_be_written_is_a_background_error(self):
+        db = Store(os.path.join(self.dir, "events.sqlite3"))
+        self.addCleanup(db.close)
+        self.server.runner = mock.Mock(store=db)
+        with mock.patch.object(credentials, "set_value", side_effect=OSError("disk full")):
+            self.assertEqual(self.call("POST", "/api/credentials", {"name": "PLANE_BASE_URL", "value": "u"})[0], 500)
+        with mock.patch.object(credentials, "clear_value", side_effect=OSError("read only")):
+            self.assertEqual(self.call("POST", "/api/credentials/PLANE_BASE_URL/clear")[0], 500)
+        events = records.query(db, kind="background_error")
+        self.assertEqual(sorted((e["data"]["where"], e["data"]["error"]) for e in events),
+                         [("credentials write", "disk full"), ("credentials write", "read only")])
 
     def test_every_route_needs_the_token_the_host_the_origin_and_refuses_the_mcp_path(self):
         routes = [("GET", "/api/credentials", None), ("POST", "/api/credentials", {"name": "PLANE_BASE_URL", "value": "u"}),

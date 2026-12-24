@@ -9,7 +9,7 @@ import threading
 from dataclasses import asdict
 
 from ...configuration import config as config_module, schema, settings, setup as setup_module
-from ...core import credentials
+from ...core import credentials, logs
 from ...cli import doctor, preflight
 from ...agents import selftest
 from ...integrations import tracker
@@ -17,6 +17,10 @@ from .base import RouteBase
 
 
 class SettingsRoutes(RouteBase):
+    def write_failure(self, where, err):
+        """A write of the settings or of a credential failed: a `background_error` whose `where` says which."""
+        self.failure("background_error", {"where": where, "error_type": type(err).__name__, "error": str(err)})
+
     def settings_event(self, action, name):
         """The change is logged by name only (never a value); with a store it is also an event."""
         self.log_message("credential %s: %s", action, name)
@@ -63,7 +67,9 @@ class SettingsRoutes(RouteBase):
             try:
                 settings.write(plan["state_dir"], body["overlay"])
             except (credentials.CredentialsError, OSError) as err:
+                self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
+            logs.forget_secrets()
             applied = server.apply_live(plan["new_merged"], plan["config"])        # under the lock: the last save written is the one in use
         paths = [".".join(c["path"]) for c in plan["changes"]]
         paths += [p for p in applied if p not in paths]        # an edit of the file that this save applied is a change too
@@ -178,8 +184,11 @@ class SettingsRoutes(RouteBase):
                     return self.send_json(200, {"plan": what_it_does, "confirmed": False})
                 done = preflight.apply(config, body["project"])
             except config_module.ConfigError as err:
+                if isinstance(err, preflight.HooksNotSet):          # git failed; the other ConfigErrors are refusals
+                    self.failure("git_error", {"what": "set hooks", "error": str(err)})
                 return self.send_json(409 if "already set" in str(err) else 400, {"error": str(err)})
             except (OSError, subprocess.SubprocessError) as err:
+                self.failure("git_error", {"what": "set hooks", "error": str(err)})
                 return self.send_json(500, {"error": str(err)})
             self.log_message("hooks set for %s", body["project"])
             return self.send_json(200, {"plan": done, "confirmed": True})
@@ -187,7 +196,7 @@ class SettingsRoutes(RouteBase):
             return self.send_json(409, {"error": "finish the setup and restart first: the selftest needs the agent's roles and the pipelines"})
         if server.runner is not None and server.runner.active:
             return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
-        if not server.selftest_job.start(config):
+        if not server.selftest_job.start(config, store=server.runner.store if server.runner is not None else None):
             return self.send_json(409, {"error": "a selftest is already running"})
         self.log_message("selftest started from the page")
         return self.send_json(202, server.selftest_job.status())
@@ -250,7 +259,9 @@ class SettingsRoutes(RouteBase):
             except config_module.ConfigError as err:
                 return self.send_json(400, {"error": str(err)})
             except (credentials.CredentialsError, OSError) as err:
+                self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
+            logs.forget_secrets()
         self.log_message("setup: %s", what)
         config = server.collector.config
         return self.send_json(200, {"step": what, "missing": setup_module.missing(config),
@@ -278,7 +289,9 @@ class SettingsRoutes(RouteBase):
             try:
                 setup_module.finish(state_dir, new_overlay)
             except (credentials.CredentialsError, OSError) as err:
+                self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
+            logs.forget_secrets()
         self.log_message("setup: finished, %d settings", len(plan["changes"]))
         return self.send_json(200, {"saved": True, "restart_possible": server.restart_blocker() is None,
                                     "selftest_needed": not selftest.marker_current(plan["config"])})
@@ -295,9 +308,11 @@ class SettingsRoutes(RouteBase):
         except ValueError as err:
             return self.send_json(400, {"error": f"not a usable value: {type(err).__name__}"})
         except (credentials.CredentialsError, OSError) as err:
+            self.write_failure("credentials write", err)
             return self.send_json(500, {"error": str(err)})
         if problem:
             return self.send_json(400, {"error": problem})
+        logs.forget_secrets()
         self.settings_event("set", body["name"])
         return self.send_json(200, {"name": body["name"], "stored": True})
 
@@ -305,9 +320,11 @@ class SettingsRoutes(RouteBase):
         try:
             problem = credentials.clear_value(self.server.collector.config, name)
         except (credentials.CredentialsError, OSError) as err:
+            self.write_failure("credentials write", err)
             return self.send_json(500, {"error": str(err)})
         if problem:
             return self.send_json(404, {"error": problem})
+        logs.forget_secrets()
         self.settings_event("clear", name)
         return self.send_json(200, {"name": name, "stored": False})
 

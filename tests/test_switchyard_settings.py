@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard import __main__ as cli  # noqa: E402
-from switchyard.runs import collector, runner, store
+from switchyard.runs import collector, records, runner, store
 from switchyard.configuration import config, schema, settings
 from switchyard.cli import doctor
 from switchyard.agents import mcp, selftest
@@ -251,6 +251,13 @@ class SettingsRoutes(Fixture):
         self.assertFalse(os.path.exists(settings.path(self.state_dir)))
         for body in ({}, {"overlay": []}, {"overlay": "x"}):
             self.assertEqual(self.call("POST", "/api/settings", body)[0], 400)
+
+    def test_a_save_that_cannot_be_written_is_a_background_error(self):
+        self.serve()
+        with mock.patch.object(settings, "write", side_effect=OSError("disk full")):
+            self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 500)
+        self.assertEqual([(e["data"]["where"], e["data"]["error"]) for e in records.query(self.runner.store, kind="background_error")],
+                         [("settings write", "disk full")])
 
     def test_a_refused_save_lists_the_settings_that_are_wrong_by_path(self):
         self.serve()

@@ -280,9 +280,14 @@ def message_of(kind, data):
     return text if len(text) <= MESSAGE_MAX else text[:MESSAGE_MAX]
 
 
+def scrubbed_message(kind, data):
+    """`message_of` for a line no store writes: the data is cleaned of the known secrets before the cut, as `Store.failure` does."""
+    return message_of(kind, _scrubbed(data, logs.known_secrets()))
+
+
 def throttle_key(kind, data, run_id, task):
-    """What makes two failures one: the kind, the place (`source`, `where` or `what`), the run, the task and the workflow."""
-    return (kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"))
+    """What makes two failures one: the kind, the place (`source`, `where` or `what`), the run, the task, the workflow and the project."""
+    return (kind, data.get("source") or data.get("where") or data.get("what"), run_id, task, data.get("workflow"), data.get("project"))
 
 
 def _scrubbed(value, secrets) -> Any:
