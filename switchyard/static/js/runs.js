@@ -41,12 +41,12 @@ export function earlierRuns(runs, key) {
          r.pr_url ? link(r.pr_url, "pull request") : null])));
 }
 
-export function runRow(r, earlier) {
+export function runRow(r, earlier, action) {
   const lampKind = r.status === "running" ? (stalled(r, now()) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
   const side = [r.status === "ended" ? [OUTCOME_LABEL[r.outcome] || r.outcome, r.turns ? ` · ${r.turns} turns, ${mmss(r.seconds)}` : ""].join("") : r.status === "waiting" ? "waiting for your answer" :
                 el("span", {"data-run-id": r.id}, capsText(r)),
                 earlier ? el("span", {class: "muted"}, earlier) : null, r.figures ? el("span", {class: "muted", title: totalText(r.figures)}, costText(r.figures, r.status)) : null,
-                r.pr_url ? link(r.pr_url, "pull request") : null];
+                r.pr_url ? link(r.pr_url, "pull request") : null, action || null];
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
   return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side);
@@ -74,7 +74,7 @@ export function renderRuns(st) {
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
   document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs in all, ${total.review_ready} ended ready for review, gate crossings: `,
     el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. Switchyard never does these; 0 is what it should be."}, total.crossings)] : []));
-  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, stalled(r, now())]));
+  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, listed.has(r.id), stalled(r, now())]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(

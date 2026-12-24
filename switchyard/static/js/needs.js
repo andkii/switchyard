@@ -28,7 +28,7 @@ export function renderNeeds(st) {
                                                                                                          from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
-    ...runs.map(r => el("div", null, runRow(r), r.status === "ended" ? reviewedButton(r) : null, r.status === "waiting" ? answerForm(r) : null, earlierRuns(newest.earlier(r), r.id))),
+    ...runs.map(r => el("div", null, runRow(r, undefined, r.status === "ended" ? reviewedButton(r) : null), r.status === "waiting" ? answerForm(r) : null, earlierRuns(newest.earlier(r), r.id))),
     ...designs.map(workflowRow),
     ...finished.map(r => el("div", null, finishedRow(r), earlierRuns(newest.earlier(r), r.id))),
     ...proposed.map(proposalCard),
