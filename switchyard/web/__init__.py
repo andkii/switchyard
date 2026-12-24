@@ -440,7 +440,8 @@ class Server(ThreadingHTTPServer):
         collector.extras["setup"] = lambda: self.setup
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
-        self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None)
+        self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None,
+                                             store=runner.store if runner is not None else None)
         config = collector.config
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)
@@ -476,6 +477,9 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
                     setup=setup, draft_error=draft_error)
     port = server.server_address[1]
     scheduler = make_scheduler(config, server.runner, collector, server)
+    if server.runner is not None:
+        store = server.runner.store
+        collector.report = lambda kind, data: store.failure(kind, data, throttle=True)
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
     # The token is stable, so it is printed only when new: the output of a service goes to the journal.

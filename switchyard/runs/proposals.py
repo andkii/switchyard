@@ -95,6 +95,8 @@ class Proposals:
                                                     p["criteria"], None if p["kind"] == project.default_kind else p["kind"], marker)
                         ref, key = made["ref"], made["key"]
                 except tracker.TrackerError as err:
+                    self.store.failure("tracker_error", {"what": "proposal: create child", "project": project.id, "error": str(err)},
+                                       task=json.loads(origin["task_snapshot"]).get("key") or origin["task_ref"])
                     raise ProposalError(502, f"the task could not be created in the tracker: {err}") from None
                 self.store.update_proposal(proposal_id, task_ref=ref)
             try:

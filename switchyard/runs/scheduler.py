@@ -55,16 +55,24 @@ class Scheduler:
     # --- the state file (5D.3) -----------------------------------------------------------------------------------
 
     def read_state(self):
-        """{paused, reason, crossings_seen}. A missing, unreadable or malformed file, or a non-boolean `paused`, means paused."""
+        """{paused, reason, crossings_seen, unreported (the reason of a pause whose event is still to be written)}. A missing, unreadable or malformed file, or a non-boolean `paused`, means paused;
+        an unreadable or malformed one (not a missing one, the first start) is also a `background_error`."""
         try:
             with open(os.path.join(self.state_dir, FILE)) as f:
                 data = json.load(f)
             seen = data.get("crossings_seen", 0)
             if not isinstance(data, dict) or not isinstance(data.get("paused"), bool) or not isinstance(seen, int) or isinstance(seen, bool):
                 raise ValueError("malformed")
-            return {"paused": data["paused"], "reason": str(data.get("reason", "")), "crossings_seen": seen}
-        except (OSError, ValueError, AttributeError):
-            return {"paused": True, "reason": "no scheduler state yet: resume to start unattended runs", "crossings_seen": self.last_event_id()}
+            return {"paused": data["paused"], "reason": str(data.get("reason", "")), "crossings_seen": seen, "unreported": str(data.get("unreported", ""))}
+        except (OSError, ValueError, AttributeError) as err:
+            if not isinstance(err, FileNotFoundError):
+                self.failed("read_state", err)
+            return {"paused": True, "reason": "no scheduler state yet: resume to start unattended runs", "crossings_seen": self.last_event_id(), "unreported": ""}
+
+    def failed(self, where, err, task=None):
+        """An exception the scheduler carries on from, as a `background_error` (throttled: a tick or a page read can repeat it)."""
+        self.store.failure("background_error", {"where": f"scheduler.{where}", "error_type": type(err).__name__, "error": str(err)},
+                           task=task, throttle=True)
 
     def write_state(self, **changes):
         with self.state_lock:
@@ -123,8 +131,10 @@ class Scheduler:
                 failed = True
                 if duty == self.check_crossings:
                     self.crossings_failed = True
-                self.last_error = f"{getattr(duty, '__name__', 'duty')}: {type(err).__name__}: {err}"
+                name = getattr(duty, "__name__", "duty")
+                self.last_error = f"{name}: {type(err).__name__}: {err}"
                 LOG.error(self.last_error)
+                self.failed(name, err)
         if not failed and not self.dispatch_error:
             self.last_error = None
 
@@ -173,10 +183,13 @@ class Scheduler:
             if event["data"].get("crossing"):
                 reason = f"run {(event['run_id'] or '')[:8]} crossed a gate: {'; '.join(event['data'].get('reasons', []))}"
         if reason:
-            self.write_state(paused=True, reason=reason, crossings_seen=newest)
+            # `crossings_seen` moves with the pause, so a Resume is not undone by the same crossing; the event is owed until it is written
+            state = self.write_state(paused=True, reason=reason, crossings_seen=newest, unreported=reason)
             LOG.warn(f"paused: {reason}")
         elif newest != state["crossings_seen"]:
-            self.write_state(crossings_seen=newest)
+            state = self.write_state(crossings_seen=newest)
+        if state["unreported"] and self.store.failure("scheduler_paused", {"reason": state["unreported"]}):
+            self.write_state(unreported="")
 
     def awaiting_runs(self, now):
         """Runs that wait for the owner: asking, or ended with a PR that has no `pr_closed` event, ended less than 30 days ago."""
@@ -209,9 +222,10 @@ class Scheduler:
         if not due:                 # nothing was looked at this tick: the last answer stands
             return
         self.observer_error = "; ".join(errors) or None
-        if errors and not self.observer_failing:
-            self.store.event("tracker_error", {"what": "pr observer", "error": self.observer_error})
-        self.observer_failing = bool(errors)
+        if not errors:
+            self.observer_failing = False
+        elif not self.observer_failing:                 # stays False until the event is stored: a failed write is tried again
+            self.observer_failing = self.store.failure("git_error", {"what": "pr observer", "error": self.observer_error})
 
     # --- dispatch (5D.2) -----------------------------------------------------------------------------------------
 
@@ -274,6 +288,7 @@ class Scheduler:
                     self.dispatch_error = True
                     self.last_error = f"dispatch {key}: {type(err).__name__}: {err}"
                     LOG.error(self.last_error)
+                    self.failed("dispatch", err, task=task.get("key") or task["ref"])
                     continue
             if "run_id" in result:
                 self.last_gate.pop(key, None)

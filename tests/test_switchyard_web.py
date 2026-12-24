@@ -1,7 +1,9 @@
 """Tests for switchyard/web/ over a real socket on 127.0.0.1: token, Host check, static map, event stream.
 Run: python3 -m unittest discover -s tests -v
 """
+import contextlib
 import http.client
+import io
 import json
 import os
 import sys
@@ -9,10 +11,11 @@ import tempfile
 import textwrap
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, store
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
 
@@ -309,6 +312,30 @@ class Detail(unittest.TestCase):
         status, body = self.post("/api/sessions/gone1/stop")
         self.assertEqual(status, 502)
         self.assertIn("No session gone1", body["error"])
+
+
+class Serve(unittest.TestCase):
+    def test_serve_keeps_the_collectors_failures_as_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config.parse({
+                "server": {"state_dir": os.path.join(tmp, "state")},
+                "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+                "agents": {"claude": {"command": "claude"}},
+                "trackers": {"t": {"command": ["true"]}},
+                "projects": [{"id": "ex", "repo": tmp, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
+            })
+            events = store.Store(os.path.join(tmp, "s.sqlite3"))
+            self.addCleanup(events.close)
+            page = collector.Collector(cfg, sources={})
+            server = mock.Mock(restart_requested=False, server_address=("127.0.0.1", 1), token=TOKEN)    # serve_forever returns at once
+            server.runner.store = events
+            with mock.patch.object(web, "Server", return_value=server), mock.patch.object(web, "make_runner"), \
+                    mock.patch.object(web, "make_scheduler", return_value=None), mock.patch.object(web.signal, "signal"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                web.serve(cfg, page)
+                page.note("hand_sessions", "probe failed")
+                page.note("hand_sessions", "another")              # inside 300 s: the report `serve` sets is throttled
+            self.assertEqual([e["data"]["error"] for e in events.events(kind="source_error")], ["probe failed"])
 
 
 if __name__ == "__main__":
