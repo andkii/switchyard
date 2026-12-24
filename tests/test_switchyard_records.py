@@ -81,6 +81,14 @@ class Base(unittest.TestCase):
                 code = exit_.code
         return code, out.getvalue().splitlines(), err.getvalue()
 
+    def run_into_a_closed_pipe(self, *argv):
+        """The exit code of main(argv) with stdout and stderr on one pipe nobody reads any more (`2>&1 | head`)."""
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(os.dup(write_end), "w", buffering=1) as err, os.fdopen(write_end, "w") as out, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return main([*argv, "--config", self.config])
+
 
 class Events(Base):
     def setUp(self):
@@ -194,6 +202,41 @@ class Events(Base):
                 code = main([command, "--json", "--config", self.config])
             self.assertEqual((code, err.getvalue()), (1, "switchyard: the output was closed before the end of the listing\n"), command)
 
+    def test_a_closed_output_that_stderr_shares_ends_with_1_and_no_exception(self):
+        for command in ("events", "runs"):
+            self.assertEqual(self.run_into_a_closed_pipe(command), 1, command)
+
+    def test_stored_data_that_is_no_json_object_is_a_row_that_says_so(self):
+        s = self.open()
+        damaged = ('{"what": "com', "[1]", "null", '"what"')
+        for text in damaged:
+            s.db.execute("INSERT INTO events (at, kind, data, level) VALUES (1, 'tracker_error', ?, 'error')", (text,))
+        for text in ('{"action": "seen", "ev', '["seen"]', '{"action": "seen", "events": 5}'):          # marks that name nothing
+            s.db.execute("INSERT INTO events (at, kind, data, level) VALUES (1, 'owner_action', ?, 'info')", (text,))
+        code, lines, err = self.run_main("events", "--errors")
+        self.assertEqual((code, len(lines)), (0, len(damaged) + 2), err)             # the two readable errors are listed too
+        for line in lines[:len(damaged)]:
+            self.assertRegex(line, r" error tracker_error the stored data is not readable$")
+        self.assertEqual([(r["data"], r["seen"]) for r in self.rows("--errors")[:len(damaged)]], [({}, False)] * len(damaged))
+
+    def test_an_output_that_is_not_utf_8_shows_what_it_cannot_encode_escaped(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.open().event("git_error", {"what": "push", "error": "caf\u00e9 \u65e5"})
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="ascii")
+        with contextlib.redirect_stdout(out):
+            code = main(["events", "--limit", "1", "--config", self.config])
+        self.assertEqual(code, 0)
+        self.assertTrue(raw.getvalue().endswith(b" what=push error=caf\\xe9 \\u65e5\n"), raw.getvalue())
+
+    def test_an_unknown_kind_or_outcome_is_refused_and_the_valid_ones_are_named(self):
+        for argv, valid in ((["events", "--kind", "git_eror"], store.EVENT_KINDS), (["runs", "--outcome", "fialed"], (*store.OUTCOMES, "running", "waiting"))):
+            code, lines, err = self.run_main(*argv)
+            self.assertEqual((code, lines), (2, []), argv)
+            self.assertIn(argv[2], err)
+            for name in valid:
+                self.assertIn(name, err)
+
 
 class Unreadable(Base):
     def assert_one_line(self, command, reason):
@@ -264,6 +307,7 @@ class NoStore(Base):
             self.assertEqual((code, lines), (1, []))
             self.assertEqual(err, f"no store at {self.path}: nothing has been recorded yet\n")
             self.assertFalse(os.path.exists(self.state))
+            self.assertEqual(self.run_into_a_closed_pipe(command), 1)
 
     def test_a_config_that_does_not_parse_exits_2_and_an_incomplete_one_1(self):
         for text, expected in (("[servr]\n", 2), (f'[server]\nstate_dir = "{self.state}"\n', 1)):

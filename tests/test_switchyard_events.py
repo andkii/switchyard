@@ -97,6 +97,10 @@ class Registry(unittest.TestCase):
     def test_message_names_the_show_keys_present_and_is_cut(self):
         self.assertEqual(store.message_of("tracker_error", {"what": "comment", "error": "boom", "other": 1}), "what=comment error=boom")
         self.assertEqual(store.message_of("tracker_error", {"error": "boom"}), "error=boom")
+        self.assertEqual(store.message_of("tracker_error", {"what": "task view", "error": "boom", "project": "ex"}),
+                         "what=task view project=ex error=boom")
+        self.assertEqual(store.message_of("run_error", {"what": "stop session", "error": "boom"}), "what=stop session error=boom")
+        self.assertEqual(store.message_of("run_error", {"error": "finish: boom"}), "error=finish: boom")
         self.assertEqual(store.message_of("run_summary", {"a": 1}), "run_summary")
         self.assertEqual(len(store.message_of("tracker_error", {"error": "x" * 1000})), store.MESSAGE_MAX)
 
