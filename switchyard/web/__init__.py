@@ -476,6 +476,9 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
                     setup=setup, draft_error=draft_error)
     port = server.server_address[1]
     scheduler = make_scheduler(config, server.runner, collector, server)
+    if server.runner is not None:
+        store = server.runner.store
+        collector.report = lambda kind, data: store.failure(kind, data, throttle=True)
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
     # The token is stable, so it is printed only when new: the output of a service goes to the journal.
