@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from ...core import enforce
+from ...core import credentials, enforce, logs
 from ...integrations import githost, tracker
 from ...agents import selftest
 from .. import verdict
@@ -36,6 +36,7 @@ from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output")
 SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
+LOG = logs.logger("runner")
 
 
 def render(template, values):
@@ -84,8 +85,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
-    def event(self, kind, data, run_id=None):
-        self.store.event(kind, data, run_id)
+    def event(self, kind, data, run_id=None, *, task=None):
+        self.store.event(kind, data, run_id, task=task)
 
     def tracker_command(self, project):
         return self.config.trackers[project.tracker]
@@ -131,17 +132,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 outcome, summary = ended
         except Exception as err:               # a bug in the runner must still end the run and tell the owner
             summary = {"error": f"{type(err).__name__}: {err}"}
-            self.event("run_error", summary, run_id)
+            self.store.failure("run_error", summary, run_id)
         finally:
             try:
                 if outcome != "needs_input":
                     self.store.set_position(run_id, "finishing", pending=(outcome, summary))
             except Exception as err:           # the position is a record; a run that cannot be recorded still ends
-                self.event("run_error", {"error": f"position: {type(err).__name__}: {err}"}, run_id)
+                self.store.failure("run_error", {"error": f"position: {type(err).__name__}: {err}"}, run_id)
             try:
                 self.finish(run, project, task, pipeline, outcome, summary)
             except Exception as err:           # nothing may leave a run half ended with its claim held for ever
-                self.event("run_error", {"error": f"finish: {type(err).__name__}: {err}"}, run_id)
+                self.store.failure("run_error", {"error": f"finish: {type(err).__name__}: {err}"}, run_id)
                 if not self.store.require_run(run_id)["ended_at"] and outcome != "needs_input":
                     self.store.end_run(run_id, "failed")
             finally:
@@ -224,6 +225,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if wf and wf["design_branch"]:               # start from what the PR holds: a commit of an earlier run that was never pushed is dropped
                 githost.reset_hard(run["worktree"], run["base_commit"])
         except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "worktree", "error": str(err)}, run["id"])
             return "failed", {"error": f"worktree: {err}"}
         return None
 
@@ -234,7 +236,9 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if active.stop.is_set():
                 return "stopped", {}
             if problem:
-                return "failed", {"error": f"worktree_setup {' '.join(command)}: {problem}"}
+                error = f"worktree_setup {' '.join(command)}: {problem}"
+                self.store.failure("run_error", {"error": error}, run["id"])
+                return "failed", {"error": error}
         return None
 
     def run_setup(self, command, cwd, active):
@@ -367,16 +371,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
 
     def score_stage(self, run, seq, status, output):
         """A review stage of a run with a rubric must end with a parseable `## Scores` section; the scores are stored. Without one the
-        stage, and so the run, fails (6.4)."""
+        stage, and so the run, fails (6.4). (status, output, why the scores were not accepted or None)."""
         rubric = self.rubric_of(run)
         if rubric is None:
-            return status, output
+            return status, output, None
         try:
             scores = verdict.scores(output, [d.id for d in rubric.dimensions])
             self.store.add_scores(run["id"], seq, rubric.name, scores)
         except (verdict.ScoreError, StoreError) as err:
-            return "failed", f"{output}\n\nSwitchyard: the review's scores were not accepted: {err}"
-        return status, output
+            problem = f"the review's scores were not accepted: {err}"
+            return "failed", f"{output}\n\nSwitchyard: {problem}", problem
+        return status, output, None
 
     def run_stage(self, run, project, task, pipeline, spec, active, resume=None):
         """One stage process; writes the store row and events. Returns {"status", "output"}. `resume` is (session id, text)."""
@@ -465,12 +470,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 try:
                     if handle:
                         handle.close()
-                except (OSError, ValueError):
-                    pass
+                except (OSError, ValueError) as err:       # the stage has ended and is recorded
+                    LOG.warn(f"a handle of stage {seq} was not closed: {err}", run=run_id)
             try:
                 os.unlink(settings_path)
-            except OSError:
-                pass
+            except OSError as err:
+                LOG.warn(f"the settings file of stage {seq} was not deleted: {err}", run=run_id)
 
     def end_stage(self, run, pipeline, spec, seq, name, read, code, active, exit_code):
         """What a stage's end writes, for a stage that ended in this server and for one finalised from its log after a restart: its status and
@@ -478,8 +483,9 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         row and the run's new position in one transaction. Returns (status, output)."""
         run_id = run["id"]
         status, output = self.stage_status(spec, read, code, active)
+        problem = None
         if status == "succeeded" and spec.role == "read":
-            status, output = self.score_stage(run, seq, status, output)
+            status, output, problem = self.score_stage(run, seq, status, output)
         with self.store.transaction():             # the stage's end and the run's new position together: a restart finds both or neither
             self.store.update_stage(run_id, seq, status=status, ended_at=self.store.now(), turns=read.turns, exit_code=exit_code, output=output,
                                     cli_version=read.cli_version, model_seen=read.model,
@@ -488,7 +494,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                                                          ("cache_read_tokens", read.cache_read_tokens), ("cost_usd", read.cost_usd)) if v is not None})
             index = pipeline.stages.index(spec)
             self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
-        self.event("stage_ended", {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": exit_code}, run_id)
+        ended = {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": exit_code}
+        if problem:                                # scrubbed before the cut: half a secret would not be recognised
+            ended["error"] = credentials.scrub_values(problem, logs.known_secrets())[:300]
+        self.event("stage_ended", ended, run_id)
         return status, output
 
     @staticmethod
@@ -496,8 +505,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         try:
             proc.stdin.write(prompt)
             proc.stdin.close()
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as err:       # the process died before reading it: the stage ends by its exit status
+            LOG.warn(f"the prompt was not written to process {proc.pid}: {err}")
 
     def read_lines(self, proc, lines, log, guard, active, run_id, seq=None):
         """Copy the stage's stdout to the log and to `lines`; the init line must list the guard plugin, or the process group is
@@ -505,14 +514,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         the result line's `num_turns` was one more than the `user` lines (the tool results) in each of the 22 stage logs it was measured on, so that is
         what is shown; the result line's own number replaces it when the stage ends."""
         checked = False
+        log_lost = False
         user_lines = 0
         messages = {}                           # message id -> its counts: the last line of an id says the most
         for line in proc.stdout:
             try:
                 log.write(line)
                 log.flush()
-            except (OSError, ValueError):       # the log was closed under a reader that outlived its stage
-                pass
+            except (OSError, ValueError) as err:       # the log was closed under a reader that outlived its stage
+                if not log_lost:                       # once, not for every line that follows
+                    log_lost = True
+                    LOG.warn(f"the log of stage {seq} was not written, its lines stay in memory: {err}", run=run_id)
             lines.append(line)
             if seq is not None and line.startswith('{"type":"assistant"'):
                 active.tool = claude.tool_in_use(line) or active.tool       # a line with no tool call (thinking, text) leaves the last one as it was

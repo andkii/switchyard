@@ -2,9 +2,11 @@
 with a bare remote; no real agent runs.
 Run: python3 -m unittest discover -s tests -v
 """
+import contextlib
 import copy
 import dataclasses
 import http.client
+import io
 import json
 import os
 import re
@@ -23,7 +25,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector, runner, store, verdict
+from switchyard.runs import collector, records, runner, store, verdict
 from switchyard.runs.runner import recovery
 from switchyard.configuration import config
 from switchyard.integrations import githost, tracker
@@ -31,6 +33,7 @@ from switchyard.agents import selftest
 from switchyard import web  # noqa: E402
 from switchyard.agents.drivers import claude  # noqa: E402
 from test_switchyard_runs import STATES, raw_config, task  # noqa: E402
+from test_switchyard_logs import LINE  # noqa: E402
 
 FAKE_CLAUDE = r'''
 import json, os, re, subprocess, sys, time
@@ -941,6 +944,48 @@ class Outcomes(Base):
         self.assertEqual(run["outcome"], "failed")
         self.assertIn("push or pull request failed", self.comments("1")[-1])
         self.assertFalse([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+
+
+class Failures(Base):
+    """The run path's failures as events and log lines (docs/designs/observability.md rows A19 to A51)."""
+
+    def test_a_tracker_command_that_exits_1_leaves_a_tracker_error_event(self):
+        r = self.make(lambda raw: raw["trackers"].update(t={"command": ["false"]}))
+        self.assertFalse(r.tracker_step(r.projects["ex"], None, "comment run started", tracker.comment, "1", "hello"))
+        self.assertEqual([(e["data"]["what"], bool(e["data"]["error"])) for e in r.store.events(kind="tracker_error")], [("comment run started", True)])
+
+    def test_killing_the_group_of_a_reaped_process_logs_one_line(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        proc.wait()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            runner.Active.kill_group(proc)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], LINE)
+        self.assertIn(" INFO runner ", lines[0])
+
+    def test_a_failed_push_is_a_git_error_and_not_a_tracker_error(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual([e["data"]["what"] for e in r.store.events(run_id, "git_error")], ["push or pr create"])
+        self.assertEqual(r.store.events(run_id, "tracker_error"), [])
+
+    def test_a_refused_dispatch_is_found_by_the_tasks_key_and_a_failed_read_by_the_ref(self):
+        r = self.make()
+        self.write_tracker([task("1", "Todo", plan_approved=False, criteria=["x"])])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(r.dispatch("ex", "1", wait=True)["refused"], "is_ready")
+        rows = records.query(r.store, task="L-1")
+        self.assertEqual([(e["kind"], e["data"]["gate"], e["run_id"], e["task"]) for e in rows], [("dispatch_refused", "is_ready", None, "L-1")])
+        self.assertRegex(err.getvalue(), r" WARN store \[task=L-1\] dispatch_refused: ")
+        self.assertEqual(r.dispatch("ex", "999", wait=True)["refused"], "is_ready")        # the tracker has no such task: the read fails
+        self.assertEqual([(e["kind"], e["task"]) for e in records.query(r.store, task="999")], [("dispatch_refused", "999")])
 
 
 class NeedsInput(Base):

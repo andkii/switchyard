@@ -51,8 +51,10 @@ class Gates(RunnerBase):
         if auto.low and auto.low_at_pct is not None:
             try:                           # a reading that cannot be used loses the usage rule only: the size rule and the row's values stay
                 over = sorted((w, r["used_pct"]) for w, r in self.fresh_readings(agent_name).items() if r["used_pct"] >= auto.low_at_pct)
-            except Exception:
+            except Exception as err:
                 over = []
+                self.store.failure("background_error", {"where": "runner.choose_model", "error_type": type(err).__name__, "error": str(err)},
+                                   task=task.key, throttle=True)
             if over:
                 candidates.append((auto.low, f"usage: {over[0][0]} {over[0][1]:g}% is at or over {auto.low_at_pct:g}%"))
         if auto.high and auto.high_at_criteria is not None and len(task.criteria) >= auto.high_at_criteria:
@@ -83,9 +85,10 @@ class Gates(RunnerBase):
 
     # --- dispatch -----------------------------------------------------------------------------------------------
 
-    def refuse(self, project_id, task_ref, gate, message, quiet=False):
+    def refuse(self, project_id, task_ref, gate, message, quiet=False, key=None):
+        """`key` is the task's, when the tracker read succeeded before the gate refused; else the event's task is the ref the caller gave."""
         if not quiet:             # the scheduler decides itself which refusals are recorded (workflow.md 5D.2)
-            self.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message})
+            self.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message}, task=key or task_ref)
         return {"refused": gate, "message": message}
 
     def slots_used(self):
@@ -98,20 +101,21 @@ class Gates(RunnerBase):
         project = self.projects.get(project_id)
         if project is None:
             return self.refuse(project_id, task_ref, "project", f"{project_id!r} is not a project of the config", quiet)
+        task = None
         try:
             task = self.gate_task(project, task_ref, ready=workflow is None or not workflow.get("skip_approval"),
                                   unstarted=bool(workflow and workflow.get("plan_id")))
             pipeline = self.gate_pipeline(project, task, workflow["phase"] if workflow else None)
             run = self.gate_start(project, task, pipeline, trigger, workflow)
         except Refused as r:
-            return self.refuse(project_id, task_ref, r.gate, r.message, quiet)
+            return self.refuse(project_id, task_ref, r.gate, r.message, quiet, key=r.key or (task.key if task else None))
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), name=f"run-{run['id'][:8]}", daemon=True)
         with self.lock:
             self.threads[run["id"]] = thread
         try:
             thread.start()
         except RuntimeError as err:             # no thread: release the claim rather than hold it for ever
-            self.event("run_error", {"error": f"the run thread did not start: {err}"}, run["id"])
+            self.store.failure("run_error", {"error": f"the run thread did not start: {err}"}, run["id"])
             self.active.pop(run["id"], None)
             self.store.end_run(run["id"], "failed")
             return {"refused": "start", "message": f"the run thread did not start: {err}"}
@@ -126,21 +130,21 @@ class Gates(RunnerBase):
         except tracker.TrackerError as err:
             raise Refused("is_ready", f"the task could not be read from the tracker: {err}") from None
         if not ready and task.category in ("completed", "cancelled"):
-            raise Refused("is_ready", f"{task.key} is in a {task.category} state: its design cannot go on")
+            raise Refused("is_ready", f"{task.key} is in a {task.category} state: its design cannot go on", task.key)
         if unstarted and task.category not in ("backlog", "unstarted"):         # a child: the owner's Approve is its approval, the tracker's state says whether it was taken
-            raise Refused("is_ready", f"{task.key} is in state {task.state!r} (category {task.category}): only a child in a backlog or unstarted state runs")
+            raise Refused("is_ready", f"{task.key} is in state {task.state!r} (category {task.category}): only a child in a backlog or unstarted state runs", task.key)
         if ready and not tracker.is_ready(task, self.approvals.row(project.id, task.ref)):
             why = (f"is in state {task.state!r} (category {task.category})" if task.category not in ("backlog", "unstarted")
                    else "is not approved (approve it on the page, or mark it ready in the tracker)")
-            raise Refused("is_ready", f"{task.key} {why}: only an approved task in a backlog or unstarted state can run")
+            raise Refused("is_ready", f"{task.key} {why}: only an approved task in a backlog or unstarted state can run", task.key)
         if not self.marker_current():
-            raise Refused("selftest", "no current selftest marker: run `switchyard selftest` (a CLI, plugin or tool-list change needs a new one)")
+            raise Refused("selftest", "no current selftest marker: run `switchyard selftest` (a CLI, plugin or tool-list change needs a new one)", task.key)
         try:
             hooks = githost.hooks_path(project.repo)
         except githost.GitHostError as err:
-            raise Refused("hooks_path", str(err)) from None
+            raise Refused("hooks_path", str(err), task.key) from None
         if not hooks:
-            raise Refused("hooks_path", f"core.hooksPath is unset in {project.repo}: the project's hooks are what refuse a default-branch push")
+            raise Refused("hooks_path", f"core.hooksPath is unset in {project.repo}: the project's hooks are what refuse a default-branch push", task.key)
         return task
 
     def gate_pipeline(self, project, task, phase=None):

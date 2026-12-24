@@ -215,13 +215,14 @@ class Scheduler:
 
     # --- dispatch (5D.2) -----------------------------------------------------------------------------------------
 
-    def refused(self, key, project_id, task_ref, gate, message):
+    def refused(self, key, project_id, task_ref, gate, message, task_key=None):
         """Remember the refusal for the state and write a `dispatch_refused` event when the gate of this task changed."""
         self.waiting[key] = {"gate": gate, "message": message}
         self.refused_now.add(key)
         if self.last_gate.get(key) != gate:
             self.last_gate[key] = gate
-            self.store.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message})
+            self.store.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message},
+                             task=task_key or task_ref)
 
     def dispatch_ready(self, now):
         self.waiting = {}
@@ -279,7 +280,7 @@ class Scheduler:
                 free -= 1
                 continue
             gate = result["refused"]
-            self.refused(key, project_id, task["ref"], gate, result["message"])
+            self.refused(key, project_id, task["ref"], gate, result["message"], task.get("key"))
             if gate in TASK_GATES:
                 continue
             if gate in PROJECT_GATES:
