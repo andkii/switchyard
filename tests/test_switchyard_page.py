@@ -130,6 +130,13 @@ class SchemaLabels(unittest.TestCase):
         titles = json.loads(out)
         self.assertEqual([p for p, t in zip(self.LEAVES, titles) if not t], [])
 
+    def test_a_checks_card_is_named_by_the_name_of_the_check(self):
+        script = ('import {fieldAt, widgetFor} from "' + os.path.abspath(os.path.join(JS, "schemamodel.js")) + '";'
+                  'const found = fieldAt(JSON.parse(process.argv[1]), ["projects", "ex", "tests", "checks"]);'
+                  "console.log(JSON.stringify(widgetFor(found.field).fields.filter(([, f]) => f.identity).map(([key]) => key)));")
+        out = subprocess.run(["node", "--input-type=module", "-e", script, json.dumps(schema.json_schema())], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), ["name"])
+
 
 if __name__ == "__main__":
     unittest.main()

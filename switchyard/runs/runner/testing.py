@@ -64,10 +64,16 @@ class Testing(RunnerBase):
         return None if any(t["after_seq"] == seq for t in self.store.tests(run_id)) else seq
 
     def tests_failing(self, run_id, project, pipeline):
-        """The latest test row of the run when the tests ran and did not pass (`failed` or `timeout`), else None: what makes a stage `when = "on_findings"`
-        apply and what `{findings}` lists. A step that could not start is not this: a fix stage cannot repair a missing sandbox (`tests_unverified`)."""
+        """The latest test row of the run when a command ran and did not pass (`failed` or `timeout`), else None: what makes a stage `when = "on_findings"`
+        apply and what `{findings}` lists. A step that could not start is not this: a fix stage cannot repair a missing sandbox (`tests_unverified`).
+        With checks the row is `not_started` when any command could not start, so its detail says whether another one failed or timed out."""
         row = self.latest_test(run_id, project, pipeline)
-        return row if row is not None and row["status"] in ("failed", "timeout") else None
+        if row is None:
+            return None
+        if row["status"] in ("failed", "timeout"):
+            return row
+        named = did_not_pass(row) if row["status"] == "not_started" else None
+        return row if named and ("(failed, " in named or "(timeout, " in named) else None
 
     def tests_unverified(self, run_id, project, pipeline):
         """The latest test row when it is not a pass of any kind (a failure, a time-out, a step that did not start or was stopped), else None: the run

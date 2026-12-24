@@ -24,7 +24,7 @@ export function tableList(fields, initial, onChange, label, input) {
            el("button", {type: "button", class: "list-btn", title: "Remove this entry", "aria-label": `Remove entry ${i + 1}`, onclick: () => { entries = entries.filter((_, j) => j !== i); fresh.delete(entry); commit(); draw(); }}, "×")),
         ...fields.map(([key, field]) => el("div", {class: "setting"},
           el("label", {class: "setting-name", title: field.description || key}, field.title || key),
-          el("div", {class: "setting-edit"}, input([...label.split("."), String(i), key], field, entry[key], value => {
+          el("div", {class: "setting-edit"}, input([...label.split("."), String(i), key], field, entry[key] ?? (field.type === "array" ? [] : undefined), value => {          // a list not set yet is an empty list, so it gets the list editor
             if (value === "" || value == null) delete entry[key]; else entry[key] = value;          // an empty value is not set, not an empty string
             commit();
           }, fresh.has(entry))))))),

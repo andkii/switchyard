@@ -454,6 +454,38 @@ class TestChecks(StepBase):
         self.assertIn("gone could not start", row["detail"])
         self.assertIn("CHECK-OUTPUT fail", row["output"])
 
+    def test_failing_tests_reach_the_fix_stage_though_a_check_could_not_start(self):
+        self.mode(exit=3)
+        self.behavior({"review": {"text": PASS}, "final_check": {"text": PASS}})
+        missing = {"name": "gone", "command": [os.path.join(self.dir, "no-such-command")]}
+        r = self.with_tests(checks=[missing])
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(r.store.tests(run_id)[0]["status"], "not_started")
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)][:3], ["author", "review", "fix"])
+        self.assertIn("tests: did not pass: tests (failed, exit 3), gone (not_started): see the test output", self.records("fix")[0]["prompt"])
+        self.assertEqual(run["outcome"], "checks_failed")
+
+    def test_a_check_that_could_not_start_applies_no_fix_stage_when_nothing_failed(self):
+        self.behavior({"review": {"text": PASS}})
+        missing = {"name": "gone", "command": [os.path.join(self.dir, "no-such-command")]}
+        r = self.with_tests(checks=[missing])
+        run, run_id = self.run_to_end(r)
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)], ["author", "review"])
+        self.assertEqual(run["outcome"], "checks_failed")
+
+    def test_the_owners_stop_between_two_commands_ends_the_step_stopped(self):
+        r = self.with_tests(checks=[self.check("types", "pass")])
+
+        def fake(argv, cwd, env, timeout_s, active, poll_s, **kw):
+            active.stop.set()                       # the command itself ended well: the stop lands before the next one
+            return Ran(exit_code=0)
+
+        with mock.patch.object(testing, "run_argv", fake):
+            run, run_id = self.run_to_end(r)
+        row = r.store.tests(run_id)[0]
+        self.assertEqual((row["status"], row["detail"]), ("stopped", "did not pass: types (not run)"))
+        self.assertEqual(run["outcome"], "stopped")
+
     def test_a_check_gets_the_same_environment_as_the_tests(self):
         self.mode(env=True)
         with mock.patch.dict(os.environ, {"EXTRA_NAME": "kept", "PLANE_API_KEY": "secret"}):
