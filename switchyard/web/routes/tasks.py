@@ -19,7 +19,7 @@ class TaskRoutes(RouteBase):
         tasks = self.server.collector.snapshot()[1]["tasks"].get(project)
         return next((t for t in tasks if t["ref"] == ref), None) if isinstance(tasks, list) else None
 
-    def task_read_failed(self, project, ref, err):
+    def task_read_failure(self, project, ref, err):
         """The tracker did not give a task: an event under the task's key when the collector's last read has it, else under the ref."""
         key = (self.open_task(project, ref) or {}).get("key") or ref
         self.failure("tracker_error", {"what": "task view", "error": str(err)}, task=key, throttle=True)
@@ -36,7 +36,7 @@ class TaskRoutes(RouteBase):
             task = self.server.task_views.task(project, ref)
         except tracker.TrackerError as err:
             self.log_message("task %s/%s: %s", project_id, ref, err)
-            self.task_read_failed(project_id, ref, err)
+            self.task_read_failure(project_id, ref, err)
             return self.send_json(502, {"error": str(err)})
         runner = self.server.runner
         if isinstance(task, dict):     # the approval is Switchyard's, so it is read now, not from the 30 s cache
@@ -69,5 +69,5 @@ class TaskRoutes(RouteBase):
             return self.send_json(404, {"error": f"unknown project {project_id!r}"})
         except tracker.TrackerError as err:
             self.log_message("task view %s/%s: %s", project_id, ref, err)
-            self.task_read_failed(project_id, ref, err)
+            self.task_read_failure(project_id, ref, err)
             return self.send_json(502, {"error": str(err)})

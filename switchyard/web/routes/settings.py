@@ -17,7 +17,7 @@ from .base import RouteBase
 
 
 class SettingsRoutes(RouteBase):
-    def write_failed(self, where, err):
+    def write_failure(self, where, err):
         """A write of the settings or of a credential failed: a `background_error` whose `where` says which."""
         self.failure("background_error", {"where": where, "error_type": type(err).__name__, "error": str(err)})
 
@@ -67,7 +67,7 @@ class SettingsRoutes(RouteBase):
             try:
                 settings.write(plan["state_dir"], body["overlay"])
             except (credentials.CredentialsError, OSError) as err:
-                self.write_failed("settings write", err)
+                self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
             logs.forget_secrets()
             applied = server.apply_live(plan["new_merged"], plan["config"])        # under the lock: the last save written is the one in use
@@ -257,7 +257,7 @@ class SettingsRoutes(RouteBase):
             except config_module.ConfigError as err:
                 return self.send_json(400, {"error": str(err)})
             except (credentials.CredentialsError, OSError) as err:
-                self.write_failed("settings write", err)
+                self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
             logs.forget_secrets()
         self.log_message("setup: %s", what)
@@ -287,7 +287,7 @@ class SettingsRoutes(RouteBase):
             try:
                 setup_module.finish(state_dir, new_overlay)
             except (credentials.CredentialsError, OSError) as err:
-                self.write_failed("settings write", err)
+                self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
             logs.forget_secrets()
         self.log_message("setup: finished, %d settings", len(plan["changes"]))
@@ -306,7 +306,7 @@ class SettingsRoutes(RouteBase):
         except ValueError as err:
             return self.send_json(400, {"error": f"not a usable value: {type(err).__name__}"})
         except (credentials.CredentialsError, OSError) as err:
-            self.write_failed("credentials write", err)
+            self.write_failure("credentials write", err)
             return self.send_json(500, {"error": str(err)})
         if problem:
             return self.send_json(400, {"error": problem})
@@ -318,7 +318,7 @@ class SettingsRoutes(RouteBase):
         try:
             problem = credentials.clear_value(self.server.collector.config, name)
         except (credentials.CredentialsError, OSError) as err:
-            self.write_failed("credentials write", err)
+            self.write_failure("credentials write", err)
             return self.send_json(500, {"error": str(err)})
         if problem:
             return self.send_json(404, {"error": problem})
