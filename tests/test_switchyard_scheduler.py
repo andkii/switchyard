@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import config
 from switchyard.integrations import githost
-from switchyard.runs import scheduler, store  # noqa: E402
+from switchyard.runs import collector, records, scheduler, store  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 NOW = 1_000_000
@@ -314,7 +314,7 @@ class Hardening(Base):
             self.tick()
             self.tick(10)
             self.tick(400)
-        self.assertEqual(len(self.store.events(kind="tracker_error")), 1)
+        self.assertEqual(len(self.store.events(kind="git_error")), 1)
         self.tick(10)
         self.assertIn("gh down", self.sched.view()["observer_error"])
 
@@ -325,6 +325,29 @@ class Hardening(Base):
         self.assertIsNotNone(self.sched.view()["last_error"])
         self.tick(10)
         self.assertIsNone(self.sched.view()["last_error"])
+
+
+class Failures(Base):
+    def test_a_duty_that_raises_leaves_an_event_and_the_next_tick_runs(self):
+        ticked_again, calls = threading.Event(), []
+
+        def rearm(now):                  # named as the duty it stands for: the event says where
+            calls.append(now)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            ticked_again.set()
+        self.sched.rearm = rearm
+        with mock.patch.object(scheduler, "TICK_S", 0.01):
+            self.sched.start()
+            try:
+                self.assertTrue(ticked_again.wait(5))
+            finally:
+                self.sched.stop()
+        page = collector.Collector(self.cfg, sources={})
+        page.extras["events"] = lambda: records.unseen_errors(self.store)
+        events = page.state()[1]["events"]
+        self.assertEqual(events["count"], 1)
+        self.assertEqual((events["events"][0]["kind"], events["events"][0]["data"]["where"]), ("background_error", "scheduler.rearm"))
 
 
 class Crossings(Base):
@@ -385,7 +408,7 @@ class Observer(Base):
         with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("gh down")):
             self.tick(1000)
             self.tick(1000)
-        self.assertEqual(len(self.store.events(kind="tracker_error")), 1)
+        self.assertEqual(len(self.store.events(kind="git_error")), 1)
         self.assertIn("gh down", self.sched.view()["observer_error"])
 
     def test_a_pr_is_not_looked_at_more_often_than_every_five_minutes(self):

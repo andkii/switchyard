@@ -55,7 +55,8 @@ class Scheduler:
     # --- the state file (5D.3) -----------------------------------------------------------------------------------
 
     def read_state(self):
-        """{paused, reason, crossings_seen}. A missing, unreadable or malformed file, or a non-boolean `paused`, means paused."""
+        """{paused, reason, crossings_seen}. A missing, unreadable or malformed file, or a non-boolean `paused`, means paused;
+        an unreadable or malformed one (not a missing one, the first start) is also a `background_error`."""
         try:
             with open(os.path.join(self.state_dir, FILE)) as f:
                 data = json.load(f)
@@ -63,8 +64,15 @@ class Scheduler:
             if not isinstance(data, dict) or not isinstance(data.get("paused"), bool) or not isinstance(seen, int) or isinstance(seen, bool):
                 raise ValueError("malformed")
             return {"paused": data["paused"], "reason": str(data.get("reason", "")), "crossings_seen": seen}
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError) as err:
+            if not isinstance(err, FileNotFoundError):
+                self.failed("read_state", err)
             return {"paused": True, "reason": "no scheduler state yet: resume to start unattended runs", "crossings_seen": self.last_event_id()}
+
+    def failed(self, where, err, task=None):
+        """An exception the scheduler carries on from, as a `background_error` (throttled: a tick or a page read can repeat it)."""
+        self.store.failure("background_error", {"where": f"scheduler.{where}", "error_type": type(err).__name__, "error": str(err)},
+                           task=task, throttle=True)
 
     def write_state(self, **changes):
         with self.state_lock:
@@ -123,8 +131,10 @@ class Scheduler:
                 failed = True
                 if duty == self.check_crossings:
                     self.crossings_failed = True
-                self.last_error = f"{getattr(duty, '__name__', 'duty')}: {type(err).__name__}: {err}"
+                name = getattr(duty, "__name__", "duty")
+                self.last_error = f"{name}: {type(err).__name__}: {err}"
                 LOG.error(self.last_error)
+                self.failed(name, err)
         if not failed and not self.dispatch_error:
             self.last_error = None
 
@@ -175,6 +185,7 @@ class Scheduler:
         if reason:
             self.write_state(paused=True, reason=reason, crossings_seen=newest)
             LOG.warn(f"paused: {reason}")
+            self.store.event("scheduler_paused", {"reason": reason})
         elif newest != state["crossings_seen"]:
             self.write_state(crossings_seen=newest)
 
@@ -210,18 +221,18 @@ class Scheduler:
             return
         self.observer_error = "; ".join(errors) or None
         if errors and not self.observer_failing:
-            self.store.event("tracker_error", {"what": "pr observer", "error": self.observer_error})
+            self.store.failure("git_error", {"what": "pr observer", "error": self.observer_error})
         self.observer_failing = bool(errors)
 
     # --- dispatch (5D.2) -----------------------------------------------------------------------------------------
 
-    def refused(self, key, project_id, task_ref, gate, message):
+    def refused(self, key, project_id, task_ref, gate, message, task=None):
         """Remember the refusal for the state and write a `dispatch_refused` event when the gate of this task changed."""
         self.waiting[key] = {"gate": gate, "message": message}
         self.refused_now.add(key)
         if self.last_gate.get(key) != gate:
             self.last_gate[key] = gate
-            self.store.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message})
+            self.store.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message}, task=task)
 
     def dispatch_ready(self, now):
         self.waiting = {}
@@ -273,13 +284,14 @@ class Scheduler:
                     self.dispatch_error = True
                     self.last_error = f"dispatch {key}: {type(err).__name__}: {err}"
                     LOG.error(self.last_error)
+                    self.failed("dispatch", err, task=task.get("key") or task["ref"])
                     continue
             if "run_id" in result:
                 self.last_gate.pop(key, None)
                 free -= 1
                 continue
             gate = result["refused"]
-            self.refused(key, project_id, task["ref"], gate, result["message"])
+            self.refused(key, project_id, task["ref"], gate, result["message"], task=task.get("key") or task["ref"])
             if gate in TASK_GATES:
                 continue
             if gate in PROJECT_GATES:

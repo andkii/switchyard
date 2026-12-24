@@ -35,7 +35,7 @@ def describe(err):
     """A source's failure as one line. Every exception is caught at the source boundary: an uncaught one
     would end the source's thread and leave its panel frozen with no error shown."""
     expected = isinstance(err, (RuntimeError, OSError, ValueError))
-    return str(err) if expected else f"{type(err).__name__}: {err}"
+    return (str(err) or type(err).__name__) if expected else f"{type(err).__name__}: {err}"    # never "": that reads as success
 
 
 def project_of(cwd, projects):
@@ -60,6 +60,25 @@ class Collector:
         self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
         self.after_tasks = None           # called after a read of the tasks (the approvals' tracker copies are retried there)
         self.extras = {}                  # name -> callable: parts of the state that live outside the sources (runs, pending actions)
+        self.failing: dict[str, str] = {}  # key -> the last error reported for it: a source name, or "<source>:<project id>" for tasks and prs
+        self.report: Callable[[str, dict], Any] | None = None   # (kind, data): keeps a failure as an event; set by `serve`, None without a store
+
+    def note(self, key, error):
+        """The result of one read of `key`: its error message, or None. Reported by transition, not by round (observability.md 4.6):
+        a `source_error` when the message is new or has changed, an INFO line and no event when the key succeeds again.
+        Not to be called while holding `cond`: the report writes the store, whose writes call `poke`."""
+        if error is not None:
+            if error != self.failing.get(key):
+                self.failing[key] = error
+                if self.report is not None:
+                    self.report("source_error", {"source": key, "error": error})
+        elif self.failing.pop(key, None) is not None:
+            LOG.info(f"source recovered: {key}")
+
+    def background_error(self, where, err):
+        """An exception that no source's error holds, as an event."""
+        if self.report is not None:
+            self.report("background_error", {"where": f"collector.{where}", "error_type": type(err).__name__, "error": str(err)})
 
     def default_sources(self):
         agents, projects, usage = self.config.agents, self.config.projects, self.config.usage
@@ -82,14 +101,17 @@ class Collector:
                 tasks, states = tracker.list_tasks(command, project.tracker_project, OPEN_CATEGORIES)
                 out[project.id] = {"tasks": [dict(asdict(t), ready=tracker.is_ready(t)) for t in tasks],
                                    "states": [asdict(s) for s in states]}
+                self.note(f"tasks:{project.id}", None)
             except Exception as err:
                 log(f"tasks for {project.id}: {describe(err)}")
                 out[project.id] = {"error": describe(err)}
+                self.note(f"tasks:{project.id}", describe(err))
         if self.after_tasks is not None:
             try:
                 self.after_tasks()
             except Exception as err:             # a failed retry must not fail the read
                 log(f"after the tasks: {describe(err)}")
+                self.background_error("after_tasks", err)
         return out
 
     def read_prs(self):
@@ -97,9 +119,11 @@ class Collector:
         for project in self.config.projects:
             try:
                 out[project.id] = [asdict(pr) for pr in githost.open_prs(project.repo)]
+                self.note(f"prs:{project.id}", None)
             except Exception as err:
                 log(f"pull requests for {project.id}: {describe(err)}")
                 out[project.id] = {"error": describe(err)}
+                self.note(f"prs:{project.id}", describe(err))
         return out
 
     def run_source(self, name):
@@ -121,11 +145,16 @@ class Collector:
             if changed:
                 self.version += 1
                 self.cond.notify_all()
+        self.note(name, error)
 
     def loop(self, name):
         while True:
             started = time.monotonic()
-            self.run_source(name)
+            try:
+                self.run_source(name)
+            except Exception as err:    # raised after the source's own `try` (a value JSON cannot hold): the thread goes on
+                log(f"{name}: {describe(err)}")
+                self.background_error(name, err)
             time.sleep(max(0.0, INTERVALS[name] - (time.monotonic() - started)))
 
     def start(self):

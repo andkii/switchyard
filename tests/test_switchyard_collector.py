@@ -1,6 +1,8 @@
 """Tests for switchyard/collector.py: project matching, refresh bookkeeping, change notification.
 Run: python3 -m unittest discover -s tests -v
 """
+import contextlib
+import io
 import json
 import os
 import sys
@@ -11,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, records, store
 from switchyard.configuration import config  # noqa: E402
 from switchyard.core.model import Project  # noqa: E402
 
@@ -175,6 +177,65 @@ class Bookkeeping(unittest.TestCase):
         start = time.monotonic()
         self.assertEqual(self.c.wait(version, 0.3)[0], version)
         self.assertGreaterEqual(time.monotonic() - start, 0.25)
+
+
+class Failures(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = store.Store(os.path.join(self.tmp.name, "s.sqlite3"))
+        self.addCleanup(self.store.close)
+
+    def collector_of(self, source, report):
+        c = collector.Collector(make_config(self.tmp.name, ["true"]), sources={"hand_sessions": source})
+        c.report = report
+        c.extras["events"] = lambda: records.unseen_errors(self.store)
+        return c
+
+    def test_a_source_that_raises_in_its_thread_leaves_an_event(self):
+        reported, calls = threading.Event(), []
+
+        def source():
+            calls.append(1)
+            if len(calls) > 1:
+                threading.Event().wait()        # the thread outlives the test: it must not log into another one
+            raise RuntimeError("probe failed")
+
+        def report(kind, data):
+            self.store.failure(kind, data, throttle=True)
+            reported.set()
+        c = self.collector_of(source, report)
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.start()
+            self.assertTrue(reported.wait(5))
+        events = c.state()[1]["events"]
+        self.assertEqual(events["count"], 1)
+        self.assertEqual((events["events"][0]["kind"], events["events"][0]["data"]["source"]), ("source_error", "hand_sessions"))
+
+    def test_a_source_is_reported_when_it_starts_failing_not_every_round(self):
+        fail = ["probe failed"]
+
+        def source():
+            if fail:
+                raise RuntimeError(fail[0])
+            return []
+        # not throttled: only the transition rule keeps the second and third round from writing an event
+        c = self.collector_of(source, self.store.failure)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            for _ in range(3):
+                c.run_source("hand_sessions")
+            state = c.state()[1]
+            self.assertNotIn("source recovered", out.getvalue())
+            fail.clear()
+            c.run_source("hand_sessions")
+            c.run_source("hand_sessions")
+        events = self.store.events(kind="source_error")
+        self.assertEqual([e["data"]["error"] for e in events], [state["errors"]["hand_sessions"]])
+        self.assertEqual(c.state()[1]["events"]["count"], 1)         # nothing for the recovery
+        recovered = [line for line in out.getvalue().splitlines() if "source recovered" in line]
+        self.assertEqual(len(recovered), 1, out.getvalue())
+        self.assertIn(" INFO collector source recovered: hand_sessions", recovered[0])
 
 
 class Threads(unittest.TestCase):
