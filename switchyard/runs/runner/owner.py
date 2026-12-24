@@ -122,6 +122,8 @@ class OwnerActions(RunnerBase):
             asking = self.store.stages(run_id)[-1]
             if not self.spec_of(pipeline, asking).asks:
                 return {"error": "the stage that stopped does not ask; it is never resumed"}
+            if self.session_running(run["worktree"], asking["session_id"]):          # started by a server that died before it could record it, or by hand
+                return {"error": "a process of this session still runs in the run's worktree: answer again once it has ended"}
             if not self.store.begin_answer(run_id, pipeline.stages.index(self.spec_of(pipeline, asking)), text):
                 return {"error": "that run is not waiting for an answer"}
             self.active[run_id] = Active(project.author, run_id)

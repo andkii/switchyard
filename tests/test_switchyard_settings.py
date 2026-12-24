@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -883,6 +884,63 @@ class RestartWhileWaiting(Fixture):
         self.refusal = None                                                          # the refused restart holds nothing back
         self.runner.join(run_id, 30)
         self.assertEqual(self.runner.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_check_that_fails_partway_leaves_no_restart_behind(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        self.marker.side_effect = KeyError("claude")                                 # what a saved config with no such agent raises
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 500, out)
+        self.assertIn("KeyError", out["error"])
+        self.assertFalse(self.runner.restarting or self.server.restarting or self.server.restart_requested)
+        self.assertEqual([e["data"]["where"] for e in self.runner.store.events(None, "background_error")], ["restart check"])
+        self.refusal = None                                                          # the stage leaves the gate: nothing holds it
+        self.runner.join(run_id, 30)
+        self.assertEqual(self.runner.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_worktree_in_which_the_waiting_run_could_not_go_on_blocks_the_restart(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        worktree = self.runner.store.run(run_id)["worktree"]
+
+        def refused(words):
+            status, out = self.call("POST", "/api/restart")
+            self.assertEqual(status, 409, out)
+            self.assertIn(run_id[:8], out["error"])
+            self.assertIn(words, out["error"])
+            self.assertFalse(self.runner.restarting or self.server.restarting)
+        shell = subprocess.Popen(["sleep", "60"], cwd=worktree)                      # the owner's shell in the worktree
+        try:
+            refused("is open in its worktree")
+        finally:
+            shell.kill()
+            shell.wait()
+        os.rename(worktree, worktree + ".away")
+        refused("its worktree is gone")
+        os.rename(worktree + ".away", worktree)
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+        self.leave(run_id)
+
+    def test_a_restart_while_an_answer_waits_is_possible_unless_its_stage_is_gone_from_the_saved_config(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        self.serve_with_a_gate()
+        run_id = self.runner.dispatch("ex", "1", wait=True)["run_id"]
+        self.refusal = "over the ceiling"
+        self.assertEqual(self.runner.answer(run_id, "take the second one"), {"run_id": run_id})
+        self.wait_for(lambda: self.runner.active[run_id].at_gate)
+        other = copy.deepcopy(self.raw)
+        other["pipelines"]["deliver"]["stages"][0]["name"] = "draft"                 # the stage that asked
+        with open(self.path, "w") as f:
+            f.write(toml(other))
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 409, out)
+        self.assertIn("stages of its pipeline changed", out["error"])
+        self.assertFalse(self.runner.restarting or self.server.restarting)
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+        self.leave(run_id)
+        self.assertEqual(self.runner.store.run(run_id)["pending_answer"], "take the second one")
 
 
 class Guards(Fixture):

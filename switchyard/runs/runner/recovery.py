@@ -147,21 +147,38 @@ class Recovery(RunnerBase):
         return index
 
     @staticmethod
-    def worktree_busy(path):
-        """True when a process of ours or anyone's has its working directory in `path` (Linux): a stage the dead server had just started
-        may be running on still, and a second stage in the same worktree would write over it. Without /proc nothing can be told: False."""
+    def pids_in(path):
+        """The pid of each process, ours or anyone's but this one, that has its working directory in `path` (Linux). Without /proc: none."""
         root = os.path.realpath(path)
         try:
             pids = [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
         except OSError:
-            return False
+            return
         for pid in pids:
             try:
                 cwd = os.readlink(f"/proc/{pid}/cwd")
             except OSError:
                 continue
             if cwd == root or cwd.startswith(root + os.sep):
-                return True
+                yield pid
+
+    @staticmethod
+    def worktree_busy(path):
+        """True when a process of ours or anyone's has its working directory in `path` (Linux): a stage the dead server had just started
+        may be running on still, and a second stage in the same worktree would write over it. Without /proc nothing can be told: False."""
+        return next(Recovery.pids_in(path), None) is not None
+
+    @staticmethod
+    def session_running(path, session_id):
+        """True when a process in `path` has `session_id` among its arguments: an agent of that session. One that a dead server started and did not
+        live to record is such a process (docs/designs/usage-limit.md section 5); a shell of the owner's is not. Without /proc: False."""
+        for pid in Recovery.pids_in(path):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    if session_id.encode() in f.read().split(b"\0"):
+                        return True
+            except OSError:                        # it ended meanwhile
+                continue
         return False
 
     def resume(self, run):
@@ -248,7 +265,8 @@ class Recovery(RunnerBase):
 
     def stranded(self, run, saved):
         """Why a run that waits (for an answer, or at the usage gate) could not go on after a restart with the config `saved`, or None. One at the
-        gate goes on by itself at the start, so what `try_resume` would refuse then is asked now: its stages, and the selftest marker."""
+        gate goes on by itself at the start, so what `try_resume` would refuse then is asked now: its stages, its worktree (there, and with no
+        process in it), and the selftest marker."""
         at_gate = run["id"] in self.active
         head = f"run {run['id'][:8]} waits {'at the usage gate' if at_gate else 'for an answer'}, but "
         try:
@@ -264,6 +282,10 @@ class Recovery(RunnerBase):
                 raise LookupError("no resume point")
         except (LookupError, StopIteration):
             return head + "the stages of its pipeline changed in the saved config: wait for it or stop it first"
+        if not os.path.isdir(run["worktree"]):
+            return head + "its worktree is gone, without which it could not go on: stop it first"
+        if self.worktree_busy(run["worktree"]):
+            return head + "a process (a shell, for one) is open in its worktree, and it could not go on beside it: close that or stop the run first"
         if not selftest.marker_current(saved):
             return head + "the saved config needs a new selftest, without which it could not go on: wait for it or stop it first"
         return None

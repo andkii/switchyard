@@ -91,7 +91,12 @@ class SettingsRoutes(RouteBase):
             return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
         with server.settings_lock:
             if server.runner is not None:
-                orphan = self.orphaned_runs()
+                try:
+                    orphan = self.orphaned_runs()
+                except Exception as err:                 # no restart comes: a flag left set would hold every stage at the gate and refuse Stop
+                    server.runner.restarting = False
+                    self.failure("background_error", {"where": "restart check", "error_type": type(err).__name__, "error": str(err)})
+                    return self.send_json(500, {"error": f"the check of the waiting runs failed, the server was not restarted: {type(err).__name__}: {err}"})
                 if orphan:
                     server.runner.restarting = False
                     return self.send_json(409, {"error": orphan})

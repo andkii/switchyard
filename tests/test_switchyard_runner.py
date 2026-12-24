@@ -1870,6 +1870,74 @@ class AtTheGate(Dying):
         self.assertEqual(self.rows(r, run_id), [("author", "needs_input"), ("answer:author", "stopped")])
         self.assertEqual(self.records("answer"), [])
 
+    def test_a_stop_after_the_server_has_begun_to_stop_is_refused_and_the_run_is_kept(self):
+        r, run_id = self.asked()
+        self.refuse(r)
+        original, go = r.start_stage_process, threading.Event()
+
+        def slow(*args):                                                             # woken by the shutdown, the thread has not left yet
+            proc = original(*args)
+            go.wait(20)
+            return proc
+        r.start_stage_process = slow
+        r.answer(run_id, "take the second one")
+        self.held(r, run_id)
+        r.shutdown()
+        try:
+            self.assertFalse(r.restarting)                                           # a plain stop of the server, not a restart
+            self.assertIn("stopping or restarting", r.stop(run_id).get("error", ""))
+            self.assertEqual([e["data"] for e in r.store.events(run_id, "owner_action") if e["data"]["action"] == "stop"], [])
+        finally:
+            go.set()
+        r.join(run_id, 15)
+        self.goes_on_with_the_answer(r, run_id)
+
+    def dies_before_the_record(self, r, leave):
+        """The server dies when the answer's process has started and its row does not say so yet; `leave(proc)` is what becomes of the process."""
+        original = r.start_stage_process
+
+        def start(*args):
+            leave(original(*args))
+            r.finish = lambda *a, **k: None                              # a killed process runs no `finally`
+            r.store.set_position = lambda *a, **k: None
+            raise Died()
+        r.start_stage_process = start
+
+    @staticmethod
+    def end(proc):
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(10)
+        proc.stdin.close()
+        proc.stdout.close()
+
+    def test_an_answer_whose_process_started_but_was_not_recorded_is_given_once(self):
+        r, run_id = self.asked()
+        self.dies_before_the_record(r, self.end)
+        r.answer(run_id, "take the second one", wait=True)
+        self.assertEqual(self.rows(r, run_id), [("author", "needs_input"), ("answer:author", "queued")])
+        self.goes_on_with_the_answer(r, run_id)                                       # the first process had not been given the text: it is written after the record
+
+    def test_no_answer_starts_beside_a_process_of_the_session_that_was_not_recorded(self):
+        r, run_id = self.asked()
+        left = []
+        self.dies_before_the_record(r, left.append)
+        r.answer(run_id, "take the second one", wait=True)
+        (proc,) = left
+        try:
+            r2 = self.reopen(r, run_id)
+            self.assertIsNone(proc.poll())
+            self.assertIsNotNone(r2.waiting_run(run_id))                              # its worktree is in use: the run waits for the owner again
+            self.assertIn("still runs", r2.answer(run_id, "take the second one").get("error", ""))
+            self.assertIsNotNone(r2.waiting_run(run_id))
+        finally:
+            self.end(proc)
+        self.assertEqual(self.records("answer"), [])
+        shell = subprocess.Popen(["sleep", "60"], cwd=r2.store.run(run_id)["worktree"])          # the owner's own shell does not keep the answer back
+        self.addCleanup(lambda: (shell.kill(), shell.wait()))
+        self.assertEqual(r2.answer(run_id, "take the second one", wait=True), {"run_id": run_id})
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual([a["prompt"] for a in self.records("answer")], ["take the second one"])
+
     def test_the_owners_stop_ends_an_ordinary_waiting_run(self):
         r = self.make()
         self.refuse(r)
