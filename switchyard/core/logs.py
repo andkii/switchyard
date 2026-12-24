@@ -18,6 +18,14 @@ DESTINATION_FILE = "log-destination.json"    # in state_dir: {pid, started_at, k
 
 _write_lock = threading.Lock()      # one line at a time, so two threads never interleave
 _secrets_lock = threading.Lock()    # guards the four names below; never held while the provider runs
+_generation = 0                     # moved by forget_secrets and set_secrets
+
+
+class _Refreshing(threading.local):
+    on = False
+
+
+_refreshing = _Refreshing()
 _provider = None
 _values = ()
 _fetched_at = None                  # time.monotonic() of the last call of the provider; None: call it on the next line
@@ -25,35 +33,43 @@ _fetched_at = None                  # time.monotonic() of the last call of the p
 
 def set_secrets(provider):
     """`provider()` returns the strings to replace by `***`. Called by `serve` once; nothing is replaced until then."""
-    global _provider, _values, _fetched_at
+    global _provider, _values, _fetched_at, _generation
     with _secrets_lock:
-        _provider, _values, _fetched_at = provider, (), None
+        _provider, _values, _fetched_at, _generation = provider, (), None, _generation + 1
 
 
 def forget_secrets():
     """Mark the cached values stale: the next line calls the provider again. The old values stay in use until then, and if the provider
     raises, so a line logged in between is still scrubbed of what was known."""
-    global _fetched_at
+    global _fetched_at, _generation
     with _secrets_lock:
         _fetched_at = None
+        _generation += 1            # a refresh under way may have read the old values: its answer is not cached
 
 
 def _secrets():
+    """The values to replace. Only a finished refresh counts, so a thread that finds the cache stale calls the provider itself,
+    also while another thread does: it neither uses the older values nor waits (a waiter could hold the log handler's lock)."""
     global _values, _fetched_at
     with _secrets_lock:
-        provider, now = _provider, time.monotonic()
+        provider, now, generation = _provider, time.monotonic(), _generation
         if provider is None:
             return ()
-        if _fetched_at is not None and now - _fetched_at < SECRETS_TTL_S:
+        if _refreshing.on or (_fetched_at is not None and now - _fetched_at < SECRETS_TTL_S):
             return _values
-        _fetched_at = now           # claimed before the call: a provider that logs, or raises, is not called again at once
+    _refreshing.on = True           # a provider that logs is not called again from inside itself
     try:
         fresh = tuple(v for v in provider() if isinstance(v, str))
     except Exception:               # keep what was cached; the next line after the interval tries again
-        return _values
+        fresh = None
+    finally:
+        _refreshing.on = False
     with _secrets_lock:
-        _values = fresh
-    return fresh
+        if generation == _generation:
+            _fetched_at = now
+            if fresh is not None:
+                _values = fresh
+        return _values if fresh is None else fresh
 
 
 def known_secrets():

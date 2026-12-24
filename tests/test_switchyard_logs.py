@@ -222,6 +222,29 @@ class Secrets(Reset):
         _, text = capture(lambda: logs.logger("web").info("m", run=SECRET, wf=SECRET))       # cut to 8 first, "sk-live-" would show
         self.assertNotIn("sk-", text)
 
+    def test_a_line_logged_while_another_thread_refreshes_does_not_use_the_older_values(self):
+        inside, release, values = threading.Event(), threading.Event(), [["old-value-123456"]]
+
+        def provider():
+            if threading.current_thread().name == "slow":
+                seen = values[0]
+                inside.set()
+                release.wait(5)
+                return seen
+            return values[0]
+        logs.set_secrets(provider)
+        capture(lambda: logs.logger("web").info("prime"))
+        logs.forget_secrets()
+        slow = threading.Thread(target=logs.known_secrets, name="slow")
+        slow.start()
+        self.assertTrue(inside.wait(5))
+        values[0] = [SECRET]
+        logs.forget_secrets()                                   # saved while the slow refresh holds the old list
+        self.assertEqual(logs.known_secrets(), (SECRET,))
+        release.set()
+        slow.join(5)
+        self.assertEqual(logs.known_secrets(), (SECRET,))       # the older answer did not replace the newer one
+
     def test_forget_secrets_keeps_scrubbing_if_the_provider_then_raises(self):
         state = {"fail": False}
 

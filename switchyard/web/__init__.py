@@ -67,7 +67,6 @@ TERM_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
 TOKEN_HEADER = "X-Switchyard-Token"
 KEEPALIVE_S = 15
 MAX_BODY = 16384
-DESTINATION_FILE = "log-destination.json"      # in state_dir: where the server logs, for `doctor` (observability.md 4.5)
 LOG = logs.logger("web")
 
 
@@ -503,7 +502,7 @@ def secret_values(collector, token):
     stored, unreadable = {}, False
 
     def provider():
-        nonlocal unreadable
+        nonlocal stored, unreadable
         config = collector.config
         try:
             fresh = credentials.read(config.server.state_dir)
@@ -513,8 +512,7 @@ def secret_values(collector, token):
                 LOG.warn(f"the stored secrets cannot be read, the last read ones are still replaced: {err}")
         else:
             unreadable = False
-            stored.clear()
-            stored.update(fresh)
+            stored = dict(fresh)                         # rebound, never changed in place: threads may be in here at once
         names = [d["name"] for d in credentials.declared(config) if d["secret"]]
         return [token, *(value for name in names for value in (os.environ.get(name), stored.get(name)) if value)]
 
@@ -524,7 +522,7 @@ def secret_values(collector, token):
 def note_destination(state_dir, store):
     """Write where the log goes, with the pid of this server, for `doctor`, a second process (observability.md 4.5)."""
     try:
-        credentials.write_private(state_dir, DESTINATION_FILE, {"pid": os.getpid(), "started_at": int(time.time()), **logs.destination()})
+        credentials.write_private(state_dir, logs.DESTINATION_FILE, {"pid": os.getpid(), "started_at": int(time.time()), **logs.destination()})
     except (OSError, credentials.CredentialsError) as err:       # the server runs without it (a symlinked state_dir is refused)
         data = {"where": "log destination", "error_type": type(err).__name__, "error": str(err)}
         if store is not None:
