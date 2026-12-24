@@ -126,6 +126,17 @@ def diff_text(worktree, base_commit):
     return git(worktree, "diff", base_commit).stdout
 
 
+def commits_text(worktree, base_commit):
+    """The commits after `base_commit`, oldest first: a line with the short hash and the subject, then one line per file with its status letter
+    (A added, M modified, D deleted). A merge commit has no file lines (git's default). UTF-8 whatever the repository's log encoding is."""
+    out = git(worktree, "log", "--reverse", "--name-status", "--no-renames", "--encoding=UTF-8", "--format=%x00%h %s", f"{base_commit}..HEAD", "--").stdout
+    lines = []
+    for entry in out.split("\0")[1:]:
+        subject, *files = [line for line in entry.split("\n") if line]
+        lines += [f"- {subject}", *(f"  {f}" for f in files)]
+    return "\n".join(lines) or "(no commits)"
+
+
 def changed_paths(worktree, base_commit):
     mark_new_files(worktree)
     return [p for p in git(worktree, "diff", "--name-only", base_commit).stdout.splitlines() if p]

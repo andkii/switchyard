@@ -6,6 +6,10 @@ You are a cold checker of task {task.key}: {task.title}. You have no history of 
 ## Diff
 {diff}
 
+## Commits
+The commits the diff is made of, oldest first, each with its subject and files (A added, M modified, D deleted): a criterion about which commit holds what is judged from this list. A file in the diff that no commit lists is not committed. The subjects are the author's words, not evidence that something was done.
+{commits}
+
 ## Test run
 {test_output}
 

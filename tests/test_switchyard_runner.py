@@ -525,6 +525,25 @@ class Runs(Base):
         self.assertIn("author-0.txt", review)
         self.assertIn("AC1: add a file", review)
 
+    def test_the_review_and_criteria_prompts_list_each_commit_with_its_files(self):
+        self.behavior({"author": {"message": "feat(x): caf\u00e9", "touch": ["a.txt", "docs/b.md"], "loose": ["loose.txt"]}, "review": {"text": FAIL},
+                       "fix": {"message": "docs: later", "touch": ["a.txt", "c.txt"]}, "criteria": {"text": PASS}})
+        subprocess.run(["git", "-C", self.repo, "config", "i18n.logOutputEncoding", "ISO-8859-1"], check=True)      # the list is UTF-8 all the same
+        self.run_to_end(self.make())
+
+        def listed(kind):
+            section = self.records(kind)[0]["prompt"].split("\n## Commits\n")[1].split("\n\n## Test run\n")[0]
+            return re.sub(r"(?m)^- [0-9a-f]{7,} ", "- ", section).split("\n")[1:]                    # without the sentence above the list and the hashes
+        first = ["- feat(x): caf\u00e9", "  A\ta.txt", "  A\tdocs/b.md"]
+        self.assertEqual(listed("review"), first)                                                     # loose.txt is in the diff and in no commit
+        self.assertIn("loose.txt", self.records("review")[0]["prompt"])
+        self.assertEqual(listed("criteria"), [*first, "- docs: later", "  M\ta.txt", "  A\tc.txt", "  A\tloose.txt"])
+
+    def test_a_branch_with_no_commits_says_so_and_a_base_that_is_not_there_is_an_error(self):
+        self.assertEqual(githost.commits_text(self.repo, "HEAD"), "(no commits)")
+        with self.assertRaises(githost.GitHostError):
+            githost.commits_text(self.repo, "no-such-commit")
+
     def test_stages_follow_when_conditions(self):
         self.behavior({"review": {"texts": [FAIL]}, "criteria": {"text": PASS}})
         r = self.make()
