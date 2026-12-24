@@ -3,7 +3,7 @@
 Binds 127.0.0.1 only. Every /api/ request needs the token header, except the terminal WebSocket, which takes
 the token as its first message (workflow.md section 4.2); every request needs a Host of 127.0.0.1:<port> or
 localhost:<port>; a POST or WebSocket upgrade whose Origin is present must be this server's own (section 9.2).
-Every response is logged by http.server (send_response calls log_request).
+Every response is logged: send_response calls log_request, which writes through `core.logs` (source web).
 """
 import dataclasses
 import hmac
@@ -17,10 +17,11 @@ import threading
 import time
 import traceback
 import urllib.parse
+from http import HTTPStatus
 from http.server import ThreadingHTTPServer
 
 from ..configuration import config as config_module
-from ..core import endpoint
+from ..core import credentials, endpoint, logs
 from . import layout, taskview
 from ..configuration import settings
 from ..agents import term
@@ -64,6 +65,8 @@ TERM_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
 TOKEN_HEADER = "X-Switchyard-Token"
 KEEPALIVE_S = 15
 MAX_BODY = 16384
+DESTINATION_FILE = "log-destination.json"      # in state_dir: where the server logs, for `doctor` (observability.md 4.5)
+LOG = logs.logger("web")
 
 
 def load_static():
@@ -80,6 +83,22 @@ class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
+
+    def log_message(self, format, *args):
+        """The standard library's lines and the routes' own, in Switchyard's format; its default writes to stderr itself."""
+        LOG.info(format % args)
+
+    def log_request(self, code="-", size="-"):
+        """One line per response: WARN for a status of 400 or more (a refused token or Host included; no event, observability.md A77)."""
+        if isinstance(code, HTTPStatus):
+            code = code.value
+        write = LOG.warn if isinstance(code, int) and code >= 400 else LOG.info
+        write(f'"{self.requestline}" {code} {size}')
+
+    def log_error(self, format, *args):
+        """`send_error` calls this and then logs the same reply through `log_request`, so its line is left out; the rest is a time-out."""
+        if not format.startswith("code %d"):
+            LOG.warn(format % args)
 
     def send_fixed_headers(self, content_type, csp=CSP):
         self.send_header("Content-Type", content_type)
@@ -354,8 +373,12 @@ class Server(ThreadingHTTPServer):
         """The type of the failure only: a traceback can carry request text, and a settings request carries a secret."""
         kind, _, tb = sys.exc_info()
         where = traceback.extract_tb(tb)[-1] if tb else None      # file and line only, never the source text or the message
-        print(time.strftime("%H:%M:%S"), f"request error: {kind.__name__ if kind else 'unknown'}" + (f" at {os.path.basename(where.filename)}:{where.lineno}" if where else ""),
-              file=sys.stderr, flush=True)
+        name = kind.__name__ if kind else "unknown"
+        place = f"at {os.path.basename(where.filename)}:{where.lineno}" if where else "at an unknown place"
+        LOG.error(f"request error: {name} {place}")
+        # A client that went away is no failure of Switchyard: the line only (observability.md A85).
+        if self.runner is not None and not (kind and issubclass(kind, ConnectionError)):
+            self.runner.store.failure("background_error", {"where": "request", "error_type": name, "error": place}, throttle=True)
 
     def restart_blocker(self):
         """Why the server cannot restart itself now, or None."""
@@ -470,16 +493,57 @@ def make_scheduler(config, runner, collector, server):
     return scheduler
 
 
+def secret_values(collector, token):
+    """The provider of `logs.set_secrets`: the server token, and for each declared secret its value in the environment and the stored
+    one (either may be what an adapter runs with). The config is read at every call: setup mode replaces the collector's."""
+    stored, unreadable = {}, False
+
+    def provider():
+        nonlocal unreadable
+        config = collector.config
+        try:
+            fresh = credentials.read(config.server.state_dir)
+        except credentials.CredentialsError as err:      # keep what was last read, so it stays scrubbed
+            if not unreadable:                           # once, not every few seconds
+                unreadable = True
+                LOG.warn(f"the stored secrets cannot be read, the last read ones are still replaced: {err}")
+        else:
+            unreadable = False
+            stored.clear()
+            stored.update(fresh)
+        names = [d["name"] for d in credentials.declared(config) if d["secret"]]
+        return [token, *(value for name in names for value in (os.environ.get(name), stored.get(name)) if value)]
+
+    return provider
+
+
+def note_destination(state_dir, store):
+    """Write where the log goes, with the pid of this server, for `doctor`, a second process (observability.md 4.5)."""
+    try:
+        credentials.write_private(state_dir, DESTINATION_FILE, {"pid": os.getpid(), "started_at": int(time.time()), **logs.destination()})
+    except (OSError, credentials.CredentialsError) as err:       # the server runs without it (a symlinked state_dir is refused)
+        data = {"where": "log destination", "error_type": type(err).__name__, "error": str(err)}
+        if store is not None:
+            store.failure("background_error", data)
+        else:
+            LOG.warn(f"the log destination is not recorded: {err}")
+
+
 def serve(config, collector, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
     kept = endpoint.read(config.server.state_dir)
-    server = Server(config.server.port, collector, kept["token"] if kept else secrets.token_urlsafe(32),
+    token = kept["token"] if kept else secrets.token_urlsafe(32)
+    logs.set_secrets(secret_values(collector, token))       # before the runner: its recovery writes events and lines
+    logs.known_secrets()        # read now, on one thread: a line logged while the first read runs would have nothing to replace
+    server = Server(config.server.port, collector, token,
                     runner=None if setup else make_runner(config, collector), config_path=config_path, running=running, execv=execv,
                     setup=setup, draft_error=draft_error)
     port = server.server_address[1]
     scheduler = make_scheduler(config, server.runner, collector, server)
-    if server.runner is not None:
-        store = server.runner.store
+    store = server.runner.store if server.runner is not None else None
+    if store is not None:
         collector.report = lambda kind, data: store.failure(kind, data, throttle=True)
+    logs.install_hooks(store)
+    note_destination(config.server.state_dir, store)      # after the port is ours: a second serve leaves the first one's file
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
     print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
     # The token is stable, so it is printed only when new: the output of a service goes to the journal.
@@ -499,7 +563,7 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print(time.strftime("%H:%M:%S"), "stopped", flush=True)
+        LOG.info("stopped")
     finally:
         if server.restart_requested:
             for sig in (signal.SIGTERM, signal.SIGINT):        # a stop now ends the process, not a half-made restart

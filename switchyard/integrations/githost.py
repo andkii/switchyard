@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 
+from ..core import credentials, logs
 from ..core.model import PullRequest
 
 PR_FIELDS = "number,title,url,headRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt"
@@ -13,6 +14,12 @@ STATUS_PENDING = {"PENDING", "EXPECTED"}
 
 class GitHostError(RuntimeError):
     pass
+
+
+def _said(text, limit):
+    """The last `limit` characters of what git or gh printed, the known secrets replaced first (half a secret at the cut would not be
+    recognised). A hook's output can hold one, and an error's text is stored with the run, not only as an event."""
+    return credentials.scrub_values(text.strip(), logs.known_secrets())[-limit:]
 
 
 def checks_summary(rollup):
@@ -47,7 +54,7 @@ def open_prs(repo, command="gh", timeout=60):
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"gh pr list: {err}") from None
     if proc.returncode != 0:
-        raise GitHostError(f"gh pr list: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+        raise GitHostError(f"gh pr list: exit {proc.returncode}: {_said(proc.stderr, 300)}")
     try:
         return parse_prs(json.loads(proc.stdout))
     except (ValueError, KeyError, TypeError, AttributeError) as err:
@@ -64,7 +71,7 @@ def git(repo, *args, timeout=120, check=True):
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"git {args[0]}: {err}") from None
     if check and proc.returncode != 0:
-        raise GitHostError(f"git {' '.join(args[:2])}: exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-300:]}")
+        raise GitHostError(f"git {' '.join(args[:2])}: exit {proc.returncode}: {_said(proc.stderr or proc.stdout, 300)}")
     return proc
 
 
@@ -158,7 +165,7 @@ def hooks_path(repo):
 def is_ancestor(repo, ancestor, descendant):
     proc = git(repo, "merge-base", "--is-ancestor", ancestor, descendant, check=False)
     if proc.returncode not in (0, 1):
-        raise GitHostError(f"git merge-base: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        raise GitHostError(f"git merge-base: exit {proc.returncode}: {_said(proc.stderr, 200)}")
     return proc.returncode == 0
 
 
@@ -179,7 +186,7 @@ def create_pr(repo, branch, base, title, body, command="gh", draft=False):
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"gh pr create: {err}") from None
     if proc.returncode != 0:
-        raise GitHostError(f"gh pr create: exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+        raise GitHostError(f"gh pr create: exit {proc.returncode}: {_said(proc.stderr, 300)}")
     lines = proc.stdout.strip().splitlines()
     return lines[-1].strip() if lines else ""
 
@@ -190,7 +197,7 @@ def prs_of_branch(repo, branch, command="gh"):
         proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt,closedAt,baseRefName,url"],
                               cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
-            raise GitHostError(f"gh pr list: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+            raise GitHostError(f"gh pr list: exit {proc.returncode}: {_said(proc.stderr, 200)}")
         data = json.loads(proc.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError) as err:
         raise GitHostError(f"gh pr list: {err}") from None
@@ -208,7 +215,7 @@ def pr_view(repo, number, command="gh"):
         proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", "headRefOid,state,comments,reviews,headRefName,isDraft,baseRefName"],
                               cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
-            raise GitHostError(f"gh pr view: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+            raise GitHostError(f"gh pr view: exit {proc.returncode}: {_said(proc.stderr, 200)}")
         data = json.loads(proc.stdout)
         if not isinstance(data, dict):
             raise ValueError("not an object")
@@ -227,7 +234,7 @@ def pr_comment(repo, number, body, command="gh", mark=True):
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"gh pr comment: {err}") from None
     if proc.returncode != 0:
-        raise GitHostError(f"gh pr comment: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        raise GitHostError(f"gh pr comment: exit {proc.returncode}: {_said(proc.stderr, 200)}")
 
 
 def owner_comments(view, login):
@@ -249,5 +256,5 @@ def gh_login(repo, command="gh"):
         raise GitHostError(f"gh api user: {err}") from None
     login = proc.stdout.strip()
     if proc.returncode != 0 or not login:
-        raise GitHostError(f"gh api user: exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        raise GitHostError(f"gh api user: exit {proc.returncode}: {_said(proc.stderr, 200)}")
     return login

@@ -37,6 +37,13 @@ Checked: the flow graph for one design with two children and a node click, Desig
 |---|---|
 | `runs.task_snapshot` holds a `key` member for every stored run (the `task` backfill of the events table, observability.md 4.2); where it does not, `task` stays NULL | Open a copy of the real store and count rows where `json_extract(task_snapshot, '$.key')` is null |
 
+## The log destination
+
+| Not checked | What settles it |
+|---|---|
+| `JOURNAL_STREAM` equals `st_dev:st_ino` of descriptor 2 under the user service (systemd.exec(5); not read when this was built) | Read the manual page on the host, then `systemctl --user` start the service and read `state_dir/log-destination.json`: `kind` is `journal` |
+| `os.readlink("/proc/self/fd/2")` gives the redirected file's path on WSL | A hand-started server with `>> file`; `state_dir/log-destination.json` holds that path |
+
 ## End to end
 
 | Not checked | What settles it |

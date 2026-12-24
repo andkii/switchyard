@@ -101,9 +101,9 @@ def scrub_values(text, values):
     the longest form first. `scrub` builds `values` from the command's declared secrets and the env it was given, then calls this."""
 ```
 
-`logs.set_secrets(provider)` is called once by `serve`. The provider returns the server token and, for each declared name with `secret` true in `credentials.declared(config)`, both `os.environ.get(name)` and the stored value from `credentials.read(state_dir)` (the stored value overrides the environment when an adapter runs, `credentials.py:194`, so either may be in use). The logger calls the provider at most once every 5 seconds (a monotonic timestamp in the module) and uses the cached values between; every route that writes credentials or the overlay (`web.py` rows A79) calls `logs.forget_secrets()` after the write, so a value saved on the page is scrubbed from the next line on. `Store.event` scrubs `data` with the same cached values. With no provider set (a test, the CLI commands) nothing is replaced: the test of section 6 proves the provider is what does the work.
+`logs.set_secrets(provider)` is called once by `serve`. The provider returns the server token and, for each declared name with `secret` true in `credentials.declared(config)`, both `os.environ.get(name)` and the stored value from `credentials.read(state_dir)` (the stored value overrides the environment when an adapter runs, `credentials.py:194`, so either may be in use). The logger calls the provider at most once every 5 seconds (a monotonic timestamp in the module) and uses the cached values between; every route that writes credentials or the overlay (`web.py` rows A79) calls `logs.forget_secrets()` after the write, so a value saved on the page is scrubbed from the next line on. `Store.event` scrubs `data` with the same cached values. With no provider set (a test, the CLI commands) nothing is replaced: the test of section 6 proves the provider is what does the work. `githost` also scrubs what `git` and `gh` printed, before it cuts it: the text of a failed push is stored with the run's end steps, not only as an event, and a hook can print anything.
 
-`web.Handler.log_message` is overridden to call `logs.logger("web").info(...)`, with the level WARN for a response status of 400 or more (its `log_request` receives the status code), so the standard library's format no longer appears.
+`web.Handler.log_message` is overridden to call `logs.logger("web").info(...)`, with the level WARN for a response status of 400 or more (its `log_request` receives the status code), so the standard library's format no longer appears. A reply sent by `send_error` is that one line: its `log_error` line is left out.
 
 ### 4.2 Events: registry, columns, queries
 
@@ -277,7 +277,7 @@ At start `serve` writes `state_dir/log-destination.json` (mode 0600, `credential
 
 - `threading.excepthook(args)`: ERROR line and `store.failure("background_error", {"where": thread name, "error_type": ..., "error": scrubbed message cut at 300}, throttle=True)` (the derived key holds the thread name in `where`).
 - `sys.excepthook`: the same for the main thread, then the default hook.
-- Inside `Server.handle_error` (`web.py:989`), which already writes only the exception type and file:line because a traceback can carry request text and a settings request carries a secret (S§9.2), the line and the event carry the type and the location only: `background_error` with `where: "request"`.
+- Inside `Server.handle_error` (`web.py:989`), which already writes only the exception type and file:line because a traceback can carry request text and a settings request carries a secret (S§9.2), the line and the event carry the type and the location only: `background_error` with `where: "request"`. A `ConnectionError` there is the client having gone away (A85): the line, no event.
 
 Every loop that is meant to run for ever catches `Exception` per round, reports it with `failure(...)` and goes on: `Collector.loop` (A5), `Scheduler.loop` (already per duty, A13), `Approvals.retry_async` (A68).
 

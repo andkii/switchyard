@@ -1,6 +1,8 @@
 """The one log function (docs/designs/observability.md section 4.1): one line per message on stderr, in a fixed format,
 with the known secrets replaced by `***`. It never raises and never calls the store.
 """
+import os
+import stat
 import sys
 import threading
 import time
@@ -10,6 +12,7 @@ from . import credentials
 
 SOURCES = ("collector", "scheduler", "tracker", "store", "runner", "workflow", "retention", "web")
 MAX_MESSAGE = 2000          # characters of a message kept; the rest is counted in `…(+N)`
+HOOK_MESSAGE_MAX = 300      # characters of an uncaught exception's message kept
 SECRETS_TTL_S = 5           # the provider is called at most this often
 
 _write_lock = threading.Lock()      # one line at a time, so two threads never interleave
@@ -110,3 +113,58 @@ def logger(name):
     if name not in SOURCES:
         raise ValueError(f"unknown log source {name!r}: one of {', '.join(SOURCES)}")
     return Logger(name)
+
+
+def destination():
+    """Where descriptor 2, the log, goes (observability.md 4.5): {"kind": file, journal, terminal, pipe or null, "path": the file's
+    path, or None where it is not a file or the system has no /proc}."""
+    try:
+        st = os.fstat(2)
+    except OSError:                                 # closed: nothing is kept
+        return {"kind": "null", "path": None}
+    path = None
+    if stat.S_ISREG(st.st_mode):
+        kind = "file"
+        try:
+            path = os.readlink("/proc/self/fd/2")
+        except OSError:                             # macOS and BSD have no /proc: doctor says the path is not known
+            pass
+    elif stat.S_ISSOCK(st.st_mode) and os.environ.get("JOURNAL_STREAM") == f"{st.st_dev}:{st.st_ino}":
+        kind = "journal"
+    elif os.isatty(2):
+        kind = "terminal"
+    elif stat.S_ISCHR(st.st_mode) and st.st_rdev == os.stat(os.devnull).st_rdev:
+        kind = "null"
+    else:                                           # a FIFO, or a socket that is not the journal's: another process reads it
+        kind = "pipe"
+    return {"kind": kind, "path": path}
+
+
+def install_hooks(store):
+    """Report an exception that nothing caught (observability.md 4.6): a `background_error` event and its ERROR line, or the line
+    alone when there is no `store`. Replaces `threading.excepthook` and `sys.excepthook`; the main thread's also runs the default one."""
+    def report(where, kind, value):
+        try:
+            try:
+                message = str(value)
+            except Exception:
+                message = "(no message)"
+            message = credentials.scrub_values(message, _secrets())[:HOOK_MESSAGE_MAX]      # the whole text, before it is cut
+            if store is None:
+                logger("web").error(f"uncaught exception in {where}: {kind.__name__}: {message}")
+            else:                                   # writes the ERROR line itself, and never raises
+                store.failure("background_error", {"where": where, "error_type": kind.__name__, "error": message}, throttle=True)
+        except Exception:                           # a hook that raises would only hide what it was reporting
+            pass
+
+    def in_thread(args):
+        if args.exc_type is not SystemExit:         # how a thread ends itself on purpose; the default hook ignores it too
+            report(args.thread.name if args.thread else "thread", args.exc_type, args.exc_value)
+
+    def in_main(kind, value, traceback):
+        if not issubclass(kind, KeyboardInterrupt):
+            report("main", kind, value)
+        sys.__excepthook__(kind, value, traceback)
+
+    threading.excepthook = in_thread
+    sys.excepthook = in_main
