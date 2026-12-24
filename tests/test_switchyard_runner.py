@@ -357,6 +357,8 @@ class CommitList(Base):
         super().setUp()
         self.tree = os.path.join(self.dir, "commit-list")
         githost.add_worktree(self.repo, self.tree, "work", "HEAD")
+        githost.git(self.tree, "config", "user.name", "a")
+        githost.git(self.tree, "config", "user.email", "a@example.test")
         self.base = githost.rev(self.tree, "HEAD")
 
     def commit(self, message, **files):
