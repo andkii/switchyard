@@ -91,7 +91,7 @@ class GuardMarks(unittest.TestCase):
              ("projects", "a", "repo"), ("projects", "a", "tracker_project"), ("projects", "a", "state_in_progress"), ("projects", "a", "state_in_review"),
              ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a"), ("agents", "claude", "command"),
              ("pipelines", "deliver", "output"), ("pipelines", "deliver", "stages", "author", "caps", "turns"), ("trackers", "plane", "command"),
-             ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port")]
+             ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port"), ("retention", "log_max_mb")]
 
     KEYED = [("projects",), ("pipelines", "deliver", "stages"), ("workflows", "feature", "phases"), ("rubrics", "design", "dimensions"), ("pipelines", "deliver"), ("agents", "claude")]        # the last four are replaced whole
 
@@ -119,7 +119,8 @@ class SchemaLabels(unittest.TestCase):
     LEAVES = [("server", "port"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
               ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("term", "max_open"),
               ("agents", "claude", "command"), ("agents", "claude", "roles", "write", "allow"), ("agents", "claude", "plugins", "a@b"), ("trackers", "plane", "command"),
-              ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write")]
+              ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write"),
+              ("retention", "run_files_days"), ("retention", "events_days"), ("retention", "log_max_mb")]
 
     def test_every_setting_of_a_modelled_table_is_found_with_a_label(self):
         script = ('import {fieldAt} from "' + os.path.abspath(os.path.join(JS, "schemamodel.js")) + '";'

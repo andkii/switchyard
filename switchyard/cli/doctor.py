@@ -7,20 +7,25 @@ import errno
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
+import time
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
 from ..configuration import config as config_module
-from ..core import credentials, endpoint
+from ..core import credentials, endpoint, logs
 from . import preflight
 from ..agents import selftest
 from ..integrations import tracker
 from ..core.model import CLOSED_CATEGORIES
+from ..runs import records
+from ..runs.store import Store
 
 TIMEOUT_S = 30
+MB = 1_000_000                  # log_max_mb and the sizes shown are decimal megabytes
 
 
 @dataclass(frozen=True)
@@ -142,6 +147,64 @@ def credentials_status(config):
     return listing["error"] or (f"unset: {', '.join(unset)}" if unset else None)
 
 
+def log_destination(config):
+    """(warned, text): where the server logs, as `serve` wrote it in the state_dir, and a log file's size against `log_max_mb`."""
+    try:
+        with open(os.path.join(config.server.state_dir, logs.DESTINATION_FILE)) as f:
+            data = json.load(f)
+        kind, path = data["kind"], data["path"]
+    except FileNotFoundError:
+        return False, f"log: the destination is not known (serve has written no {logs.DESTINATION_FILE})"
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        return False, f"log: the destination is not known ({logs.DESTINATION_FILE} cannot be read: {type(err).__name__})"
+    others = {"journal": "log: journal, journald keeps and limits it", "terminal": "log: terminal (a tty)",
+              "pipe": "log: pipe (a FIFO)", "null": "log: null (/dev/null), nothing is kept"}
+    if kind != "file":
+        return False, others.get(str(kind),f"log: the destination is not known (kind {kind!r})")
+    if not isinstance(path, str) or not path:
+        return False, "log: file, the path is not known"
+    try:
+        found = os.stat(path)
+    except (OSError, ValueError):
+        found = None
+    if found is None or not stat.S_ISREG(found.st_mode):
+        return False, "log: file, the size is not readable"
+    limit, size = config.retention.log_max_mb, f"{found.st_size / MB:.1f} MB"
+    if limit and found.st_size > limit * MB:
+        return True, (f"log: file {path}: the log is {size}, over the limit of {limit} MB (log_max_mb); Switchyard does not rotate or trim "
+                      "a file it did not create: run the service so journald keeps it, or rotate the file yourself")
+    return False, f"log: file {path}, {size}" + (", not rotated by Switchyard" if limit else "")
+
+
+def kept_history(config):
+    """(warned, text): the oldest run whose files are kept and the number of unseen error events. A store that does not
+    exist is not made here."""
+    state_dir = config.server.state_dir
+    database = os.path.join(state_dir, "switchyard.sqlite3")
+    oldest, unseen = "none", 0
+    if os.path.exists(database):
+        try:
+            store = Store(database)
+            try:
+                for run in store.runs():            # oldest first
+                    if os.path.isdir(os.path.join(state_dir, "logs", run["id"])):
+                        started = time.strftime("%Y-%m-%d", time.localtime(run["started_at"]))
+                        oldest = f"{run['id'][:8]} ({run['project']}/{run['task_ref']}, started {started})"
+                        break
+                unseen = records.unseen_errors(store, limit=0)["count"]
+            finally:
+                store.close()
+        except Exception as err:                    # doctor says what it could not read; it does not stop on it
+            return True, f"the store cannot be read: {type(err).__name__}: {err}"
+    return unseen > 0, f"oldest run with files: {oldest}; unseen error events: {unseen}"
+
+
+def log_report(config):
+    """(warned, text) of the `logs` check: the log's destination, then what is kept (observability.md 4.5)."""
+    found = (log_destination(config), kept_history(config))
+    return any(warned for warned, _ in found), "; ".join(text for _, text in found)
+
+
 CHECKS: tuple[Check, ...] = (
     Check("python >= 3.11", (), True, "install Python 3.11 or later (tomllib)", test=python_version),
     Check("config", (), True, "run `switchyard init`, or fix the file"),
@@ -162,6 +225,8 @@ CHECKS: tuple[Check, ...] = (
     Check("selftest", (), False, "run `switchyard selftest`; no run is dispatched without it", test=selftest_marker, needs_config=True, applies=lambda c: runs_configured(c)),
     Check("port", (), True, "set another [server] port, or stop the program that holds it", test=port_free,
           needs_config=True),
+    Check("logs", (), False, "for a log over the limit, run the service so journald keeps it, or rotate the file; the error events are "
+          "in the events table of the store", test=log_report, needs_config=True),
 )
 
 
@@ -177,7 +242,8 @@ def run_command(argv):
 
 def results(config, config_error, scratch_hooks=True) -> Iterator[dict[str, Any]]:
     """Every check as {name, status, problem, fix, required, ...}: status is ok, fail, warn or skip. `doctor` prints from this and
-    the setup page shows it, so the two cannot disagree (workflow.md 5C.3). `credentials` also carries each name's source."""
+    the setup page shows it, so the two cannot disagree (workflow.md 5C.3). `credentials` also carries each name's source, and
+    an ok `logs` carries its report as `detail` (a warn one has it as the problem)."""
     for check in CHECKS:
         row: dict[str, Any] = {"name": check.name, "fix": check.fix, "required": check.required, "problem": None}
         if check.name == "config":
@@ -194,6 +260,11 @@ def results(config, config_error, scratch_hooks=True) -> Iterator[dict[str, Any]
                 continue
         elif check.name == "git hooks" and check.test:
             problem = check.test(config, scratch=scratch_hooks)
+        elif check.name == "logs" and check.test:
+            warned, text = check.test(config)
+            problem = text if warned else None
+            if not warned:
+                row["detail"] = text
         elif check.test:
             problem = check.test(config)
         else:
@@ -226,7 +297,7 @@ def run(path, out=sys.stdout):
             out.write(f"skip  {row['name']}: {row['problem']}\n")
             continue
         if row["status"] == "ok":
-            out.write(f"ok    {row['name']}\n")
+            out.write(f"ok    {row['name']}" + (f": {row['detail']}" if row.get("detail") else "") + "\n")
         else:
             failed += row["required"]
             out.write(f"{'FAIL' if row['required'] else 'warn'}  {row['name']}: {row['problem']}\n      fix: {row['fix']}\n")

@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from switchyard import __main__ as cli  # noqa: E402
 from switchyard.configuration import config, init
 from switchyard.cli import doctor, service
-from switchyard.core import endpoint, model
+from switchyard.core import endpoint, logs, model
+from switchyard.runs import store
 from switchyard.agents import mcp  # noqa: E402
 from test_switchyard_web import write_exe  # noqa: E402
 
@@ -268,7 +269,7 @@ class Doctor(Temp):
     def test_all_pass_and_commands_run(self):
         code, lines, ran = self.run_doctor()
         self.assertEqual(code, 0, lines)
-        self.assertEqual([line.split()[0] for line in lines], ["ok"] * 8)    # codex is not configured: no line
+        self.assertEqual([line.split()[0] for line in lines], ["ok"] * 9)    # codex is not configured: no line
         self.assertEqual(ran, [["git", "--version"], ["gh", "--version"], ["gh", "auth", "status"],
                                ["claude", "--version"]])                     # AC3: nothing else, no credential file
 
@@ -330,6 +331,105 @@ class Doctor(Temp):
         self.assertRegex(text, r"FAIL  config: .*unknown key\(s\) servr")
         for skipped in ("claude", "codex", "tracker", "port"):
             self.assertIn(f"skip  {skipped}: no valid config", text)
+
+
+class DoctorLogs(Temp):
+    """The `logs` check (observability.md 4.5): the destination file is written by hand, as `serve` will write it."""
+
+    def check(self, retention=""):
+        self.write_config(extra=retention)
+        cfg = config.load(self.config)
+        [row] = [r for r in self.rows(cfg) if r["name"] == "logs"]
+        return row["status"], row["problem"] or row["detail"]
+
+    def rows(self, cfg):
+        only = tuple(c for c in doctor.CHECKS if c.name == "logs")
+        with mock.patch.object(doctor, "CHECKS", only):
+            return list(doctor.results(cfg, None))
+
+    def destination(self, kind, path=None):
+        os.makedirs(self.state, mode=0o700, exist_ok=True)
+        with open(os.path.join(self.state, logs.DESTINATION_FILE), "w") as f:
+            json.dump({"pid": 1, "started_at": 0, "kind": kind, "path": path}, f)
+
+    def log_file(self, size):
+        path = os.path.join(self.dir, "server.log")
+        with open(path, "wb") as f:
+            f.truncate(size)
+        self.destination("file", path)
+        return path
+
+    def test_a_file_over_the_limit_is_a_warning_with_the_size_and_the_limit(self):
+        path = self.log_file(3_000_000)
+        status, text = self.check("[retention]\nlog_max_mb = 2")
+        self.assertEqual(status, "warn")
+        self.assertIn(f"log: file {path}: the log is 3.0 MB, over the limit of 2 MB (log_max_mb)", text)
+
+    def test_the_file_under_the_limit_or_with_no_limit_is_ok(self):
+        path = self.log_file(3_000_000)
+        for retention in ("[retention]\nlog_max_mb = 4", "[retention]\nlog_max_mb = 0"):
+            status, text = self.check(retention)
+            self.assertEqual(status, "ok", retention)
+            self.assertIn(f"log: file {path}, 3.0 MB", text)
+
+    def test_each_other_destination_is_named(self):
+        for kind, words in (("journal", "journald keeps"), ("terminal", "tty"), ("pipe", "FIFO"), ("null", "nothing is kept")):
+            self.destination(kind)
+            status, text = self.check()
+            self.assertEqual(status, "ok", kind)
+            self.assertIn(words, text)
+
+    def test_a_file_with_no_known_path_says_so_and_so_does_a_missing_destination(self):
+        self.destination("file", None)
+        self.assertIn("log: file, the path is not known", self.check()[1])
+        self.destination("file", os.path.join(self.dir, "gone"))
+        self.assertIn("log: file, the size is not readable", self.check()[1])
+        os.unlink(os.path.join(self.state, logs.DESTINATION_FILE))
+        status, text = self.check()
+        self.assertEqual(status, "ok")
+        self.assertIn("the destination is not known", text)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "switchyard.sqlite3")), "doctor made a store")
+
+    def test_unseen_errors_are_counted_and_warn(self):
+        os.makedirs(self.state, mode=0o700)
+        database = store.Store(os.path.join(self.state, "switchyard.sqlite3"))
+        self.addCleanup(database.close)
+        for n in range(3):
+            database.event("run_error", {"error": str(n)})
+        first = database.events(kind="run_error")[0]["id"]
+        database.event("owner_action", {"action": "seen", "events": [first]})
+        status, text = self.check()
+        self.assertEqual(status, "warn")
+        self.assertIn("unseen error events: 2", text)
+        database.event("owner_action", {"action": "seen", "events": [e["id"] for e in database.events(kind="run_error")]})
+        status, text = self.check()
+        self.assertEqual(status, "ok")
+        self.assertIn("unseen error events: 0", text)
+
+    def test_the_oldest_run_whose_files_are_kept_is_named(self):
+        os.makedirs(self.state, mode=0o700)
+        now = [1_000_000]
+        database = store.Store(os.path.join(self.state, "switchyard.sqlite3"), clock=lambda: now[0])
+        self.addCleanup(database.close)
+        for n, run_id in enumerate(("aaaaaaaa-gone", "bbbbbbbb-kept", "cccccccc-kept")):
+            now[0] += 100
+            database.start_run(run_id, "ex", str(n), {}, "claude", "/w", f"b{n}", "base")
+        for run_id in ("bbbbbbbb-kept", "cccccccc-kept"):
+            os.makedirs(os.path.join(self.state, "logs", run_id))
+        self.assertIn("oldest run with files: bbbbbbbb (ex/1,", self.check()[1])
+
+    def test_warnings_only_exit_0_and_print_the_report(self):
+        self.log_file(3_000_000)
+        self.write_config(extra="[retention]\nlog_max_mb = 2")
+        out = io.StringIO()
+        with mock.patch.object(doctor, "CHECKS", tuple(c for c in doctor.CHECKS if c.name == "logs")):
+            self.assertEqual(doctor.run(self.config, out=out), 0)
+        self.assertIn("warn  logs: log: file", out.getvalue())
+        self.log_file(10)
+        out = io.StringIO()
+        with mock.patch.object(doctor, "CHECKS", tuple(c for c in doctor.CHECKS if c.name == "logs")):
+            self.assertEqual(doctor.run(self.config, out=out), 0)
+        self.assertIn("ok    logs: log: file", out.getvalue())
 
 
 class Service(Temp):

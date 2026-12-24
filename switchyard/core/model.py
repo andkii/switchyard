@@ -131,6 +131,13 @@ class Limits:                      # [limits]; initial values of design section 
 
 
 @dataclass(frozen=True)
+class Retention:                   # [retention] (docs/designs/observability.md 4.4); 0 switches a rule off
+    run_files_days: int = 30           # logs/<run id>/ of a run that ended longer ago is removed
+    events_days: int = 180             # events of a kind with keep = false older than this are deleted
+    log_max_mb: int = 50               # a log that is a regular file over this size makes doctor warn; the file is never touched
+
+
+@dataclass(frozen=True)
 class Task:                        # from the tracker command, section 6.3
     ref: str
     key: str

@@ -11,6 +11,7 @@ from . import credentials
 SOURCES = ("collector", "scheduler", "tracker", "store", "runner", "workflow", "retention", "web")
 MAX_MESSAGE = 2000          # characters of a message kept; the rest is counted in `…(+N)`
 SECRETS_TTL_S = 5           # the provider is called at most this often
+DESTINATION_FILE = "log-destination.json"    # in state_dir: {pid, started_at, kind, path}, where the server logs (observability.md 4.5)
 
 _write_lock = threading.Lock()      # one line at a time, so two threads never interleave
 _secrets_lock = threading.Lock()    # guards the four names below; never held while the provider runs

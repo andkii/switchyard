@@ -4,7 +4,7 @@
 
 export const WORK_KINDS = ["design", "investigate", "implement", "fix", "review", "check"];
 
-const FREE_TOP = ["usage", "limits", "ask", "term", "work"];
+const FREE_TOP = ["usage", "limits", "ask", "term", "work", "retention"];
 
 const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
 
@@ -86,6 +86,7 @@ const SECTIONS = [
   {id: "work", title: "Models and effort per kind of work", open: true},
   {id: "projects", title: "Projects", open: true},
   {id: "limits", title: "Concurrency and size limits"},
+  {id: "retention", title: "Retention"},
   {id: "agents", title: "Agents"},
   {id: "pipelines", title: "Pipelines and their stages"},
   {id: "workflows", title: "Design workflow"},

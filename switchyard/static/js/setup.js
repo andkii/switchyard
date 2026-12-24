@@ -158,7 +158,7 @@ function readyBlock() {
     try {
       const r = await api("/api/setup/checks" + (withHooks ? "?hooks=1" : ""));
       const rows = r.checks.map(c => el("div", {class: "cred-check"}, el("span", {class: "src " + (c.status === "ok" ? "stored" : "unset")}, c.status),
-        el("span", null, c.name), c.problem ? el("span", {class: "muted"}, c.problem + (c.status === "fail" || c.status === "warn" ? ` (fix: ${c.fix})` : "")) : null));
+        el("span", null, c.name), c.problem || c.detail ? el("span", {class: "muted"}, (c.problem || c.detail) +(c.status === "fail" || c.status === "warn" ? ` (fix: ${c.fix})` : "")) : null));
       const extra = [];
       const hooksRow = r.checks.find(c => c.name === "git hooks");
       if (hooksRow && hooksRow.status !== "ok") extra.push(...r.hooks.filter(h => !h.current || (hooksRow.problem || "").includes(h.project + ":")).map(hooksAction));

@@ -14,7 +14,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from pydantic.json_schema import JsonDict
 
 from ..core import enforce
-from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults, TestCommand as TestDefaults
+from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults, Retention as RetentionDefaults, TestCommand as TestDefaults
 
 UNMODELLED = ("laws",)
 NAME_PATTERN = r"[A-Za-z0-9_-]+"          # a pipeline's name, a project's default kind
@@ -129,6 +129,21 @@ class Limits(Model):
     max_auto_runs_per_day: Positive = Field(_LIMITS.max_auto_runs_per_day, title="Runs the scheduler may start in 24 hours")
     stall_seconds: Positive = Field(_LIMITS.stall_seconds, title="Quiet time before a stage is flagged (seconds)",
                                     description="A running stage whose agent has written nothing for this long is shown as possibly stuck. Nothing is stopped: the stage's own caps decide.")
+
+
+_RETENTION = RetentionDefaults()
+
+
+class Retention(Model):
+    run_files_days: Annotated[int, Field(ge=0, le=3650)] = Field(
+        _RETENTION.run_files_days, title="Keep a run's files (days)",
+        description="The agent output of a run that ended longer ago is removed; the run itself stays. 0 means never.")
+    events_days: Annotated[int, Field(ge=0, le=3650)] = Field(
+        _RETENTION.events_days, title="Keep diagnostic events (days)",
+        description="Older diagnostic events are deleted, errors included; the record of runs and your decisions stays. 0 means never.")
+    log_max_mb: Annotated[int, Field(ge=0, le=100000)] = Field(
+        _RETENTION.log_max_mb, title="Warn when the log file is over (MB)",
+        description="Doctor warns when a log that is a file passes this; the file is never touched. 0 means no check.")
 
 
 class WriteRole(Model):
@@ -344,6 +359,7 @@ class Settings(Model):
     limits: Limits = Field(default_factory=Limits)
     ask: Ask = Field(default_factory=Ask)
     term: Term = Field(default_factory=Term)
+    retention: Retention = Field(default_factory=Retention)
     agents: dict[AgentName, Agent] = Field({}, title="Agents")
     trackers: dict[NonEmpty, Tracker] = Field({}, title="Trackers")
     projects: list[Project] = Field([], title="Projects")
