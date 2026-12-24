@@ -65,7 +65,7 @@ def query(store, *, run=None, task=None, kind=(), since=None, errors=False, limi
     if errors:
         clauses.append("level = 'error'")
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = store.db.execute(f"SELECT * FROM events{where} ORDER BY id DESC LIMIT ?", [*args, max(1, min(int(limit), MAX_LIMIT))]).rows
+    rows = store.db.execute(f"SELECT * FROM events{where} ORDER BY id DESC LIMIT ?", [*args, max(0, min(int(limit), MAX_LIMIT))]).rows
     seen = seen_ids(store)
     return [_row(r, seen) for r in rows]
 
@@ -98,7 +98,7 @@ def _directory_bytes(path):
 def runs_listing(store, state_dir, *, task=None, project=None, outcome=None, since=None, limit=20):
     """Runs newest first (by start). `task`: the key (`run_task`), whatever the case; `project`: the id; `since`: epoch seconds, compared with
     `started_at`; `outcome`: matches `status`; `limit`: at most MAX_LIMIT. Each row is the run row's columns plus `status` (the outcome,
-    or for a run without one `waiting` when its last stage is `needs_input`, else `running`), `logs_path` and `logs_bytes` (None
+    or for a run without one `waiting` when its last stage is `needs_input` and no answer is on its way, else `running`), `logs_path` and `logs_bytes` (None
     when `state_dir/logs/<id>` does not exist) and `worktree_exists`."""
     clauses, args = [], []
     if project is not None:
@@ -108,16 +108,19 @@ def runs_listing(store, state_dir, *, task=None, project=None, outcome=None, sin
         clauses.append("started_at >= ?")
         args.append(int(since))
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    limit = max(1, min(int(limit), MAX_LIMIT))
+    limit = max(0, min(int(limit), MAX_LIMIT))
     out = []
     for row in store.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at DESC, id DESC", args).rows:
+        if len(out) == limit:
+            break
         run = dict(row)
         if task is not None and run_task(run).lower() != task.lower():
             continue
         status = run["outcome"]
         if not status:                  # the last stage, as the runner reads it: an answered question leaves its `needs_input` row behind
             stages = store.stages(run["id"])
-            status = "waiting" if stages and stages[-1]["status"] == "needs_input" else "running"
+            asked = run["pending_answer"] is None and stages and stages[-1]["status"] == "needs_input"       # an answer on its way: it does not wait
+            status = "waiting" if asked else "running"
         if outcome is not None and status != outcome:
             continue
         logs_path = os.path.join(state_dir, "logs", run["id"])
@@ -125,6 +128,4 @@ def runs_listing(store, state_dir, *, task=None, project=None, outcome=None, sin
             logs_path = None
         out.append(dict(run, status=status, logs_path=logs_path, logs_bytes=None if logs_path is None else _directory_bytes(logs_path),
                         worktree_exists=os.path.isdir(run["worktree"])))
-        if len(out) == limit:
-            break
     return out

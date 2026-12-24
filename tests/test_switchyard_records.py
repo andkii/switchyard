@@ -7,18 +7,21 @@ import io
 import json
 import os
 import socket
+import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 
 from switchyard.__main__ import main  # noqa: E402
 from switchyard.core import logs  # noqa: E402
-from switchyard.runs import store  # noqa: E402
+from switchyard.runs import records, store  # noqa: E402
 
 RUN_A = "aaaa1111-0000-4000-8000-000000000001"
 RUN_B = "aaaa2222-0000-4000-8000-000000000002"
@@ -167,6 +170,92 @@ class Events(Base):
             self.assertEqual((code, lines), (2, []), argv)
             self.assertIn(argv[0], err)
 
+    def test_a_limit_under_1_is_refused_and_over_500_is_capped(self):
+        for command in ("events", "runs"):
+            for value in ("0", "-5", "x"):
+                code, lines, err = self.run_main(command, "--limit", value)
+                self.assertEqual((code, lines), (2, []), (command, value))
+                self.assertIn("--limit", err)
+        s = self.open()
+        with s.transaction():
+            for _ in range(records.MAX_LIMIT):
+                s.event("usage", {"agent": "claude"})
+        self.assertEqual(len(self.rows("--limit", "1000")), 500)
+        for value in (0, -5):
+            self.assertEqual(records.query(s, limit=value), [])
+            self.assertEqual(records.runs_listing(s, self.state, limit=value), [])
+
+    def test_a_closed_output_ends_with_one_line_and_1(self):
+        for command in ("events", "runs"):
+            read_end, write_end = os.pipe()
+            os.close(read_end)              # what `head` does once it has its lines
+            err = io.StringIO()
+            with os.fdopen(write_end, "w") as out, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main([command, "--json", "--config", self.config])
+            self.assertEqual((code, err.getvalue()), (1, "switchyard: the output was closed before the end of the listing\n"), command)
+
+
+class Unreadable(Base):
+    def assert_one_line(self, command, reason):
+        code, lines, err = self.run_main(command)
+        self.assertEqual((code, lines), (1, []), command)
+        self.assertEqual(err, f"cannot read the store at {self.path}: {reason}\n")
+
+    def test_a_file_that_is_no_database(self):
+        os.makedirs(self.state)
+        with open(self.path, "w") as f:
+            f.write("not a database\n" * 100)
+        for command in ("events", "runs"):
+            self.assert_one_line(command, "file is not a database")
+
+    def test_a_read_that_fails(self):
+        self.open()
+        for command, name in (("events", "query"), ("runs", "runs_listing")):
+            with mock.patch.object(records, name, side_effect=sqlite3.OperationalError("database is locked")):
+                self.assert_one_line(command, "database is locked")
+
+
+class OldStore(Base):
+    """A store made before the stages, runs and events tables gained their columns."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.state)
+        db = sqlite3.connect(self.path)
+        db.executescript(store.SCHEMA)          # the columns added at open are not in it
+        db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at) "
+                   "VALUES (?, 'ex', 'r1', '{}', 'claude', '/w', 'b', 'c', 1)", (RUN_A,))
+        db.execute("INSERT INTO events (at, run_id, kind, data) VALUES (1, ?, 'run_started', '{}')", (RUN_A,))
+        db.commit()
+        db.close()
+
+    def test_events_and_runs_read_it(self):
+        for command, key in (("events", "run_id"), ("runs", "id")):
+            code, lines, err = self.run_main(command, "--json")
+            self.assertEqual(code, 0, err)
+            self.assertEqual([json.loads(line)[key] for line in lines], [RUN_A], command)
+
+    def test_an_open_while_another_process_adds_the_columns_waits(self):
+        other = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("ALTER TABLE stages ADD COLUMN pid INTEGER")          # the first column an open adds to this store
+        failed = []
+
+        def open_it():
+            try:
+                store.Store(self.path).close()
+            except Exception as err:
+                failed.append(err)
+
+        opening = threading.Thread(target=open_it)
+        opening.start()
+        time.sleep(0.5)                 # time for it to reach the column the other has not committed yet
+        other.execute("COMMIT")
+        opening.join(20)
+        self.assertFalse(opening.is_alive())
+        self.assertEqual(failed, [])
+
 
 class NoStore(Base):
     def test_a_missing_store_exits_1_and_is_not_created(self):
@@ -239,6 +328,21 @@ class Runs(Base):
         self.assertEqual(listed("--limit", "2"), [1, 2])
         self.assertEqual(listed("--outcome", "running", "--limit", "1"), [4])        # the limit counts what matches
         self.assertEqual(listed("--task", "SWYD-4", "--project", "ex", "--outcome", "running", "--since", "2020-06-01"), [4])
+
+    def test_a_run_whose_answer_is_on_its_way_is_running(self):
+        s = self.open()
+        with s.transaction():
+            s.set_position(self.ids[2], "waiting")
+        self.assertTrue(s.begin_answer(self.ids[2], 0, "yes"))          # the asking stage's row is still the last one
+        for outcome, expected in (("waiting", []), ("running", self.ids[2:])):
+            code, lines, err = self.run_main("runs", "--json", "--outcome", outcome)
+            self.assertEqual(code, 0, err)
+            self.assertEqual([json.loads(line)["id"] for line in lines], expected, outcome)
+
+    def test_the_limit_is_capped(self):
+        with mock.patch.object(records, "MAX_LIMIT", 2):
+            code, lines, err = self.run_main("runs", "--limit", "9")
+        self.assertEqual((code, len(lines)), (0, 2), err)
 
     def test_json_keys(self):
         code, lines, _ = self.run_main("runs", "--json")

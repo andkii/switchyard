@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 from datetime import datetime
@@ -39,6 +40,17 @@ def run_id(text):
         raise argparse.ArgumentTypeError(str(err)) from None
 
 
+def limit(text):
+    """The argparse type of `--limit`: a count of 1 or more (`records` caps it at MAX_LIMIT)."""
+    try:
+        count = int(text)
+    except ValueError:
+        count = 0
+    if count < 1:
+        raise argparse.ArgumentTypeError(f"not a whole number of 1 or more: {text!r}")
+    return count
+
+
 def _stamp(at):
     return datetime.fromtimestamp(at).astimezone().strftime("%Y-%m-%d %H:%M:%S%z")
 
@@ -70,17 +82,30 @@ def run_line(row):
 
 
 def _report(state_dir, as_json, read, line):
-    """Print the rows `read(store)` gives, one line each; 1 when there is no store, which is not made."""
+    """Print the rows `read(store)` gives, one line each; 1 when there is no store (which is not made), when it cannot be
+    read, or when the output is closed before the last line."""
     path = os.path.join(state_dir, "switchyard.sqlite3")
     if not os.path.isfile(path):
         print(f"no store at {path}: nothing has been recorded yet", file=sys.stderr)
         return 1
-    store = Store(path)
     try:
-        for row in read(store):
+        store = Store(path)
+        try:
+            rows = read(store)
+        finally:
+            store.close()
+    except sqlite3.Error as err:
+        print(logs.one_line(f"cannot read the store at {path}: {err}"), file=sys.stderr)
+        return 1
+    try:
+        for row in rows:
             print(json.dumps(row) if as_json else line(row))
-    finally:
-        store.close()
+        sys.stdout.flush()              # a short listing is still in the buffer: a closed pipe must show here, not at exit
+    except BrokenPipeError:
+        # `head` and the like: what is left goes nowhere, so that the flush at exit does not fail too (Python's `signal` docs, SIGPIPE)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        print("switchyard: the output was closed before the end of the listing", file=sys.stderr)
+        return 1
     return 0
 
 

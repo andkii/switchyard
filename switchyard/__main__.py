@@ -29,7 +29,7 @@ def main(argv=None):
         listing.add_argument("--task", metavar="KEY", help="only this task")
         listing.add_argument("--since", type=history.when, metavar="WHEN",
                              help="only since then: 30m, 2h, 7d, 2026-12-18 or 2026-12-18T10:00 (local time)")
-        listing.add_argument("--limit", type=int, default=limit, metavar="N", help=f"at most N (default {limit}, at most 500)")
+        listing.add_argument("--limit", type=history.limit, default=limit, metavar="N", help=f"at most N, 1 or more (default {limit}, at most 500)")
         listing.add_argument("--json", action="store_true", help="one JSON object per line")
     events_parser.add_argument("--run", type=history.run_id, metavar="ID", help="only this run: its id or the first 4 or more digits of it")
     events_parser.add_argument("--kind", action="append", metavar="KIND", help="only this kind of event; may be repeated")
