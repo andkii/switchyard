@@ -560,6 +560,8 @@ class Workflows:
             row = self.get(workflow_id)
             if row["ended_at"]:
                 raise WorkflowError(f"the workflow is {row['state']}: nothing to stop")
+            if self.runner.restarting:                       # its run could not be stopped now (`Runner.stop`)
+                raise WorkflowError("the server is restarting to apply settings")
             for run in self.store.runs(active_only=True):
                 if run["workflow_id"] == workflow_id:
                     self.runner.stop(run["id"])

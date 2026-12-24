@@ -9,6 +9,7 @@ import signal
 import threading
 import time
 
+from ...agents import selftest
 from ...agents.drivers import claude
 from .types import Active, descendants, kill_descendants, process_start
 from .base import RunnerBase
@@ -31,7 +32,10 @@ class Recovery(RunnerBase):
             if self.resume(run):
                 continue
             if run["pending_answer"] is not None:
-                if (self.store.stages(run["id"]) or [{}])[-1].get("status") == "needs_input" and self.answer_unusable(run):
+                rows = self.store.stages(run["id"])
+                if rows and self.store.drop_unstarted_stage(run["id"], rows[-1]["seq"]):          # the continuation waited at the usage gate: it never started
+                    rows.pop()
+                if rows and rows[-1]["status"] == "needs_input" and self.answer_unusable(run):
                     continue
                 self.store.clear_answer(run["id"])           # a continuation that cannot be used: the run fails below, as a lost stage did before
             self.store.failure("run_error", {"error": "the server stopped while this run was active"}, run["id"])
@@ -182,7 +186,7 @@ class Recovery(RunnerBase):
             return None
 
     def answer_unusable(self, run):
-        """The owner's answer was stored and its stage never got a row, and the run cannot be resumed now (the server's config or marker changed):
+        """The owner's answer was stored and its stage never started, and the run cannot be resumed now (the server's config or marker changed):
         the run waits again and the owner can answer again, instead of the answer, and the run, being lost. True when it was put back."""
         self.store.failure("run_error", {"error": "the owner's answer could not be used after the restart: the run waits for it again"}, run["id"])
         self.store.cancel_answer(run["id"])
@@ -227,19 +231,51 @@ class Recovery(RunnerBase):
                                    "stages_kept": len(self.store.stages(run_id)), **({"ending": True} if ending else {"setup": True} if setting_up else {"answer": True} if answering is not None else {})}, run_id)
         return True
 
-    def begin_restart(self):
-        """True and no run may start from now on, when no run is active or setting up; else False and nothing changes.
-        A run waiting for an answer holds no thread and does not count."""
+    def busy(self):
+        """True while a run is active and does anything but wait at the usage gate (docs/designs/usage-limit.md U8); one the owner has stopped is on
+        its way out of the gate. A run waiting for an answer holds no thread and does not count."""
         with self.lock:
-            if self.active:
+            return any(not active.at_gate or active.stop.is_set() for active in self.active.values())
+
+    def begin_restart(self):
+        """True and no run may start, leave the usage gate or be stopped from now on, when none is `busy`; else False and nothing changes.
+        Under `start_lock`, where a stage passes the gate and starts, so none does between the check and the flag."""
+        with self.start_lock, self.lock:
+            if self.busy():
                 return False
             self.restarting = True
             return True
 
+    def stranded(self, run, saved):
+        """Why a run that waits (for an answer, or at the usage gate) could not go on after a restart with the config `saved`, or None. One at the
+        gate goes on by itself at the start, so what `try_resume` would refuse then is asked now: its stages, and the selftest marker."""
+        at_gate = run["id"] in self.active
+        head = f"run {run['id'][:8]} waits {'at the usage gate' if at_gate else 'for an answer'}, but "
+        try:
+            _, _, pipeline = self.context(run, saved)
+        except (LookupError, ValueError, TypeError, StopIteration):
+            return head + f"its project or pipeline is not in the saved config: {'wait for it' if at_gate else 'answer'} or stop it first"
+        if not at_gate:
+            return None
+        try:
+            if run["pending_answer"] is not None:
+                self.spec_of(pipeline, self.store.stages(run["id"])[-1])       # its stage is there: the session is continued whatever else changed
+            elif self.resume_point(run, pipeline) is None:
+                raise LookupError("no resume point")
+        except (LookupError, StopIteration):
+            return head + "the stages of its pipeline changed in the saved config: wait for it or stop it first"
+        if not selftest.marker_current(saved):
+            return head + "the saved config needs a new selftest, without which it could not go on: wait for it or stop it first"
+        return None
+
     def shutdown(self):
-        """At server stop: kill every stage process group, so no agent goes on spending plan usage with nobody to record it."""
-        with self.lock:
+        """At server stop: kill every stage process group, so no agent goes on spending plan usage with nobody to record it. A stage that waits at
+        the usage gate has no process: its thread leaves it as it is and the next start goes on with it (docs/designs/usage-limit.md U8), unless the
+        owner had stopped the run before. Under `start_lock`: a process is either started and killed here, or never started."""
+        with self.start_lock, self.lock:
             for active in self.active.values():
+                if not active.stop.is_set():
+                    active.closed = True
                 active.stop.set()
                 active.kill()
 

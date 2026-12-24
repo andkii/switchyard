@@ -77,11 +77,14 @@ class OwnerActions(RunnerBase):
         return {"reviewed": run_id}
 
     def stop(self, run_id):
-        with self.lock:
+        with self.lock:                          # the flag is set under the lock: a restart sees a run that waits, or one that was stopped
             active = self.active.get(run_id)
+            if self.restarting or (active is not None and active.closed):        # a run that ends now would be cut off by the exec; it waits, and is there after it
+                return {"error": "the server is stopping or restarting: stop the run once it is back"}
+            if active is not None:
+                self.event("owner_action", {"action": "stop"}, run_id)
+                active.stop.set()
         if active is not None:
-            self.event("owner_action", {"action": "stop"}, run_id)
-            active.stop.set()
             active.kill()
             return {"stopping": run_id}
         with self.lock:                          # one of stop and answer wins; the other finds the run changed

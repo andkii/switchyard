@@ -8,6 +8,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -15,6 +17,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
+from switchyard.agents import selftest
 from switchyard.core import logs
 from switchyard.integrations import githost, tracker
 from switchyard.runs import verdict, workflow
@@ -444,6 +447,23 @@ class Design(DesignBase):
             if t["to_state"] in owner_only:
                 self.assertEqual(t["actor"], "owner", t)
         self.assertNotIn("switchyard", [t["actor"] for t in self.r.store.transitions_of(wid) if t["to_state"] in ("revising", "approved")])
+
+    def test_a_design_run_that_waits_at_the_usage_gate_does_not_block_a_restart(self):
+        caller = threading.current_thread()                    # the dispatch passes the gate, the stage waits at it
+        self.r.usage_gate = lambda agent: None if threading.current_thread() is caller else "over the ceiling"
+        run_id = self.flows.start("ex", "1")["run_id"]
+        deadline = time.monotonic() + 20
+        while not self.r.active[run_id].at_gate:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        with mock.patch.object(selftest, "marker_current", return_value=True):
+            self.assertIsNone(self.r.stranded(self.r.store.run(run_id), self.r.config))       # its pipeline is its phase's: `feature` names a workflow, not a pipeline
+        self.assertTrue(self.r.begin_restart())
+        with self.assertRaisesRegex(workflow.WorkflowError, "restarting"):
+            self.flows.stop(self.r.store.run(run_id)["workflow_id"])
+        self.r.shutdown()
+        self.r.join(run_id, 15)
+        self.assertIsNone(self.r.store.run(run_id)["ended_at"])
 
 
 class Children(DesignBase):

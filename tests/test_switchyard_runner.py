@@ -746,6 +746,8 @@ class Hardening(Base):
         r.shutdown()
         self.assertIsNotNone(proc.wait(10))
         r.join(out["run_id"], 15)
+        self.assertEqual(r.store.run(out["run_id"])["outcome"], "stopped")          # only a stage that waits at the usage gate is left (AtTheGate)
+        self.assertEqual([s["status"] for s in r.store.stages(out["run_id"])], ["stopped"])
 
 
 class Caps(Base):
@@ -1751,6 +1753,132 @@ class AnswerLoss(Dying):
         self.die_before_the_answer_stage(r)
         r.answer(run_id, "first", wait=True)
         self.assertIn("not waiting", r.answer(run_id, "second", wait=True)["error"])          # the first answer is on its way
+
+
+class AtTheGate(Dying):
+    """A stage that waits at the usage gate when the server stops or dies is gone on with by the next one (docs/designs/usage-limit.md U8, section 5)."""
+
+    asked = AnswerLoss.asked
+
+    def refuse(self, r):
+        """The gate refuses the stages of `r`, not the dispatch, which this thread makes. `self.dies`: the server dies at the next check."""
+        caller, self.dies = threading.current_thread(), False
+
+        def gate(agent):
+            if threading.current_thread() is caller:
+                return None
+            if self.dies:
+                r.finish = lambda *a, **k: None                          # a killed process runs no `finally`
+                r.store.set_position = lambda *a, **k: None
+                raise Died()
+            return "over the ceiling"
+        r.usage_gate = gate
+
+    def held(self, r, run_id):
+        deadline = time.monotonic() + 20
+        while not (run_id in r.active and r.active[run_id].at_gate):
+            self.assertLess(time.monotonic(), deadline, r.store.stages(run_id))
+            time.sleep(0.02)
+
+    def rows(self, r, run_id):
+        return [(s["name"], s["status"]) for s in r.store.stages(run_id)]
+
+    def answered(self):
+        """A run whose owner's answer waits at the gate."""
+        r, run_id = self.asked()
+        self.refuse(r)
+        r.answer(run_id, "take the second one")
+        self.held(r, run_id)
+        run = r.store.run(run_id)
+        self.assertEqual((run["ended_at"], run["pending_answer"]), (None, "take the second one"))           # it has its row, and the text is still stored
+        self.assertEqual(self.rows(r, run_id), [("author", "needs_input"), ("answer:author", "queued")])
+        return r, run_id
+
+    def goes_on_with_the_answer(self, r, run_id):
+        self.assertIsNone(r.store.run(run_id)["ended_at"])
+        self.assertEqual(r.store.run(run_id)["pending_answer"], "take the second one")
+        self.assertEqual(self.records("answer"), [])
+        session = r.store.stages(run_id)[0]["session_id"]
+        r2 = self.reopen(r, run_id)
+        run = r2.store.run(run_id)
+        self.assertEqual((run["outcome"], run["pending_answer"]), ("review_ready", None))
+        self.assertEqual(self.rows(r2, run_id), [("author", "needs_input"), ("answer:author", "succeeded"), ("review", "succeeded")])
+        answers = self.records("answer")
+        self.assertEqual([a["prompt"] for a in answers], ["take the second one"])                          # once, in the owner's words
+        self.assertEqual(answers[0]["argv"][answers[0]["argv"].index("--resume") + 1], session)
+        self.assertEqual(len(self.records("author")), 1)
+
+    def test_a_server_that_dies_while_an_answer_waits_leaves_a_run_that_the_next_one_continues(self):
+        r, run_id = self.answered()
+        self.dies = True
+        r.join(run_id, 15)
+        self.goes_on_with_the_answer(r, run_id)
+
+    def test_an_orderly_stop_while_an_answer_waits_leaves_a_run_that_the_next_server_continues(self):
+        r, run_id = self.answered()
+        r.shutdown()
+        r.join(run_id, 15)
+        self.assertNotIn(run_id, r.active)
+        self.goes_on_with_the_answer(r, run_id)
+
+    def test_an_orderly_stop_while_an_ordinary_stage_waits_ends_no_run(self):
+        r = self.make()
+        self.refuse(r)
+        run_id = r.dispatch("ex", "1")["run_id"]
+        self.held(r, run_id)
+        r.shutdown()
+        r.join(run_id, 15)
+        run = r.store.run(run_id)
+        self.assertEqual((run["ended_at"], run["phase"], run["pending_outcome"]), (None, "stages", None))
+        self.assertEqual(self.rows(r, run_id), [("author", "queued")])
+        self.assertEqual(len(self.comments("1")), 1)                                  # the start comment: nothing told the ticket of an end
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r2, run_id), [("author", "succeeded"), ("review", "succeeded")])
+        self.assertEqual(len(self.records("author")), 1)
+        self.assertEqual([e["data"]["stage"] for e in r2.store.events(run_id, "run_resumed")], ["author"])
+
+    def test_the_text_of_an_answer_goes_when_its_process_has_started(self):
+        r, run_id = self.asked()
+        self.behavior({"answer": {"text": "done", "sleep": 30}})
+        r.answer(run_id, "take the second one")
+        deadline = time.monotonic() + 20
+        while r.store.stages(run_id)[-1]["status"] != "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        self.assertIsNone(r.store.run(run_id)["pending_answer"])
+        r.stop(run_id)
+        r.join(run_id, 20)
+
+    def test_an_answer_that_waited_and_cannot_be_used_after_the_restart_is_asked_for_again(self):
+        r, run_id = self.answered()
+        r.shutdown()
+        r.join(run_id, 15)
+        r2 = self.reopen(r, run_id, marker=False)                                     # the selftest marker is stale: no stage may start
+        run = r2.store.run(run_id)
+        self.assertEqual((run["ended_at"], run["phase"], run["pending_answer"]), (None, "waiting", None))
+        self.assertEqual(self.rows(r2, run_id), [("author", "needs_input")])
+        self.assertIsNotNone(r2.waiting_run(run_id))
+
+    def test_the_owners_stop_ends_a_waiting_run_even_when_the_server_stops_right_after(self):
+        r, run_id = self.answered()
+        self.assertEqual(r.stop(run_id), {"stopping": run_id})
+        r.shutdown()
+        r.join(run_id, 20)
+        run = r.store.run(run_id)
+        self.assertEqual((run["outcome"], run["pending_answer"]), ("stopped", None))
+        self.assertEqual(self.rows(r, run_id), [("author", "needs_input"), ("answer:author", "stopped")])
+        self.assertEqual(self.records("answer"), [])
+
+    def test_the_owners_stop_ends_an_ordinary_waiting_run(self):
+        r = self.make()
+        self.refuse(r)
+        run_id = r.dispatch("ex", "1")["run_id"]
+        self.held(r, run_id)
+        r.stop(run_id)
+        r.join(run_id, 20)
+        self.assertEqual(r.store.run(run_id)["outcome"], "stopped")
+        self.assertEqual((self.rows(r, run_id), self.records()), ([("author", "stopped")], []))
 
 
 class SetupSteps(Dying):

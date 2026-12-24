@@ -389,13 +389,13 @@ class Server(ThreadingHTTPServer):
             return "the port is 0 (any free port): a new process would get another one"
         if self.restarting:
             return "already restarting"
-        if self.runner is not None and self.runner.active:
+        if self.runner is not None and self.runner.busy():
             enabled = self.scheduler is not None and self.scheduler.enabled
             return "a run is active or being set up: wait for it or stop it" + (" (pause auto-dispatch first, or it starts more)" if enabled else "")
         return None
 
     def exec_self(self):
-        """The end of a restart: every stage is killed (none is running), terminals closed, then the same program again, in this process."""
+        """The end of a restart: every stage is killed (none is running; one that waits at the usage gate is left for the new process), terminals closed, then the same program again, in this process."""
         if self.scheduler is not None:
             self.scheduler.stop()
         if self.runner is not None:

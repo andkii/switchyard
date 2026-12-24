@@ -72,6 +72,8 @@ class Active:
         self.run_id = run_id               # the run its process belongs to, for the log
         self.proc = None
         self.stop = threading.Event()
+        self.closed = False                # the server's orderly stop set `stop`, not the owner: a stage that waits at the usage gate is left for the next start
+        self.at_gate = False               # its stage waits at the usage gate (set under `Runner.start_lock`): it has a `queued` row and no process
         self.killed_for = None             # "wall_clock" or "guard_missing", set by the runner that killed it
         self.tool = None                   # the name of the tool the agent has called and not yet had the result of, from the stream; only the name, kept in memory
         self.tokens = None                 # (input, cache write, cache read) of the messages of the stage so far, from the stream; counts only, kept in memory (SWYD-35)

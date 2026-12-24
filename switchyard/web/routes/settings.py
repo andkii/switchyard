@@ -3,7 +3,6 @@
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
-import json
 import subprocess
 import threading
 from dataclasses import asdict
@@ -83,7 +82,7 @@ class SettingsRoutes(RouteBase):
                                     "selftest_needed": not selftest.marker_current(plan["config"])})
 
     def restart(self):
-        """POST /api/restart: re-exec the server with the saved overlay, when nothing is running (workflow.md 5C.2)."""
+        """POST /api/restart: re-exec the server with the saved overlay, when nothing is running but runs that wait at the usage gate (workflow.md 5C.2)."""
         server = self.server
         why = server.restart_blocker()
         if why:
@@ -102,18 +101,13 @@ class SettingsRoutes(RouteBase):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     def orphaned_runs(self):
-        """Why a restart would strand a waiting run: its project or pipeline is gone from the saved config. None when all are there."""
+        """Why a restart would strand a waiting run (`Runner.stranded`): its project or pipeline is gone from the saved config, for one. None when
+        every one can go on."""
         try:
             saved = config_module.load(self.server.config_path)
         except config_module.ConfigError as err:
             return f"the saved config is not valid: {err}"
-        projects = {p.id: p for p in saved.projects}
-        for run in self.runner.store.runs(active_only=True):
-            project = projects.get(run["project"])
-            kind = (json.loads(run["task_snapshot"]).get("kind") or project.default_kind) if project else None
-            if project is None or kind not in saved.pipelines:
-                return f"run {run['id'][:8]} waits for an answer, but its project or pipeline is not in the saved config: answer or stop it first"
-        return None
+        return next((why for run in self.runner.store.runs(active_only=True) if (why := self.runner.stranded(run, saved))), None)
 
     def show_credentials(self):
         """GET /api/credentials: which of the declared credentials are set (never a value)."""
