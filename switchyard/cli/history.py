@@ -81,12 +81,33 @@ def run_line(row):
     return "  ".join(logs.one_line(column) for column in columns)
 
 
+def _discard(stream):
+    """Send what is left for a closed `stream` nowhere, so that the flush at exit does not fail too (Python's `signal` docs, SIGPIPE)."""
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, stream.fileno())
+    os.close(null)
+
+
+def _say(text):
+    """One line on stderr, which may be the same closed pipe as stdout (`2>&1 | head`): then nobody is there to read it."""
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except BrokenPipeError:
+        _discard(sys.stderr)
+
+
+def _encodable(text):
+    """`text` with what the encoding of stdout does not have written as `\\u....`."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return text.encode(encoding, "backslashreplace").decode(encoding)
+
+
 def _report(state_dir, as_json, read, line):
     """Print the rows `read(store)` gives, one line each; 1 when there is no store (which is not made), when it cannot be
     read, or when the output is closed before the last line."""
     path = os.path.join(state_dir, "switchyard.sqlite3")
     if not os.path.isfile(path):
-        print(f"no store at {path}: nothing has been recorded yet", file=sys.stderr)
+        _say(f"no store at {path}: nothing has been recorded yet")
         return 1
     try:
         store = Store(path)
@@ -95,16 +116,15 @@ def _report(state_dir, as_json, read, line):
         finally:
             store.close()
     except sqlite3.Error as err:
-        print(logs.one_line(f"cannot read the store at {path}: {err}"), file=sys.stderr)
+        _say(logs.one_line(f"cannot read the store at {path}: {err}"))
         return 1
     try:
         for row in rows:
-            print(json.dumps(row) if as_json else line(row))
+            print(json.dumps(row) if as_json else _encodable(line(row)))
         sys.stdout.flush()              # a short listing is still in the buffer: a closed pipe must show here, not at exit
-    except BrokenPipeError:
-        # `head` and the like: what is left goes nowhere, so that the flush at exit does not fail too (Python's `signal` docs, SIGPIPE)
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        print("switchyard: the output was closed before the end of the listing", file=sys.stderr)
+    except BrokenPipeError:             # `head` and the like
+        _discard(sys.stdout)
+        _say("switchyard: the output was closed before the end of the listing")
         return 1
     return 0
 

@@ -45,11 +45,12 @@ class Approvals:
     def command(self, project):
         return self.config.trackers[project.tracker]
 
-    def open_task(self, project, task_ref):
+    def open_task(self, project, task_ref, action):
+        """The task as the tracker has it now, when it is open. `action` (approve or withdraw) names the failure of the read."""
         try:
             task = tracker.fetch_task(self.command(project), project.tracker_project, task_ref)
         except (tracker.TrackerError, ValueError) as err:
-            self.store.failure("tracker_error", {"what": "approve: fetch", "project": project.id, "task_ref": task_ref, "error": str(err)},
+            self.store.failure("tracker_error", {"what": f"{action}: fetch", "project": project.id, "task_ref": task_ref, "error": str(err)},
                                task=task_ref)
             raise ApprovalError(502, f"the task could not be read from the tracker: {err}") from None
         if task.category not in OPEN_CATEGORIES:
@@ -59,12 +60,12 @@ class Approvals:
     def approve(self, project_id, task_ref, by="owner", run_id=None, rule=None):
         """Approve a task: the record first, then the tracker's copy. {key, mirrored, mirror_error?}."""
         project = self.project(project_id)
-        task = self.open_task(project, task_ref)
+        task = self.open_task(project, task_ref, "approve")
         return self.change(project, task, "approved", by, run_id, rule)
 
     def withdraw(self, project_id, task_ref):
         project = self.project(project_id)
-        task = self.open_task(project, task_ref)
+        task = self.open_task(project, task_ref, "withdraw")
         return self.change(project, task, "withdrawn", "owner", None, None)
 
     def change(self, project, task, state, by, run_id, rule):

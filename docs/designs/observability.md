@@ -130,7 +130,7 @@ EVENT_KINDS: dict[str, EventKind] = {...}      # the table below
 | `stage_ended` | info | no | name, status, error | gains `error` for a status other than `succeeded` (A29 to A32) |
 | `usage` | info | no | agent, window, used_pct | the largest class; only the newest 200 are read (`runner.py:136`) |
 | `tracker_call` | info | no | what | |
-| `tracker_error` | error | no | what, error | |
+| `tracker_error` | error | no | what, project, error | `project` where the data has one |
 | `owner_action` | info | yes | action | the seen marks and `reviewed_runs` read it |
 | `settings_changed` | info | yes | what, name, paths | |
 | `pr_created` | info | yes | url | the backlog gate reads it (`scheduler.py:181`) |
@@ -139,7 +139,7 @@ EVENT_KINDS: dict[str, EventKind] = {...}      # the table below
 | `guard_missing` | error | yes | guard_plugin | a safety signal |
 | `run_audit` | info (rule above) | yes | reasons | the pilot totals read it |
 | `run_ended` | info (rule above) | yes | outcome | |
-| `run_error` | error | no | error | |
+| `run_error` | error | no | what, error | `what` where the data has one (the calls outside a run) |
 | `proposals_created` | info | no | | |
 | `proposals_invalid` | warn | no | | |
 | `proposal_approved`, `proposal_dismissed` | info | yes | | audit of an owner decision |
@@ -211,7 +211,7 @@ seen_ids(store) -> set[int]
 runs_listing(store, state_dir, *, task=None, project=None, outcome=None, since=None, limit=20) -> list[dict]   # section 4.7
 ```
 
-`run` matches a full run id or a prefix of at least 4 hexadecimal digits (hyphens do not count; the `LIKE` pattern is built from the escaped prefix). `task` matches the `task` column exactly, case-insensitively; it holds the key (4.2, `Store.event`), or for a refusal that came before the read the ref the caller gave. `since` is epoch seconds and is compared with `events.at`, which is epoch seconds (`store.py:216`). `message` is `" ".join(f"{k}={data[k]}" ...)` over `EventKind.show` for keys present, cut at 300 characters; kinds with an empty `show` give the kind name. `limit` is at most 500.
+`run` matches a full run id or a prefix of at least 4 hexadecimal digits (hyphens do not count; the `LIKE` pattern is built from the escaped prefix). `task` matches the `task` column exactly, case-insensitively; it holds the key (4.2, `Store.event`), or for a refusal that came before the read the ref the caller gave. `since` is epoch seconds and is compared with `events.at`, which is epoch seconds (`store.py:216`). `message` is `" ".join(f"{k}={data[k]}" ...)` over `EventKind.show` for keys present, cut at 300 characters; kinds with an empty `show` give the kind name. A row whose stored data is not a JSON object has `data` `{}` and the message `the stored data is not readable`. `limit` is at most 500.
 
 ### 4.3 Seen marks
 
@@ -251,7 +251,7 @@ def sweep(config, store, active_ids, now) -> SweepResult
 
 Parsing (`config.parse_retention`): a table with only these keys, each an integer (not a bool) from 0 to 3650 (`log_max_mb`: 0 to 100000); otherwise `ConfigError` naming the key. `"retention"` joins `config.SECTIONS` and `settings.FREE_TOP`.
 
-**The sweep** runs from a scheduler duty at start and then at most once an hour. In this order:
+**The sweep** runs from a scheduler duty at start and then at most once an hour (and at the next tick when the system clock was set back past the last sweep). In this order:
 
 1. *Run files.* For each run with `ended_at` set and `ended_at < now - run_files_days * 86400` whose id is not in `active_ids` (the runner's `active`): the directory `state_dir/logs/<id>` is removed with `shutil.rmtree` if it exists, is not a symlink and its real path is inside `state_dir/logs`; the run is re-read from the store immediately before the removal and skipped if it is no longer ended. A run waiting for an answer has no `ended_at` and is never touched. The run, stage, score and event rows stay; only the files go.
 2. *Events.* The one rule: delete every row with `at < now - events_days * 86400` whose kind has `keep = false`, whatever its level and whether or not the owner marked it seen. An error the owner did not look at in 180 days is not news, and one age rule is the whole behaviour: no cap, no exception. `keep = true` kinds are never deleted; they grow with the number of runs and decisions, not with time, and are small.
@@ -277,7 +277,7 @@ At start `serve` writes `state_dir/log-destination.json` (mode 0600, `credential
 
 - `threading.excepthook(args)`: ERROR line and `store.failure("background_error", {"where": thread name, "error_type": ..., "error": scrubbed message cut at 300}, throttle=True)` (the derived key holds the thread name in `where`).
 - `sys.excepthook`: the same for the main thread, then one ERROR line per exception of the chain with its type and the file, line and function of the innermost frames. The default hook is never run: it prints messages and tracebacks unscrubbed. A `KeyboardInterrupt` writes only the chain lines.
-- Inside `Server.handle_error` (`web.py:989`), which already writes only the exception type and file:line because a traceback can carry request text and a settings request carries a secret (S§9.2), the line and the event carry the type and the location only: `background_error` with `where: "request"`. A `ConnectionError` there is the client having gone away (A85): the line, no event.
+- Inside `Server.handle_error` (`web.py:989`), which already writes only the exception type and file:line because a traceback can carry request text and a settings request carries a secret (S§9.2), the line and the event carry the type and the location only: `background_error` with `where: "request"`. There is one ERROR line: the one `Store.failure` writes, or with no store the server's own. A `ConnectionError` there is the client having gone away (A85): the line, no event.
 
 Every loop that is meant to run for ever catches `Exception` per round, reports it with `failure(...)` and goes on: `Collector.loop` (A5), `Scheduler.loop` (already per duty, A13), `Approvals.retry_async` (A68).
 
@@ -303,7 +303,7 @@ switchyard events [--config PATH] [--run ID] [--task KEY] [--kind KIND]... [--si
 switchyard runs   [--config PATH] [--task KEY] [--project ID] [--outcome NAME] [--since WHEN] [--limit N] [--json]
 ```
 
-Both load the config for `state_dir`, open `state_dir/switchyard.sqlite3` with `Store` (the open applies the pending migrations, as the server's does; the file is never created: a missing file prints `no store at <path>: nothing has been recorded yet` to stderr and exits 1; a store that cannot be opened or read prints `cannot read the store at <path>: <reason>` and exits 1, and an output closed before the end exits 1 with one line) and do not contact the server. `--limit` is 1 or more (else exit 2). A config that does not parse exits 2 and one that is incomplete exits 1, as `doctor` does (`__main__.py:51` to `:58`).
+Both load the config for `state_dir`, open `state_dir/switchyard.sqlite3` with `Store` (the open applies the pending migrations, as the server's does; the file is never created: a missing file prints `no store at <path>: nothing has been recorded yet` to stderr and exits 1; a store that cannot be opened or read prints `cannot read the store at <path>: <reason>` and exits 1, and an output closed before the end exits 1 with one line, or with none when stderr is the same closed pipe) and do not contact the server. `--limit` is 1 or more (else exit 2), and an unknown `--kind` or `--outcome` is a usage error that names the valid ones (exit 2). A character the encoding of stdout does not have is printed as its escape (`\u65e5`). A config that does not parse exits 2 and one that is incomplete exits 1, as `doctor` does (`__main__.py:51` to `:58`).
 
 - `WHEN` is a duration (`30m`, `2h`, `7d`) or a local date or date and time (`2026-12-18`, `2026-12-18T10:00`, `2026-12-18 10:00`); anything else is an argparse error (exit 2). It is converted to epoch seconds for `records.query(since=...)`.
 - `events` prints newest first, default `--limit 50`, one line each:
@@ -427,7 +427,7 @@ Refusals (`Refused` in `runner.py`, `ActiveRun` and `StoreError` in `store.py`, 
 | A64 | `workflow.py:462` `check_ready` transition refused | D | log-only, INFO: the workflow had moved on before "ready" and the later state stands; nothing was lost |
 | A65 | `workflow.py:594` the plan does not parse (`PlanError`, `plan.py`) | V (`plan_error` in the drawer) | log-only: the owner is editing a document; the error is the content, shown beside it |
 | **Approvals and proposals** | | | |
-| A66 | `approvals.py:52` `open_task`: the tracker read failed | V (`ApprovalError` 502) | `tracker_error` (`approve: fetch`) |
+| A66 | `approvals.py:52` `open_task`: the tracker read failed | V (`ApprovalError` 502) | `tracker_error` (`approve: fetch`, or `withdraw: fetch` for a Withdraw) |
 | A67 | `approvals.py:90` `copy`: the tracker's mark could not be set | E (`tracker_error`) | unchanged |
 | A68 | `approvals.py:116` the retry thread raised: `self.log` is the default no-op (`runner.py:102` passes none) | D | the thread reports through `failure("background_error", ...)`; the dead `log` parameter is removed |
 | A69 | `approvals.py:98`, `pending_mirrors` after `MAX_TRIES`: a row whose copy keeps failing is never tried again and nothing says so | D | one `tracker_error` (`mark_ready given up`) when the row reaches `MAX_TRIES` |

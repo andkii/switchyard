@@ -225,8 +225,8 @@ CHECKS: tuple[Check, ...] = (
     Check("selftest", (), False, "run `switchyard selftest`; no run is dispatched without it", test=selftest_marker, needs_config=True, applies=lambda c: runs_configured(c)),
     Check("port", (), True, "set another [server] port, or stop the program that holds it", test=port_free,
           needs_config=True),
-    Check("logs", (), False, "for a log over the limit, run the service so journald keeps it, or rotate the file; the error events are "
-          "in the events table of the store", test=log_report, needs_config=True),
+    Check("logs", (), False, "for a log over the limit, run the service so journald keeps it, or rotate the file; for unseen error "
+          "events, read them with `switchyard events --errors`", test=log_report, needs_config=True),
 )
 
 
