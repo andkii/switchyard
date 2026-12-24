@@ -62,6 +62,11 @@ export function renderTrack(st) {
     signal("stale", sessions.filter(notRunning).length, "not running"));
 }
 
+// The number of unseen errors on the Events button; nothing when there are none.
+export function renderEventCount(st) {
+  document.getElementById("n-events").textContent = st.events.count ? String(st.events.count) : "";
+}
+
 export function renderAuto(st) {
   // The Auto lamp (workflow.md 5D.3): shown only when a project has auto_dispatch; the button pauses or resumes, and says why it is paused.
   const button = document.getElementById("auto"), auto = st.scheduler;

@@ -2,6 +2,7 @@
 import {ask} from "./ask.js";
 import {TOKEN_KEY} from "./constants.js";
 import {closeDrawer, reloadDrawer} from "./drawer.js";
+import {openEvents} from "./events.js";
 import {initLayout} from "./layout.js";
 import {expiry, renderNeeds} from "./needs.js";
 import {setRenderer} from "./redraw.js";
@@ -36,6 +37,7 @@ function start() {
   state.token = localStorage.getItem(TOKEN_KEY);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-reload").addEventListener("click", () => reloadDrawer(true));   // Reload skips caches
+  document.getElementById("events-open").addEventListener("click", () => openEvents());
   document.getElementById("settings-open").addEventListener("click", openSettings);
   document.getElementById("setup-open").addEventListener("click", openSetup);
   setInterval(tick, 1000);
