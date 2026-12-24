@@ -17,6 +17,7 @@ from switchyard import __main__ as cli  # noqa: E402
 from switchyard.runs import collector, records, runner, store
 from switchyard.configuration import config, schema, settings
 from switchyard.cli import doctor
+from switchyard.core import logs
 from switchyard.agents import mcp, selftest
 from switchyard import web  # noqa: E402
 from test_switchyard_runner import Base  # noqa: E402
@@ -615,6 +616,9 @@ class Startup(Fixture):
             order.append(("execv", args))
             raise SystemExit                                       # stands in for the process being replaced
 
+        self.addCleanup(setattr, threading, "excepthook", threading.excepthook)     # `serve` sets these for the whole process
+        self.addCleanup(setattr, sys, "excepthook", sys.excepthook)
+        self.addCleanup(logs.set_secrets, None)
         done = threading.Thread(target=lambda: web.serve(cfg, collector.Collector(cfg, sources={}), self.path, merged, execv=execv), daemon=True)
         with mock.patch.object(web, "make_runner", make):
             done.start()

@@ -565,6 +565,9 @@ class Serve(unittest.TestCase):
             })
             events = store.Store(os.path.join(tmp, "s.sqlite3"))
             self.addCleanup(events.close)
+            self.addCleanup(setattr, threading, "excepthook", threading.excepthook)     # `serve` sets these for the whole process
+            self.addCleanup(setattr, sys, "excepthook", sys.excepthook)
+            self.addCleanup(logs.set_secrets, None)
             page = collector.Collector(cfg, sources={})
             server = mock.Mock(restart_requested=False, server_address=("127.0.0.1", 1), token=TOKEN)    # serve_forever returns at once
             server.runner.store = events

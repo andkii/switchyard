@@ -39,6 +39,13 @@ Checked: the flow graph for one design with two children and a node click, Desig
 | The size of a run's `logs/<id>` directory and of the events table over a month (the `[retention]` defaults are decided in observability.md 4.4 without it; this only says whether to change them) | The sizes of `state_dir/logs/<id>` and of `switchyard.sqlite3` after a week of real runs; then owner questions Q1 and Q2 |
 | The Events view, the header button and the error lines of Needs you in a browser (observability.md 4.8): at 1440x900, 800 and 500 px, with 50 and with 500 rows, and no page scroll with the drawer closed | The owner checks of observability.md section 7, with Playwright screenshots |
 
+## The log destination
+
+| Not checked | What settles it |
+|---|---|
+| `JOURNAL_STREAM` equals `st_dev:st_ino` of descriptor 2 under the user service (systemd.exec(5); not read when this was built) | Read the manual page on the host, then `systemctl --user` start the service and read `state_dir/log-destination.json`: `kind` is `journal` |
+| `os.readlink("/proc/self/fd/2")` gives the redirected file's path on WSL | A hand-started server with `>> file`; `state_dir/log-destination.json` holds that path |
+
 ## End to end
 
 | Not checked | What settles it |

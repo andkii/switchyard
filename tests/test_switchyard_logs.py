@@ -1,13 +1,21 @@
 """The one log function (docs/designs/observability.md section 4.1): the line format for every source, the call sites of
-collector, scheduler, tracker and store, the scrubbing of known secrets, and that a log call never raises.
+collector, scheduler, tracker, store and web, the scrubbing of known secrets, and that a log call never raises; where the log
+goes (4.5), the hooks for uncaught exceptions (4.6), a scan of the source for other writers of stderr, and that no secret is
+written anywhere (section 6, AC8).
 Run: python3 -m unittest tests.test_switchyard_logs
 """
+import ast
 import contextlib
+import glob
+import http.client
 import io
+import json
 import os
 import re
+import secrets
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -18,14 +26,58 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.runs import collector, scheduler, store
-from switchyard.core import logs
+from switchyard.configuration import config
+from switchyard.core import credentials, endpoint, logs
 from switchyard.integrations import tracker  # noqa: E402
+from switchyard import web  # noqa: E402
 from test_switchyard_collector import make_config  # noqa: E402
 
 # The grammar of section 4.1.
 LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[+-]\d{4} (INFO|WARN|ERROR) [a-z][a-z0-9_]{0,11} "
                   r"(\[(run|wf|task)=\S+( (run|wf|task)=\S+)*\] )?\S.*$")
 SECRET = "sk-live-0123456789abcdef0123"          # 24 characters
+TOKEN = "test-token-0123456789"
+PACKAGE = os.path.join(ROOT, "switchyard")
+# The foreground commands, the adapters and mcp.py (their own processes): their stderr is their report, not the server's log.
+MAY_WRITE_STDERR = {"__main__.py", "configuration/init.py", "cli/service.py", "cli/history.py", "adapters/local.py", "adapters/plane.py",
+                    "agents/mcp.py"}
+
+
+def restore_globals(test):
+    """What `serve` and `install_hooks` change for the whole process, put back after `test`."""
+    test.addCleanup(setattr, threading, "excepthook", threading.excepthook)
+    test.addCleanup(setattr, sys, "excepthook", sys.excepthook)
+    test.addCleanup(logs.set_secrets, None)
+
+
+def web_config(directory, **server):
+    return config.parse({
+        "server": {"state_dir": os.path.join(directory, "state"), **server},
+        "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+        "agents": {"claude": {"command": "claude"}},
+        "trackers": {"t": {"command": ["true"]}},
+        "projects": [{"id": "ex", "repo": directory, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
+    })
+
+
+def scan(source, where):
+    """What in the module `where` (relative to switchyard/) breaks the rule that the server writes to stderr through `logs` alone."""
+    def is_stderr(node):
+        return ast.unparse(node) == "sys.stderr"
+
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+        writes = (name == "print" and any(k.arg == "file" and is_stderr(k.value) for k in node.keywords)) or \
+            (name in ("write", "writelines") and isinstance(func, ast.Attribute) and is_stderr(func.value))
+        if writes and where not in MAY_WRITE_STDERR:
+            found.append(f"{where}:{node.lineno}: writes to stderr past logs")
+        if name == "logger" and not (node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in logs.SOURCES):
+            found.append(f"{where}:{node.lineno}: a logger name that is not in logs.SOURCES")
+    return found
 
 
 def capture(call):
@@ -170,6 +222,29 @@ class Secrets(Reset):
         _, text = capture(lambda: logs.logger("web").info("m", run=SECRET, wf=SECRET))       # cut to 8 first, "sk-live-" would show
         self.assertNotIn("sk-", text)
 
+    def test_a_line_logged_while_another_thread_refreshes_does_not_use_the_older_values(self):
+        inside, release, values = threading.Event(), threading.Event(), [["old-value-123456"]]
+
+        def provider():
+            if threading.current_thread().name == "slow":
+                seen = values[0]
+                inside.set()
+                release.wait(5)
+                return seen
+            return values[0]
+        logs.set_secrets(provider)
+        capture(lambda: logs.logger("web").info("prime"))
+        logs.forget_secrets()
+        slow = threading.Thread(target=logs.known_secrets, name="slow")
+        slow.start()
+        self.assertTrue(inside.wait(5))
+        values[0] = [SECRET]
+        logs.forget_secrets()                                   # saved while the slow refresh holds the old list
+        self.assertEqual(logs.known_secrets(), (SECRET,))
+        release.set()
+        slow.join(5)
+        self.assertEqual(logs.known_secrets(), (SECRET,))       # the older answer did not replace the newer one
+
     def test_forget_secrets_keeps_scrubbing_if_the_provider_then_raises(self):
         state = {"fail": False}
 
@@ -256,6 +331,289 @@ class NeverRaises(Reset):
             def __str__(self):
                 raise RuntimeError("no text")
         capture(lambda: logs.logger("web").info(Bad()))
+
+
+class WebLines(Reset):
+    """The handler's and the server's own lines, through a real server (rows A77 and A87)."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = web_config(tmp.name)
+        self.collector = collector.Collector(cfg, sources={})
+        self.store = store.Store(os.path.join(tmp.name, "s.sqlite3"))
+        self.addCleanup(self.store.close)
+        self.server = web.Server(0, self.collector, token=TOKEN, runner=web.Runner(cfg, self.store, self.collector))
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close()))
+
+    def get(self, path, token=TOKEN, host=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Host": host or f"127.0.0.1:{self.port}"}
+        if token:
+            headers[web.TOKEN_HEADER] = token
+        try:
+            conn.request("GET", path, headers=headers)
+            res = conn.getresponse()
+            res.read()
+            return res.status
+        finally:
+            conn.close()
+
+    def test_a_request_is_one_info_line_and_a_refused_one_one_warn_line(self):
+        for wanted, level, call in ((200, "INFO", lambda: self.get("/api/state")),
+                                    (401, "WARN", lambda: self.get("/api/state", token=None)),
+                                    (403, "WARN", lambda: self.get("/api/state", host="example.test")),
+                                    (404, "WARN", lambda: self.get("/nothing"))):
+            with self.subTest(status=wanted):
+                got = []
+                lines, _ = capture(lambda: got.append(call()))
+                self.assertEqual((got, len(lines)), ([wanted], 1), lines)
+                self.assertRegex(lines[0], LINE)
+                self.assertRegex(lines[0], rf' {level} web "GET \S+ HTTP/1\.1" {wanted} -$')
+        self.assertEqual(self.store.events(), [])            # a probe from another program does not fill the store
+
+    def test_a_routes_own_line_has_the_format_too(self):
+        lines, _ = capture(lambda: web.Handler.log_message(None, "run %s: %s", "ab", "ok"))
+        self.assertRegex(lines[0], LINE)
+        self.assertRegex(lines[0], r" INFO web run ab: ok$")
+
+    def test_a_request_that_raises_logs_the_type_and_the_place_and_not_the_message(self):
+        def boom():
+            raise RuntimeError("request text nobody may read")
+
+        def ask():
+            with self.assertRaises((http.client.HTTPException, ConnectionError)):
+                self.get("/api/state")
+        with mock.patch.object(self.collector, "state", boom):
+            lines, text = capture(ask)
+        self.assertNotIn("request text", text)
+        for line in lines:
+            self.assertRegex(line, LINE)
+        place = r"at test_switchyard_logs\.py:\d+"
+        self.assertEqual(len([x for x in lines if re.search(rf" ERROR web request error: RuntimeError {place}$", x)]), 1, lines)
+        events = self.store.events(kind="background_error")
+        self.assertEqual([(e["data"]["where"], e["data"]["error_type"]) for e in events], [("request", "RuntimeError")])
+        self.assertRegex(events[0]["data"]["error"], rf"^{place}$")
+
+    def test_a_client_that_went_away_is_a_line_and_no_event(self):
+        def gone():
+            try:
+                raise BrokenPipeError("closed")
+            except BrokenPipeError:
+                self.server.handle_error(None, None)
+        lines, _ = capture(gone)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r" ERROR web request error: BrokenPipeError at ")
+        self.assertEqual(self.store.events(), [])
+
+
+class SourceScan(unittest.TestCase):
+    def test_only_the_allowed_modules_write_to_stderr_and_every_logger_name_is_a_source(self):
+        found = []
+        for path in sorted(glob.glob(os.path.join(PACKAGE, "**", "*.py"), recursive=True)):
+            with open(path, encoding="utf-8") as f:
+                found += scan(f.read(), os.path.relpath(path, PACKAGE).replace(os.sep, "/"))
+        self.assertEqual(found, [])
+
+    def test_the_scan_fails_on_a_new_writer_and_on_an_unknown_source(self):
+        with open(os.path.join(PACKAGE, "runs", "store.py"), encoding="utf-8") as f:
+            text = f.read()
+        for added in ("print('x', file=sys.stderr)", "sys.stderr.write('x')", "logs.logger('githost')", "logs.logger(__name__)"):
+            with self.subTest(added=added):
+                self.assertEqual(len(scan(f"{text}\n{added}\n", "runs/store.py")), 1)
+
+
+@unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs /proc to name the file behind a descriptor")
+class Destination(unittest.TestCase):
+    """`serve` in-process with descriptor 2 replaced: what it writes to state_dir/log-destination.json (4.5)."""
+
+    def setUp(self):
+        restore_globals(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.cfg = web_config(self.dir, port=0)
+
+    def serve_with_stderr(self, descriptor):
+        saved = os.dup(2)
+        try:
+            os.dup2(descriptor, 2)
+            with mock.patch.object(web.Server, "serve_forever", lambda server: None), mock.patch.object(web, "make_runner", return_value=None), \
+                    mock.patch.object(web.signal, "signal"), contextlib.redirect_stdout(io.StringIO()):
+                web.serve(self.cfg, collector.Collector(self.cfg, sources={}))
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+        path = os.path.join(self.cfg.server.state_dir, "log-destination.json")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        with open(path) as f:
+            return json.load(f)
+
+    def test_a_regular_file_is_named_with_its_path_and_the_pid(self):
+        log = os.path.join(self.dir, "server.log")
+        with open(log, "a") as f:
+            written = self.serve_with_stderr(f.fileno())
+        self.assertEqual((written["kind"], written["path"], written["pid"]), ("file", os.path.realpath(log), os.getpid()))
+        self.assertIsInstance(written["started_at"], int)
+        self.assertIn(endpoint.read(self.cfg.server.state_dir)["token"], logs.known_secrets())      # `serve` set the provider
+
+    def test_a_pipe_is_a_pipe(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        written = self.serve_with_stderr(write)
+        self.assertEqual((written["kind"], written["path"]), ("pipe", None))
+
+
+class Hooks(Reset):
+    def setUp(self):
+        super().setUp()
+        restore_globals(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = store.Store(os.path.join(tmp.name, "s.sqlite3"))
+        self.addCleanup(self.store.close)
+
+    def die_in_a_thread(self, message):
+        def dies():
+            raise RuntimeError(message)
+        thread = threading.Thread(target=dies, name="doomed")
+        thread.start()
+        thread.join(10)
+
+    def test_a_thread_that_dies_leaves_an_event_and_an_error_line(self):
+        logs.set_secrets(lambda: [SECRET])
+        logs.install_hooks(self.store)
+        lines, text = capture(lambda: self.die_in_a_thread(f"nobody catches {SECRET}"))
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], LINE)
+        self.assertRegex(lines[0], r" ERROR store background_error: where=doomed error_type=RuntimeError error=nobody catches \*\*\*$")
+        self.assertEqual([e["data"] for e in self.store.events(kind="background_error")],
+                         [{"where": "doomed", "error_type": "RuntimeError", "error": "nobody catches ***"}])
+
+    def test_without_a_store_a_dead_thread_is_still_a_line(self):
+        logs.install_hooks(None)
+        lines, _ = capture(lambda: self.die_in_a_thread("no store"))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r" ERROR web uncaught exception in doomed: RuntimeError: no store$")
+
+    def test_the_main_threads_hook_records_and_then_runs_the_default_one(self):
+        logs.install_hooks(self.store)
+        error = ValueError("main failed")
+        with mock.patch.object(sys, "__excepthook__") as default:
+            capture(lambda: sys.excepthook(ValueError, error, None))
+        default.assert_called_once_with(ValueError, error, None)
+        self.assertEqual([e["data"]["where"] for e in self.store.events(kind="background_error")], ["main"])
+
+
+class SecretsNeverWritten(Reset):
+    """AC8: the runner's scratch repository with a tracker that declares two secrets, one set in the environment and one stored;
+    a failing tracker call, a refused dispatch, a failing push, a stage that prints its environment and a settings save."""
+
+    def setUp(self):
+        super().setUp()
+        import test_switchyard_runner as runner_tests      # here: that module imports LINE from this one
+        self.tests = runner_tests
+        self.base = runner_tests.Base("setUp")
+        self.base.setUp()
+        self.addCleanup(self.base.tearDown)
+        self.from_env = "env-" + secrets.token_hex(10)
+        self.stored = "kept-" + secrets.token_hex(10)
+        environ = mock.patch.dict(os.environ, {"FAKE_TRACKER_TOKEN": self.from_env})
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.leak = os.path.join(self.base.dir, "leak.txt")           # what the failing tools print: outside state_dir
+        with open(self.leak, "w") as f:
+            f.write(f"token {self.from_env} and {self.stored}\n")
+        # A tracker with no secrets of its own that prints them: `tracker.run` replaces only a tracker's own declared ones.
+        self.leaky = os.path.join(self.base.bin, "leaky")
+        with open(self.leaky, "w") as f:
+            f.write(f"#!{sys.executable}\nimport sys\nsys.stderr.write(open({self.leak!r}).read())\nsys.exit(1)\n")
+        os.chmod(self.leaky, 0o755)
+        self.base.raw["trackers"]["fake"] = {"command": ["true"], "secrets": ["FAKE_TRACKER_TOKEN", "FAKE_OTHER_TOKEN"]}
+        self.state_dir = self.base.raw["server"]["state_dir"]
+        cfg = config.parse(self.base.raw)
+        self.assertIsNone(credentials.set_value(cfg, "FAKE_OTHER_TOKEN", self.stored))
+        self.provider = web.secret_values(collector.Collector(cfg, sources={}), TOKEN)
+
+    def leaked(self, data):
+        return [value for value in (self.from_env, self.stored) if value.encode() in data]
+
+    def failing_tracker_call(self):
+        r = self.base.make(lambda raw: raw["trackers"].update(t={"command": [self.leaky]}))
+        self.assertFalse(r.tracker_step(r.projects["ex"], None, "comment", tracker.comment, "1", "hello"))
+        return r
+
+    def test_no_secret_is_in_a_line_an_event_or_a_file_of_the_state_directory(self):
+        from test_switchyard_settings import toml
+        logs.set_secrets(self.provider)
+        path = os.path.join(self.base.dir, "switchyard.toml")
+        with open(path, "w") as f:
+            f.write(toml(self.base.raw))
+        stores, kinds = [], set()
+
+        def scenario():
+            refusing = self.failing_tracker_call()
+            refused = refusing.dispatch("ex", "1", wait=True)
+            self.assertIn(self.from_env, refused["message"])             # the text did carry it
+            self.base.behavior({"default": {"print_env": True}, "review": {"text": self.tests.PASS}})
+            pushing = self.base.make()
+            with open(os.path.join(self.base.repo, ".githooks", "pre-push"), "w") as f:
+                f.write(f"#!/bin/sh\ncat '{self.leak}' >&2\nexit 1\n")
+            run, _ = self.base.run_to_end(pushing)
+            self.assertEqual(run["outcome"], "failed")
+
+            merged = config.load_layers(path)[2]
+            server = web.Server(0, collector.Collector(config.parse(merged), sources={}), token=TOKEN, runner=pushing,
+                                config_path=path, running=merged)
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+            try:
+                self.assertEqual(self.post(server, "/api/settings", {"overlay": {"usage": {"max_age_s": 60}}}), 200)
+                stores.extend((refusing.store, pushing.store))
+                for db in stores:
+                    for row in db.db.execute("SELECT * FROM events"):
+                        kinds.add(row["kind"])
+                        self.assertEqual(self.leaked(repr(tuple(row)).encode()), [], tuple(row))
+                # A value saved through the credentials route is replaced in the very next line.
+                fresh = "fresh-" + secrets.token_hex(10)
+                self.assertEqual(self.post(server, "/api/credentials", {"name": "FAKE_OTHER_TOKEN", "value": fresh}), 200)
+                _, text = capture(lambda: logs.logger("web").info(f"now {fresh}"))
+                self.assertNotIn(fresh, text)
+                self.assertIn("now ***", text)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+        lines, text = capture(scenario)
+        self.assertEqual(self.leaked(text.encode()), [], [x for x in lines if self.leaked(x.encode())])
+        self.assertTrue({"tracker_error", "dispatch_refused", "git_error", "settings_changed"} <= kinds, kinds)
+        self.assertTrue(any("tracker_error" in x and "token ***" in x for x in lines), lines)
+
+        files = [os.path.join(where, name) for where, _, names in os.walk(self.state_dir) for name in names if name != credentials.FILE]
+        files += glob.glob(os.path.join(self.base.dir, "*.db*"))              # the tests' stores are beside the state directory
+        contents = {}
+        for name in files:
+            with open(name, "rb") as f:
+                contents[name] = f.read()
+        self.assertEqual([name for name, data in contents.items() if self.leaked(data)], [])
+        self.assertTrue(any(name.endswith(".jsonl") and b'"subtype": "env"' in data for name, data in contents.items()))
+
+    def test_without_set_secrets_the_tracker_error_line_has_the_value(self):
+        lines, _ = capture(self.failing_tracker_call)
+        self.assertTrue(any("tracker_error" in x and self.from_env in x and self.stored in x for x in lines), lines)
+
+    def post(self, server, path, body):
+        port = server.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("POST", path, body=json.dumps(body), headers={web.TOKEN_HEADER: TOKEN, "Content-Type": "application/json"})
+        res = conn.getresponse()
+        res.read()
+        conn.close()
+        return res.status
 
 
 if __name__ == "__main__":

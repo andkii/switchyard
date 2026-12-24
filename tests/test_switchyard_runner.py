@@ -63,6 +63,8 @@ plugins = [] if b.get("no_guard") else [{"name": "eng-laws", "source": "eng-laws
 print(json.dumps({"type": "system", "subtype": "hook_started", "session_id": session}), flush=True)
 print(json.dumps(dict({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "2.1.999", "plugins": plugins,
                       "tools": ["Bash", "Read"]}, **({"model": b["model_seen"]} if b.get("model_seen") else {}))), flush=True)
+if b.get("print_env"):                                         # the whole environment into the stage's output
+    print(json.dumps({"type": "system", "subtype": "env", "env": dict(os.environ)}), flush=True)
 for _ in range(b.get("rounds", 0)):                            # tool rounds before the sleep: an assistant line, then its tool result
     print(json.dumps({"type": "assistant", "message": {"id": "m", "content": []}}), flush=True)
     print(json.dumps({"type": "user", "message": {"role": "user", "content": []}}, separators=(",", ":")), flush=True)
