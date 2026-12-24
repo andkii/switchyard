@@ -34,7 +34,7 @@ class Recovery(RunnerBase):
                 if (self.store.stages(run["id"]) or [{}])[-1].get("status") == "needs_input" and self.answer_unusable(run):
                     continue
                 self.store.clear_answer(run["id"])           # a continuation that cannot be used: the run fails below, as a lost stage did before
-            self.event("run_error", {"error": "the server stopped while this run was active"}, run["id"])
+            self.store.failure("run_error", {"error": "the server stopped while this run was active"}, run["id"])
             for stage in self.store.stages(run["id"]):         # a stage row left `running` lost its process too
                 if stage["status"] in ("queued", "running"):
                     self.store.update_stage(run["id"], stage["seq"], status="failed", ended_at=self.store.now())
@@ -42,7 +42,7 @@ class Recovery(RunnerBase):
                 project, task, pipeline = self.context(run)
                 self.finish(run, project, task, pipeline, "failed", {"error": "the server stopped while this run was active"})
             except Exception as err:                           # a config that changed must not stop the server from starting
-                self.event("run_error", {"error": f"recover: {type(err).__name__}: {err}"}, run["id"])
+                self.store.failure("run_error", {"error": f"recover: {type(err).__name__}: {err}"}, run["id"])
                 if not self.store.require_run(run["id"])["ended_at"]:
                     self.store.end_run(run["id"], "failed")
 
@@ -59,7 +59,7 @@ class Recovery(RunnerBase):
                 os.killpg(pid, signal.SIGKILL)         # the stage was started in its own session: its pid is its group
                 kill_descendants(below)                # what its tools started, in sessions of their own
             except OSError as err:
-                self.event("run_error", {"error": f"orphan stage process {pid} of stage {stage['seq']} could not be killed: {err}"}, run["id"])
+                self.store.failure("run_error", {"error": f"orphan stage process {pid} of stage {stage['seq']} could not be killed: {err}"}, run["id"])
                 continue
             deadline = time.monotonic() + wait_s
             while process_start(pid) == started and time.monotonic() < deadline:
@@ -83,10 +83,10 @@ class Recovery(RunnerBase):
                 return run
             project, task, pipeline = self.context(run)
             spec = self.spec_of(pipeline, last)
-            status, _ = self.end_stage(run, pipeline, spec, last["seq"], last["name"], read, 0, Active(project.author), None)
+            status, _ = self.end_stage(run, pipeline, spec, last["seq"], last["name"], read, 0, Active(project.author, run_id), None)
             self.event("stage_finalised_from_log", {"seq": last["seq"], "name": last["name"], "status": status}, run_id)
         except (OSError, KeyError, ValueError, TypeError, StopIteration) as err:          # a log or a config that cannot be read: the run is decided as before
-            self.event("run_error", {"error": f"finalise from log: {type(err).__name__}: {err}"}, run_id)
+            self.store.failure("run_error", {"error": f"finalise from log: {type(err).__name__}: {err}"}, run_id)
         return self.store.run(run_id) or run                  # the row is there: it was just read
 
     def continue_interrupted(self, run):
@@ -167,7 +167,7 @@ class Recovery(RunnerBase):
         try:
             return self.try_resume(run)
         except Exception as err:                  # recovery must never stop the server from starting: the run is ended as failed instead
-            self.event("run_error", {"error": f"resume: {type(err).__name__}: {err}"}, run_id)
+            self.store.failure("run_error", {"error": f"resume: {type(err).__name__}: {err}"}, run_id)
             with self.lock:
                 self.active.pop(run_id, None)
                 self.threads.pop(run_id, None)
@@ -184,7 +184,7 @@ class Recovery(RunnerBase):
     def answer_unusable(self, run):
         """The owner's answer was stored and its stage never got a row, and the run cannot be resumed now (the server's config or marker changed):
         the run waits again and the owner can answer again, instead of the answer, and the run, being lost. True when it was put back."""
-        self.event("run_error", {"error": "the owner's answer could not be used after the restart: the run waits for it again"}, run["id"])
+        self.store.failure("run_error", {"error": "the owner's answer could not be used after the restart: the run waits for it again"}, run["id"])
         self.store.cancel_answer(run["id"])
         return True
 
@@ -214,7 +214,7 @@ class Recovery(RunnerBase):
         if stages and stages[-1]["status"] == "queued":
             self.store.drop_unstarted_stage(run_id, stages[-1]["seq"])
         with self.lock:
-            self.active[run_id] = Active(project.author)
+            self.active[run_id] = Active(project.author, run_id)
             self.threads[run_id] = thread
         try:
             thread.start()

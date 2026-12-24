@@ -6,9 +6,12 @@ A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (sto
 import os
 import threading
 
+from ...core import logs
 from ...integrations import githost, tracker
 from .types import Active
 from .base import RunnerBase
+
+LOG = logs.logger("runner")
 
 
 class OwnerActions(RunnerBase):
@@ -41,12 +44,14 @@ class OwnerActions(RunnerBase):
         try:
             task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
         except tracker.TrackerError as err:
+            self.store.failure("tracker_error", {"what": "mark done", "error": str(err)}, run["id"])
             return {"error": f"the task could not be read from the tracker: {err}", "code": 502}
         if task.category in ("completed", "cancelled") or task.state == project.state_done:
             return {"error": f"{task.key} is already closed", "code": 409}
         try:
             prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
         except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "mark done", "error": str(err)}, run["id"])
             return {"error": f"the pull request could not be read: {err}", "code": 502}
         merged = next((p for p in prs if (p.get("state") == "MERGED" or p.get("mergedAt")) and p.get("baseRefName") == project.default_branch), None)
         if merged is None:
@@ -54,6 +59,7 @@ class OwnerActions(RunnerBase):
         try:
             tracker.set_state(self.tracker_command(project), project.tracker_project, task_ref, project.state_done, allow_closed=True)
         except tracker.TrackerError as err:
+            self.store.failure("tracker_error", {"what": "mark done", "error": str(err)}, run["id"])
             return {"error": f"the state could not be set: {err}", "code": 502}
         self.tracker_step(project, run["id"], "comment", tracker.comment, task_ref, f"Marked done by the owner: PR #{merged.get('number')} merged.")
         self.event("owner_action", {"action": "mark done", "ref": task_ref}, run["id"])
@@ -89,7 +95,7 @@ class OwnerActions(RunnerBase):
                 project, task, pipeline = self.context(run)
                 self.finish(run, project, task, pipeline, "stopped", {})
             except Exception as err:
-                self.event("run_error", {"error": f"stop: {type(err).__name__}: {err}"}, run_id)
+                self.store.failure("run_error", {"error": f"stop: {type(err).__name__}: {err}"}, run_id)
                 if not self.store.require_run(run_id)["ended_at"]:
                     self.store.end_run(run_id, "stopped")
             return {"stopped": run_id}
@@ -108,13 +114,14 @@ class OwnerActions(RunnerBase):
             try:
                 project, task, pipeline = self.context(run)
             except (KeyError, ValueError, TypeError) as err:
+                LOG.warn(f"an answer was not taken, the run's project or pipeline is no longer in the config: {err}", run=run_id)
                 return {"error": f"the run's project or pipeline is no longer in the config ({err})"}
             asking = self.store.stages(run_id)[-1]
             if not self.spec_of(pipeline, asking).asks:
                 return {"error": "the stage that stopped does not ask; it is never resumed"}
             if not self.store.begin_answer(run_id, pipeline.stages.index(self.spec_of(pipeline, asking)), text):
                 return {"error": "that run is not waiting for an answer"}
-            self.active[run_id] = Active(project.author)
+            self.active[run_id] = Active(project.author, run_id)
         self.event("owner_action", {"action": "answer"}, run_id)
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), daemon=True, name=f"answer-{run_id[:8]}")
         self.threads[run_id] = thread
@@ -135,6 +142,7 @@ class OwnerActions(RunnerBase):
         try:
             githost.remove_worktree(project.repo, run["worktree"])
         except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "remove worktree", "error": str(err)}, run_id)
             return {"error": str(err)}
         self.event("owner_action", {"action": "remove worktree", "path": run["worktree"]}, run_id)
         return {"removed": run["worktree"]}

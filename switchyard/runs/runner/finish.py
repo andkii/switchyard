@@ -48,11 +48,13 @@ class Finishing(RunnerBase):
         stages = self.store.stages(run_id)
         try:
             commits = githost.rev(run["worktree"], "HEAD") != run["base_commit"] if os.path.isdir(run["worktree"]) else False
-        except githost.GitHostError:
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "finish: head", "error": str(err)}, run_id)
             commits = False
         try:
             dirty = os.path.isdir(run["worktree"]) and githost.is_dirty(run["worktree"])
-        except githost.GitHostError:
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "finish: dirty", "error": str(err)}, run_id)
             dirty = False
         design, change = {}, ""
         if run["plan_id"] and outcome in ("review_ready", "checks_failed"):        # a child's author found the design wrong (workflow.md 6.3)
@@ -75,7 +77,7 @@ class Finishing(RunnerBase):
             except githost.GitHostError as err:
                 notes.append(f"push or pull request failed: {err}")
                 outcome = "failed"
-                self.event("tracker_error", {"what": "push or pr create", "error": str(err)}, run_id)
+                self.store.failure("git_error", {"what": "push or pr create", "error": str(err)}, run_id)
         elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed"):
             notes.append("the run made no commits: no branch pushed, no pull request")
         self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
@@ -170,6 +172,7 @@ class Finishing(RunnerBase):
         try:
             changed = githost.changed_status(run["worktree"], run["base_commit"]) if commits else []
         except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "design changed files", "error": str(err)}, run["id"])
             return "failed", None, {}, [f"the changed files could not be read: {err}"]
         paths = [p for _, p in changed]
         regular = all(os.path.isfile(os.path.join(run["worktree"], p)) and not os.path.islink(os.path.join(run["worktree"], p)) for _, p in changed)
@@ -197,7 +200,7 @@ class Finishing(RunnerBase):
                         raise githost.GitHostError(f"gh pr create printed no pull request URL ({url!r}) and none was found for the branch")
                     known["pr"] = found[0]["number"]
         except githost.GitHostError as err:
-            self.event("tracker_error", {"what": "push or design pr", "error": str(err)}, run["id"])
+            self.store.failure("git_error", {"what": "push or design pr", "error": str(err)}, run["id"])
             return "failed", None, known, [f"push or pull request failed: {err}"]
         return outcome, url, known, notes
 
@@ -213,7 +216,7 @@ class Finishing(RunnerBase):
             try:
                 githost.pr_comment(project.repo, number, f"{'author reply' if fix else 'review'} `{stage['name']}` ({stage['agent']})\n\n{stage['output']}", command=self.gh)
             except githost.GitHostError as err:
-                self.event("tracker_error", {"what": "review comment", "error": str(err)}, run_id)
+                self.store.failure("git_error", {"what": "review comment", "error": str(err)}, run_id)
 
     def was_scored(self, stage):
         """A review stage whose scores are in the store."""
@@ -275,8 +278,10 @@ class Finishing(RunnerBase):
         try:
             touched = githost.changed_paths(run["worktree"], run["base_commit"]) if os.path.isdir(run["worktree"]) else []
             hooks = githost.hooks_path(project.repo) or ""
-        except githost.GitHostError:
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "summary: touched paths", "error": str(err)}, run["id"])
             touched, hooks = [], ""
+            lines.append("WARNING: the check for changes to the hooks directory or .claude/ failed: look at the diff for them yourself.")
         flagged = [p for p in touched if p.startswith(".claude/") or (hooks and not os.path.isabs(hooks) and p.startswith(hooks.rstrip("/") + "/"))]
         if flagged:
             lines.append("WARNING: the diff touches the hooks directory or .claude/: " + ", ".join(flagged[:10]))
@@ -303,7 +308,8 @@ class Finishing(RunnerBase):
             data["fetch_error"] = str(err)
         try:
             head = githost.rev(project.repo, f"refs/heads/{run['branch']}")
-        except githost.GitHostError:
+        except githost.GitHostError as err:
+            data["head_error"] = str(err)
             head = None
         data["head_differs"] = head is not None and head != run["base_commit"]
         try:

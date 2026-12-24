@@ -45,7 +45,7 @@ def run_argv(argv, cwd, env, timeout_s, active, poll_s, keep=200, both=False):
             ran.timed_out = True
             break
         time.sleep(poll_s)
-    Active.kill_group(proc)
+    Active.kill_group(proc, active.run_id)
     proc.wait()
     ran.seconds = time.monotonic() - began
     active.proc = None
