@@ -105,6 +105,19 @@ const grouped = (list, rank) => {
 };
 
 /**
+ * The settings of [retention] that neither the file nor the overlay sets, each at the model's default: they delete although nobody wrote them, so the page
+ * shows them to be changed.
+ * @param {[string[], any][]} all
+ * @param {{properties?: Record<string, any>} | undefined} schema the schema the server sends
+ * @returns {[string[], any][]}
+ */
+export function unsetRetention(all, schema) {
+  const fields = schema?.properties?.retention?.properties || {};
+  return Object.entries(fields).filter(([key]) => !all.some(([path]) => path[0] === "retention" && path[1] === key))
+    .map(([key, field]) => /** @type {[string[], any]} */ ([["retention", key], field.default]));
+}
+
+/**
  * The settings grouped into the sections, in order; a section with no setting is left out.
  * @param {[string[], any][]} all
  * @param {(path: string[]) => number} [order] where a setting stands among its siblings in the schema (schemamodel.js orderOf)

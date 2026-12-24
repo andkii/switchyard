@@ -5,6 +5,7 @@ import io
 import json
 import os
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -389,6 +390,40 @@ class DoctorLogs(Temp):
         self.assertEqual(status, "ok")
         self.assertIn("the destination is not known", text)
         self.assertFalse(os.path.exists(os.path.join(self.state, "switchyard.sqlite3")), "doctor made a store")
+
+    def test_a_destination_file_that_cannot_be_read_or_is_malformed_says_so(self):
+        os.makedirs(self.state, mode=0o700)
+        path = os.path.join(self.state, logs.DESTINATION_FILE)
+        for content, error in (("{not json", "JSONDecodeError"), ('{"path": null}', "KeyError"), ('{"kind": "file"}', "KeyError"),
+                               ('["file"]', "TypeError"), ('"file"', "TypeError")):
+            with self.subTest(content=content):
+                with open(path, "w") as f:
+                    f.write(content)
+                status, text = self.check()
+                self.assertEqual(status, "ok")
+                self.assertIn(f"the destination is not known ({logs.DESTINATION_FILE} cannot be read: {error})", text)
+        os.unlink(path)
+        os.mkdir(path)
+        self.assertIn("cannot be read: IsADirectoryError", self.check()[1])
+
+    def test_a_store_that_cannot_be_opened_or_read_is_a_warning_and_doctor_exits_0(self):
+        os.makedirs(self.state, mode=0o700)
+        database = os.path.join(self.state, "switchyard.sqlite3")
+        with open(database, "wb") as f:
+            f.write(b"not a database " * 100)
+        status, text = self.check()
+        self.assertEqual(status, "warn")
+        self.assertIn("the store cannot be read: DatabaseError", text)
+        out = io.StringIO()
+        with mock.patch.object(doctor, "CHECKS", tuple(c for c in doctor.CHECKS if c.name == "logs")):
+            self.assertEqual(doctor.run(self.config, out=out), 0)
+        self.assertIn("warn  logs: ", out.getvalue())
+        os.unlink(database)
+        store.Store(database).close()
+        with mock.patch.object(doctor.records, "unseen_errors", side_effect=sqlite3.OperationalError("database is locked")):
+            status, text = self.check()
+        self.assertEqual(status, "warn")
+        self.assertIn("the store cannot be read: OperationalError: database is locked", text)
 
     def test_unseen_errors_are_counted_and_warn(self):
         os.makedirs(self.state, mode=0o700)

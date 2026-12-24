@@ -228,6 +228,9 @@ class Api(unittest.TestCase):
         self.assertEqual(body["hooks"][0]["project"], "ex")
         row = next(r for r in body["checks"] if r["name"] == "git hooks")
         self.assertEqual((row["status"], row["problem"]), ("fail", "core.hooksPath is unset in ex"))
+        row = next(r for r in body["checks"] if r["name"] == "logs")
+        self.assertEqual((row["status"], row["problem"]), ("ok", None))
+        self.assertIn("log: the destination is not known", row["detail"])
 
     def test_the_selftest_action_refuses_while_a_run_is_active_or_another_selftest_runs(self):
         self.server.runner = mock.Mock(active=True)

@@ -16,7 +16,7 @@ REPORTED_IDS = 20               # run ids a sweep names
 
 @dataclass(frozen=True)
 class SweepResult:
-    run_files: int              # run directories removed (a count)
+    run_files: int              # runs whose files were removed, wholly or in part (a count)
     run_ids: tuple              # the first 20 of them, 8 characters each
     events: int                 # event rows deleted
 
@@ -38,20 +38,23 @@ def sweep(config, store, active_ids, now) -> SweepResult:
         except Exception as err:
             errors.append(err)
     result = SweepResult(len(removed), tuple(run_id[:8] for run_id in removed[:REPORTED_IDS]), deleted)
-    for err in errors[1:]:                  # the caller reports the first one
-        LOG.error(f"the sweep also failed: {type(err).__name__}: {err}")
     if removed or deleted:
         ids = f" ({' '.join(result.run_ids)})" if result.run_ids else ""
         LOG.info(f"removed the files of {result.run_files} run(s){ids}, deleted {result.events} event(s)")
-        store.event("retention", asdict(result))
+        try:
+            store.event("retention", asdict(result))
+        except Exception as err:
+            errors.append(err)
+    for err in errors[1:]:                  # the caller reports the first one
+        LOG.error(f"the sweep also failed: {type(err).__name__}: {err}")
     if errors:
         raise errors[0]
     return result
 
 
 def _remove_run_files(state_dir, store, active_ids, before, removed):
-    """Append to `removed` the id of each run whose `logs/<id>` directory was removed. A directory that cannot be removed
-    does not stop the others; the first such error is raised at the end."""
+    """Append to `removed` the id of each run whose `logs/<id>` directory was removed, or lost some of its files. A directory
+    that cannot be removed does not stop the others; the first such error is raised at the end."""
     logs_dir = os.path.join(state_dir, "logs")
     failed = []
     for listed in store.runs():
@@ -67,12 +70,19 @@ def _remove_run_files(state_dir, store, active_ids, before, removed):
         if run is None or run["ended_at"] is None or run_id in active_ids:
             LOG.info("run files left alone: the run is no longer ended", run=run_id)
             continue
+        held = _entries(path)
         try:
             shutil.rmtree(path)
         except OSError as err:
             LOG.error(f"run files not removed: {type(err).__name__}: {err}", run=run_id)
             failed.append(err)
-            continue
+            if _entries(path) >= held:      # nothing went; a run that lost some of its files is counted
+                continue
         removed.append(run_id)
     if failed:
         raise failed[0]
+
+
+def _entries(path):
+    """How many files and directories are under `path`."""
+    return sum(len(dirs) + len(files) for _, dirs, files in os.walk(path))

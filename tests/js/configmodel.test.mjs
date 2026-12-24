@@ -1,7 +1,7 @@
 // The rules of configmodel.js: what is guarded, how the config is walked and edited, names, sections and the count of unsaved changes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {changeCount, deleteIn, withEntry, withTableEntry, withoutEntry, withoutTableEntry, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, valueText} from "../../switchyard/static/js/configmodel.js";
+import {changeCount, deleteIn, withEntry, withTableEntry, withoutEntry, withoutTableEntry, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText} from "../../switchyard/static/js/configmodel.js";
 
 const config = {usage: {ceiling_pct: {five_hour: 80, seven_day: 85}, max_age_s: 900},
                 work: {design: {model: "opus", effort: null}},
@@ -99,4 +99,12 @@ test("a table entry is added and taken out of a copy, the original untouched", (
   assert.deepEqual(withTableEntry({}, "trackers", "t", {command: ["x"]}), {trackers: {t: {command: ["x"]}}});
   assert.deepEqual(Object.keys(withoutTableEntry(added, "agents", "claude").agents), ["codex"]);
   assert.deepEqual(withoutTableEntry({}, "agents", "claude"), {});
+});
+
+test("a [retention] setting that nobody set is a row at the model's default, in its own section", () => {
+  const schema = {properties: {retention: {properties: {run_files_days: {default: 30}, events_days: {default: 180}, log_max_mb: {default: 50}}}}};
+  const none = unsetRetention(leaves(config), schema);
+  assert.deepEqual(none, [[["retention", "run_files_days"], 30], [["retention", "events_days"], 180], [["retention", "log_max_mb"], 50]]);
+  assert.equal(sectionsOf([...leaves(config), ...none]).find(s => s.id === "retention").settings.length, 3);
+  assert.deepEqual(unsetRetention(leaves({retention: {events_days: 0}}), schema).map(([p]) => p[1]), ["run_files_days", "log_max_mb"]);
 });

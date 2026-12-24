@@ -131,6 +131,10 @@ class SchemaLabels(unittest.TestCase):
         titles = json.loads(out)
         self.assertEqual([p for p, t in zip(self.LEAVES, titles) if not t], [])
 
+    def test_the_schema_sends_the_defaults_of_the_retention_settings(self):
+        fields = schema.json_schema()["properties"]["retention"]["properties"]          # the page shows these when nothing sets them
+        self.assertEqual({key: field["default"] for key, field in fields.items()}, {"run_files_days": 30, "events_days": 180, "log_max_mb": 50})
+
     def test_a_checks_card_is_named_by_the_name_of_the_check(self):
         script = ('import {fieldAt, widgetFor} from "' + os.path.abspath(os.path.join(JS, "schemamodel.js")) + '";'
                   'const found = fieldAt(JSON.parse(process.argv[1]), ["projects", "ex", "tests", "checks"]);'

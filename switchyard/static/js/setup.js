@@ -1,5 +1,6 @@
 // Setup from the page: adapters, projects, agents, and the checks that say whether Switchyard is ready.
 import {api} from "./api.js";
+import {checkText} from "./checkmodel.js";
 import {el, empty} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
 import {notice} from "./notice.js";
@@ -157,8 +158,8 @@ function readyBlock() {
     out.replaceChildren(empty(withHooks ? "Running the checks and the hooks in a scratch repository." : "Running the checks."));
     try {
       const r = await api("/api/setup/checks" + (withHooks ? "?hooks=1" : ""));
-      const rows = r.checks.map(c => el("div", {class: "cred-check"}, el("span", {class: "src " + (c.status === "ok" ? "stored" : "unset")}, c.status),
-        el("span", null, c.name), c.problem || c.detail ? el("span", {class: "muted"}, (c.problem || c.detail) +(c.status === "fail" || c.status === "warn" ? ` (fix: ${c.fix})` : "")) : null));
+      const rows = r.checks.map(c => { const text = checkText(c); return el("div", {class: "cred-check"}, el("span", {class: "src " + (c.status === "ok" ? "stored" : "unset")}, c.status),
+        el("span", null, c.name), text ? el("span", {class: "muted"}, text) : null); });
       const extra = [];
       const hooksRow = r.checks.find(c => c.name === "git hooks");
       if (hooksRow && hooksRow.status !== "ok") extra.push(...r.hooks.filter(h => !h.current || (hooksRow.problem || "").includes(h.project + ":")).map(hooksAction));

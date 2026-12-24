@@ -123,6 +123,88 @@ class RunFiles(Base):
         [event] = self.events("retention")
         self.assertEqual(event["data"]["run_files"], 1)
 
+    def test_a_directory_removed_only_in_part_is_counted_and_recorded(self):
+        path = self.run_row("half-run", 40, ended=31)
+
+        def rmtree(target):
+            os.unlink(os.path.join(target, "1.jsonl"))
+            raise PermissionError("no")
+        err = io.StringIO()
+        with mock.patch.object(retention.shutil, "rmtree", rmtree), mock.patch.object(sys, "stderr", err), \
+                self.assertRaises(PermissionError):
+            retention.sweep(self.config(), self.store, set(), NOW)
+        self.assertTrue(os.path.isdir(path))
+        [event] = self.events("retention")
+        self.assertEqual((event["data"]["run_files"], event["data"]["run_ids"]), (1, ["half-run"]))
+        self.assertIn(" INFO retention removed the files of 1 run(s)", err.getvalue())
+
+    def test_a_run_that_is_no_longer_ended_or_became_active_keeps_its_files(self):
+        path = self.run_row("old-run", 40, ended=31)
+        read = self.store.run
+        active = set()
+
+        def unended(run_id):
+            return {**read(run_id), "ended_at": None}
+
+        def became_active(run_id):
+            active.add(run_id)
+            return read(run_id)
+        for reread in (unended, became_active):
+            with self.subTest(reread=reread.__name__), mock.patch.object(self.store, "run", reread), \
+                    mock.patch.object(sys, "stderr", io.StringIO()):
+                self.assertEqual(retention.sweep(self.config(), self.store, active, NOW).run_files, 0)
+                self.assertTrue(os.path.exists(path))
+
+    def test_the_record_names_the_first_20_runs_and_counts_them_all(self):
+        for n in range(21):
+            self.run_row(f"run-{n:02d}", 40, ended=31)
+        result, _ = self.sweep()
+        self.assertEqual((result.run_files, result.run_ids), (21, tuple(f"run-{n:02d}" for n in range(20))))
+
+
+class Failures(Base):
+    def setUp(self):
+        super().setUp()
+        self.path = self.run_row("old-run", 40, ended=31)
+        self.now = NOW - 181 * DAY
+        self.store.event("usage", {"agent": "claude"})
+        self.now = NOW
+
+    def raising(self, expected, *patches):
+        """Sweep with each `(store method, error)` raising; `expected` is raised. Returns what was written to stderr."""
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            mocks = [mock.patch.object(self.store, name, side_effect=error) for name, error in patches]
+            for patch in mocks:
+                patch.start()
+            try:
+                with self.assertRaisesRegex(type(expected), str(expected)):
+                    retention.sweep(self.config(), self.store, set(), NOW)
+            finally:
+                for patch in mocks:
+                    patch.stop()
+        return err.getvalue()
+
+    def test_an_event_step_that_raises_leaves_the_files_removed_and_recorded(self):
+        self.raising(OSError("prune"), ("prune_events", OSError("prune")))
+        self.assertFalse(os.path.exists(self.path))
+        [event] = self.events("retention")
+        self.assertEqual((event["data"]["run_files"], event["data"]["events"]), (1, 0))
+
+    def test_a_file_step_that_raises_leaves_the_events_deleted_and_recorded(self):
+        self.raising(OSError("list"), ("runs", OSError("list")))
+        self.assertEqual(self.events("usage"), [])
+        [event] = self.events("retention")
+        self.assertEqual((event["data"]["run_files"], event["data"]["events"]), (0, 1))
+
+    def test_a_record_that_cannot_be_written_is_raised_after_the_line(self):
+        out = self.raising(OSError("record"), ("event", OSError("record")))
+        self.assertIn(" INFO retention removed the files of 1 run(s)", out)
+
+    def test_an_earlier_error_is_raised_and_the_record_error_is_logged(self):
+        out = self.raising(OSError("prune"), ("prune_events", OSError("prune")), ("event", OSError("record")))
+        self.assertIn(" ERROR retention the sweep also failed: OSError: record", out)
+
 
 class Events(Base):
     def test_old_events_go_by_the_keep_flag_alone(self):
@@ -227,6 +309,23 @@ class Duty(Base):
         with mock.patch.object(scheduler, "sweep") as sweep:
             duty.loop()
         sweep.assert_called_once()
+
+    def test_a_sweep_that_raises_at_start_is_a_background_error_and_the_thread_goes_on(self):
+        duty = self.scheduler()
+        duty.stopped.set()
+        with mock.patch.object(scheduler, "sweep", side_effect=OSError("disk")), mock.patch.object(sys, "stderr", io.StringIO()):
+            duty.loop()
+        [event] = self.events("background_error")
+        self.assertEqual(event["data"]["where"], "scheduler.retention")
+
+    def test_the_duty_keeps_the_files_of_the_runners_active_runs(self):
+        active = self.run_row("active-run", 100, ended=90)
+        old = self.run_row("old-run", 100, ended=90)
+        duty = self.scheduler()
+        duty.runner.active = {"active-run": object()}
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            duty.retention(NOW)
+        self.assertEqual((os.path.exists(active), os.path.exists(old)), (True, False))
 
 
 if __name__ == "__main__":
