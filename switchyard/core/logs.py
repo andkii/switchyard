@@ -6,6 +6,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime
 
 from . import credentials
@@ -13,6 +14,8 @@ from . import credentials
 SOURCES = ("collector", "scheduler", "tracker", "store", "runner", "workflow", "retention", "web")
 MAX_MESSAGE = 2000          # characters of a message kept; the rest is counted in `…(+N)`
 HOOK_MESSAGE_MAX = 300      # characters of an uncaught exception's message kept
+HOOK_FRAMES = 12            # innermost frames of the main thread's uncaught exception that are logged
+HOOK_CHAIN = 5              # exceptions of its chain that are logged
 SECRETS_TTL_S = 5           # the provider is called at most this often
 DESTINATION_FILE = "log-destination.json"    # in state_dir: {pid, started_at, kind, path}, where the server logs (observability.md 4.5)
 
@@ -159,7 +162,9 @@ def destination():
 
 def install_hooks(store):
     """Report an exception that nothing caught (observability.md 4.6): a `background_error` event and its ERROR line, or the line
-    alone when there is no `store`. Replaces `threading.excepthook` and `sys.excepthook`; the main thread's also runs the default one."""
+    alone when there is no `store`. Replaces `threading.excepthook` and `sys.excepthook`. Python's default hook is not run: it would print the message and the
+    traceback as they are, secrets included, also for a KeyboardInterrupt, whose chain may hold another exception. For the main thread
+    further lines say where the exception and each one it was raised from or during came from."""
     def report(where, kind, value):
         try:
             try:
@@ -178,10 +183,27 @@ def install_hooks(store):
         if args.exc_type is not SystemExit:         # how a thread ends itself on purpose; the default hook ignores it too
             report(args.thread.name if args.thread else "thread", args.exc_type, args.exc_value)
 
-    def in_main(kind, value, traceback):
-        if not issubclass(kind, KeyboardInterrupt):
+    def in_main(kind, value, trace):
+        interrupt = issubclass(kind, KeyboardInterrupt)     # no event: the owner or a signal stopped the server
+        if not interrupt:
             report("main", kind, value)
-        sys.__excepthook__(kind, value, traceback)
+        try:                                        # types, files, lines and functions only: neither messages nor source lines
+            error, seen = value, set()
+            what = "interrupted" if interrupt else "uncaught exception"
+            while error is not None and id(error) not in seen and len(seen) < HOOK_CHAIN:
+                frames = traceback.StackSummary.extract(traceback.walk_tb(trace), lookup_lines=False)[-HOOK_FRAMES:]
+                logger("web").error(f"{what} in main: {type(error).__name__} raised at " + (" < ".join(
+                    f"{os.path.basename(os.path.dirname(f.filename))}/{os.path.basename(f.filename)}:{f.lineno} {f.name}"
+                    for f in reversed(frames)) or "an unknown place"))
+                seen.add(id(error))
+                error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+                trace = error.__traceback__ if error is not None else None
+                what = "while handling, in the exception before it,"
+        except Exception as failed:
+            try:
+                logger("web").error(f"where the exception in main came from could not be written: {type(failed).__name__}")
+            except Exception:
+                pass
 
     threading.excepthook = in_thread
     sys.excepthook = in_main

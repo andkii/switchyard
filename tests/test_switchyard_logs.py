@@ -501,13 +501,42 @@ class Hooks(Reset):
         self.assertEqual(len(lines), 1, lines)
         self.assertRegex(lines[0], r" ERROR web uncaught exception in doomed: RuntimeError: no store$")
 
-    def test_the_main_threads_hook_records_and_then_runs_the_default_one(self):
+    def test_the_main_threads_hook_records_and_says_where_without_the_default_hook(self):
+        logs.set_secrets(lambda: [SECRET])
         logs.install_hooks(self.store)
-        error = ValueError("main failed")
+
+        def fails():
+            raise ValueError(f"main failed with {SECRET}")
+        try:
+            fails()
+        except ValueError as err:
+            error = err
         with mock.patch.object(sys, "__excepthook__") as default:
-            capture(lambda: sys.excepthook(ValueError, error, None))
-        default.assert_called_once_with(ValueError, error, None)
+            lines, text = capture(lambda: sys.excepthook(ValueError, error, error.__traceback__))
+        default.assert_not_called()                          # it would print the message as it is
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertRegex(lines[1], r" ERROR web uncaught exception in main: ValueError raised at tests/test_switchyard_logs.py:\d+ fails < ")
         self.assertEqual([e["data"]["where"] for e in self.store.events(kind="background_error")], ["main"])
+
+    def test_an_interrupt_during_a_failure_says_where_both_were_and_no_message(self):
+        logs.set_secrets(lambda: [SECRET])
+        logs.install_hooks(self.store)
+        try:
+            try:
+                raise ValueError(f"first {SECRET}")
+            except ValueError:
+                raise KeyboardInterrupt
+        except KeyboardInterrupt as err:
+            error = err
+        with mock.patch.object(sys, "__excepthook__") as default:
+            lines, text = capture(lambda: sys.excepthook(KeyboardInterrupt, error, error.__traceback__))
+        default.assert_not_called()                          # it prints the chain with its messages
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("interrupted in main: KeyboardInterrupt raised at tests/test_switchyard_logs.py:", lines[0])
+        self.assertIn("ValueError raised at tests/", lines[1])
+        self.assertEqual(self.store.events(kind="background_error"), [])
 
 
 class SecretsNeverWritten(Reset):
