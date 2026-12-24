@@ -13,7 +13,9 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import config
-from switchyard.runs import plan, store, verdict  # noqa: E402
+from switchyard.runs import plan, records, store, verdict, workflow  # noqa: E402
+from test_switchyard_design import DesignBase  # noqa: E402
+from test_switchyard_events import LINE, captured  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 
@@ -259,6 +261,82 @@ class Tables(unittest.TestCase):
         st.start_run("r1", "ex", "1", {}, "claude", "/w", "b", "base", workflow_id=None)
         self.assertIn("workflow_id", st.run("r1"))
         st.close()
+
+
+# the `local` tracker, except that `create_child` exits 1
+NO_CHILDREN = """import io, json, sys
+from switchyard.adapters import local
+request = sys.stdin.read()
+if json.loads(request)["op"] == "create_child":
+    sys.exit("no child today")
+sys.stdin = io.StringIO(request)
+sys.exit(local.main())
+"""
+
+
+class Failures(DesignBase):
+    """What a failure in a workflow leaves behind (observability.md 5.2 rows A58, A60 and A61)."""
+
+    def events(self, kind):
+        return records.query(self.r.store, kind=(kind,), limit=500)
+
+    def test_a_design_file_that_cannot_be_read_is_a_git_error_once_in_300_seconds(self):
+        wid = self.start()["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha)
+        self.r.store.db.execute("UPDATE workflows SET design_path = 'docs/designs/missing.md' WHERE id = ?", (wid,))
+        row = self.state(wid)
+        now = [self.r.store.clock()]
+        self.r.store.clock = lambda: now[0]
+
+        def plan_at():
+            with self.assertRaisesRegex(workflow.WorkflowError, "could not be read"):
+                self.flows.plan_at(self.flows.project_of(row), row, sha)
+
+        def document():
+            self.assertIn("could not be read", self.flows.document(row)["problems"][0])
+
+        def reads():
+            return [e for e in self.events("git_error") if e["data"]["what"] == "design file read"]
+
+        for name, call in (("plan_at", plan_at), ("document", document)):
+            with self.subTest(name):
+                now[0] += store.THROTTLE_S          # past the window of the call before
+                before = len(reads())
+                call()
+                call()
+                self.assertEqual(len(reads()), before + 1)
+                self.assertEqual(reads()[0]["data"]["workflow"], wid)
+
+    def test_a_child_that_cannot_be_made_is_a_tracker_error_and_the_workflow_stays_approved(self):
+        wid = self.start()["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha)
+        self.r.config.trackers["t"] = ("env", f"PYTHONPATH={ROOT}", sys.executable, "-c", NO_CHILDREN, self.tracker_file)
+        done = self.flows.approve(wid, sha)
+        self.assertIn("no child today", done["children_error"])
+        self.assertEqual(self.state(wid)["state"], "approved")
+        self.assertEqual([e["data"]["workflow"] for e in self.events("tracker_error")], [wid])
+
+    def test_a_design_run_that_ends_after_the_owners_stop_is_only_a_line(self):
+        out = self.start()
+        self.flows.stop(out["workflow_id"])
+        run = self.r.store.run(out["run_id"])
+        before = len(records.query(self.r.store, limit=500))
+        _, lines = captured(lambda: self.flows.on_design_end(run, "failed", {}))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], LINE)
+        self.assertIn(" INFO workflow ", lines[0])
+        self.assertEqual(len(records.query(self.r.store, limit=500)), before)
+
+    def test_a_design_outcome_that_is_lost_is_a_background_error(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        self.r.store.transition(wid, "failed", "switchyard", "forced", expect="awaiting_owner")
+        captured(lambda: self.flows.on_design_end(self.r.store.run(out["run_id"]), "review_ready", {}))
+        (event,) = self.events("background_error")
+        self.assertEqual((event["data"]["where"], event["data"]["outcome"], event["data"]["state"], event["data"]["workflow"], event["run_id"]),
+                         ("workflow.on_design_end", "review_ready", "failed", wid, out["run_id"]))
 
 
 if __name__ == "__main__":

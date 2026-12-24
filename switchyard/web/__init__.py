@@ -440,7 +440,8 @@ class Server(ThreadingHTTPServer):
         collector.extras["setup"] = lambda: self.setup
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static()
-        self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None)
+        self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None,
+                                             store=runner.store if runner is not None else None)
         config = collector.config
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)

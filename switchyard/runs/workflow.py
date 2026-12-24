@@ -8,9 +8,12 @@ import threading
 import uuid
 from typing import Any
 
+from ..core import logs
 from ..integrations import githost, tracker
 from . import plan
 from .store import ActiveRun, StoreError
+
+LOG = logs.logger("workflow")
 
 
 class WorkflowError(Exception):
@@ -90,6 +93,15 @@ class Workflows:
 
     # --- helpers ------------------------------------------------------------------------------------------------
 
+    def git_failed(self, workflow_id, what, error, run_id=None, *, throttle=False):
+        """A failed `gh` or `git` call of a workflow, as a `git_error` event."""
+        self.store.failure("git_error", {"what": what, "error": str(error), "workflow": workflow_id}, run_id, throttle=throttle)
+
+    @staticmethod
+    def not_moved(what, err, **context):
+        """A transition or claim the store refused because the workflow had moved on: a line only (observability.md 5.2)."""
+        LOG.info(f"{what}: refused by the store: {err}", **context)
+
     def get(self, workflow_id):
         row = self.store.workflow(workflow_id)
         if row is None:
@@ -115,7 +127,7 @@ class Workflows:
             try:
                 githost.pr_comment(project.repo, row["design_pr"], text, command=self.runner.gh)
             except githost.GitHostError as err:
-                self.runner.event("tracker_error", {"what": "workflow record on the pr", "error": str(err)}, run_id)
+                self.git_failed(row["id"], "workflow record on the pr", err, run_id)
         self.runner.tracker_step(project, run_id, "workflow record", tracker.comment, row["task_ref"], f"Switchyard: {text}")
 
     def comments_since_last_revision(self, row, current=False, view=None):
@@ -141,6 +153,7 @@ class Workflows:
         try:
             return int(datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()) >= epoch
         except ValueError:
+            LOG.info(f"a comment's date could not be read, so the comment is shown: {iso!r}")
             return True
 
     def login(self, repo):
@@ -157,7 +170,8 @@ class Workflows:
         asked = [t["reason"] for t in self.store.transitions_of(row["id"]) if t["to_state"] == "revising"][-1:]
         try:
             comments = [body for _, body in self.comments_since_last_revision(row, current=row["state"] == "revising")]
-        except githost.GitHostError:
+        except githost.GitHostError as err:
+            self.git_failed(row["id"], "owner comments", err, run["id"])
             comments = []
         parts = [*comments, *asked]
         return "\n\n".join(f"- {p.strip()}" for p in parts) or "(none)"
@@ -172,6 +186,7 @@ class Workflows:
         try:
             task = tracker.fetch_task(self.runner.tracker_command(project), project.tracker_project, task_ref)
         except tracker.TrackerError as err:
+            self.store.failure("tracker_error", {"what": "start: fetch", "project": project_id, "error": str(err)}, task=task_ref)
             raise WorkflowError(f"the task could not be read from the tracker: {err}", 502) from None
         kind = task.kind or project.default_kind
         definition = self.config.workflows.get(kind)
@@ -182,7 +197,8 @@ class Workflows:
         workflow_id = str(uuid.uuid4())
         try:
             self.store.start_workflow(workflow_id, project_id, task_ref, kind)
-        except ActiveRun:
+        except ActiveRun as err:
+            self.not_moved("start", err, task=task.key)
             raise WorkflowError(f"{task.key} already has an active workflow") from None
         return self.launch(workflow_id)
 
@@ -200,8 +216,8 @@ class Workflows:
                 self.store.transition(workflow_id, "rework", "switchyard", why, expect="revising", **refund, **back)
             else:
                 self.store.transition(workflow_id, "failed", "switchyard", why, expect=("designing", "revising"), **refund)
-        except StoreError:
-            pass
+        except StoreError as err:
+            self.not_moved("after a refused design run", err, wf=workflow_id)
         raise WorkflowError(f"the design run was refused at {out['refused']}: {out['message']}")
 
     # --- the outcome of a design run ----------------------------------------------------------------------------
@@ -222,8 +238,14 @@ class Workflows:
             else:
                 self.store.transition(row["id"], "failed", "switchyard", outcome if outcome != "review_ready" else "no design was produced",
                                       run["id"], expect=("designing", "revising"), **fields)
-        except StoreError:
-            pass                                # the owner stopped it first, or another outcome landed
+        except StoreError as err:               # the owner stopped it first, or another outcome landed
+            found = self.store.workflow(row["id"])
+            state = found["state"] if found else None
+            if state == "stopped":
+                LOG.info(f"the design run ended ({outcome}) after the workflow was stopped: left as it is", run=run["id"], wf=row["id"])
+            else:                               # this run's outcome is lost
+                self.store.failure("background_error", {"where": "workflow.on_design_end", "error_type": type(err).__name__, "error": str(err),
+                                                        "outcome": outcome, "state": state, "workflow": row["id"]}, run["id"], throttle=True)
 
     # --- the owner's actions ------------------------------------------------------------------------------------
 
@@ -238,6 +260,7 @@ class Workflows:
             try:
                 comments = self.comments_since_last_revision(row)
             except githost.GitHostError as err:
+                self.git_failed(workflow_id, "request changes: comments", err, throttle=True)
                 raise WorkflowError(f"the pull request's comments could not be read: {err}", 502) from None
             if not text and not comments:
                 raise WorkflowError("Request changes needs at least one comment: on the pull request since the last revision, or text here")
@@ -245,6 +268,7 @@ class Workflows:
                 self.store.transition(workflow_id, "revising", "owner", text or "see the pull request comments", expect="awaiting_owner",
                                       revisions=row["revisions"] + 1)
             except StoreError as err:
+                self.not_moved("request changes", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
             self.record(self.get(workflow_id), f"changes requested (revision {row['revisions'] + 1}): {text or 'see the pull request comments'}")
             return self.launch(workflow_id, skip_approval=True)
@@ -261,6 +285,7 @@ class Workflows:
             try:
                 view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
             except githost.GitHostError as err:
+                self.git_failed(workflow_id, "approve: pr view", err, throttle=True)
                 raise WorkflowError(f"the pull request could not be read: {err}", 502) from None
             if view.get("state") != "OPEN":
                 raise WorkflowError(f"the design pull request is {view.get('state')}: only an open one can be approved")
@@ -273,6 +298,7 @@ class Workflows:
             try:
                 self.store.transition(workflow_id, "approved", "owner", f"approved at {head_sha[:8]}", expect="awaiting_owner", approved_sha=head_sha)
             except StoreError as err:
+                self.not_moved("approve", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
             self.record(self.get(workflow_id), f"design approved at {head_sha[:8]}: {len(entries)} plan entries ({', '.join(e.id for e in entries)})")
             error = self.create_children(self.get(workflow_id), entries)
@@ -285,11 +311,13 @@ class Workflows:
             shown = subprocess.run(["git", "-C", project.repo, "show", f"{sha}:{row['design_path']}"], capture_output=True, text=True,
                                    timeout=60, stdin=subprocess.DEVNULL)
             if shown.returncode != 0:
+                self.git_failed(row["id"], "design file read", shown.stderr.strip()[-200:], throttle=True)
                 raise WorkflowError(f"the design file could not be read at {sha[:8]}: {shown.stderr.strip()[-200:]}", 502)
             return plan.parse(shown.stdout)
         except plan.PlanError as err:
             raise WorkflowError(f"the plan cannot be approved: {err}") from None
         except (githost.GitHostError, OSError, subprocess.TimeoutExpired) as err:
+            self.git_failed(row["id"], "design file read", err, throttle=True)
             raise WorkflowError(f"the design file could not be read: {err}", 502) from None
 
     def phase_named(self, row, name):
@@ -359,11 +387,17 @@ class Workflows:
                     self.store.set_child(row["id"], child["plan_id"], dropped_at=self.store.now())
         except Exception as err:         # whatever it is, the workflow stays `approved` and the owner is told, not left with a 500
             message = f"the children could not all be made to match the plan: {type(err).__name__}: {err}"
-            self.runner.event("tracker_error", {"what": "children of a design", "workflow": row["id"], "error": message})
+            kind = ("tracker_error" if isinstance(err, tracker.TrackerError) else
+                    "git_error" if isinstance(err, githost.GitHostError) else "background_error")
+            data = {"what": "children of a design", "workflow": row["id"], "error": message}
+            if kind == "background_error":
+                data |= {"where": "workflow.create_children", "error_type": type(err).__name__}
+            self.store.failure(kind, data)
             return message
         try:
             self.store.transition(row["id"], "implementing", "switchyard", f"{len(entries)} plan entries have their children", expect="approved")
         except StoreError as err:
+            self.not_moved("children made", err, wf=row["id"])
             return str(err)
         self.record(self.get(row["id"]), f"{len(entries)} child tasks match the plan; run them from the design page once the design is merged")
         self.check_ready(self.get(row["id"]))          # every child that is left may already be ready
@@ -375,6 +409,7 @@ class Workflows:
             view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
             return view.get("state") == "MERGED" and view.get("baseRefName", project.default_branch) == project.default_branch
         except githost.GitHostError as err:
+            self.git_failed(row["id"], "design merged", err, throttle=True)
             raise WorkflowError(f"the design pull request could not be read: {err}", 502) from None
 
     def child_merged(self, project, child):
@@ -387,6 +422,7 @@ class Workflows:
                            for p in githost.prs_of_branch(project.repo, run["branch"], self.runner.gh)):
                         return True
                 except githost.GitHostError as err:
+                    self.git_failed(child["workflow_id"], "child merged", err, throttle=True)
                     raise WorkflowError(f"the pull request of {child['task_key']} could not be read: {err}", 502) from None
         return False
 
@@ -415,7 +451,8 @@ class Workflows:
                     cause = f"{dep} ({children[dep]['task_key']}) has no merged pull request yet"
                     break
         if cause:
-            self.runner.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause})
+            self.store.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause},
+                             task=child["task_key"])
             raise WorkflowError(f"{child['task_key']} cannot run: {cause}")
         with self.lock:
             row, children, child = look()
@@ -461,7 +498,8 @@ class Workflows:
             return
         try:
             self.store.transition(row["id"], "ready", "switchyard", f"all {len(children)} children are ready for review", run_id, expect="implementing")
-        except StoreError:
+        except StoreError as err:
+            self.not_moved("ready", err, wf=row["id"])
             return
         self.record(self.get(row["id"]), f"every child is ready for review ({', '.join(c['task_key'] for c in children)})", run_id)
 
@@ -488,6 +526,7 @@ class Workflows:
                 self.store.transition(workflow_id, "revising", "owner", f"sent back to design (replaces pull request #{old}): {reason}", expect="rework",
                                       revisions=row["revisions"] + 1, design_branch=None, design_pr=None)
             except StoreError as err:
+                self.not_moved("send back", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
             self.record(row, f"sent back to design (revision {row['revisions'] + 1}); a new pull request replaces #{old}:\n{reason}")
             return self.launch(workflow_id, skip_approval=True, back_to={"design_branch": row["design_branch"], "design_pr": old})
@@ -503,6 +542,7 @@ class Workflows:
             try:
                 self.store.transition(workflow_id, "implementing", "owner", reason.strip()[:2000], expect="rework")
             except StoreError as err:
+                self.not_moved("dismiss", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
             self.record(row, f"design changes dismissed: {reason.strip()}")
             self.check_ready(self.get(workflow_id))
@@ -522,7 +562,8 @@ class Workflows:
                 self.store.transition(workflow_id, "stopped", "owner", reason.strip() or "stopped by you",
                                       expect=("designing", "awaiting_owner", "revising", "approved", "implementing", "rework"))
             except StoreError as err:
-                if not self.get(workflow_id)["ended_at"]:       # the stopped run's own end ended it first: the stop took effect
+                self.not_moved("stop", err, wf=workflow_id)
+                if not self.get(workflow_id)["ended_at"]:      # the stopped run's own end ended it first: the stop took effect
                     raise WorkflowError(str(err)) from None
             self.record(self.get(workflow_id), f"workflow stopped: {reason.strip() or 'by the owner'}")
         return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}
@@ -539,6 +580,7 @@ class Workflows:
             try:
                 self.store.transition(workflow_id, "designing", "owner", "retry", expect="failed")
             except StoreError as err:
+                self.not_moved("retry", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
             started = any(r["workflow_id"] == workflow_id for r in self.store.runs_of(row["project"], row["task_ref"]))
             return self.launch(workflow_id, skip_approval=started)        # a start that was refused is checked in full, as a Start is
@@ -578,6 +620,7 @@ class Workflows:
             out["head_sha"] = view.get("headRefOid") or None
             out["comments"] = [{"at": at, "body": body} for at, body in self.comments_since_last_revision(row, view=view)]
         except githost.GitHostError as err:
+            self.git_failed(row["id"], "document: pr view", err, throttle=True)
             out["problems"].append(str(err))
         ref = out["head_sha"] or (f"refs/heads/{row['design_branch']}" if row["design_branch"] else None)
         if ref is None:
@@ -593,9 +636,11 @@ class Workflows:
                 githost.fetch_origin(project.repo)
                 shown = show()
         except (OSError, subprocess.TimeoutExpired, githost.GitHostError) as err:
+            self.git_failed(row["id"], "design file read", err, throttle=True)
             out["problems"].append(f"the design file could not be read: {err}")
             return out
         if shown.returncode != 0:
+            self.git_failed(row["id"], "design file read", shown.stderr.strip()[-200:], throttle=True)
             out["problems"].append(f"the design file could not be read: {shown.stderr.strip()[-200:]}")
             return out
         out["text"] = shown.stdout[:400_000]
@@ -603,6 +648,7 @@ class Workflows:
             out["plan"] = [{"id": e.id, "title": e.title, "brief": e.brief, "criteria": list(e.criteria), "depends_on": list(e.depends_on)}
                            for e in plan.parse(shown.stdout)]
         except plan.PlanError as err:
+            LOG.info(f"the plan of the design does not parse: {err}", wf=row["id"])
             out["plan_error"] = str(err)
         return out
 

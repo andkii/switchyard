@@ -205,7 +205,8 @@ class Approving(Fixture):
                 self.runner.approvals.retry()
         row = self.runner.store.approval("ex", "1")
         self.assertEqual((row["mirror"], row["tries"]), ("pending", 8))                # tried 8 times in all, then left
-        self.assertEqual(len(self.runner.store.events(kind="tracker_error")), 8)
+        errors = [e["data"]["what"] for e in self.runner.store.events(kind="tracker_error")]
+        self.assertEqual(errors, ["mark_ready"] * 8 + ["mark_ready given up"])         # given up is said once
         self.assertTrue(self.tasks()["1"]["ready"])
         self.assertEqual(self.tasks()["1"]["approval"]["tries"], 8)
 

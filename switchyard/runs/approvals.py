@@ -23,10 +23,9 @@ class ApprovalError(Exception):
 
 
 class Approvals:
-    def __init__(self, config, store, clock=time.time, log=None):
+    def __init__(self, config, store, clock=time.time):
         self.config, self.store, self.clock = config, store, clock
         self.projects = {p.id: p for p in config.projects}
-        self.log = log or (lambda message: None)
         self.lock = threading.RLock()       # a change and its tracker copy, or a retry, one at a time: copies cannot land out of order
         self.retrying = threading.Lock()
 
@@ -50,6 +49,8 @@ class Approvals:
         try:
             task = tracker.fetch_task(self.command(project), project.tracker_project, task_ref)
         except (tracker.TrackerError, ValueError) as err:
+            self.store.failure("tracker_error", {"what": "approve: fetch", "project": project.id, "task_ref": task_ref, "error": str(err)},
+                               task=task_ref)
             raise ApprovalError(502, f"the task could not be read from the tracker: {err}") from None
         if task.category not in OPEN_CATEGORIES:
             raise ApprovalError(409, f"{task.key} is in a {task.category} state: only an open task can be approved or withdrawn")
@@ -91,6 +92,9 @@ class Approvals:
                 delay = min(BACKOFF_FIRST_S * 2 ** row["tries"], BACKOFF_MAX_S)
                 self.store.mirror_failed(project.id, task_ref, row["version"], int(self.clock()) + delay)
                 self.store.event("tracker_error", {"what": "mark_ready", "project": project.id, "task_ref": task_ref, "error": str(err)})
+                if row["tries"] + 1 == MAX_TRIES:      # `retry` leaves the row alone from now on: say so, once
+                    self.store.failure("tracker_error", {"what": "mark_ready given up", "project": project.id, "task_ref": task_ref,
+                                                         "error": str(err)})
                 return str(err)
             self.store.mirror_ok(project.id, task_ref, row["version"])
             return None
@@ -114,7 +118,8 @@ class Approvals:
             try:
                 self.retry()
             except Exception as err:
-                self.log(f"approvals: retry: {type(err).__name__}: {err}")
+                self.store.failure("background_error", {"where": "approvals.retry", "error_type": type(err).__name__, "error": str(err)},
+                                   throttle=True)
             finally:
                 self.retrying.release()
         threading.Thread(target=run, name="approvals-retry", daemon=True).start()
