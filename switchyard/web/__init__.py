@@ -26,12 +26,14 @@ from ..configuration import settings
 from ..agents import term
 from ..cli import preflight
 from ..configuration import setup as setup_module
+from ..runs import records
 from ..runs.approvals import ApprovalError
 from ..agents.ask import Asker
 from ..runs.pending import Pending, TooMany
 from ..runs.proposals import ProposalError
 from ..runs.runner import Runner
 from ..runs.scheduler import Scheduler
+from .routes.events import EventRoutes
 from .routes.runs import RunRoutes
 from .routes.sessions import SessionRoutes
 from .routes.settings import SettingsRoutes
@@ -76,7 +78,7 @@ def load_static():
     return out
 
 
-class Handler(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
@@ -434,6 +436,8 @@ class Server(ThreadingHTTPServer):
         collector.extras["workflows"] = runner.workflows.listing if runner is not None else (lambda: [])
         collector.extras["merged"] = runner.merged_tasks if runner is not None else (lambda: {})
         collector.extras["pilot"] = runner.pilot_totals if runner is not None else (lambda: None)
+        collector.extras["events"] = ((lambda: records.unseen_errors(runner.store)) if runner is not None      # the count and the newest 5
+                                      else (lambda: {"count": 0, "events": []}))
         collector.extras["pending"] = self.pending.listing
         collector.extras["runner"] = lambda: runner is not None       # whether the page offers Run buttons
         collector.extras["started"] = lambda: self.started

@@ -32,11 +32,13 @@ SCHEDULER = "pausing and resuming unattended runs is for the page only"
 OWNER = "approving and reviewing are for the page only"
 DESIGN = "starting, approving and stopping a design are for the page only"
 PENDING = "a pending action is confirmed on the page only"
-DESIGN_ACTIONS = "request_changes|approve|stop|retry|run_child|send_back|dismiss"
+SEEN = "marking events seen is for the page only"
+DESIGN_ACTIONS ="request_changes|approve|stop|retry|run_child|send_back|dismiss"
 
 ROUTES = [
     route("GET", "/api/state", "show_state"),
     route("GET", "/api/events", "stream_events"),
+    route("GET", "/api/eventlog", "show_eventlog"),
     route("GET", "/api/layout", "show_layout"),
     route("GET", "/api/workflows/{}", "show_workflow"),
     route("GET", "/api/runs/{}", "show_run"),
@@ -64,6 +66,7 @@ ROUTES = [
     route("POST", "/api/tasks/{}/{}/(approve|withdraw|done)", "task_decision", only=OWNER),
     route("POST", "/api/runs/{}/reviewed", "run_reviewed", only=OWNER),
     route("POST", "/api/proposals/{}/(approve|dismiss)", "proposal_decision", only=OWNER),
+    route("POST", "/api/eventlog/seen", "mark_seen", only=SEEN),
     route("POST", "/api/ask", "ask", origin=True),
     route("POST", "/api/workflows", "workflow_start", only=DESIGN),
     route("POST", f"/api/workflows/{{}}/({DESIGN_ACTIONS})", "workflow_action", only=DESIGN),

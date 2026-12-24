@@ -14,10 +14,12 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector, store
+from switchyard.runs import collector, records, store
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
+from test_switchyard_runner import Base as RunnerBase  # noqa: E402
 
 TOKEN = "test-token-0123456789"
 STATE_KEYS = {"projects", "hand_sessions", "tasks", "prs", "usage"}
@@ -90,6 +92,18 @@ class Web(unittest.TestCase):
         for path in ("/index.html", "/../web/__init__.py", "/static/app.js", "/app.js", "/js/../web/__init__.py", "/js/nothing.js", "/js/", "/api/nothing"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path, token=TOKEN)[0].status, 404)
+
+    def test_without_a_runner_there_are_no_events(self):
+        _, body = self.request("/api/state", token=TOKEN)
+        self.assertEqual(json.loads(body)["events"], {"count": 0, "events": []})
+        self.assertEqual(self.request("/api/eventlog", token=TOKEN)[0].status, 404)
+
+    def test_the_page_has_the_events_button_and_view(self):
+        self.assertIn(b'id="events-open"', self.request("/")[1])
+        script = self.request("/js/events.js")[1]                       # the page's script is one module for each part
+        self.assertIn(b"export function openEvents(", script)
+        self.assertIn(b"/api/eventlog", script)
+        self.assertIn(b'from "./events.js"', self.request("/js/main.js")[1])
 
     def test_event_stream(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -312,6 +326,103 @@ class Detail(unittest.TestCase):
         status, body = self.post("/api/sessions/gone1/stop")
         self.assertEqual(status, 502)
         self.assertIn("No session gone1", body["error"])
+
+
+class EventLog(RunnerBase):
+    """GET /api/eventlog, POST /api/eventlog/seen and state.events (observability.md 4.8)."""
+
+    RUN_A = "aaaa1111-0000-4000-8000-000000000001"
+    RUN_B = "aaaa2222-0000-4000-8000-000000000002"
+
+    def setUp(self):
+        super().setUp()
+        self.quiet = contextlib.redirect_stderr(io.StringIO())          # warn and error events and every request are logged
+        self.quiet.__enter__()
+        self.addCleanup(self.quiet.__exit__, None, None, None)
+        self.r = self.make()
+        self.server = web.Server(0, collector.Collector(self.r.config, sources={}), token=TOKEN, runner=self.r)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def call(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(method, path, body=None if body is None else json.dumps(body), headers={web.TOKEN_HEADER: TOKEN, **(headers or {})})
+        res = conn.getresponse()
+        data = res.read()
+        conn.close()
+        return res.status, (json.loads(data) if res.getheader("Content-Type") == "application/json" else data)
+
+    def test_each_filter_answers_what_records_query_does(self):
+        now, s = [1000], self.r.store
+        s.clock = lambda: now[0]
+        s.start_run(self.RUN_A, "ex", "r1", {"key": "L-1"}, "claude", "/w", "a", "c0")
+        now[0] = 2000
+        s.event("tracker_error", {"what": "comment", "error": "boom"}, self.RUN_A)
+        now[0] = 3000
+        s.start_run(self.RUN_B, "ex", "r2", {"key": "L-2"}, "claude", "/w", "b", "c0")
+        now[0] = 4000
+        s.event("dispatch_refused", {"gate": "g", "message": "no"}, task="L-2")
+        now[0] = 5000
+        s.event("git_error", {"what": "push", "error": "denied"}, self.RUN_B)
+        for query, arguments in (("", {}),
+                                 (f"run={self.RUN_A}", {"run": self.RUN_A}),
+                                 ("run=aaaa2", {"run": "aaaa2"}),
+                                 ("task=l-2", {"task": "l-2"}),
+                                 ("kind=git_error", {"kind": ("git_error",)}),
+                                 ("kind=git_error&kind=tracker_error", {"kind": ("git_error", "tracker_error")}),
+                                 ("since=3000", {"since": 3000}),
+                                 ("errors=1", {"errors": True}),
+                                 ("errors=0", {"errors": False}),
+                                 ("limit=2", {"limit": 2}),
+                                 ("run=aaaa&task=L-1&kind=tracker_error&since=1500&errors=1&limit=5",
+                                  {"run": "aaaa", "task": "L-1", "kind": ("tracker_error",), "since": 1500, "errors": True, "limit": 5})):
+            with self.subTest(query=query):
+                status, body = self.call("GET", "/api/eventlog?" + query)
+                self.assertEqual(status, 200, body)
+                self.assertTrue(body["events"])
+                self.assertEqual(body["events"], records.query(s, **arguments))
+                self.assertIn("git_error", body["kinds"])
+
+    def test_a_filter_that_is_not_one_is_a_400_and_the_token_is_needed(self):
+        for query in ("run=xy", "since=yesterday", "limit=0", "limit=x", "errors=yes"):
+            with self.subTest(query=query):
+                status, body = self.call("GET", "/api/eventlog?" + query)
+                self.assertEqual(status, 400, body)
+                self.assertTrue(body["error"])
+        self.assertEqual(self.call("GET", "/api/eventlog", headers={web.TOKEN_HEADER: "wrong"})[0], 401)
+
+    def test_an_error_is_in_the_state_until_it_is_marked_seen(self):
+        s = self.r.store
+        for n in range(6):
+            s.event("git_error", {"what": "push", "error": f"denied {n}"})
+        s.event("dispatch_refused", {"gate": "g", "message": "no"})
+        errors = [r["id"] for r in records.query(s, errors=True)]
+        warning = records.query(s, kind="dispatch_refused")[0]["id"]
+        state = self.call("GET", "/api/state")[1]["events"]
+        self.assertEqual((state["count"], [r["id"] for r in state["events"]]), (6, errors[:5]))
+
+        status, body = self.call("POST", "/api/eventlog/seen", {"ids": [errors[0], warning, 999999]})
+        self.assertEqual((status, body), (200, {"seen": [errors[0]]}))
+        state = self.call("GET", "/api/state")[1]["events"]
+        self.assertEqual((state["count"], [r["id"] for r in state["events"]]), (5, errors[1:]))
+        self.assertEqual([e["data"] for e in s.events(kind="owner_action")], [{"action": "seen", "events": [errors[0]]}])
+
+        self.assertEqual(self.call("POST", "/api/eventlog/seen", {"ids": [warning]}), (200, {"seen": []}))
+        self.assertEqual(len(s.events(kind="owner_action")), 1)        # nothing to mark, nothing written
+
+    def test_the_seen_mark_is_for_the_page_only(self):
+        self.r.store.event("git_error", {"what": "push", "error": "denied"})
+        body = {"ids": [records.query(self.r.store)[0]["id"]]}
+        for headers, status in (({"X-Switchyard-Origin": "mcp"}, 403), ({"Origin": "http://example.test"}, 403), ({web.TOKEN_HEADER: "wrong"}, 401)):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.call("POST", "/api/eventlog/seen", body, headers)[0], status)
+        for bad in ({}, {"ids": 1}, {"ids": ["1"]}, {"ids": [True]}, {"ids": [0]}, {"ids": list(range(1, 502))}, [1]):
+            with self.subTest(body=bad):
+                self.assertEqual(self.call("POST", "/api/eventlog/seen", bad)[0], 400)
+        self.assertEqual(self.r.store.events(kind="owner_action"), [])
+        self.assertEqual(records.unseen_errors(self.r.store)["count"], 1)
 
 
 class Serve(unittest.TestCase):
