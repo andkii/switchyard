@@ -7,12 +7,15 @@ import sys
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, records
+from switchyard.runs.store import Store
 from switchyard.configuration import config, setup
 from switchyard.core import credentials
 from switchyard.integrations import tracker
@@ -394,6 +397,20 @@ class Finish(Api):
                                                                   "state_in_progress": "Doing"})
         self.assertEqual(status, 200, body)
         return self.call("POST", "/api/setup/defaults", {})
+
+    def test_a_step_or_a_finish_that_cannot_be_written_is_a_background_error(self):
+        db = Store(os.path.join(self.dir, "events.sqlite3"))
+        self.addCleanup(db.close)
+        self.steps()
+        digest = self.call("POST", "/api/setup/finish", {})[1]["digest"]
+        self.server.runner = SimpleNamespace(store=db)
+        with mock.patch.object(setup, "add_defaults", side_effect=OSError("disk full")):
+            self.assertEqual(self.call("POST", "/api/setup/defaults", {})[0], 500)
+        with mock.patch.object(setup, "finish", side_effect=OSError("read only")):
+            self.assertEqual(self.call("POST", "/api/setup/finish", {"confirm": digest})[0], 500)
+        events = records.query(db, kind="background_error")
+        self.assertEqual(sorted((e["data"]["where"], e["data"]["error"]) for e in events),
+                         [("settings write", "disk full"), ("settings write", "read only")])
 
     def test_each_step_is_checked_with_the_others_and_a_wrong_one_leaves_the_draft_alone(self):
         self.assertEqual(self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})[0], 200)

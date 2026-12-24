@@ -11,8 +11,12 @@ import time
 from dataclasses import dataclass
 from typing import IO, Callable
 
-from ...core import enforce
+from ...core import enforce, logs
 from ...core.model import HandSession, UsageReading
+
+LOG = logs.logger("collector")          # session_activity is read by the collector
+ACTIVITY_WARN_S = 600                   # one WARN line per exception type in this many seconds
+_activity_warned = {}                   # exception type name -> time.monotonic() of its last line; two callers at once could at worst write two
 
 WINDOWS = ("five_hour", "seven_day")
 # ECMA-48 escape sequences, in this order: OSC (ESC ] ... BEL or ESC \), CSI (ESC [ parameters, intermediates,
@@ -346,7 +350,11 @@ def session_activity(session):
         return None
     try:
         return activity(transcript_path(session.session_id), session.status, session.waiting_for)
-    except Exception:                  # best effort: one odd session must not fail the whole refresh
+    except Exception as err:           # best effort: one odd session must not fail the whole refresh
+        kind, now = type(err).__name__, time.monotonic()
+        if now - _activity_warned.get(kind, float("-inf")) >= ACTIVITY_WARN_S:
+            _activity_warned[kind] = now
+            LOG.warn(f"session activity: {kind}: {err}")
         return None
 
 

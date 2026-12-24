@@ -13,13 +13,20 @@ import threading
 from ..configuration import config as config_module
 from ..agents import selftest
 from ..configuration.config import ConfigError
+from ..core import logs
 from ..core.paths import HOOK_TEMPLATES_DIR
+
+LOG = logs.logger("web")           # the selftest job is the page's
 
 HOOK_NAMES = ("pre-commit", "pre-push")
 SAFE_BRANCH = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")          # no leading dash, no space or quote: it is written into a shell script
 SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
 TEMPLATES = HOOK_TEMPLATES_DIR
 PLACEHOLDER = "__DEFAULT_BRANCH__"
+
+
+class HooksNotSet(ConfigError):
+    """`git config core.hooksPath` ran and failed. A `ConfigError` like the refusals, told apart so that the failure is recorded."""
 
 
 def hooks_dir(state_dir, project_id):
@@ -91,7 +98,7 @@ def apply(config, project_id):
     write_hooks(config.server.state_dir, project)
     proc = git("-C", project.repo, "config", "core.hooksPath", what["directory"])
     if proc.returncode != 0:
-        raise ConfigError(f"git config failed: {proc.stderr.strip()[-200:]}")
+        raise HooksNotSet(f"git config failed: {proc.stderr.strip()[-200:]}")
     return what
 
 
@@ -159,20 +166,25 @@ class SelftestJob:
         def flush(self):
             pass
 
-    def start(self, config, run=None):
+    def start(self, config, run=None, store=None):
+        """`store`: where a selftest that raises is recorded; None when runs are not configured."""
         with self.lock:
             if self.running:
                 return False
             self.running, self.lines, self.code, self.partial = True, [], None, ""
-        threading.Thread(target=self.work, args=(config, run or selftest.run), daemon=True).start()
+        threading.Thread(target=self.work, args=(config, run or selftest.run, store), daemon=True).start()
         return True
 
-    def work(self, config, run):
+    def work(self, config, run, store=None):
         code = 1
         try:
             code = run(config, out=self.Out(self))
         except Exception as err:      # the thread must end and say why, not leave the page waiting
             self.Out(self).write(f"selftest: {type(err).__name__}: {err}")
+            if store is not None:
+                store.failure("background_error", {"where": "selftest", "error_type": type(err).__name__, "error": str(err)})
+            else:
+                LOG.error(f"background_error: selftest: {type(err).__name__}: {err}")
         finally:
             with self.lock:
                 if self.partial:

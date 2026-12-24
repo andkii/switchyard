@@ -6,6 +6,11 @@ The method stubs exist for the checker alone; the real methods are in `Handler` 
 from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any, Callable
 
+from ...core import logs
+from ...runs.store import scrubbed_message
+
+LOG = logs.logger("web")
+
 if TYPE_CHECKING:
     from .. import Server
     from ...runs.runner import Runner
@@ -24,6 +29,15 @@ class RouteBase(BaseHTTPRequestHandler):
         if runner is None:
             raise RuntimeError("this route needs a runner and the server has none")
         return runner
+
+    def failure(self, kind: str, data: dict, *, task: str | None = None, throttle: bool = False) -> None:
+        """A route's caught failure: `Store.failure` (a log line and an event, never raises). With no store (setup mode, or runs are not
+        configured) the log line is all there is."""
+        runner = self.server.runner
+        if runner is not None:
+            runner.store.failure(kind, data, task=task, throttle=throttle)
+        else:
+            LOG.error(f"{kind}: {scrubbed_message(kind, data)}", task=task)
 
     if TYPE_CHECKING:
         def send_json(self, code: int, value: Any) -> None: ...

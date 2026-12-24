@@ -12,9 +12,12 @@ import uuid
 
 from ...agents import term
 from ...agents.drivers import claude
+from ...core import logs
 
 MAX_QUESTION = 4000
 from .base import RouteBase
+
+LOG = logs.logger("web")
 
 
 class SessionRoutes(RouteBase):
@@ -51,6 +54,9 @@ class SessionRoutes(RouteBase):
             stream = asker.run(text, conversation, cancel)
             try:
                 for event in stream:
+                    # before the write, so a client that left cannot lose it; an Ask that the client's leaving ended is no failure
+                    if event["type"] == "done" and event["error"] and not cancel.is_set():
+                        self.failure("run_error", {"what": "ask", "error": event["error"]})
                     self.wfile.write(json.dumps(event).encode() + b"\n")
                     self.wfile.flush()
                     if event["type"] == "done" and event["error"]:
@@ -97,7 +103,7 @@ class SessionRoutes(RouteBase):
         try:
             result = claude.read_transcript(path, None if since is None else int(since))
         except OSError as err:
-            self.log_message("transcript %s: %s", session_id, err)
+            LOG.warn(f"transcript {session_id}: {err}")
             return self.send_json(502, {"error": str(err)})
         return self.send_json(200, dict(result, id=session_id))
 
@@ -144,6 +150,7 @@ class SessionRoutes(RouteBase):
             claude.stop_session(session_id, self.server.collector.config.agents["claude"].command)
         except claude.ClaudeError as err:
             self.log_message("session %s stop: %s", session_id, err)
+            self.failure("run_error", {"what": "stop session", "error": str(err)})
             return 502, {"error": str(err)}
         self.log_message("session %s stopped", session_id)
         return 200, {"id": session_id, "stopped": True}
@@ -157,5 +164,7 @@ class SessionRoutes(RouteBase):
             text = claude.session_logs(session_id, self.server.collector.config.agents["claude"].command)
         except claude.ClaudeError as err:
             self.log_message("session %s logs: %s", session_id, err)
+            # the session is in `what`, so the throttle holds back a repeat for this session only
+            self.failure("run_error", {"what": f"session logs:{session_id}", "error": str(err)}, throttle=True)
             return self.send_json(502, {"error": str(err)})
         return self.send_json(200, {"id": session_id, "text": text})

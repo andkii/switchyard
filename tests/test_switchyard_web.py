@@ -11,13 +11,17 @@ import tempfile
 import textwrap
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector, store
+from switchyard.runs import collector, records, store
+from switchyard.runs.store import Store
 from switchyard.configuration import config
+from switchyard.core import logs
 from switchyard import web  # noqa: E402
+from switchyard.web.routes.base import RouteBase  # noqa: E402
 
 TOKEN = "test-token-0123456789"
 STATE_KEYS = {"projects", "hand_sessions", "tasks", "prs", "usage"}
@@ -214,6 +218,113 @@ class TrackerStates(unittest.TestCase):
         self.assertEqual(self.get("/api/closed/bad")[0], 502)
 
 
+class RouteFailure(unittest.TestCase):
+    """A web route whose tool call fails leaves an event (observability.md 5.2 row A83, the one test for the routes that call a tool)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        cfg = config.parse({
+            "server": {"state_dir": d},
+            "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+            "agents": {"claude": {"command": "claude"}},
+            "trackers": {"t": {"command": ["false"]}},
+            "projects": [{"id": "ex", "repo": d, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
+        })
+        c = collector.Collector(cfg, sources={})
+        self.store = Store(os.path.join(d, "switchyard.sqlite3"))
+        self.server = web.Server(0, c, token=TOKEN, runner=web.Runner(cfg, self.store, c))
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.store.close()
+        self.tmp.cleanup()
+
+    def get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", path, headers={web.TOKEN_HEADER: TOKEN})
+        res = conn.getresponse()
+        res.read()
+        conn.close()
+        return res.status
+
+    def test_a_failed_task_read_is_one_tracker_error_event_in_the_window(self):
+        self.assertEqual(self.get("/api/tasks/ex/r1"), 502)
+        events = records.query(self.store, kind="tracker_error")
+        self.assertEqual([(e["data"]["what"], e["task"], e["level"]) for e in events], [("task view", "r1", "error")])
+        self.assertEqual(self.get("/api/tasks/ex/r1"), 502)
+        self.assertEqual(len(records.query(self.store, kind="tracker_error")), 1)
+
+
+class RouteFailureKeys(unittest.TestCase):
+    """The task column and the throttle of a failed task read, with a last read that has the task (row A83)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        cfg = config.parse({
+            "server": {"state_dir": d},
+            "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+            "agents": {"claude": {"command": "claude"}},
+            "trackers": {"t": {"command": ["false"]}},
+            "projects": [{"id": p, "repo": d, "default_branch": "main", "tracker": "t", "tracker_project": p} for p in ("a", "b")],
+        })
+        c = collector.Collector(cfg, sources={"tasks": lambda: {"a": {"tasks": [dict(TASK)], "states": []}}})
+        c.run_source("tasks")
+        self.store = Store(os.path.join(d, "switchyard.sqlite3"))
+        self.server = web.Server(0, c, token=TOKEN, runner=web.Runner(cfg, self.store, c))
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.store.close()
+        self.tmp.cleanup()
+
+    get = RouteFailure.get
+
+    def events(self):
+        return sorted((e["data"]["project"], e["task"]) for e in records.query(self.store, kind="tracker_error"))
+
+    def test_the_task_column_has_the_key_when_the_last_read_has_the_task(self):
+        self.assertEqual(self.get("/api/tasks/a/r1"), 502)
+        self.assertEqual(self.events(), [("a", "EX-1")])
+
+    def test_the_same_ref_in_another_project_is_another_failure(self):
+        self.assertEqual(self.get("/api/tasks/a/r2"), 502)
+        self.assertEqual(self.get("/api/tasks/b/r2"), 502)
+        self.assertEqual(self.events(), [("a", "r2"), ("b", "r2")])
+
+
+class RouteFailureWithoutAStore(unittest.TestCase):
+    """With no runner there is no store: the route still answers, and the failure is a log line."""
+
+    setUp = TrackerStates.setUp
+    tearDown = TrackerStates.tearDown
+    get = TrackerStates.get
+
+    def test_the_route_answers_and_writes_a_log_line(self):
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            self.assertEqual(self.get("/api/closed/bad")[0], 502)
+        self.assertRegex(log.getvalue(), r"ERROR web tracker_error: what=closed tasks:bad error=")
+
+    def test_the_line_is_scrubbed_before_it_is_cut(self):
+        secret = "sk-live-0123456789abcdef"
+        logs.set_secrets(lambda: [secret])
+        self.addCleanup(logs.set_secrets, None)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):       # "what=w error=" and 277 characters put the secret across the cut at 300
+            RouteBase.failure(SimpleNamespace(server=SimpleNamespace(runner=None)), "tracker_error",
+                              {"what": "w", "error": "x" * 277 + secret})
+        self.assertIn("x***", log.getvalue())
+        self.assertNotIn(secret[:6], log.getvalue())
+
+
 class Detail(unittest.TestCase):
     """GET /api/tasks/<project>/<ref> and GET /api/sessions/<id>/logs, with a fake tracker and a fake claude."""
 
@@ -247,9 +358,11 @@ class Detail(unittest.TestCase):
             "trackers": {"t": {"command": [tracker]}},
             "projects": [{"id": "ex", "repo": d, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
         })
-        sessions = [{"id": "live1", "status": "busy"}, {"id": "gone1", "state": "blocked"}]
+        sessions = [{"id": "live1", "status": "busy"}, {"id": "gone1", "state": "blocked"}, {"id": "gone2", "state": "blocked"}]
         c = collector.Collector(cfg, sources={"hand_sessions": lambda: sessions})
         c.run_source("hand_sessions")
+        self.store = Store(os.path.join(d, "switchyard.sqlite3"))
+        self.addCleanup(self.store.close)
         self.server = web.Server(0, c, token=TOKEN)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
@@ -312,6 +425,21 @@ class Detail(unittest.TestCase):
         status, body = self.post("/api/sessions/gone1/stop")
         self.assertEqual(status, 502)
         self.assertIn("No session gone1", body["error"])
+
+    def run_errors(self):
+        return sorted(e["data"]["what"] for e in records.query(self.store, kind="run_error"))
+
+    def test_a_failed_stop_is_an_event_each_time(self):
+        self.server.runner = SimpleNamespace(store=self.store)
+        self.assertEqual(self.post("/api/sessions/gone1/stop")[0], 502)
+        self.assertEqual(self.post("/api/sessions/gone1/stop")[0], 502)
+        self.assertEqual(self.run_errors(), ["stop session", "stop session"])
+
+    def test_failed_logs_are_one_event_per_session_in_the_window(self):
+        self.server.runner = SimpleNamespace(store=self.store)
+        for session in ("gone1", "gone1", "gone2"):
+            self.assertEqual(self.get(f"/api/sessions/{session}/logs")[0], 502)
+        self.assertEqual(self.run_errors(), ["session logs:gone1", "session logs:gone2"])
 
 
 class Serve(unittest.TestCase):
