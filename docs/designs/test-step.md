@@ -243,3 +243,33 @@ What is universal is the contract of T10: Switchyard runs an argv the owner wrot
 - The worktree is writable, so the command can change or delete tracked files, and T9 reverts untracked files only. Such a change shows in the diff the reviewers read.
 - `remove_added` also removes a directory the command's removed files left empty, including one that was empty before the run.
 - The `fix` stage's own test row is read as the latest one; a custom prompt that uses `{findings}` without `{test_output}` names a test output it does not show.
+
+## 12. More than the tests: named checks (SWYD-63)
+
+**Why.** Run 9c6de14d (SWYD-41) ended `review_ready` with both test runs green, and CI then failed on the type check, which the step did not run. A project usually has tests, a type check and a lint. On 2026-12-23 the owner accepted named checks in the project's config over a wrapper script, which would live in the worktree where the agent can edit it.
+
+**Data.** `TestCommand` gains one optional list; every entry is the same shape:
+
+```python
+@dataclass(frozen=True)
+class Check:
+    name: str                    # [a-z][a-z0-9_-]{0,31}, unique in the list, not "tests"
+    command: tuple[str, ...]     # argv, as TestCommand.command
+
+# TestCommand:
+    checks: tuple[Check, ...] = ()
+```
+
+```toml
+[projects.tests]
+command = [".venv/bin/python", "tests/timing_run.py"]
+checks = [{ name = "types", command = [".venv/bin/pyrefly", "check"] }]
+```
+
+**Flow.** The step runs `command` (named `tests`) and then each check in order, all with the same working directory, environment, sandbox, network choice and `timeout_s` (each command has the limit to itself). A failing command does not stop the ones after it, so one run shows every failure. The owner's stop does, and so does a sandbox that cannot start. T9 (leave the worktree as found) applies to the step as a whole.
+
+**Record.** Still one `test_runs` row per step, with no new column. `command` stays the JSON argv of `tests`. `status` is the worst of the commands: `stopped`, then `not_started`, `timeout`, `failed`, `passed`. `exit_code` is that of the first command with that status. `output` holds one block per command, headed `== <name>: <status>, exit <n> ==`, the failed ones last so that a reader of the tail sees them; `max_output_bytes` is shared between the blocks and a cut block is marked. `detail` names each command that did not pass. With no `checks` the row is exactly what it is today, with no heading.
+
+**Stages, outcome, page.** Nothing new: they read the row's status, exit code, output and detail. The sentence of `{test_output}` and the line of `{findings}` name the commands that did not pass.
+
+**Acceptance.** A project with no `checks` behaves as before (the existing tests pass unchanged). A check that fails after passing tests gives a `failed` row, makes the `fix` stage apply and ends the run `checks_failed`. A check's output is in the last bytes of the row's output although the tests printed more than the limit. A bad name, a duplicate name and a shell string are refused at load with the field's path. A check runs with the same environment and sandbox as the tests.
