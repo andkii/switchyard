@@ -24,8 +24,9 @@ class TaskViews:
     """Builds views. The tracker part (task and children) is cached per (project, ref) for TTL_S seconds; a failed
     call is never cached. PRs and sessions come from the collector's last read, so no process is started."""
 
-    def __init__(self, collector, clock=time.monotonic, runs=None):
+    def __init__(self, collector, clock=time.monotonic, runs=None, store=None):
         self.collector = collector
+        self.store = store             # where a failed read is recorded; None when runs are not configured
         self.runs = runs               # runs(project id, task ref) -> the task's runs, newest first; None when runs are not configured
         self.clock = clock
         self.cache = {}        # (project, ref) -> (time, task and children): kept only when both calls worked
@@ -74,6 +75,9 @@ class TaskViews:
             part.update(children=[asdict(t) for t in tracker.list_children(command, project.tracker_project, ref)],
                         children_error=None)
         except tracker.TrackerError as err:
+            if self.store is not None:
+                self.store.failure("tracker_error", {"what": "task view: children", "project": project.id, "error": str(err)},
+                                   task=part["task"]["key"], throttle=True)
             part.update(children=None, children_error=str(err))
         if part["children_error"] is None:      # a failed list_children is asked again next time, not cached
             with self.lock:

@@ -9,10 +9,11 @@ import tempfile
 import textwrap
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, store
 from switchyard.configuration import config
 from switchyard.web import taskview
 from switchyard.integrations import tracker
@@ -67,7 +68,8 @@ class View(unittest.TestCase):
                     sys.stderr.write(req["op"] + " is down")
                     sys.exit(1)
                 if req["op"] == "fetch":
-                    print(json.dumps({task("r1", "EX-1", brief="Do one.", criteria=["AC1"])!r}))
+                    found = {task("r1", "EX-1", brief="Do one.", criteria=["AC1"])!r}
+                    print(json.dumps(dict(found, ref="r9", key="EX-9") if req["ref"] == "r9" else found))
                 else:
                     print(json.dumps({{"tasks": [{task("r2", "EX-2")!r}, {task("r3", "EX-3")!r}]}}))
                 """))
@@ -129,6 +131,23 @@ class View(unittest.TestCase):
         self.assertIn("list_children is down", v["children_error"])
         self.assertEqual(v["task"]["key"], "EX-1")
         self.assertEqual([p["number"] for p in v["prs"]], [9, 12])
+
+    def test_failing_list_children_is_one_tracker_error_per_task_in_300_seconds(self):
+        db = store.Store(os.path.join(self.tmp.name, "s.db"))
+        views = taskview.TaskViews(self.c, clock=self.clock, store=db)
+        open(self.fail + ".list_children", "w").close()
+        for ref in ("r1", "r1", "r9", "r9"):
+            views.view("ex", ref)
+        self.assertEqual(self.count("list_children"), 4)             # each was asked: only the event is held back
+        errors = db.events(kind="tracker_error")
+        self.assertEqual([(e["data"]["what"], e["data"]["project"], e["task"]) for e in errors],
+                         [("task view: children", "ex", "EX-1"), ("task view: children", "ex", "EX-9")])
+
+    def test_the_server_gives_the_views_the_runners_store(self):
+        runs = mock.Mock()
+        server = web.Server(0, self.c, token=TOKEN, runner=runs)
+        self.addCleanup(server.server_close)
+        self.assertIs(server.task_views.store, runs.store)
 
     def test_cache_30_seconds_with_injected_clock(self):
         self.views.view("ex", "r1")
