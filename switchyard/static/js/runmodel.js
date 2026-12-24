@@ -58,6 +58,9 @@ function newestRuns(runs) {
           earlier: r => (r.outcome === "review_ready" && r.task_ref ? below(r) : [])};
 }
 
+// A run that ended badly waits until the owner marks it reviewed, or its task has a merged pull request (the observer saw it).
+const endedBadly = (r, st) => r.status === "ended" && BAD_OUTCOME.has(r.outcome) && !r.reviewed && !taskMerged(r, st);
+
 // The runs Needs you lists: the ones that wait for an answer or ended badly, and the finished ones not yet read; the newest run of each task only.
 /**
  * @param {Snapshot} st
@@ -65,7 +68,7 @@ function newestRuns(runs) {
  */
 export function needsRuns(st, show) {
   const newest = newestRuns(st.runs);
-  return {newest, runs: (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || (r.status === "ended" && BAD_OUTCOME.has(r.outcome)))),
+  return {newest, runs: (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || endedBadly(r, st))),
           finished: (st.runs || []).filter(r => isFinished(r, st) && show(r.project) && !newest.superseded(r))};
 }
 

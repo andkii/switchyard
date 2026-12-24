@@ -15,6 +15,11 @@ test("a finished run that nobody read waits for the owner; a read one does not",
   assert.deepEqual(ids(needsRuns(snap([a, b]), all).finished), [a.id]);
 });
 
+test("a run that ended badly leaves the list once it is read or its task's pull request is merged", () => {
+  const open = run({outcome: "capped"}), read = run({task_ref: "t2", outcome: "capped", reviewed: true}), merged = run({task_ref: "t3", outcome: "checks_failed"});
+  assert.deepEqual(ids(needsRuns(snap([open, read, merged], {"p/t3": true}), all).runs), [open.id]);
+});
+
 test("a later run that ended ready for review supersedes the earlier ones, which the row lists", () => {
   const failed = run({outcome: "failed"}), first = run(), second = run();
   const out = needsRuns(snap([failed, first, second]), all);

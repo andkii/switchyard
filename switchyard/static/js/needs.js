@@ -28,7 +28,7 @@ export function renderNeeds(st) {
                                                                                                          from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
-    ...runs.map(r => el("div", null, runRow(r), r.status === "waiting" ? answerForm(r) : null, earlierRuns(newest.earlier(r), r.id))),
+    ...runs.map(r => el("div", null, runRow(r), r.status === "ended" ? reviewedButton(r) : null, r.status === "waiting" ? answerForm(r) : null, earlierRuns(newest.earlier(r), r.id))),
     ...designs.map(workflowRow),
     ...finished.map(r => el("div", null, finishedRow(r), earlierRuns(newest.earlier(r), r.id))),
     ...proposed.map(proposalCard),
@@ -115,8 +115,12 @@ function finishedRow(r) {
   return row(lamp("green", "finished"), [projectPrefix(r.project), runLabel(r)],
              ["finished, ready for your review", r.pr_url ? link(r.pr_url, "pull request") : null,
               el("button", {type: "button", title: "Open the run's report", onclick: () => openRun(r.id)}, "Open"),
-              el("button", {type: "button", title: "Done reading it: take this off the list",
-                            onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/reviewed`, {}, "Marked as reviewed.")}, "Reviewed")]);
+              reviewedButton(r)]);
+}
+
+function reviewedButton(r) {
+  return el("button", {type: "button", title: "Done reading it: take this off the list",
+                       onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/reviewed`, {}, "Marked as reviewed.")}, "Reviewed");
 }
 
 export const expiry = p => { const left = Math.max(0, Math.round(p.expires_at - now())); return `expires in ${Math.floor(left / 60)}m${String(left % 60).padStart(2, "0")}s; nothing happens until you confirm`; };
