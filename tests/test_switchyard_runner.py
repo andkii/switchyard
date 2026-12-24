@@ -987,6 +987,97 @@ class Failures(Base):
         self.assertEqual(r.dispatch("ex", "999", wait=True)["refused"], "is_ready")        # the tracker has no such task: the read fails
         self.assertEqual([(e["kind"], e["task"]) for e in records.query(r.store, task="999")], [("dispatch_refused", "999")])
 
+    def git_errors(self, r, run_id):
+        return [e["data"]["what"] for e in r.store.events(run_id, "git_error")]
+
+    def logged(self, call):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            call()
+        return err.getvalue().splitlines()
+
+    def test_a_worktree_that_cannot_be_added_is_a_git_error(self):
+        r = self.make()
+        with mock.patch.object(githost, "add_worktree", side_effect=githost.GitHostError("git worktree add: boom")):
+            run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual([(e["data"]["what"], e["data"]["error"]) for e in r.store.events(run_id, "git_error")], [("worktree", "git worktree add: boom")])
+
+    def test_a_failing_worktree_setup_command_is_a_run_error(self):
+        r = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["false"]]))
+        _, run_id = self.run_to_end(r)
+        errors = [e["data"]["error"] for e in r.store.events(run_id, "run_error")]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("worktree_setup false: exit 1", errors[0])
+
+    def test_a_usage_reading_that_cannot_be_used_is_a_throttled_background_error(self):
+        r = self.make(lambda raw: raw.update(work={"implement": {"auto": {"low": {"model": "haiku"}, "low_at_pct": 50}}}))
+        spec = dataclasses.replace(r.config.pipelines["deliver"].stages[0], work="implement", model=None, effort=None)
+        picked = []
+        with mock.patch.object(r, "fresh_readings", side_effect=RuntimeError("boom")):
+            lines = self.logged(lambda: picked.extend(r.choose_model(spec, mock.Mock(key="L-1", criteria=[]), "claude") for _ in range(2)))
+        self.assertEqual(picked, [(None, None, "base")] * 2)
+        self.assertEqual([(e["data"]["where"], e["data"]["error"], e["task"]) for e in r.store.events(kind="background_error")],
+                         [("runner.choose_model", "boom", "L-1")])
+        self.assertEqual(len([line for line in lines if "background_error" in line]), 2, lines)
+
+    def test_a_head_or_a_dirty_check_that_fails_at_the_end_is_a_git_error(self):
+        self.behavior({"review": {"text": PASS}})
+        real = githost.rev
+
+        def rev(repo, ref):
+            if ref == "HEAD":
+                raise githost.GitHostError("boom")
+            return real(repo, ref)
+        for ref, what, name, fake in (("1", "finish: head", "rev", rev), ("2", "finish: dirty", "is_dirty", mock.Mock(side_effect=githost.GitHostError("boom")))):
+            with self.subTest(what):
+                r = self.make()
+                with mock.patch.object(githost, name, fake):
+                    _, run_id = self.run_to_end(r, ref)
+                self.assertEqual(self.git_errors(r, run_id), [what])
+
+    def test_a_check_for_touched_paths_that_fails_is_said_in_the_comment(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        with mock.patch.object(githost, "changed_paths", side_effect=githost.GitHostError("boom")):
+            run, run_id = self.run_to_end(r)
+        warning = "the check for changes to the hooks directory or .claude/ failed"
+        self.assertIn(warning, self.comments("1")[-1])
+        self.assertEqual(self.git_errors(r, run_id), ["summary: touched paths"])
+        project, task_, pipeline = r.context(run)
+        with mock.patch.object(githost, "hooks_path", side_effect=githost.GitHostError("boom")):
+            body = r.summary_comment(run, project, task_, pipeline, r.store.stages(run_id), "review_ready", None, [], {})
+        self.assertIn(warning, body)
+        self.assertEqual(self.git_errors(r, run_id), ["summary: touched paths"] * 2)
+
+    def test_a_branch_head_that_cannot_be_read_makes_the_audit_a_warning(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        project, task_, _ = r.context(run)
+        with mock.patch.object(githost, "rev", side_effect=githost.GitHostError("boom")):
+            r.audit(run, project, task_)
+        audit = r.store.events(run_id, "run_audit")[-1]
+        self.assertEqual((audit["data"]["head_error"], audit["level"]), ("boom", "warn"))
+
+    def test_a_stage_log_that_cannot_be_written_warns_once_and_keeps_the_lines(self):
+        r = self.make()
+        log, lines = mock.Mock(), []
+        log.write.side_effect = OSError("closed")
+        warned = self.logged(lambda: r.read_lines(mock.Mock(stdout=["a\n", "b\n"]), lines, log, None, runner.Active("claude"), "abcdef12-run"))
+        self.assertEqual(lines, ["a\n", "b\n"])
+        self.assertEqual(len(warned), 1, warned)
+        self.assertIn(" WARN runner [run=abcdef12] ", warned[0])
+
+    def test_the_log_lines_of_a_stages_process_name_its_run(self):
+        proc = mock.Mock(pid=4242)
+        proc.stdin.write.side_effect = OSError("broken pipe")
+        lines = self.logged(lambda: runner.Runner.write_prompt(proc, "text", "abcdef12-run"))
+        gone = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        gone.wait()
+        lines += self.logged(lambda: runner.Active.kill_group(gone, "abcdef12-run"))
+        self.assertEqual([" runner [run=abcdef12] " in line for line in lines], [True, True], lines)
+
 
 class NeedsInput(Base):
     def test_a_stage_that_asks_waits_and_an_answer_resumes_it(self):
@@ -1899,6 +1990,24 @@ class MarkDone(Base):
         with open(self.tracker_file, "w") as f:
             json.dump(data, f)
         self.assertIn("already closed", self.setup_run().mark_done("ex", "1")["error"])
+
+    def test_each_failure_of_mark_done_is_an_event(self):
+        cases = [(tracker, "fetch_task", tracker.TrackerError, "tracker_error"), (githost, "prs_of_branch", githost.GitHostError, "git_error"),
+                 (tracker, "set_state", tracker.TrackerError, "tracker_error")]
+        for module, name, error, kind in cases:
+            with self.subTest(name):
+                r = self.setup_run()
+                with mock.patch.object(module, name, side_effect=error("boom")):
+                    self.assertEqual(r.mark_done("ex", "1")["code"], 502)
+                self.assertEqual([(e["data"]["what"], e["data"]["error"]) for e in r.store.events("r1", kind)], [("mark done", "boom")])
+
+    def test_a_worktree_that_cannot_be_removed_is_a_git_error(self):
+        r = self.make()
+        r.store.start_run("r1", "ex", "1", asdict_task(), "claude", self.dir, "agent/L-1", "base")
+        r.store.end_run("r1", "review_ready")
+        with mock.patch.object(githost, "remove_worktree", side_effect=githost.GitHostError("boom")):
+            self.assertEqual(r.remove_worktree("r1"), {"error": "boom"})
+        self.assertEqual([(e["data"]["what"], e["data"]["error"]) for e in r.store.events("r1", "git_error")], [("remove worktree", "boom")])
 
     def test_a_pr_merged_into_another_branch_is_not_a_merge(self):
         r = self.setup_run(prs=[dict(self.PR[0], baseRefName="elsewhere")])

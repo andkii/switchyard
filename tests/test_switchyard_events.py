@@ -308,6 +308,23 @@ class Failure(Base):
         _, lines = captured(lambda: s.failure("scheduler_paused", {"reason": "crossing"}))
         self.assertIn(" WARN store ", lines[0])
 
+    def test_a_failure_of_a_run_logs_the_runs_task_stored_or_not(self):
+        s = self.open()
+        self.start(s, RUN_A, "SW-7")
+        _, lines = captured(lambda: s.failure("git_error", {"what": "push"}, RUN_A))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(" [run=aaaa1111 task=SW-7] git_error: ", lines[0])
+        with mock.patch.object(s, "_write_event", side_effect=sqlite3.OperationalError("disk full")):
+            _, lines = captured(lambda: s.failure("git_error", {"what": "push"}, RUN_A))
+        self.assertEqual([" [run=aaaa1111 task=SW-7] " in line for line in lines], [True, True], lines)
+
+    def test_the_task_column_is_scrubbed_of_the_known_secrets(self):
+        logs.set_secrets(lambda: [SECRET])
+        s = self.open()
+        captured(lambda: s.event("dispatch_refused", {"gate": "is_ready"}, task=SECRET))
+        captured(lambda: s.failure("dispatch_refused", {"gate": "is_ready"}, task=SECRET))
+        self.assertEqual([e["task"] for e in s.events()], ["***", "***"])
+
     def test_two_throttled_calls_write_one_event_and_the_next_carries_the_count(self):
         s = self.open()
         data = {"what": "design file read", "error": "x", "workflow": "w1"}

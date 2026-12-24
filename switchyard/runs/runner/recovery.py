@@ -83,7 +83,7 @@ class Recovery(RunnerBase):
                 return run
             project, task, pipeline = self.context(run)
             spec = self.spec_of(pipeline, last)
-            status, _ = self.end_stage(run, pipeline, spec, last["seq"], last["name"], read, 0, Active(project.author), None)
+            status, _ = self.end_stage(run, pipeline, spec, last["seq"], last["name"], read, 0, Active(project.author, run_id), None)
             self.event("stage_finalised_from_log", {"seq": last["seq"], "name": last["name"], "status": status}, run_id)
         except (OSError, KeyError, ValueError, TypeError, StopIteration) as err:          # a log or a config that cannot be read: the run is decided as before
             self.store.failure("run_error", {"error": f"finalise from log: {type(err).__name__}: {err}"}, run_id)
@@ -214,7 +214,7 @@ class Recovery(RunnerBase):
         if stages and stages[-1]["status"] == "queued":
             self.store.drop_unstarted_stage(run_id, stages[-1]["seq"])
         with self.lock:
-            self.active[run_id] = Active(project.author)
+            self.active[run_id] = Active(project.author, run_id)
             self.threads[run_id] = thread
         try:
             thread.start()

@@ -721,11 +721,12 @@ class Store:
     def _write_event(self, kind, data, run_id, task, mirror):
         if kind not in EVENT_KINDS:
             raise StoreError(f"event kind must be one of {tuple(EVENT_KINDS)}, not {kind!r}")
-        data = _scrubbed(data, logs.known_secrets())
+        secrets = logs.known_secrets()
+        data = _scrubbed(data, secrets)
         level = level_of(kind, data)
         if task is None and run_id is not None:
-            row = self.db.execute("SELECT task_snapshot FROM runs WHERE id = ?", (run_id,)).fetchone()
-            task = self._snapshot_key(row["task_snapshot"]) if row else None
+            task = self._run_task(run_id)
+        task = _scrubbed(task, secrets)     # a ref the caller gave can be anything the caller typed
         self.db.execute("INSERT INTO events (at, run_id, kind, data, level, task) VALUES (?, ?, ?, ?, ?, ?)",
                         (self.now(), run_id, kind, json.dumps(data, sort_keys=True), level, task))
         if kind != "usage":                 # a usage reading changes nothing the run views show
@@ -735,6 +736,11 @@ class Store:
                 self._unlogged.lines.append((kind, data, run_id, task, level))      # inside a transaction: after its commit
             else:
                 self._log_event(kind, data, run_id, task, level)
+
+    def _run_task(self, run_id):
+        """The key of the run's task, or None."""
+        row = self.db.execute("SELECT task_snapshot FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return self._snapshot_key(row["task_snapshot"]) if row else None
 
     @staticmethod
     def _log_event(kind, data, run_id, task, level):
@@ -751,10 +757,16 @@ class Store:
         (`throttle_key`) was written less than THROTTLE_S seconds ago is held back and counted, and the next one written carries
         the count in `data["suppressed"]`. When the store cannot take the event, a line says so. Inside a transaction that does
         not commit the event is gone, and its key is given back with the count, as after a failed write."""
+        shown = task                        # the task of the log lines: the one given, else the run's
         try:
             data = _scrubbed(data, logs.known_secrets())    # before the log line: message_of cuts, and half a secret is not recognised
             level = level_of(kind, data)
-            self._log_event(kind, data, run_id, task, "warn" if level == "warn" else "error")
+            if shown is None and run_id is not None:
+                try:
+                    shown = self._run_task(run_id)
+                except Exception:           # a store that cannot be read must not cost the log line
+                    pass
+            self._log_event(kind, data, run_id, shown, "warn" if level == "warn" else "error")
             key = throttle_key(kind, data, run_id, task)
             now, previous, suppressed = self.clock(), None, 0
             if throttle:
@@ -784,7 +796,7 @@ class Store:
             return True
         except Exception as err:
             try:
-                LOG.error(f"event not stored: {type(err).__name__}: {err}", run=run_id, task=task)
+                LOG.error(f"event not stored: {type(err).__name__}: {err}", run=run_id, task=shown)
             except Exception:               # never raises, whatever the log does
                 pass
             return False

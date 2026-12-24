@@ -439,7 +439,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             self.event("stage_started", {"seq": seq, "name": name, "agent": agent_name, "session_id": session_id}, run_id)
             reader = threading.Thread(target=self.read_lines, args=(proc, lines, log, agent.guard_plugin, active, run_id, seq), daemon=True)
             reader.start()
-            writer = threading.Thread(target=self.write_prompt, args=(proc, prompt), daemon=True)    # a big prompt must not block the loop
+            writer = threading.Thread(target=self.write_prompt, args=(proc, prompt, run_id), daemon=True)    # a big prompt must not block the loop
             writer.start()
             deadline = time.monotonic() + spec.caps.seconds
             while proc.poll() is None:
@@ -449,7 +449,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                     active.killed_for = active.killed_for or "wall_clock"
                     active.kill()
                 time.sleep(self.poll_s)
-            Active.kill_group(proc)                                # whatever the agent left running in its group dies with the stage
+            Active.kill_group(proc, run_id)                        # whatever the agent left running in its group dies with the stage
             reader.join(timeout=5)
             writer.join(timeout=1)
             code = proc.returncode
@@ -460,7 +460,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return {"status": status, "output": output}
         except Exception as err:                                   # never leave the stage row `running`
             if proc is not None:
-                Active.kill_group(proc)
+                Active.kill_group(proc, run_id)
             return fail(f"stage failed in the runner: {type(err).__name__}: {err}")
         finally:
             active.proc = None
@@ -501,12 +501,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         return status, output
 
     @staticmethod
-    def write_prompt(proc, prompt):
+    def write_prompt(proc, prompt, run_id):
         try:
             proc.stdin.write(prompt)
             proc.stdin.close()
         except (OSError, ValueError) as err:       # the process died before reading it: the stage ends by its exit status
-            LOG.warn(f"the prompt was not written to process {proc.pid}: {err}")
+            LOG.warn(f"the prompt was not written to process {proc.pid}: {err}", run=run_id)
 
     def read_lines(self, proc, lines, log, guard, active, run_id, seq=None):
         """Copy the stage's stdout to the log and to `lines`; the init line must list the guard plugin, or the process group is

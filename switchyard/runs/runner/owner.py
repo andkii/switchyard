@@ -121,7 +121,7 @@ class OwnerActions(RunnerBase):
                 return {"error": "the stage that stopped does not ask; it is never resumed"}
             if not self.store.begin_answer(run_id, pipeline.stages.index(self.spec_of(pipeline, asking)), text):
                 return {"error": "that run is not waiting for an answer"}
-            self.active[run_id] = Active(project.author)
+            self.active[run_id] = Active(project.author, run_id)
         self.event("owner_action", {"action": "answer"}, run_id)
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), daemon=True, name=f"answer-{run_id[:8]}")
         self.threads[run_id] = thread

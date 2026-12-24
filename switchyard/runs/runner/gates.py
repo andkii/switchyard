@@ -212,5 +212,5 @@ class Gates(RunnerBase):
                                      workflow_id=workflow_id, plan_id=child)
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
-            self.active[run_id] = Active(author)
+            self.active[run_id] = Active(author, run_id)
         return self.store.require_run(run_id)
