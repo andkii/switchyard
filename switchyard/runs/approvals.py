@@ -94,10 +94,15 @@ class Approvals:
                 self.store.event("tracker_error", {"what": "mark_ready", "project": project.id, "task_ref": task_ref, "error": str(err)})
                 if row["tries"] + 1 == MAX_TRIES:      # `retry` leaves the row alone from now on: say so, once
                     self.store.failure("tracker_error", {"what": "mark_ready given up", "project": project.id, "task_ref": task_ref,
-                                                         "error": str(err)})
+                                                         "error": str(err)}, task=self.key_of(project.id, task_ref))
                 return str(err)
             self.store.mirror_ok(project.id, task_ref, row["version"])
             return None
+
+    def key_of(self, project_id, task_ref):
+        """The task's key, from the newest event of an approval or withdrawal of it; the ref when there is none."""
+        return next((e["data"]["key"] for e in reversed(self.store.events(kind="owner_action"))
+                     if e["data"].get("project") == project_id and e["data"].get("task_ref") == task_ref and e["data"].get("key")), task_ref)
 
     def retry(self):
         """Copy the rows whose tracker call failed, a few at a time, giving up on a row after MAX_TRIES failures (an error that

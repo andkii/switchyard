@@ -40,7 +40,7 @@ Each part that is not a bare reading of an AC, with the AC it serves.
 |---|---|---|
 | Throttle (`Store.failure(..., throttle=True)`, a count of held-back events in `data["suppressed"]`; the key is derived in one place, section 4.2) | AC3 | A loop that fails every 10 s would otherwise write 8,640 events a day and push every other event out of the 50 the views show. The log line is still written each time. |
 | `scheduler_paused` kind | AC2 | The scheduler pausing itself after a gate crossing (`scheduler.py:172`) is an action it takes and refuses to undo; it has no event today. |
-| `task` on `Store.event` and `Store.failure` | AC4 | The callers A17, A21, A55, A66, A70, A89 and the refusals A16, A22, A62 have a task and no run. |
+| `task` on `Store.event` and `Store.failure` | AC4 | The callers A17, A21, A55, A66, A70, A89, the workflow and approval rows of 4.2 with no run, and the refusals A16, A22, A62 have a task and no run. |
 | `log-destination.json` | AC7 | `doctor` is a second process and cannot read the server's descriptor 2; the file is how it learns where the server logs. |
 | Needs-you cap of 5 (Q5), CLI default sizes (Q7) | AC5, AC4 | A view with no bound is not checkable; the number is the owner's choice and is asked. |
 
@@ -185,7 +185,8 @@ Store.event(kind, data, run_id=None, *, task=None)
     # data["workflow"]), so a writer needs one call, not two
 
 Store.failure(kind, data, run_id=None, *, task=None, throttle=False) -> bool
-    # never raises. `task` is passed to Store.event for a failure with a task but no run (A17, A21, A55, A66, A70, A89); there is no
+    # never raises. `task` is passed to Store.event for a failure with a task but no run (A17, A21, A55, A66, A70, A89, and A52, A54, A59 to
+    # A61 and A69 where there is none: the workflow's key as its design run saw it, the key the approval recorded); there is no
     # level argument, no free-form context and no key argument: callers do not build keys.
     # 1. scrubs `data` of the known secrets, then logs the failure at ERROR (WARN when level_of is warn);
     # 2. with throttle=True, holds the event back when one with the same derived key was written less than THROTTLE_S (300) seconds

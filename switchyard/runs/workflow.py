@@ -95,7 +95,13 @@ class Workflows:
 
     def git_failed(self, workflow_id, what, error, run_id=None, *, throttle=False):
         """A failed `gh` or `git` call of a workflow, as a `git_error` event."""
-        self.store.failure("git_error", {"what": what, "error": str(error), "workflow": workflow_id}, run_id, throttle=throttle)
+        row = None if run_id else self.store.workflow(workflow_id)         # with a run, the store takes the task from it
+        self.store.failure("git_error", {"what": what, "error": str(error), "workflow": workflow_id}, run_id,
+                           task=self.task_of(row) if row else None, throttle=throttle)
+
+    def task_of(self, row):
+        """The task of a workflow's event that has no run: the key as its design run saw it, else the ref."""
+        return self.view(row)["key"] or row["task_ref"]
 
     @staticmethod
     def not_moved(what, err, **context):
@@ -392,7 +398,7 @@ class Workflows:
             data = {"what": "children of a design", "workflow": row["id"], "error": message}
             if kind == "background_error":
                 data |= {"where": "workflow.create_children", "error_type": type(err).__name__}
-            self.store.failure(kind, data)
+            self.store.failure(kind, data, task=self.task_of(row))
             return message
         try:
             self.store.transition(row["id"], "implementing", "switchyard", f"{len(entries)} plan entries have their children", expect="approved")

@@ -207,8 +207,29 @@ class Approving(Fixture):
         self.assertEqual((row["mirror"], row["tries"]), ("pending", 8))                # tried 8 times in all, then left
         errors = [e["data"]["what"] for e in self.runner.store.events(kind="tracker_error")]
         self.assertEqual(errors, ["mark_ready"] * 8 + ["mark_ready given up"])         # given up is said once
+        self.assertEqual(self.runner.store.events(kind="tracker_error")[-1]["task"], "L-1")      # found by the task's key
         self.assertTrue(self.tasks()["1"]["ready"])
         self.assertEqual(self.tasks()["1"]["approval"]["tries"], 8)
+
+    def test_a_task_that_cannot_be_read_at_approve_is_a_tracker_error(self):
+        self.unapproved()
+        self.serve()
+        with mock.patch.object(tracker, "fetch_task", side_effect=tracker.TrackerError("plane is down")):
+            self.assertEqual(self.approve()[0], 502)
+        (event,) = self.runner.store.events(kind="tracker_error")
+        self.assertEqual((event["data"]["what"], event["data"]["error"], event["task"]), ("approve: fetch", "plane is down", "1"))
+
+    def test_a_retry_thread_that_raises_is_a_throttled_background_error_and_frees_its_lock(self):
+        approvals = self.make().approvals
+        with mock.patch.object(approvals, "retry", side_effect=RuntimeError("boom")) as retry:
+            for _ in range(2):
+                approvals.retry_async()
+                self.assertTrue(approvals.retrying.acquire(timeout=10))          # the thread let go of it
+                approvals.retrying.release()
+        self.assertEqual(retry.call_count, 2)
+        (event,) = approvals.store.events(kind="background_error")
+        self.assertEqual((event["data"]["where"], event["data"]["error_type"], event["data"]["error"]),
+                         ("approvals.retry", "RuntimeError", "boom"))
 
     def test_without_a_runner_the_drawer_still_says_whether_a_task_is_ready(self):
         self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["a"], brief="b", updated_at="2026-01-01")])

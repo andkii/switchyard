@@ -4,15 +4,18 @@ Run: python3 -m unittest discover -s tests -p "test_switchyard_workflow.py"
 import copy
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import config
+from switchyard.integrations import githost, tracker
 from switchyard.runs import plan, records, store, verdict, workflow  # noqa: E402
 from test_switchyard_design import DesignBase  # noqa: E402
 from test_switchyard_events import LINE, captured  # noqa: E402
@@ -316,7 +319,134 @@ class Failures(DesignBase):
         done = self.flows.approve(wid, sha)
         self.assertIn("no child today", done["children_error"])
         self.assertEqual(self.state(wid)["state"], "approved")
-        self.assertEqual([e["data"]["workflow"] for e in self.events("tracker_error")], [wid])
+        self.assertEqual([(e["data"]["workflow"], e["task"]) for e in self.events("tracker_error")], [(wid, "L-1")])
+
+    def test_a_child_failure_that_is_neither_the_trackers_nor_gits_is_a_background_error(self):
+        wid = self.start()["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha)
+        with mock.patch.object(tracker, "list_children", side_effect=KeyError("ref")):
+            self.flows.approve(wid, sha)
+        (event,) = self.events("background_error")
+        data = event["data"]
+        self.assertEqual((data["where"], data["error_type"], data["workflow"], data["what"], event["task"]),
+                         ("workflow.create_children", "KeyError", wid, "children of a design", "L-1"))
+        self.assertEqual(self.events("tracker_error"), [])
+
+    def git_errors(self, what):
+        """(workflow, task, run, error) of each `git_error` of one step, newest first."""
+        return [(e["data"]["workflow"], e["task"], e["run_id"], e["data"]["error"]) for e in self.events("git_error") if e["data"]["what"] == what]
+
+    def freeze_clock(self):
+        """The store's clock, held still; add to `[0]` to move it past a throttle window."""
+        now = [self.r.store.clock()]
+        self.r.store.clock = lambda: now[0]
+        return now
+
+    def fails_twice_and_says_it_once(self, what, call, wid, error="boom"):
+        for _ in range(2):
+            with self.assertRaisesRegex(workflow.WorkflowError, "could not be read"):
+                call()
+        ((workflow_id, key, run_id, text),) = self.git_errors(what)
+        self.assertEqual((workflow_id, key, run_id), (wid, "L-1", None))
+        self.assertIn(error, text)
+
+    def show_times_out(self):
+        real = subprocess.run
+
+        def run(args, *rest, **kw):
+            if "show" in args:
+                raise subprocess.TimeoutExpired(args, 60)
+            return real(args, *rest, **kw)
+        return mock.patch.object(subprocess, "run", run)
+
+    def test_a_design_file_read_that_raises_or_times_out_is_a_git_error(self):
+        wid = self.start()["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha)
+        row = self.state(wid)
+        missing = dict(row, design_path="docs/designs/missing.md")        # `document` fetches only after a `git show` that failed
+        now = self.freeze_clock()
+
+        def plan_at():
+            with self.assertRaisesRegex(workflow.WorkflowError, "could not be read"):
+                self.flows.plan_at(self.flows.project_of(row), row, sha)
+
+        def document(of):
+            self.assertIn("could not be read", self.flows.document(of)["problems"][0])
+
+        fetch = lambda: mock.patch.object(githost, "fetch_origin", side_effect=githost.GitHostError("fetch boom"))
+        for name, patch, call, error in (("plan_at fetch", fetch, plan_at, "fetch boom"),
+                                         ("plan_at show", self.show_times_out, plan_at, "timed out"),
+                                         ("document fetch", fetch, lambda: document(missing), "fetch boom"),
+                                         ("document show", self.show_times_out, lambda: document(row), "timed out")):
+            with self.subTest(name):
+                now[0] += store.THROTTLE_S
+                before = len(self.git_errors("design file read"))
+                with patch():
+                    call()
+                    call()
+                found = self.git_errors("design file read")
+                self.assertEqual(len(found), before + 1)
+                self.assertEqual(found[0][:2], (wid, "L-1"))
+                self.assertIn(error, found[0][3])
+
+    def test_a_comment_that_cannot_be_posted_on_the_design_pr_is_a_git_error(self):
+        wid = self.start()["workflow_id"]
+        with mock.patch.object(githost, "pr_comment", side_effect=githost.GitHostError("boom")):
+            self.flows.record(self.state(wid), "a record")
+        self.assertEqual(self.git_errors("workflow record on the pr"), [(wid, "L-1", None, "boom")])
+        self.assertEqual(self.events("tracker_error"), [])
+
+    def test_owner_comments_that_cannot_be_read_are_a_git_error_and_the_request_text_stays(self):
+        out = self.start()
+        wid = out["workflow_id"]
+        self.r.store.transition(wid, "revising", "owner", "Cut S2.", expect="awaiting_owner")
+        with mock.patch.object(githost, "pr_view", side_effect=githost.GitHostError("boom")):
+            text = self.flows.owner_comment_text(self.r.store.run(out["run_id"]))
+        self.assertEqual(text, "- Cut S2.")
+        self.assertEqual(self.git_errors("owner comments"), [(wid, "L-1", out["run_id"], "boom")])
+
+    def test_a_tracker_that_cannot_be_read_at_start_is_a_tracker_error_with_the_ref(self):
+        with mock.patch.object(tracker, "fetch_task", side_effect=tracker.TrackerError("down")):
+            with self.assertRaisesRegex(workflow.WorkflowError, "could not be read"):
+                self.flows.start("ex", "1")
+        self.assertEqual([(e["data"]["what"], e["data"]["error"], e["task"]) for e in self.events("tracker_error")],
+                         [("start: fetch", "down", "1")])
+
+    def test_a_pr_that_cannot_be_read_for_request_changes_or_approve_is_a_git_error_once(self):
+        wid = self.start()["workflow_id"]
+        sha = self.head(wid)
+        self.freeze_clock()
+        with mock.patch.object(githost, "pr_view", side_effect=githost.GitHostError("boom")):
+            for what, call in (("request changes: comments", lambda: self.flows.request_changes(wid, "Cut S2.")),
+                               ("approve: pr view", lambda: self.flows.approve(wid, sha))):
+                with self.subTest(what):
+                    self.fails_twice_and_says_it_once(what, call, wid)
+
+    def test_a_drawer_reload_with_a_pr_that_cannot_be_read_says_it_once(self):
+        wid = self.start()["workflow_id"]
+        self.freeze_clock()
+        with mock.patch.object(githost, "pr_view", side_effect=githost.GitHostError("boom")):
+            for _ in range(2):
+                self.assertIn("boom", self.flows.document(self.state(wid))["problems"])
+        self.assertEqual(self.git_errors("document: pr view"), [(wid, "L-1", None, "boom")])
+
+    def test_a_merge_that_cannot_be_read_is_a_git_error_of_the_design_and_of_the_child(self):
+        wid = self.start()["workflow_id"]
+        sha = self.head(wid)
+        self.view(sha=sha)
+        self.flows.approve(wid, sha)
+        self.freeze_clock()
+        with mock.patch.object(githost, "pr_view", side_effect=githost.GitHostError("boom")):
+            self.fails_twice_and_says_it_once("design merged", lambda: self.flows.run_child(wid, "S1"), wid)
+        with open(os.path.join(self.bin, "view.json")) as f:
+            view = json.load(f)
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            json.dump(dict(view, state="MERGED"), f)
+        self.r.join(self.flows.run_child(wid, "S1")["run_id"], 60)          # a child's run, whose branch is then asked about
+        with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("boom")):
+            self.fails_twice_and_says_it_once("child merged", lambda: self.flows.run_child(wid, "S1"), wid)
 
     def test_a_design_run_that_ends_after_the_owners_stop_is_only_a_line(self):
         out = self.start()
