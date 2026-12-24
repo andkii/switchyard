@@ -1,6 +1,6 @@
 # A run that hits the usage limit or a cap (SWYD-64)
 
-A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; nothing is built. The owner decides section 7 before code.
+A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; nothing is built. On 2026-12-24 the owner accepted the recommendation of every question in section 7.
 
 Read with: `docs/designs/switchyard.md` S§6.5 (stage status), S§7.2 (stages, the usage gate), S§7.4 (the end of a run), `docs/designs/durable-runs.md` R7 (a cut-off session is continued).
 
@@ -20,15 +20,19 @@ Read in the code and in the logs of real runs on 2026-12-24, not assumed.
 
 | # | Decision | Why |
 |---|---|---|
-| U1 | A stage refused by the usage limit is not `capped`: it is cut off. Its row ends `failed` with a fixed output that says so (`LIMITED`, beside `INTERRUPTED`), and the run goes back to that stage to continue the same session, through `Store.interrupt_stage`. | Nothing about the work is wrong or used up, and the way to continue a cut-off session exists. A second way would be a copy. |
-| U2 | U1 applies only when the refused window has a reset time in the future. Otherwise the stage is `capped`, as now. | Without a time there is nothing to wait for, and trying again at once would loop. |
-| U3 | A reading at 100 % counts until its window resets, whatever its age; `max_age_s` applies to every other reading. A window whose status is `rejected` is read as 100 %. | A window that is used up stays so until it resets, unless a newer reading says otherwise. The newest reading of a window still wins, so a reset the owner redeems early is seen at the next reading and the run goes on. No new column: the readings are stored events, so the wait survives a restart. |
-| U4 | The waiting run holds its slot, as a stage waiting at the gate does today. | Every run of the same agent is refused by the same gate, so the slot has no other use, except for a second agent (Q2). |
-| U5 | The page and the ticket say what the run waits for: "waits for the claude weekly limit, resets 22:00". Once per wait, not per check. | A run that is quiet for days must not look stuck. |
-| U6 | A run that ends `capped` with commits and a clean or dirty worktree, in a pipeline whose output is `pr`, is pushed and gets a **draft** pull request. The outcome stays `capped`. | The work is not lost and not hidden. A draft, because reviews are missing and it must not look ready. |
-| U7 | The body of that pull request, and the ticket comment, name the cap that was reached and the stages that did not run. | "Capped" alone does not tell the owner whether anybody reviewed the diff. |
-| U8 | A `capped` run with a pull request counts as one that waits for the owner, and the observer looks for its merge. | Otherwise the scheduler's limit on unreviewed work misses it, and it stays in Needs you after its merge. |
-| U9 | `failed` and `stopped` runs are not changed: no push. | `failed` includes a push that was refused and a worktree that could not be made; `stopped` is the owner's own act. |
+| U1 | A stage refused by the usage limit is not `capped`: it is cut off. Its row ends `failed` with a fixed output that says so (`LIMITED`, beside `INTERRUPTED`) and with its turns, tokens and cost, and the run goes back to that stage to continue the same session, as it does after a restart. | Nothing about the work is wrong or used up, and the way to continue a cut-off session exists (`pending_answer`, `answer_unit`, `--resume`). |
+| U2 | The refusal is stored as a fact of the agent: an event `stage_limited` with the time to wait until, written in the same transaction as the cut-off. `until` is the later of the reset time and the time of the refusal, plus 60 s. | The usage readings cannot carry it: they are dropped after `max_age_s`, they know two windows only, and they are not stored when a stage is finalised from its log. The margin covers a clock that runs ahead of the service, and a reset that passed while the server was down. |
+| U3 | While an agent has a `stage_limited` whose `until` is ahead, the usage gate refuses it. One function answers this, and every place that starts a session asks it: a stage, a dispatch and the Ask box. | Ask filters readings by age in its own code today, so it would start a session that is refused at once. |
+| U4 | The wait ends early when a newer reading of the refused window is under 100 %, or when the owner presses **Try now**. | A reset the owner redeems early is seen by the status-line snapshot, but that is optional and no stage runs to bring a reading. Without a button such an install would wait for nothing. |
+| U5 | A refusal that names no reset time is `capped`, as now. So is the fifth cut-off of one stage. | Without a time there is nothing to wait for; the bound stops a loop that nobody foresaw. |
+| U6 | The waiting run holds its slot, as a stage waiting at the gate does today. | Every run of the same agent is refused by the same gate. It matters once a second agent runs stages (SWYD-6). |
+| U7 | The page and one ticket comment say what the run waits for: "waits for the claude weekly limit, until 22:01". Once per wait. | A run that is quiet for days must not look stuck. |
+| U8 | A server that stops in order leaves a waiting stage as it is; only the owner's Stop ends the run. The page allows a restart while every active run is waiting. | `Runner.shutdown` sets the same flag as Stop, so today it would end the run `stopped`. |
+| U9 | A run that ends `capped` with commits, in a pipeline whose output is `pr`, is pushed and gets a **draft** pull request. The outcome stays `capped`. | The work is not lost and not hidden. A draft, because reviews are missing and it must not look ready. |
+| U10 | The body of that pull request, and the ticket comment, name the cap, the stages that did not run, and whether the tests and the last verdict are of the last commits. | A `fix` stage may commit and then hit its cap: the test row and the verdict before it say nothing about those commits. |
+| U11 | A `capped` run with a pull request counts wherever a `checks_failed` one does: the scheduler's unreviewed work, the observer, and `Workflows.child_merged`. | Otherwise its merge is not seen, and the children that depend on it stay blocked. |
+| U12 | A capped child whose last write stage says `## Design change needed` is not pushed; the text goes into the ticket comment. The outcome stays `capped`. | The author said the work is wrong; workflow.md P2e-2 pushes nothing in that case. |
+| U13 | `failed` and `stopped` runs, and capped design runs, are not changed: no push. | `failed` includes a push that was refused and a worktree that could not be made; `stopped` is the owner's own act. |
 
 ## 3. Data model
 
@@ -37,72 +41,84 @@ No new table and no new column.
 ```python
 # runs/runner/recovery.py, beside INTERRUPTED and CONTINUE_PROMPT
 LIMITED = "refused by the usage limit; its session is continued after the reset"
-CUT_OFF = (INTERRUPTED, LIMITED)       # what resume_point and the lists of stages that ran compare a row's output with
-LIMITED_PROMPT: str                    # "The usage limit stopped this session ... check whether your last step took effect ..."
+CUT_OFF = (INTERRUPTED, LIMITED)       # what resume_point compares a row's output with
+LIMITED_PROMPT: str                    # the usage limit stopped this session; check whether the last step took effect, then go on
+LIMIT_MARGIN_S = 60
+CUT_OFFS_MAX = 5                       # of one stage of a run
 
 # agents/drivers/claude.py
 @dataclass
 class StageRead:
-    limited_until: int | None = None   # resetsAt of the refused window; None: no refusal, or no usable time
+    limited_window: str | None = None  # rateLimitType of the refusal, known window or not
+    limited_until: int | None = None   # its resetsAt; None: no refusal, or no usable time
+
+# runs/runner/gates.py
+def limited(self, agent) -> dict | None:       # {window, until} of the newest stage_limited still in force, else None
 ```
 
-| Event | Change |
-|---|---|
-| `stage_limited` | **new**, warn, kept: `seq`, `name`, `window`, `resets_at` |
-| `dispatch_refused` | unchanged: the gate's refusal while the stage waits |
+| Event | Level | Data |
+|---|---|---|
+| **new** `stage_limited` | warn, kept | `seq`, `name`, `agent`, `window`, `resets_at`, `until` |
+| `owner_action` | as now | `{action: "try_now", agent}`: a `stage_limited` older than it is not in force |
+
+`limited` reads the newest `stage_limited` of the agent. It is in force when `until` is ahead, no later `try_now` names the agent, and no reading of the same window observed after it is under 100 %.
 
 ## 4. Flow
 
 ```
-stage process ends, the limit refused it (read.limited and an error result)
-  limited_until in the future?  no  -> `capped`, as now
-                                yes -> usage events stored (as now)
-                                       interrupt_stage(seq, this stage, LIMITED, LIMITED_PROMPT)
-                                       event stage_limited; one ticket comment
-                                       advance goes on: pending_answer -> answer_unit -> --resume
-start_stage_process: the usage gate refuses until resets_at (U3), then the stage starts
+end_stage (a live stage, and one finalised from its log: one decision for both)
+  read.limited and an error result, limited_until known, fewer than CUT_OFFS_MAX cut-offs of this stage?
+    no  -> `capped`, as now
+    yes -> one transaction: the row with all its figures, status failed, output LIMITED
+                            the position back at this stage, pending_answer = LIMITED_PROMPT
+                            the event stage_limited
+           one ticket comment; advance goes on: pending_answer -> answer_unit -> --resume
+start_stage_process: the gate refuses while limited(agent); then the stage starts
 ```
 
-Order of the checks in `stage_status` is unchanged: the owner's stop, the guard, the wall-clock kill and the turn cap come first. A stage that was stopped by the owner while it was refused is `stopped`.
+The checks of `stage_status` keep their order: the owner's stop, the guard, the wall-clock kill and the turn cap come first. `Store.interrupt_stage` is not used here: it writes no figures, and only to a row that is still `running`.
 
 The turns of a cut-off stage count toward the run's caps, as those of every stage do. Time spent waiting does not, as now.
 
-**A stage that wrote.** The author or fix session may have been cut off between an edit and its commit. The continuation prompt says to check `git status` and `git log` before repeating a step, as the one after a restart does. The test step runs only after a stage that succeeded, so it does not run on the half-made state.
+**A stage that wrote.** An author or fix session may have been cut off between an edit and its commit. The continuation prompt says to check `git status` and `git log` before repeating a step. The test step runs only after a stage that succeeded, so it does not run on the half-made state.
 
-**The end of a capped run.** `step_publish` treats `capped` like `checks_failed` for the push, with `draft=True` (`ensure_pr` has the argument) and without changing the outcome. A dirty worktree is a note, as now. A push that fails is a note and a `git_error`; the outcome stays `capped`, since the cap is what ended the run. A capped design run is not changed: `finish_design` returns before any push.
+**The end of a capped run.** `step_publish` treats `capped` like `checks_failed` for the design-change check and the push, with `draft=True` (`ensure_pr` has the argument) and without changing the outcome. A dirty worktree is a note. A push that fails is a note and a `git_error`; the outcome stays `capped`, since the cap is what ended the run.
 
-## 5. States
+## 5. A server that stops while a run waits
 
-| Where the server dies | What the next start does |
+The waiting stage has a row `queued` and no process. Today its text is gone (`run_stage` clears `pending_answer` in the transaction that makes the row) and `resume_point` refuses a run whose last row is an `answer:` stage that did not succeed, so the run would end `failed`. An owner's answer that waits at the gate has the same gap.
+
+| Where the server stops | What the next start does |
 |---|---|
-| Before the row is marked cut off | The log has a `result` line, so `finalise_from_log` ends the stage; it must reach the same decision as a live stage, so the decision lives in `end_stage`, which both call |
-| After it, before the continuation has a row | `pending_answer` is stored: the stage continues, and the gate still refuses until the reset (the reading is an event) |
-| While it waits at the gate (row `queued`) | Today the run would end `failed`: `run_stage` clears the stored text in the transaction that makes the row, and `resume_point` refuses a run whose last row is an `answer:` stage that did not succeed. **This is a gap in the reuse**, and the wait is long enough to meet it: the build must keep the text until the process has started, and a restart must then go back to it. An owner's answer that waits at the gate has the same gap today |
+| Dies before the cut-off is stored | `finalise_from_log` reads the refusal from the log and `end_stage` decides as for a live stage. A reset that has passed meanwhile gives `until` = now + 60 s |
+| Dies after it, no row for the continuation yet | `pending_answer` is stored: the stage continues, and `limited` still refuses until then |
+| Dies while the continuation waits (`queued`) | The text is still stored, because it is cleared when the process has started and not before; the `queued` row is dropped and made again |
+| Stops in order (Ctrl-C, a restart from the page) | `Runner.shutdown` marks the runner as closing before it wakes the waiting threads. A thread woken at the gate by a closing runner leaves the row and the text as they are and ends without `finish`. Then as the line above |
+| The owner presses Stop | The run ends `stopped`, as now |
 
 ## 6. How each part is checked
 
-- A fake agent whose log ends as the real ones do (the `rate_limit_event` and result line of SWYD-47, without ids) with a reset 2 s ahead: the run ends `review_ready`, the stage has a cut-off row and a continued one, `--resume` was given the first session's id, and no stage ran twice.
-- The same with a reset in the past, and with none: `capped`, one row, no loop.
-- A reading at 100 % and 2 hours old refuses until `resets_at`; one at 80 % and 2 hours old does not count; a newer reading at 5 % ends the wait.
-- The server dropped in each state of section 5, a second runner on the same database: one continuation.
-- A run over its turn cap with commits: one push, one draft pull request, outcome `capped`, the body names the cap and the stages not run. With no commits: as before.
-- The scheduler counts it, and the observer's merge takes it off Needs you.
+- A fake agent whose log ends as the real ones do (the `rate_limit_event` and the result line, without ids): the run ends `review_ready`, the stage has a cut-off row with its figures and a continued one, `--resume` was given the first session's id, and no stage ran twice. The clock of the runner is a parameter, so no test waits for the margin.
+- A refusal in a window that is not one of the two known ones waits too. One with no reset time is `capped`. The fifth cut-off of a stage is `capped`.
+- `limited`: in force with every usage reading too old; ended by a newer reading under 100 %, by `try_now`, and by the time. Ask is refused while it is in force.
+- Each row of section 5, with a second runner on the same database: one continuation, no lost text, no run ended.
+- A run over its turn cap with commits: one push, one draft pull request, outcome `capped`, and a body that names the cap and the stages not run. With a `fix` stage that committed and was capped, the body says that the tests and the verdict are older than the last commits. With no commits: as before. With a design change: no push, the text in the comment.
+- The scheduler counts it, the observer's merge takes it off Needs you, and a child that depends on it can start after the merge.
 
-## 7. Questions for the owner
+## 7. Questions, decided by the owner on 2026-12-24
 
-- **Q1. Wait however long the reset is?** A weekly limit can be days away. *Recommendation:* yes, with no limit of its own. The run costs nothing while it waits, the page says until when, and Stop ends it.
-- **Q2. Does a waiting run keep its slot?** *Recommendation:* yes for now (U4). It matters only once a second agent runs stages (SWYD-6).
-- **Q3. A draft pull request for a run over a real cap?** The alternative is a push with no pull request. *Recommendation:* draft: it is where the test result and the missing stages can be read.
-- **Q4. Restart from the page while a run waits.** The page refuses a restart while a run is active, so a wait of days would block it. *Recommendation:* allow it when every active run is waiting at the gate: the wait survives a restart once section 5's gap is closed.
+- **Q1. Wait however long the reset is?** Yes, with no limit of its own. The run costs nothing while it waits, the page says until when, and Stop ends it.
+- **Q2. Does a waiting run keep its slot?** Yes for now (U6).
+- **Q3. A draft pull request for a run over a real cap?** Yes (U9).
+- **Q4. A restart from the page while every active run waits?** Yes (U8).
 
 ## 8. Build order
 
 | Piece | What | Depends on |
 |---|---|---|
-| L1 | The gate: a reading at 100 % counts until its reset, `rejected` is 100 % (U3) | nothing |
-| L2 | The prompt of a continuation is kept until its process has started (section 5) | nothing |
-| L3 | A refused stage is cut off and continued; the event, the page line and the comment (U1, U2, U5) | L1, L2 |
-| L4 | The draft pull request of a capped run, the scheduler and the observer (U6 to U8) | nothing |
-| L5 | A restart while every run waits (Q4) | L3 |
+| L1 | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last three rows) | nothing |
+| L2 | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5) | L1 |
+| L3 | The page line, the ticket comment and Try now (U4, U7) | L2 |
+| L4 | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
 
 Not here: sending findings or a new instruction into a run that has ended (SWYD-59).
