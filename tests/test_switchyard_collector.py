@@ -1,17 +1,21 @@
 """Tests for switchyard/collector.py: project matching, refresh bookkeeping, change notification.
 Run: python3 -m unittest discover -s tests -v
 """
+import contextlib
+import io
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, records, store
 from switchyard.configuration import config  # noqa: E402
 from switchyard.core.model import Project  # noqa: E402
 
@@ -175,6 +179,199 @@ class Bookkeeping(unittest.TestCase):
         start = time.monotonic()
         self.assertEqual(self.c.wait(version, 0.3)[0], version)
         self.assertGreaterEqual(time.monotonic() - start, 0.25)
+
+
+class Failures(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = store.Store(os.path.join(self.tmp.name, "s.sqlite3"))
+        self.addCleanup(self.store.close)
+
+    def collector_of(self, source, report):
+        c = collector.Collector(make_config(self.tmp.name, ["true"]), sources={"hand_sessions": source})
+        c.report = report
+        c.extras["events"] = lambda: records.unseen_errors(self.store)
+        return c
+
+    def test_a_source_that_raises_in_its_thread_leaves_an_event(self):
+        reported, calls = threading.Event(), []
+
+        def source():
+            calls.append(1)
+            if len(calls) > 1:
+                threading.Event().wait()        # the thread outlives the test: it must not log into another one
+            raise RuntimeError("probe failed")
+
+        def report(kind, data):
+            stored = self.store.failure(kind, data, throttle=True)
+            reported.set()
+            return stored
+        c = self.collector_of(source, report)
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.start()
+            self.assertTrue(reported.wait(5))
+        events = c.state()[1]["events"]
+        self.assertEqual(events["count"], 1)
+        self.assertEqual((events["events"][0]["kind"], events["events"][0]["data"]["source"]), ("source_error", "hand_sessions"))
+
+    def test_a_source_is_reported_when_it_starts_failing_not_every_round(self):
+        fail = ["probe failed"]
+
+        def source():
+            if fail:
+                raise RuntimeError(fail[0])
+            return []
+        # not throttled: only the transition rule keeps the second and third round from writing an event
+        c = self.collector_of(source, self.store.failure)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            for _ in range(3):
+                c.run_source("hand_sessions")
+            state = c.state()[1]
+            self.assertNotIn("source recovered", out.getvalue())
+            fail.clear()
+            c.run_source("hand_sessions")
+            c.run_source("hand_sessions")
+        events = self.store.events(kind="source_error")
+        self.assertEqual([e["data"]["error"] for e in events], [state["errors"]["hand_sessions"]])
+        self.assertEqual(c.state()[1]["events"]["count"], 1)         # nothing for the recovery
+        recovered = [line for line in out.getvalue().splitlines() if "source recovered" in line]
+        self.assertEqual(len(recovered), 1, out.getvalue())
+        self.assertIn(" INFO collector source recovered: hand_sessions", recovered[0])
+
+    def throttled(self):
+        """(collector, clock, the source's message, run one round) with a store on a clock the test moves and the report `serve` sets."""
+        clock, message = [1_000_000], ["A"]
+        self.store.clock = lambda: clock[0]
+
+        def source():
+            if message[0] is None:
+                return []
+            raise RuntimeError(message[0])
+        c = self.collector_of(source, lambda kind, data: self.store.failure(kind, data, throttle=True))
+
+        def round_():
+            with contextlib.redirect_stderr(io.StringIO()):
+                c.run_source("hand_sessions")
+        return c, clock, message, round_
+
+    def stored(self):
+        return [e["data"]["error"] for e in self.store.events(kind="source_error")]
+
+    def test_a_changed_message_held_back_by_the_throttle_is_written_when_the_throttle_allows(self):
+        c, clock, message, round_ = self.throttled()
+        round_()
+        message[0] = "B"
+        round_()
+        self.assertEqual(self.stored(), ["A"])              # inside the 300 s
+        clock[0] += store.THROTTLE_S
+        round_()
+        round_()
+        self.assertEqual(self.stored(), ["A", "B"])
+        self.assertEqual(self.stored()[-1], c.state()[1]["errors"]["hand_sessions"])
+
+    def test_a_failure_that_returns_inside_the_throttle_and_stays_is_written_later(self):
+        c, clock, message, round_ = self.throttled()
+        round_()
+        message[0] = None
+        round_()
+        message[0] = "A"
+        round_()
+        self.assertEqual(self.stored(), ["A"])
+        clock[0] += store.THROTTLE_S
+        round_()
+        self.assertEqual(self.stored(), ["A", "A"])
+
+    def test_an_event_that_could_not_be_written_is_tried_again(self):
+        c, clock, message, round_ = self.throttled()
+        with mock.patch.object(self.store, "_write_event", side_effect=sqlite3.OperationalError("database is locked")):
+            round_()
+        self.assertEqual(self.stored(), [])
+        round_()
+        round_()
+        self.assertEqual(self.stored(), ["A"])
+
+    def test_a_failure_never_stored_still_logs_its_recovery(self):
+        c = self.collector_of(mock.Mock(side_effect=[RuntimeError("A"), []]), lambda kind, data: False)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            c.run_source("hand_sessions")
+            c.run_source("hand_sessions")
+        self.assertIn("source recovered: hand_sessions", out.getvalue())
+
+    def test_an_exception_with_no_message_is_still_a_failure(self):
+        c = self.collector_of(mock.Mock(side_effect=RuntimeError()), self.store.failure)
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.run_source("hand_sessions")
+        self.assertEqual(c.state()[1]["errors"]["hand_sessions"], "RuntimeError")
+        self.assertEqual(self.stored(), ["RuntimeError"])
+
+    def test_a_value_json_cannot_hold_is_an_event_and_the_thread_goes_on(self):
+        again, calls = threading.Event(), []
+
+        def source():
+            calls.append(1)
+            if len(calls) == 1:
+                return [object()]
+            again.set()
+            threading.Event().wait()        # the thread outlives the test: it must not log into another one
+        c = self.collector_of(source, self.store.failure)
+        with mock.patch.dict(collector.INTERVALS, {"hand_sessions": 0}), contextlib.redirect_stderr(io.StringIO()):
+            c.start()
+            self.assertTrue(again.wait(5))
+        [event] = self.store.events(kind="background_error")
+        self.assertEqual((event["data"]["where"], event["data"]["error_type"]), ("collector.hand_sessions", "TypeError"))
+
+    def two_projects(self):
+        projects = []
+        for pid in ("one", "two"):
+            repo = os.path.join(self.tmp.name, pid)
+            os.makedirs(repo)
+            projects.append({"id": pid, "repo": repo, "default_branch": "main", "tracker": "t", "tracker_project": pid})
+        cfg = config.parse({"usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+                            "agents": {"claude": {"command": "claude"}}, "trackers": {"t": {"command": ["true"]}}, "projects": projects})
+        c = collector.Collector(cfg, sources={})
+        c.report = self.store.failure
+        return c
+
+    def check_each_project_is_its_own_key(self, key, read, patched, fails_for_one):
+        down = ["down"]
+
+        def call(*args):
+            if down and fails_for_one(args):
+                raise RuntimeError(down[0])
+            return ([], []) if key == "tasks" else []
+        out = io.StringIO()
+        with mock.patch(patched, side_effect=call), contextlib.redirect_stderr(out):
+            read()
+            read()
+            self.assertEqual([e["data"]["source"] for e in self.store.events(kind="source_error")], [f"{key}:one"])
+            self.assertNotIn("source recovered", out.getvalue())
+            down.clear()
+            read()
+        self.assertEqual(out.getvalue().count("source recovered"), 1, out.getvalue())
+        self.assertIn(f"source recovered: {key}:one", out.getvalue())
+        self.assertEqual(len(self.store.events(kind="source_error")), 1)
+
+    def test_the_tasks_of_each_project_are_their_own_key(self):
+        c = self.two_projects()
+        self.check_each_project_is_its_own_key("tasks", c.read_tasks, "switchyard.integrations.tracker.list_tasks",
+                                               lambda args: args[1] == "one")
+
+    def test_the_pull_requests_of_each_project_are_their_own_key(self):
+        c = self.two_projects()
+        self.check_each_project_is_its_own_key("prs", c.read_prs, "switchyard.integrations.githost.open_prs",
+                                               lambda args: args[0].endswith("one"))
+
+    def test_a_retry_that_raises_after_the_tasks_is_an_event(self):
+        c = self.two_projects()
+        c.after_tasks = mock.Mock(side_effect=RuntimeError("retry broke"))
+        with mock.patch("switchyard.integrations.tracker.list_tasks", return_value=([], [])), \
+                contextlib.redirect_stderr(io.StringIO()):
+            c.read_tasks()
+        [event] = self.store.events(kind="background_error")
+        self.assertEqual((event["data"]["where"], event["data"]["error"]), ("collector.after_tasks", "retry broke"))
 
 
 class Threads(unittest.TestCase):

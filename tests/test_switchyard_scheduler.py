@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s tests -p "test_switchyard_scheduler.py"
 import copy
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -16,7 +17,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import config
 from switchyard.integrations import githost
-from switchyard.runs import scheduler, store  # noqa: E402
+from switchyard.runs import collector, records, scheduler, store  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 NOW = 1_000_000
@@ -232,6 +233,13 @@ class Dispatch(Base):
         self.assertEqual(len(refused), 1)                                  # same gate twice: one event
         self.assertEqual(refused[0]["data"]["task_ref"], "1")
 
+    def test_a_refusal_carries_the_tasks_key_in_the_task_column(self):
+        self.resume()
+        self.runner.answers["1"] = {"refused": "is_ready", "message": "not approved"}
+        self.collector.tasks["ex"] = [{"ref": "1", "key": "L-1", "ready": True}]
+        self.tick()
+        self.assertEqual([e["task"] for e in self.store.events(kind="dispatch_refused")], ["L-1"])
+
     def test_a_project_gate_ends_the_projects_tasks_for_the_tick(self):
         self.make(limits={"max_parallel": 5})
         self.resume()
@@ -314,7 +322,7 @@ class Hardening(Base):
             self.tick()
             self.tick(10)
             self.tick(400)
-        self.assertEqual(len(self.store.events(kind="tracker_error")), 1)
+        self.assertEqual(len(self.store.events(kind="git_error")), 1)
         self.tick(10)
         self.assertIn("gh down", self.sched.view()["observer_error"])
 
@@ -325,6 +333,68 @@ class Hardening(Base):
         self.assertIsNotNone(self.sched.view()["last_error"])
         self.tick(10)
         self.assertIsNone(self.sched.view()["last_error"])
+
+
+class Failures(Base):
+    def test_a_duty_that_raises_leaves_an_event_and_the_next_tick_runs(self):
+        ticked_again, calls = threading.Event(), []
+
+        def rearm(now):                  # named as the duty it stands for: the event says where
+            calls.append(now)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            ticked_again.set()
+        self.sched.rearm = rearm
+        with mock.patch.object(scheduler, "TICK_S", 0.01):
+            self.sched.start()
+            try:
+                self.assertTrue(ticked_again.wait(5))
+            finally:
+                self.sched.stop()
+        page = collector.Collector(self.cfg, sources={})
+        page.extras["events"] = lambda: records.unseen_errors(self.store)
+        events = page.state()[1]["events"]
+        self.assertEqual(events["count"], 1)
+        self.assertEqual((events["events"][0]["kind"], events["events"][0]["data"]["where"]), ("background_error", "scheduler.rearm"))
+
+    def errors(self):
+        return self.store.events(kind="background_error")
+
+    def test_a_missing_state_file_writes_no_event(self):
+        self.assertTrue(self.sched.read_state()["paused"])
+        self.assertEqual(self.errors(), [])
+
+    def test_a_malformed_state_file_is_an_event_at_most_once_in_300_s(self):
+        with open(os.path.join(self.cfg.server.state_dir, scheduler.FILE), "w") as f:
+            f.write("not json")
+        for _ in range(3):
+            self.sched.read_state()
+        self.assertEqual([e["data"]["where"] for e in self.errors()], ["scheduler.read_state"])
+        self.now += store.THROTTLE_S
+        self.sched.read_state()
+        self.assertEqual([e["data"].get("suppressed") for e in self.errors()], [None, 2])
+
+    def test_an_unreadable_state_file_is_an_event(self):
+        os.mkdir(os.path.join(self.cfg.server.state_dir, scheduler.FILE))        # opening a directory is an OSError
+        self.assertTrue(self.sched.read_state()["paused"])
+        self.assertEqual([(e["data"]["where"], e["data"]["error_type"]) for e in self.errors()],
+                         [("scheduler.read_state", "IsADirectoryError")])
+
+    def test_a_dispatch_that_raises_is_an_event_with_the_tasks_key(self):
+        self.resume()
+        self.collector.tasks["ex"] = [{"ref": "1", "key": "EX-1", "ready": True}]
+        with mock.patch.object(self.runner, "dispatch", side_effect=RuntimeError("boom")):
+            self.tick()
+        [event] = records.query(self.store, kind="background_error")
+        self.assertEqual((event["data"]["where"], event["task"]), ("scheduler.dispatch", "EX-1"))
+
+    def test_a_refused_dispatch_carries_the_tasks_key(self):
+        self.resume()
+        self.runner.answers["1"] = {"refused": "is_ready", "message": "no"}
+        self.collector.tasks["ex"] = [{"ref": "1", "key": "EX-1", "ready": True}]
+        self.tick()
+        [event] = records.query(self.store, kind="dispatch_refused")
+        self.assertEqual(event["task"], "EX-1")
 
 
 class Crossings(Base):
@@ -345,6 +415,28 @@ class Crossings(Base):
         state = self.sched.read_state()
         self.assertTrue(state["paused"])
         self.assertIn("merged", state["reason"])
+        self.assertEqual([e["data"]["reason"] for e in self.store.events(kind="scheduler_paused")], [state["reason"]])
+
+    def test_a_pause_event_that_could_not_be_written_is_written_by_the_next_tick(self):
+        self.tick()
+        self.resume()
+        self.audit(True)
+        real = self.store._write_event
+
+        def locked(kind, *args, **kwargs):
+            if kind == "scheduler_paused":
+                raise sqlite3.OperationalError("database is locked")
+            return real(kind, *args, **kwargs)
+        with mock.patch.object(self.store, "_write_event", side_effect=locked):
+            self.tick()
+            self.assertTrue(self.sched.read_state()["paused"])
+            self.sched.set_paused(False)                       # the owner resumes while the event is still owed
+            self.tick(10)
+            self.assertFalse(self.sched.read_state()["paused"], "the same crossing paused it again")
+        self.assertEqual(self.store.events(kind="scheduler_paused"), [])
+        self.tick(10)
+        self.tick(10)
+        self.assertEqual(len(self.store.events(kind="scheduler_paused")), 1)
 
     def test_a_crossing_seen_before_a_resume_does_not_pause_again(self):
         self.tick()
@@ -385,8 +477,24 @@ class Observer(Base):
         with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("gh down")):
             self.tick(1000)
             self.tick(1000)
-        self.assertEqual(len(self.store.events(kind="tracker_error")), 1)
+        self.assertEqual(len(self.store.events(kind="git_error")), 1)
         self.assertIn("gh down", self.sched.view()["observer_error"])
+
+    def test_a_git_error_that_could_not_be_written_is_tried_again_at_the_next_look(self):
+        self.ended_with_pr()
+        real = self.store._write_event
+
+        def locked(kind, *args, **kwargs):
+            if kind == "git_error":
+                raise sqlite3.OperationalError("database is locked")
+            return real(kind, *args, **kwargs)
+        with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("gh down")):
+            with mock.patch.object(self.store, "_write_event", side_effect=locked):
+                self.tick()
+            self.assertEqual(self.store.events(kind="git_error"), [])
+            self.tick(1000)
+            self.tick(1000)
+        self.assertEqual(len(self.store.events(kind="git_error")), 1)
 
     def test_a_pr_is_not_looked_at_more_often_than_every_five_minutes(self):
         self.ended_with_pr()
