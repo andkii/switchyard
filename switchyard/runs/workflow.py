@@ -415,7 +415,8 @@ class Workflows:
                     cause = f"{dep} ({children[dep]['task_key']}) has no merged pull request yet"
                     break
         if cause:
-            self.runner.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause})
+            self.runner.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause},
+                              task=child["task_key"] or child["task_ref"])
             raise WorkflowError(f"{child['task_key']} cannot run: {cause}")
         with self.lock:
             row, children, child = look()

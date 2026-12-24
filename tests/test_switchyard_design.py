@@ -15,7 +15,8 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.integrations import tracker
+from switchyard.core import logs
+from switchyard.integrations import githost, tracker
 from switchyard.runs import verdict, workflow
 from switchyard import web  # noqa: E402
 from switchyard.runs.store import StoreError  # noqa: E402
@@ -185,6 +186,38 @@ class Design(DesignBase):
         self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
         self.assertEqual(self.state(out["workflow_id"])["state"], "failed")
         self.assertEqual(self.r.store.scores_of(out["run_id"]), [])
+
+    def test_rejected_scores_are_said_on_stage_ended_scrubbed_before_the_cut(self):
+        secret = "sk-live-0123456789abcdef0123"
+        logs.set_secrets(lambda: [secret])
+        self.addCleanup(logs.set_secrets, None)
+        prefix = "the review's scores were not accepted: "
+        filler = "x" * (290 - len(prefix))                   # the secret starts 10 characters before the cut at 300
+        with mock.patch.object(verdict, "scores", side_effect=verdict.ScoreError(filler + secret)):
+            out = self.start()
+        errors = [e["data"]["error"] for e in self.r.store.events(out["run_id"], "stage_ended") if "error" in e["data"]]
+        self.assertEqual(errors, [prefix + filler + "***"])
+
+    def git_errors(self, run_id):
+        return [e["data"]["what"] for e in self.r.store.events(run_id, "git_error")]
+
+    def test_changed_files_that_cannot_be_read_are_a_git_error(self):
+        with mock.patch.object(githost, "changed_status", side_effect=githost.GitHostError("boom")):
+            out = self.start()
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
+        self.assertEqual(self.git_errors(out["run_id"]), ["design changed files"])
+
+    def test_a_design_that_cannot_be_pushed_is_a_git_error(self):
+        with mock.patch.object(githost, "push_branch", side_effect=githost.GitHostError("boom")):
+            out = self.start()
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
+        self.assertEqual(self.git_errors(out["run_id"]), ["push or design pr"])
+
+    def test_a_review_comment_that_cannot_be_posted_is_a_git_error(self):
+        with mock.patch.object(githost, "pr_comment", side_effect=githost.GitHostError("boom")):
+            out = self.start()
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "review_ready")
+        self.assertEqual(self.git_errors(out["run_id"]), ["review comment"])
 
     def test_more_than_one_file_or_one_outside_the_directory_fails(self):
         cases = ([PATH, "docs/designs/other.md"], ["src/x.md"], ["docs/designs/sub/x.md"], ["docs/designs/x.txt"])
@@ -530,6 +563,9 @@ class Children(DesignBase):
             self.flows.run_child(wid, "S1")
         refused = [e for e in self.r.store.events() if e["kind"] == "dispatch_refused"]
         self.assertTrue(refused and refused[-1]["data"]["gate"] == "workflow")
+        key = next(c["task_key"] for c in self.r.store.children_of(wid) if c["plan_id"] == "S1")
+        self.assertTrue(key)
+        self.assertEqual(refused[-1]["task"], key)
         self.merged_design()
         out = self.flows.run_child(wid, "S1")
         self.r.join(out["run_id"], 60)

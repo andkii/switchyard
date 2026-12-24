@@ -233,6 +233,13 @@ class Dispatch(Base):
         self.assertEqual(len(refused), 1)                                  # same gate twice: one event
         self.assertEqual(refused[0]["data"]["task_ref"], "1")
 
+    def test_a_refusal_carries_the_tasks_key_in_the_task_column(self):
+        self.resume()
+        self.runner.answers["1"] = {"refused": "is_ready", "message": "not approved"}
+        self.collector.tasks["ex"] = [{"ref": "1", "key": "L-1", "ready": True}]
+        self.tick()
+        self.assertEqual([e["task"] for e in self.store.events(kind="dispatch_refused")], ["L-1"])
+
     def test_a_project_gate_ends_the_projects_tasks_for_the_tick(self):
         self.make(limits={"max_parallel": 5})
         self.resume()
@@ -414,15 +421,18 @@ class Crossings(Base):
         self.tick()
         self.resume()
         self.audit(True)
-        real = self.store.event
+        real = self.store._write_event
 
         def locked(kind, *args, **kwargs):
             if kind == "scheduler_paused":
                 raise sqlite3.OperationalError("database is locked")
             return real(kind, *args, **kwargs)
-        with mock.patch.object(self.store, "event", side_effect=locked):
+        with mock.patch.object(self.store, "_write_event", side_effect=locked):
             self.tick()
-        self.assertTrue(self.sched.read_state()["paused"])
+            self.assertTrue(self.sched.read_state()["paused"])
+            self.sched.set_paused(False)                       # the owner resumes while the event is still owed
+            self.tick(10)
+            self.assertFalse(self.sched.read_state()["paused"], "the same crossing paused it again")
         self.assertEqual(self.store.events(kind="scheduler_paused"), [])
         self.tick(10)
         self.tick(10)

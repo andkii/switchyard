@@ -10,6 +10,9 @@ import os
 from .. import verdict
 from ..store import STAGE_FIGURE_COLUMNS
 from .base import RunnerBase
+from ...core import logs
+
+LOG = logs.logger("runner")
 
 
 class RunViews(RunnerBase):
@@ -148,8 +151,8 @@ class RunViews(RunnerBase):
             at = next((e["at"] for e in events if e["kind"] == "pr_closed"), None)       # when the observer saw it
             try:                          # the PR's own merge or close time, when it was written: the observer may have been down or slow
                 at = int(datetime.datetime.fromisoformat(closed["at"].replace("Z", "+00:00")).timestamp())
-            except (ValueError, AttributeError, KeyError):
-                pass
+            except (ValueError, AttributeError, KeyError) as err:       # W§5D.5: the observed time stands
+                LOG.info(f"the merge time of the pull request was not read, the observed time is used: {type(err).__name__}: {err}", run=run["id"])
             review = at - run["ended_at"] if at is not None else None
         audit = next((e["data"] for e in reversed(events) if e["kind"] == "run_audit"), None)
         return {"outcome": run["outcome"], "trigger": self.trigger_of(run["id"]),

@@ -3,6 +3,10 @@ import os
 import signal
 import threading
 
+from ...core import logs
+
+LOG = logs.logger("runner")
+
 
 def process_start(pid):
     """The start time of process `pid` in clock ticks since boot (field 22 of /proc/<pid>/stat), or None when there is no such process, it is a
@@ -54,16 +58,18 @@ def kill_descendants(found):
 
 
 class Refused(Exception):
-    def __init__(self, gate, message):
+    def __init__(self, gate, message, key=None):
         super().__init__(message)
         self.gate, self.message = gate, message
+        self.key = key                     # the task's key, set by a gate that refuses after the tracker read (observability.md 4.2)
 
 
 class Active:
     """The live process of the stage a run is in, and the owner's stop flag."""
 
-    def __init__(self, agent):
+    def __init__(self, agent, run_id=None):
         self.agent = agent
+        self.run_id = run_id               # the run its process belongs to, for the log
         self.proc = None
         self.stop = threading.Event()
         self.killed_for = None             # "wall_clock" or "guard_missing", set by the runner that killed it
@@ -73,15 +79,15 @@ class Active:
     def kill(self):
         proc = self.proc
         if proc and proc.poll() is None:
-            self.kill_group(proc)
+            self.kill_group(proc, self.run_id)
 
     @staticmethod
-    def kill_group(proc):
+    def kill_group(proc, run=None):
         """SIGKILL the stage's whole process group, and the processes below it that are not in the group (a tool's own session): the agent's own
         children (a dev server, a watcher) die with it."""
         below = descendants(proc.pid)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        except OSError as err:             # the process had already exited
+            LOG.info(f"process group {proc.pid} was not killed: {err}", run=run)
         kill_descendants(below)
