@@ -579,6 +579,28 @@ class Serve(unittest.TestCase):
                 page.note("hand_sessions", "another")              # inside 300 s: the report `serve` sets is throttled
             self.assertEqual([e["data"]["error"] for e in events.events(kind="source_error")], ["probe failed"])
 
+    def test_the_hooks_are_in_place_before_the_server_is_made(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config.parse({
+                "server": {"state_dir": os.path.join(tmp, "state")},
+                "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+                "agents": {"claude": {"command": "claude"}},
+                "trackers": {"t": {"command": ["true"]}},
+                "projects": [{"id": "ex", "repo": tmp, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
+            })
+            self.addCleanup(setattr, threading, "excepthook", threading.excepthook)
+            self.addCleanup(setattr, sys, "excepthook", sys.excepthook)
+            self.addCleanup(logs.set_secrets, None)
+            sys.excepthook = sys.__excepthook__
+            seen = []
+
+            def fails(*args, **kwargs):
+                seen.append(sys.excepthook)
+                raise OSError("port taken")
+            with mock.patch.object(web, "Server", side_effect=fails), mock.patch.object(web, "make_runner"), self.assertRaises(OSError):
+                web.serve(cfg, collector.Collector(cfg, sources={}))
+            self.assertIsNot(seen[0], sys.__excepthook__)
+
 
 if __name__ == "__main__":
     unittest.main()

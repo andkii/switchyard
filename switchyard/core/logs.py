@@ -6,6 +6,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime
 
 from . import credentials
@@ -13,6 +14,7 @@ from . import credentials
 SOURCES = ("collector", "scheduler", "tracker", "store", "runner", "workflow", "retention", "web")
 MAX_MESSAGE = 2000          # characters of a message kept; the rest is counted in `…(+N)`
 HOOK_MESSAGE_MAX = 300      # characters of an uncaught exception's message kept
+HOOK_FRAMES = 12            # innermost frames of the main thread's uncaught exception that are logged
 SECRETS_TTL_S = 5           # the provider is called at most this often
 DESTINATION_FILE = "log-destination.json"    # in state_dir: {pid, started_at, kind, path}, where the server logs (observability.md 4.5)
 
@@ -159,7 +161,8 @@ def destination():
 
 def install_hooks(store):
     """Report an exception that nothing caught (observability.md 4.6): a `background_error` event and its ERROR line, or the line
-    alone when there is no `store`. Replaces `threading.excepthook` and `sys.excepthook`; the main thread's also runs the default one."""
+    alone when there is no `store`. Replaces `threading.excepthook` and `sys.excepthook`. Python's default hook is not run: it would print the message and the
+    traceback as they are, secrets included. For the main thread a second line says where the exception came from."""
     def report(where, kind, value):
         try:
             try:
@@ -178,10 +181,18 @@ def install_hooks(store):
         if args.exc_type is not SystemExit:         # how a thread ends itself on purpose; the default hook ignores it too
             report(args.thread.name if args.thread else "thread", args.exc_type, args.exc_value)
 
-    def in_main(kind, value, traceback):
-        if not issubclass(kind, KeyboardInterrupt):
-            report("main", kind, value)
-        sys.__excepthook__(kind, value, traceback)
+    def in_main(kind, value, trace):
+        if issubclass(kind, KeyboardInterrupt):
+            sys.__excepthook__(kind, value, trace)
+            return
+        report("main", kind, value)
+        try:                                        # file, line and function only: neither messages nor source lines
+            frames = traceback.StackSummary.extract(traceback.walk_tb(trace), lookup_lines=False)[-HOOK_FRAMES:]
+            if frames:
+                logger("web").error("uncaught exception in main, raised at " + " < ".join(
+                    f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames)))
+        except Exception:
+            pass
 
     threading.excepthook = in_thread
     sys.excepthook = in_main

@@ -501,13 +501,30 @@ class Hooks(Reset):
         self.assertEqual(len(lines), 1, lines)
         self.assertRegex(lines[0], r" ERROR web uncaught exception in doomed: RuntimeError: no store$")
 
-    def test_the_main_threads_hook_records_and_then_runs_the_default_one(self):
+    def test_the_main_threads_hook_records_and_says_where_without_the_default_hook(self):
+        logs.set_secrets(lambda: [SECRET])
         logs.install_hooks(self.store)
-        error = ValueError("main failed")
+
+        def fails():
+            raise ValueError(f"main failed with {SECRET}")
+        try:
+            fails()
+        except ValueError as err:
+            error = err
         with mock.patch.object(sys, "__excepthook__") as default:
-            capture(lambda: sys.excepthook(ValueError, error, None))
-        default.assert_called_once_with(ValueError, error, None)
+            lines, text = capture(lambda: sys.excepthook(ValueError, error, error.__traceback__))
+        default.assert_not_called()                          # it would print the message as it is
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertRegex(lines[1], r" ERROR web uncaught exception in main, raised at test_switchyard_logs.py:\d+ fails < ")
         self.assertEqual([e["data"]["where"] for e in self.store.events(kind="background_error")], ["main"])
+
+    def test_an_interrupt_is_left_to_the_default_hook(self):
+        logs.install_hooks(self.store)
+        with mock.patch.object(sys, "__excepthook__") as default:
+            capture(lambda: sys.excepthook(KeyboardInterrupt, KeyboardInterrupt(), None))
+        default.assert_called_once()
+        self.assertEqual(self.store.events(kind="background_error"), [])
 
 
 class SecretsNeverWritten(Reset):
