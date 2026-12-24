@@ -1,6 +1,7 @@
 // The Needs you panel: pending actions, runs that wait for an answer, finished runs, designs that wait, proposed follow-up work, sessions that are blocked.
 import {openWorkflow} from "./designs.js";
 import {el, empty, fold, lamp, link, row} from "./dom.js";
+import {errorLines} from "./events.js";
 import {act, notice} from "./notice.js";
 import {needsOwner, needsRuns} from "./runmodel.js";
 import {answerForm, earlierRuns, openRun, runLabel, runRow} from "./runs.js";
@@ -15,10 +16,10 @@ export function renderNeeds(st) {
   const {runs, finished, newest} = needsRuns(st, show);
   const designs = (st.workflows || []).filter(w => show(w.project) && needsOwner(w, st.workflows));      // a failed one has ended, and still waits for Retry
   const proposed = proposalGroups(st);
-  const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length;
+  const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length + st.events.count;     // errors belong to no project: the filter does not hide them
   document.getElementById("n-needs").textContent = total;
   const box = document.getElementById("needs");
-  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title]), finished.map(r => [r.id, r.pr_url]), proposed, needs, stale.map(s => s.id)]);
+  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title]), finished.map(r => [r.id, r.pr_url]), proposed, needs, stale.map(s => s.id), st.events.count, st.events.events.map(e => e.id)]);
   if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
   box.dataset.sig = sig;
   const typed = new Map([.../** @type {NodeListOf<HTMLTextAreaElement>} */ (box.querySelectorAll(".answer textarea"))].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
@@ -32,6 +33,7 @@ export function renderNeeds(st) {
     ...finished.map(r => el("div", null, finishedRow(r), earlierRuns(newest.earlier(r), r.id))),
     ...proposed.map(proposalCard),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
+    ...errorLines(st),                                   // last: a burst of failures must not push a waiting run off the screen
     ...(stale.length ? [fold("not-running", stale.length + " not running", stale.map(sessionRow))] : []));
   for (const t of /** @type {NodeListOf<HTMLTextAreaElement>} */ (box.querySelectorAll(".answer textarea"))) {
     const k = typed.get(t.dataset.run);

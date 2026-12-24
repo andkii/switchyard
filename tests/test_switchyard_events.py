@@ -4,6 +4,8 @@ prune_events, and records.query, unseen_errors and seen_ids.
 Run: python3 -m unittest tests.test_switchyard_events
 """
 import contextlib
+import copy
+import http.client
 import io
 import json
 import os
@@ -17,9 +19,16 @@ from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
 
+from switchyard import web  # noqa: E402
+from switchyard.__main__ import main  # noqa: E402
+from switchyard.configuration import config  # noqa: E402
 from switchyard.core import logs  # noqa: E402
-from switchyard.runs import records, store  # noqa: E402
+from switchyard.runs import collector, records, runner, store  # noqa: E402
+from test_switchyard_records import CONFIG  # noqa: E402
+from test_switchyard_runner import PASS, Base as RunnerBase  # noqa: E402
+from test_switchyard_runs import task  # noqa: E402
 
 RUN_A = "aaaa1111-0000-4000-8000-000000000001"
 RUN_B = "aaaa2222-0000-4000-8000-000000000002"
@@ -554,6 +563,92 @@ class Seen(QueryBase):
         self.s.event("owner_action", {"action": "seen", "events": [3, 6]})
         self.s.event("owner_action", {"action": "seen", "events": [4]})
         self.assertEqual(records.unseen_errors(self.s), {"count": 0, "events": []})
+
+
+class AgreementTest(RunnerBase):
+    """One mix of failures, read four ways: what the state reports as failing, records.query, GET /api/eventlog and the CLI's
+    --json hold the same ids and messages (observability.md 7, AC9)."""
+
+    TOKEN = "test-token-0123456789"
+
+    def test_the_state_the_query_the_api_and_the_cli_agree(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.check()
+
+    def check(self):
+        state_dir = self.raw["server"]["state_dir"]
+        os.makedirs(state_dir)
+        db = store.Store(os.path.join(state_dir, "switchyard.sqlite3"))              # where the CLI looks
+        r = runner.Runner(config.parse(copy.deepcopy(self.raw)), db, gh=os.path.join(self.bin, "gh"), marker_current=lambda: True,
+                          usage_wait_s=0.05, poll_s=0.02)
+        self.runners.append(r)
+
+        # a failed run (its push is refused) and a refused dispatch
+        self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file."),
+                            task("2", "Todo", plan_approved=False, criteria=["x"])])
+        self.behavior({"review": {"text": PASS}})
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(r.dispatch("ex", "2", wait=True)["refused"], "is_ready")
+
+        # a failing tracker, a failing gh and a source that fails whole, as the collector meets them
+        failing_bin = os.path.join(self.dir, "failing")
+        os.mkdir(failing_bin)
+        gh = os.path.join(failing_bin, "gh")
+        with open(gh, "w") as f:
+            f.write(f"#!{sys.executable}\nimport sys\nsys.stderr.write('gh is down')\nsys.exit(1)\n")
+        os.chmod(gh, 0o755)
+        raw = copy.deepcopy(self.raw)
+        raw["trackers"] = {"t": {"command": ["false"]}}
+        page = collector.Collector(config.parse(raw))
+
+        def sessions():
+            raise RuntimeError("claude is down")
+        page.sources["hand_sessions"] = sessions
+        page.report = lambda kind, data: db.failure(kind, data, throttle=True)
+        with mock.patch.dict(os.environ, {"PATH": failing_bin + os.pathsep + os.environ["PATH"]}):
+            for name in ("tasks", "prs", "hand_sessions"):
+                page.run_source(name)
+
+        server = web.Server(0, page, token=self.TOKEN, runner=r)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        config_path = os.path.join(self.dir, "switchyard.toml")
+        with open(config_path, "w") as f:
+            f.write(CONFIG.format(port=server.server_address[1], tmp=self.dir))
+
+        # what the page's state shows as failing (a project's tracker and pull requests in their own panels)
+        _, state = page.state()
+        failing = dict(state["errors"])
+        for part in ("tasks", "prs"):
+            failing.update({f"{part}:{project}": value["error"] for project, value in state[part].items() if isinstance(value, dict)})
+        self.assertEqual(set(failing), {"hand_sessions", "tasks:ex", "prs:ex"})
+        errors = records.query(db, errors=True, limit=500)
+        self.assertEqual({e["data"]["source"]: e["data"]["error"] for e in errors if e["kind"] == "source_error"}, failing)
+        self.assertIn("git_error", [e["kind"] for e in errors])
+        self.assertEqual((state["events"]["count"], [e["id"] for e in state["events"]["events"]]),
+                         (len(errors), [e["id"] for e in errors[:5]]))
+
+        everything = records.query(db, limit=500)
+        self.assertIn("dispatch_refused", [e["kind"] for e in everything])
+        self.assertIn(("run_ended", "outcome=failed"), [(e["kind"], e["message"]) for e in everything])
+        for rows, query, flags in ((errors, "errors=1&limit=500", ["--errors"]), (everything, "limit=500", [])):
+            with self.subTest(query=query):
+                expected = [(e["id"], e["message"]) for e in rows]
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+                conn.request("GET", "/api/eventlog?" + query, headers={web.TOKEN_HEADER: self.TOKEN})
+                answered = json.loads(conn.getresponse().read())["events"]
+                conn.close()
+                self.assertEqual([(e["id"], e["message"]) for e in answered], expected)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(main(["events", "--json", "--limit", "500", *flags, "--config", config_path]), 0)
+                printed = [json.loads(line) for line in out.getvalue().splitlines()]
+                self.assertEqual([(e["id"], e["message"]) for e in printed], expected)
 
 
 if __name__ == "__main__":

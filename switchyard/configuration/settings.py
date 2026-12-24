@@ -13,7 +13,7 @@ from .config import ConfigError
 
 FILE = "settings.json"
 KEYED = {("projects",): "id", ("pipelines", "*", "stages"): "name"}        # lists merged by a key, as their path says
-FREE_TOP = {"usage", "limits", "ask", "term", "work"}                                  # free to change without confirmation
+FREE_TOP = {"usage", "limits", "ask", "term", "work", "retention"}                     # free to change without confirmation
 GUARDED_UNDER_FREE = {("usage", "claude_snapshot"), ("work", "review"), ("work", "check")}   # a file the server reads: a path, so guarded; work.review and work.check: the models of the quality gates
 FREE_PROJECT = {"tracker_project", "state_in_progress", "state_in_review", "default_kind"}
 LIVE_USAGE = ("ceiling_pct", "max_age_s")          # the [usage] settings the usage gate reads: a save applies them to the running server (S§6.1); every other setting applies at a restart

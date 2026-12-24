@@ -91,7 +91,7 @@ class GuardMarks(unittest.TestCase):
              ("projects", "a", "repo"), ("projects", "a", "tracker_project"), ("projects", "a", "state_in_progress"), ("projects", "a", "state_in_review"),
              ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a"), ("agents", "claude", "command"),
              ("pipelines", "deliver", "output"), ("pipelines", "deliver", "stages", "author", "caps", "turns"), ("trackers", "plane", "command"),
-             ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port")]
+             ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port"), ("retention", "log_max_mb")]
 
     KEYED = [("projects",), ("pipelines", "deliver", "stages"), ("workflows", "feature", "phases"), ("rubrics", "design", "dimensions"), ("pipelines", "deliver"), ("agents", "claude")]        # the last four are replaced whole
 
@@ -119,7 +119,8 @@ class SchemaLabels(unittest.TestCase):
     LEAVES = [("server", "port"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
               ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("term", "max_open"),
               ("agents", "claude", "command"), ("agents", "claude", "roles", "write", "allow"), ("agents", "claude", "plugins", "a@b"), ("trackers", "plane", "command"),
-              ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write")]
+              ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write"),
+              ("retention", "run_files_days"), ("retention", "events_days"), ("retention", "log_max_mb")]
 
     def test_every_setting_of_a_modelled_table_is_found_with_a_label(self):
         script = ('import {fieldAt} from "' + os.path.abspath(os.path.join(JS, "schemamodel.js")) + '";'
@@ -129,6 +130,10 @@ class SchemaLabels(unittest.TestCase):
                              capture_output=True, text=True, check=True).stdout
         titles = json.loads(out)
         self.assertEqual([p for p, t in zip(self.LEAVES, titles) if not t], [])
+
+    def test_the_schema_sends_the_defaults_of_the_retention_settings(self):
+        fields = schema.json_schema()["properties"]["retention"]["properties"]          # the page shows these when nothing sets them
+        self.assertEqual({key: field["default"] for key, field in fields.items()}, {"run_files_days": 30, "events_days": 180, "log_max_mb": 50})
 
     def test_a_checks_card_is_named_by_the_name_of_the_check(self):
         script = ('import {fieldAt, widgetFor} from "' + os.path.abspath(os.path.join(JS, "schemamodel.js")) + '";'

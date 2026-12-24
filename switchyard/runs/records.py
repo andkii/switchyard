@@ -70,6 +70,14 @@ def query(store, *, run=None, task=None, kind=(), since=None, errors=False, limi
     return [_row(r, seen) for r in rows]
 
 
+def error_ids(store, ids):
+    """Those of `ids` (at most MAX_LIMIT integers) that name an error event, in order: what a `seen` mark may record."""
+    if not ids:
+        return []
+    marks = ", ".join("?" for _ in ids)
+    return [r["id"] for r in store.db.execute(f"SELECT id FROM events WHERE level = 'error' AND id IN ({marks}) ORDER BY id", list(ids)).rows]
+
+
 def unseen_errors(store, limit=5):
     """{"count": the error events no `seen` mark names, "events": the newest `limit` of them (rows as `query` gives them)}."""
     seen = seen_ids(store)

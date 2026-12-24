@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from . import schema
 from ..core import credentials
-from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Check, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
+from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Check, Dimension, Limits, Phase, Pipeline, Project, Retention, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
 
 SECTIONS = {
     "server": None,          # a model in schema.py, as usage, limits, ask and term
@@ -29,6 +29,7 @@ SECTIONS = {
     "laws": {"repo", "file"},                                                            # P4
     "ask": None,
     "term": None,
+    "retention": None,       # what the sweep removes and what doctor warns about (observability.md 4.4)
 }
 DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
@@ -81,6 +82,7 @@ class Config:
     work: dict = field(default_factory=dict)          # {kind of work: WorkRow}
     rubrics: dict = field(default_factory=dict)       # {name: Rubric}
     workflows: dict = field(default_factory=dict)     # {kind: Workflow}
+    retention: Retention = Retention()
 
 
 def check_keys(where, table, allowed):
@@ -183,6 +185,10 @@ def parse_agents(raw):
 
 def parse_limits(raw):
     return Limits(**validate(schema.Limits, raw, "[limits]", ("limits",)).model_dump())
+
+
+def parse_retention(raw):
+    return Retention(**validate(schema.Retention, raw, "[retention]", ("retention",)).model_dump())
 
 
 def check_guard_stays_on(agents, work):
@@ -342,7 +348,7 @@ def parse(raw):
     return Config(rubrics=rubrics, workflows=workflows, server=server, usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=projects,
                   ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
-                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=work)
+                  limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=work, retention=parse_retention(raw.get("retention", {})))
 
 
 USAGE_DEFAULTS = {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900}      # S§14.2, as `init` writes them
@@ -397,7 +403,8 @@ def parse_partial(raw):
     return Config(server=server, usage=parse_usage(raw.get("usage", USAGE_DEFAULTS)), agents=agents, trackers=trackers,
                   projects=projects, ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})),
-                  rubrics=rubrics, workflows=parse_workflows(raw.get("workflows", {}), pipelines, rubrics))
+                  rubrics=rubrics, workflows=parse_workflows(raw.get("workflows", {}), pipelines, rubrics),
+                  retention=parse_retention(raw.get("retention", {})))
 
 
 def load_layers(path):
