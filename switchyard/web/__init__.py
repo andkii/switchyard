@@ -252,7 +252,7 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
 
     def owner_body(self):
         """The runner and the JSON object body of one of the owner's own decisions (workflow.md 5F.1): page only, no MCP tool maps to
-        them, and a model never gets to approve work. Or None, with the refusal already sent."""
+        them, and no agent that Switchyard runs gets to approve work. Or None, with the refusal already sent."""
         runner = self.server.runner
         if runner is None:
             self.send_json(*self.no_runner())
