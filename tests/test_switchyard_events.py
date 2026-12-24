@@ -448,7 +448,7 @@ class Failure(Base):
         self.assertEqual(len(s._held), store.THROTTLE_KEYS_MAX + 1)                  # all inside the window: none may go
         self.now[0] += store.THROTTLE_S + 1
         captured(lambda: s.failure("git_error", {"what": "late"}, throttle=True))
-        self.assertEqual(list(s._held), [("git_error", "late", None, None, None)])
+        self.assertEqual(list(s._held), [("git_error", "late", None, None, None, None)])
         s.close()
         self.assertFalse(captured(lambda: s.failure("git_error", {"what": "after close"}, throttle=True))[0])
         _, lines = captured(lambda: s.failure("git_error", {"what": "after close"}, throttle=True))

@@ -103,7 +103,7 @@ class CallSites(unittest.TestCase):
 
     def test_the_scheduler_logs_a_failing_duty(self):
         config = types.SimpleNamespace(server=types.SimpleNamespace(state_dir="/nonexistent"), projects=[])
-        sched = scheduler.Scheduler(config, types.SimpleNamespace(store=None), None)
+        sched = scheduler.Scheduler(config, types.SimpleNamespace(store=mock.Mock()), None)     # the duty's event goes to it
         with mock.patch.object(sched, "check_crossings", side_effect=OSError("disk")), \
                 mock.patch.object(sched, "rearm"), mock.patch.object(sched, "observe_prs"), \
                 mock.patch.object(sched, "dispatch_ready"):

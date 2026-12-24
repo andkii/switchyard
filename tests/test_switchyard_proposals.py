@@ -213,6 +213,9 @@ class Proposing(Fixture):
             status, out = self.call("POST", f"/api/proposals/{second}/approve", {})
         self.assertEqual(status, 502)
         self.assertEqual((r.store.proposal(second)["status"], r.store.proposal(second)["task_ref"]), ("proposed", None))
+        errors = r.store.events(kind="tracker_error")
+        self.assertEqual([(e["data"]["what"], e["data"]["error"], e["task"]) for e in errors],
+                         [("proposal: create child", "plane is down", "L-3")])            # the key of the run's task, not its ref
 
     def test_a_proposal_whose_task_exists_cannot_be_dismissed(self):
         r, run_id = self.investigate(INVESTIGATE + block([ENTRY]))

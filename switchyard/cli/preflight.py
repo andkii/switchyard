@@ -98,7 +98,7 @@ def apply(config, project_id):
     write_hooks(config.server.state_dir, project)
     proc = git("-C", project.repo, "config", "core.hooksPath", what["directory"])
     if proc.returncode != 0:
-        raise HooksNotSet(f"git config failed:{proc.stderr.strip()[-200:]}")
+        raise HooksNotSet(f"git config failed: {proc.stderr.strip()[-200:]}")
     return what
 
 

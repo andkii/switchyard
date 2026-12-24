@@ -12,10 +12,11 @@ import textwrap
 import threading
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector, records
+from switchyard.runs import collector, records, store
 from switchyard.runs.store import Store
 from switchyard.configuration import config
 from switchyard.core import logs
@@ -439,6 +440,30 @@ class Detail(unittest.TestCase):
         for session in ("gone1", "gone1", "gone2"):
             self.assertEqual(self.get(f"/api/sessions/{session}/logs")[0], 502)
         self.assertEqual(self.run_errors(), ["session logs:gone1", "session logs:gone2"])
+
+
+class Serve(unittest.TestCase):
+    def test_serve_keeps_the_collectors_failures_as_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config.parse({
+                "server": {"state_dir": os.path.join(tmp, "state")},
+                "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+                "agents": {"claude": {"command": "claude"}},
+                "trackers": {"t": {"command": ["true"]}},
+                "projects": [{"id": "ex", "repo": tmp, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
+            })
+            events = store.Store(os.path.join(tmp, "s.sqlite3"))
+            self.addCleanup(events.close)
+            page = collector.Collector(cfg, sources={})
+            server = mock.Mock(restart_requested=False, server_address=("127.0.0.1", 1), token=TOKEN)    # serve_forever returns at once
+            server.runner.store = events
+            with mock.patch.object(web, "Server", return_value=server), mock.patch.object(web, "make_runner"), \
+                    mock.patch.object(web, "make_scheduler", return_value=None), mock.patch.object(web.signal, "signal"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                web.serve(cfg, page)
+                page.note("hand_sessions", "probe failed")
+                page.note("hand_sessions", "another")              # inside 300 s: the report `serve` sets is throttled
+            self.assertEqual([e["data"]["error"] for e in events.events(kind="source_error")], ["probe failed"])
 
 
 if __name__ == "__main__":
