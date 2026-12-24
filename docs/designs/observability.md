@@ -283,12 +283,16 @@ Every loop that is meant to run for ever catches `Exception` per round, reports 
 The collector reports a source by transition, not by round (it refreshes every 10 s):
 
 ```python
-Collector.failing = {}         # key -> the last error message reported for it; key is a source name, or "<source>:<project id>" for tasks and prs
+Collector.failing = {}         # key -> the last error message stored as an event, None until one is; a key is in it while it fails.
+                               # key is a source name, or "<source>:<project id>" for tasks and prs
 Collector.report = None        # set by serve to lambda kind, data: store.failure(kind, data, throttle=True); None when there is no store
 Collector.note(key, error)     # error: str | None
-# error is a message that differs from failing.get(key): failing[key] = error and report("source_error", {"source": key, "error": error})
-#   (the failure() throttle, keyed by the `source` in the data, then allows at most one per 300 s per key);
+# error is a message that differs from failing.get(key): report("source_error", {"source": key, "error": error}), and failing[key] = error
+#   only when report returns True (the event was written). The failure() throttle, keyed by the `source` in the data, allows at most one
+#   per 300 s per key. A message it held back, or whose write failed, is reported again at every round until it is written, so the latest
+#   event catches up with what the page's header shows; `suppressed` counts those rounds too, and each writes a log line.
 # error is None and key in failing: del failing[key] and an INFO line "source recovered"; no event.
+# A message that stops before it is written (another message or a recovery takes its place within the 300 s) has only its log lines.
 ```
 
 ### 4.7 The CLI

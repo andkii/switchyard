@@ -60,19 +60,24 @@ class Collector:
         self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
         self.after_tasks = None           # called after a read of the tasks (the approvals' tracker copies are retried there)
         self.extras = {}                  # name -> callable: parts of the state that live outside the sources (runs, pending actions)
-        self.failing: dict[str, str] = {}  # key -> the last error reported for it: a source name, or "<source>:<project id>" for tasks and prs
-        self.report: Callable[[str, dict], Any] | None = None   # (kind, data): keeps a failure as an event; set by `serve`, None without a store
+        # A key is in here while it fails: a source name, or "<source>:<project id>" for tasks and prs. Its value is the last error
+        # stored as an event, None until one is.
+        self.failing: dict[str, str | None] = {}
+        # (kind, data) -> whether the failure was stored as an event; set by `serve`, None without a store
+        self.report: Callable[[str, dict], bool] | None = None
 
     def note(self, key, error):
         """The result of one read of `key`: its error message, or None. Reported by transition, not by round (observability.md 4.6):
         a `source_error` when the message is new or has changed, an INFO line and no event when the key succeeds again.
+        A message that was not stored (the throttle held it back, or the write failed) is reported again at the next round.
         Not to be called while holding `cond`: the report writes the store, whose writes call `poke`."""
         if error is not None:
-            if error != self.failing.get(key):
-                self.failing[key] = error
-                if self.report is not None:
-                    self.report("source_error", {"source": key, "error": error})
-        elif self.failing.pop(key, None) is not None:
+            stored = self.failing.get(key)
+            if error != stored and (self.report is None or self.report("source_error", {"source": key, "error": error})):
+                stored = error
+            self.failing[key] = stored
+        elif key in self.failing:
+            del self.failing[key]
             LOG.info(f"source recovered: {key}")
 
     def background_error(self, where, err):

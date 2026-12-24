@@ -183,10 +183,11 @@ class Scheduler:
             if event["data"].get("crossing"):
                 reason = f"run {(event['run_id'] or '')[:8]} crossed a gate: {'; '.join(event['data'].get('reasons', []))}"
         if reason:
-            self.write_state(paused=True, reason=reason, crossings_seen=newest)
+            self.write_state(paused=True, reason=reason)
             LOG.warn(f"paused: {reason}")
+            # before `crossings_seen` moves: when this write raises, the next tick sees the crossing again and writes the event
             self.store.event("scheduler_paused", {"reason": reason})
-        elif newest != state["crossings_seen"]:
+        if newest != state["crossings_seen"]:
             self.write_state(crossings_seen=newest)
 
     def awaiting_runs(self, now):
@@ -220,9 +221,10 @@ class Scheduler:
         if not due:                 # nothing was looked at this tick: the last answer stands
             return
         self.observer_error = "; ".join(errors) or None
-        if errors and not self.observer_failing:
-            self.store.failure("git_error", {"what": "pr observer", "error": self.observer_error})
-        self.observer_failing = bool(errors)
+        if not errors:
+            self.observer_failing = False
+        elif not self.observer_failing:                 # stays False until the event is stored: a failed write is tried again
+            self.observer_failing = self.store.failure("git_error", {"what": "pr observer", "error": self.observer_error})
 
     # --- dispatch (5D.2) -----------------------------------------------------------------------------------------
 
