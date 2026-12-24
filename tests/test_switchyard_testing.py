@@ -454,6 +454,14 @@ class TestChecks(StepBase):
         self.assertIn("gone could not start", row["detail"])
         self.assertIn("CHECK-OUTPUT fail", row["output"])
 
+    def test_a_check_does_not_see_the_files_an_earlier_command_left(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.with_tests(checks=[{"name": "leaves", "command": ["sh", "-c", "touch left.txt"]}, {"name": "looks", "command": ["sh", "-c", "test ! -e left.txt"]}])
+        run, run_id = self.run_to_end(r)
+        row = r.store.tests(run_id)[0]
+        self.assertEqual((row["status"], run["outcome"]), ("passed", "review_ready"), row["output"])
+        self.assertIn("left.txt", row["detail"])
+
     def test_failing_tests_reach_the_fix_stage_though_a_check_could_not_start(self):
         self.mode(exit=3)
         self.behavior({"review": {"text": PASS}, "final_check": {"text": PASS}})

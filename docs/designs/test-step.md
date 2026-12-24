@@ -266,7 +266,7 @@ command = [".venv/bin/python", "tests/timing_run.py"]
 checks = [{ name = "types", command = [".venv/bin/pyrefly", "check"] }]
 ```
 
-**Flow.** The step runs `command` (named `tests`) and then each check in order, all with the same working directory, environment, sandbox, network choice and `timeout_s` (each command has the limit to itself). A failing command does not stop the ones after it, so one run shows every failure. The owner's stop does, and so does a sandbox that cannot start. T9 (leave the worktree as found) applies to the step as a whole.
+**Flow.** The step runs `command` (named `tests`) and then each check in order, all with the same working directory, environment, sandbox, network choice and `timeout_s` (each command has the limit to itself). A failing command does not stop the ones after it, so one run shows every failure. The owner's stop does, and so does a sandbox that cannot start. T9 (leave the worktree as found) applies after each command, so a check does not see the files the tests left. The page adds further checks; the first one of a project is written in the file.
 
 **Record.** Still one `test_runs` row per step, with no new column. `command` stays the JSON argv of `tests`. `status` is the worst of the commands: `stopped`, then `not_started`, `timeout`, `failed`, `passed`. `exit_code` is that of the first command with that status. `output` holds one block per command, headed `== <name>: <status>, exit <n> ==`, the failed ones last so that a reader of the tail sees them; `max_output_bytes` is shared between the blocks and a cut block is marked. `detail` names each command that did not pass. With no `checks` the row is exactly what it is today, with no heading.
 

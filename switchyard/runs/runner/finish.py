@@ -261,7 +261,8 @@ class Finishing(RunnerBase):
         open_items = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings) if last else []
         unverified = self.tests_unverified(run["id"], project, pipeline)
         if unverified:
-            open_items.append(f"the project's tests did not pass: {unverified['status']}" + (f", exit {unverified['exit_code']}" if unverified["exit_code"] is not None else ""))
+            open_items.append(f"the project's checks did not pass: {did_not_pass(unverified)}" if did_not_pass(unverified) else
+                              f"the project's tests did not pass: {unverified['status']}" + (f", exit {unverified['exit_code']}" if unverified["exit_code"] is not None else ""))
         if open_items:
             lines.append("Open items:\n" + "\n".join(f"- {i}" for i in open_items))
         if pipeline.output == "report":

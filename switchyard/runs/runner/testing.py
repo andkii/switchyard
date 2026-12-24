@@ -178,7 +178,7 @@ class Testing(RunnerBase):
                 return record("not_started", detail=why)
             wrapper = wrapped
         commands = [("tests", tests.command), *((check.name, check.command) for check in tests.checks)]
-        results = []                # (name, status, Ran) of each command that was run
+        results, removed = [], []   # (name, status, Ran) of each command that was run; the paths taken away after them
         for name, command in commands:
             if results and active.stop.is_set():
                 break
@@ -186,9 +186,9 @@ class Testing(RunnerBase):
             status = ("not_started" if ran.start_error else "stopped" if ran.stopped else "timeout" if ran.timed_out
                       else "passed" if ran.exit_code == 0 else "failed")
             results.append((name, status, ran))
+            removed += self.remove_added(worktree, before)          # so that the next command does not see what this one left
             if status == "stopped" or (status == "not_started" and wrapper):          # a failure does not stop the ones after it; a stop or a sandbox that cannot start does
                 break
-        removed = self.remove_added(worktree, before)
         notes = [f"removed {len(removed)} untracked path(s) the tests created: {', '.join(removed[:LISTED_REMOVALS])}{', ...' if len(removed) > LISTED_REMOVALS else ''}"] if removed else []
         if not tests.checks:
             _, status, ran = results[0]
