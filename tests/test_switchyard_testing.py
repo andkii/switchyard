@@ -15,6 +15,7 @@ from switchyard.integrations import githost  # noqa: E402
 from switchyard.runs import runner  # noqa: E402
 from switchyard.runs.runner import testing  # noqa: E402
 from switchyard.runs.runner.process import Ran  # noqa: E402
+from switchyard.runs.store import EVENT_KINDS  # noqa: E402
 from test_switchyard_runner import FAIL, PASS, TURN_CAPPED, Base  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
@@ -356,10 +357,12 @@ class TestOutput(StepBase):
         create = next(c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
         self.assertIn(f"- Tests: {self.command_text()} passed (exit 0)", " ".join(create["argv"]))
 
-    def capped_fix(self, **fix):
-        """The body of the draft pull request of a run whose `fix` stage hit its turn cap, and the ticket comment."""
+    def capped_fix(self, prepare=None, **fix):
+        """The body of the draft pull request of a run whose `fix` stage hit its turn cap, and the ticket comment. `prepare` is given the runner first."""
         self.behavior({"review": {"text": FAIL}, "fix": dict(TURN_CAPPED, **fix)})
         r = self.with_tests()
+        if prepare:
+            prepare(r)
         run, run_id = self.run_to_end(r)
         self.assertEqual(run["outcome"], "capped")
         self.assertEqual([t["after_seq"] for t in r.store.tests(run_id)], [self.author_seq(r, run_id)])        # none after the capped stage
@@ -376,6 +379,36 @@ class TestOutput(StepBase):
         for text in self.capped_fix(commit=False):
             self.assertIn("Cap reached: the turn cap of stage fix (40 turns)", text)
             self.assertNotIn("the last commits", text)
+
+    def assert_age_not_known(self, text):
+        self.assertIn("Not known to be of the last commits: the test results", text)
+        self.assertIn("Not known to be of the last commits: the last verdict (stage review)", text)
+        self.assertNotIn("Older than the last commits", text)
+
+    def test_a_commit_that_cannot_be_read_at_a_stages_end_leaves_the_age_of_the_tests_and_the_verdict_not_known(self):
+        def prepare(r):
+            real = r.end_stage
+
+            def end_stage(*args):                      # only here: the end of the run reads the branch as always
+                with mock.patch.object(githost, "rev", side_effect=githost.GitHostError("boom")):
+                    return real(*args)
+            r.end_stage = end_stage
+        for text in self.capped_fix(prepare):
+            self.assertIn("Cap reached: the turn cap of stage fix (40 turns)", text)
+            self.assert_age_not_known(text)
+
+    def test_a_stages_end_with_no_event_leaves_the_age_of_the_tests_and_the_verdict_not_known(self):
+        def prepare(r):
+            real = r.step_publish
+
+            def step_publish(run, *args):              # the retention sweep deleted the events, or the server died before it wrote them
+                r.store.prune_events(r.store.now() + 1, [kind for kind in EVENT_KINDS if kind != "stage_ended"])
+                self.assertEqual(r.store.events(run["id"], "stage_ended"), [])
+                return real(run, *args)
+            r.step_publish = step_publish
+        for text in self.capped_fix(prepare):
+            self.assertIn("Cap reached: a cap of stage fix", text)
+            self.assert_age_not_known(text)
 
     def test_the_run_detail_lists_the_test_runs(self):
         r = self.with_tests()

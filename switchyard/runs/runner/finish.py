@@ -70,6 +70,8 @@ class Finishing(RunnerBase):
                 if outcome != "capped":        # a capped run stays capped: the text goes to the ticket and nothing is pushed (docs/designs/usage-limit.md U12)
                     outcome = "design_change"
                 notes.append("A design change is needed:\n" + change)
+                if outcome == "capped" and commits:
+                    notes.append(f"Because of it the commits were not pushed: they are on the local branch {run['branch']}.")
         capped = self.capped_notes(run, project, pipeline, stages, summary, head) if outcome == "capped" and pipeline.output == "pr" and (commits or change) else []
         notes += capped
         if pipeline.output == "design":

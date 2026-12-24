@@ -758,7 +758,8 @@ class Rework(DesignBase):
 
     def test_a_capped_child_with_the_heading_stays_capped_and_is_not_pushed(self):
         cases = {"the capped stage said it": {"author": dict(TURN_CAPPED, touch=["child.txt"], text=CHANGE)},
-                 "the author said it and the capped fix did not settle it": {"author": {"touch": ["child.txt"], "text": CHANGE}, "review": {"text": FAIL}, "fix": TURN_CAPPED}}
+                 "the author said it and the capped fix did not settle it": {"author": {"touch": ["child.txt"], "text": CHANGE}, "review": {"text": FAIL}, "fix": TURN_CAPPED},
+                 "it was said with no commits": {"author": dict(TURN_CAPPED, commit=False, text=CHANGE)}}
         wid, _ = self.approved()
         self.publish_design(wid)
         child = next(c for c in self.r.store.children_of(wid) if c["plan_id"] == "S1")
@@ -781,6 +782,8 @@ class Rework(DesignBase):
                 comment = self.comments(child["task_ref"])[-1]
                 self.assertIn("the table it extends is gone", comment)
                 self.assertIn("Cap reached: the turn cap of stage", comment)
+                held = f"the commits were not pushed: they are on the local branch {run['branch']}."
+                (self.assertNotIn if behavior["author"].get("commit") is False else self.assertIn)(held, comment)
 
     def test_a_second_design_change_adds_its_text(self):
         wid, _ = self.approved()
