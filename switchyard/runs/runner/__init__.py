@@ -27,7 +27,7 @@ from .gates import Gates
 from .owner import OwnerActions
 from .process import run_argv
 from .recovery import Recovery
-from .testing import Testing
+from .testing import Testing, did_not_pass
 from .views import RunViews
 from .types import Active, Refused, process_start  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
 from ..store import StoreError
@@ -317,7 +317,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             values["test_output"] = self.test_text(run["id"], project, pipeline, writes=spec.role == "write")
         if "{findings}" in template:
             failed = self.tests_failing(run["id"], project, pipeline)
-            found = [f"tests: `{shlex.join(project.tests.command)}` {'exited ' + str(failed['exit_code']) if failed['status'] == 'failed' else 'was killed at the time limit'}: see the test output"] if failed else []
+            found = []
+            if failed:
+                how = "exited " + str(failed["exit_code"]) if failed["status"] == "failed" else "was killed at the time limit"
+                found.append(f"tests: {did_not_pass(failed) or f'`{shlex.join(project.tests.command)}` {how}'}: see the test output")
             for r, sp in rows:
                 if sp.role == "read" and r["status"] == "succeeded":
                     v = verdict.parse(r["output"] or "")

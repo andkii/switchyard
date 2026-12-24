@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from switchyard.integrations import githost  # noqa: E402
 from switchyard.runs import runner  # noqa: E402
 from switchyard.runs.runner import testing  # noqa: E402
+from switchyard.runs.runner.process import Ran  # noqa: E402
 from test_switchyard_runner import PASS, Base  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
@@ -370,6 +371,137 @@ class TestOutput(StepBase):
         text = r.test_text(run_id, project, pipeline)
         self.assertIn("````text", text)
         self.assertTrue(text.rstrip().endswith("````"))
+
+
+FAKE_CHECK = r'''
+import os, sys, time
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+mode = sys.argv[1]
+print("CHECK-OUTPUT " + mode, flush=True)
+if mode == "env":
+    print("ENV " + ",".join(sorted(os.environ)), flush=True)
+if mode == "sleep":
+    open(os.path.join(here, "cstarted"), "w").write("1")
+    time.sleep(60)
+sys.exit(2 if mode == "fail" else 0)
+'''
+
+
+class TestChecks(StepBase):
+    """The named checks that run after the tests (design section 12)."""
+
+    def setUp(self):
+        super().setUp()
+        self.check_script = os.path.join(self.dir, "fake_check.py")
+        with open(self.check_script, "w") as f:
+            f.write(f"#!{sys.executable}\n{FAKE_CHECK}")
+        os.chmod(self.check_script, 0o755)
+
+    def check(self, name, mode):
+        return {"name": name, "command": [self.check_script, mode]}
+
+    def test_a_check_that_fails_after_passing_tests_fails_the_step_applies_the_fix_stage_and_ends_the_run_checks_failed(self):
+        self.behavior({"review": {"text": PASS}, "final_check": {"text": PASS}})
+        r = self.with_tests(checks=[self.check("types", "fail"), self.check("lint", "pass")])
+        run, run_id = self.run_to_end(r)
+        row = r.store.tests(run_id)[0]
+        self.assertEqual((row["status"], row["exit_code"], row["command"]), ("failed", 2, [self.script]))
+        self.assertEqual([l for l in row["output"].splitlines() if l.startswith("== ")],
+                         ["== tests: passed, exit 0 ==", "== lint: passed, exit 0 ==", "== types: failed, exit 2 =="])          # the failed one last
+        self.assertEqual(row["detail"], "did not pass: types (failed, exit 2)")
+        self.assertEqual([s["name"] for s in r.store.stages(run_id)][:3], ["author", "review", "fix"])
+        fix = self.records("fix")[0]["prompt"]
+        self.assertIn("tests: did not pass: types (failed, exit 2): see the test output", fix)
+        self.assertRegex(fix, r"and the project's checks after stage `author` in \d+ s: did not pass: types \(failed, exit 2\)\.")
+        self.assertEqual(run["outcome"], "checks_failed")
+        create = next(c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
+        self.assertIn("- Tests: did not pass: types (failed, exit 2)", " ".join(create["argv"]))
+
+    def test_checks_that_pass_leave_the_run_review_ready(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.with_tests(checks=[self.check("types", "pass")])
+        run, run_id = self.run_to_end(r)
+        row = r.store.tests(run_id)[0]
+        self.assertEqual((row["status"], row["exit_code"], row["detail"]), ("passed", 0, None))
+        self.assertEqual(run["outcome"], "review_ready")
+
+    def test_with_no_checks_the_output_has_no_heading(self):
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        self.assertNotIn("== tests", r.store.tests(run_id)[0]["output"])
+
+    def test_a_check_is_in_the_tail_of_the_output_though_the_tests_printed_more_than_the_limit(self):
+        self.mode(flood=5000, exit=1)
+        r = self.with_tests(max_output_bytes=1000, checks=[self.check("types", "pass"), self.check("lint", "fail")])
+        run, run_id = self.run_to_end(r)
+        row = r.store.tests(run_id)[0]
+        output = row["output"]
+        self.assertIn("CHECK-OUTPUT pass", output)                                   # a short block is whole
+        self.assertIn("CHECK-OUTPUT fail", output[-1000:])
+        self.assertEqual([l.split(":")[0] for l in output.splitlines() if l.startswith("== ")], ["== types", "== tests", "== lint"])
+        self.assertIn("earlier bytes dropped]", output.split("== tests: failed, exit 1 ==\n")[1].split("\n")[0])          # the cut block says so
+        self.assertLess(len(output.encode()), 1000 + 300)                           # the limit is shared; headings and the mark are on top
+        self.assertGreater(row["output_bytes"], 5000)
+        self.assertEqual(row["exit_code"], 1)                                       # of the first command with the row's status
+
+    def test_the_status_of_the_step_is_the_worst_of_its_commands_and_a_failure_does_not_stop_the_ones_after_it(self):
+        missing = {"name": "gone", "command": [os.path.join(self.dir, "no-such-command")]}
+        r = self.with_tests(checks=[missing, self.check("types", "fail")])
+        run, run_id = self.run_to_end(r)
+        row = r.store.tests(run_id)[0]
+        self.assertEqual((row["status"], row["exit_code"]), ("not_started", None))
+        self.assertIn("did not pass: gone (not_started), types (failed, exit 2)", row["detail"])
+        self.assertIn("gone could not start", row["detail"])
+        self.assertIn("CHECK-OUTPUT fail", row["output"])
+
+    def test_a_check_gets_the_same_environment_as_the_tests(self):
+        self.mode(env=True)
+        with mock.patch.dict(os.environ, {"EXTRA_NAME": "kept", "PLANE_API_KEY": "secret"}):
+            r = self.with_tests(env=["EXTRA_NAME"], checks=[self.check("types", "env")])
+            run, run_id = self.run_to_end(r)
+        tests_env, check_env = [set(l[4:].split(",")) - {"LC_CTYPE", "PWD", "SHLVL", "_"} for l in r.store.tests(run_id)[0]["output"].splitlines() if l.startswith("ENV ")]
+        self.assertEqual(tests_env, check_env)
+        self.assertIn("EXTRA_NAME", check_env)
+        self.assertNotIn("PLANE_API_KEY", check_env)
+
+    def test_a_check_runs_behind_the_same_sandbox_argv_as_the_tests(self):
+        r = self.make(lambda raw: raw["projects"][0].update(tests={"command": ["the-tests"], "timeout_s": 77, "checks": [{"name": "types", "command": ["the-types"]}]}))
+        calls = []
+
+        def fake(argv, cwd, env, timeout_s, active, poll_s, **kw):
+            calls.append((argv, cwd, env, timeout_s))
+            return Ran(exit_code=0)
+
+        with mock.patch.object(testing.shutil, "which", return_value="/usr/bin/bwrap"), \
+                mock.patch.object(testing.Testing, "sandbox_failure", return_value=None), mock.patch.object(testing, "run_argv", fake):
+            run, run_id = self.run_to_end(r)
+        (tests_argv, *tests_rest), (check_argv, *check_rest) = calls
+        self.assertEqual((tests_argv[0], tests_argv[-1], check_argv[-1]), ("/usr/bin/bwrap", "the-tests", "the-types"))
+        self.assertEqual(tests_argv[:-1], check_argv[:-1])
+        self.assertEqual(tests_rest, check_rest)
+
+    def test_the_owners_stop_during_a_check_ends_the_step_and_the_run(self):
+        r = self.with_tests(checks=[self.check("slow", "sleep"), self.check("types", "pass")])
+        out = r.dispatch("ex", "1")
+        started = os.path.join(self.dir, "cstarted")
+        deadline = time.time() + 15
+        while not os.path.exists(started):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+        r.stop(out["run_id"])
+        r.join(out["run_id"], 15)
+        self.assertEqual(r.store.run(out["run_id"])["outcome"], "stopped")
+        row = r.store.tests(out["run_id"])[0]
+        self.assertEqual(row["status"], "stopped")
+        self.assertIn("slow (stopped), types (not run)", row["detail"])
+        self.assertNotIn("CHECK-OUTPUT pass", row["output"])
+
+
+class TestShares(unittest.TestCase):
+    def test_a_short_block_keeps_all_and_the_long_ones_share_the_rest(self):
+        self.assertEqual(testing.shared([5000, 100, 5000], 1000), [450, 100, 450])
+        self.assertEqual(testing.shared([10, 20], 1000), [10, 20])
+        self.assertEqual(testing.shared([], 1000), [])
 
 
 if __name__ == "__main__":

@@ -163,6 +163,26 @@ _TESTS: dict[str, Any] = {f.name: f.default for f in dataclasses.fields(TestDefa
 EnvName = Annotated[str, StringConstraints(pattern=r"^[A-Z_][A-Z0-9_]*$")]
 
 
+def _not_the_tests(name: str) -> str:
+    if name == "tests":
+        raise ValueError("'tests' is the name of the command itself; choose another")
+    return name
+
+
+class Check(Model):
+    name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,31}$"), AfterValidator(_not_the_tests)] = Field(title="Name", description="Lower-case letters, digits, _ and -, at most 32; unique in the list. The row and the stages name the check by it.")
+    command: Annotated[list[NonEmpty], Field(min_length=1)] = Field(title="Command", description="The command, then its arguments; never a shell string.")
+
+
+def _named_once(checks: list[Check]) -> list[Check]:
+    seen: set[str] = set()
+    for i, check in enumerate(checks):
+        if check.name in seen:
+            raise ValueError(f"[{i}].name {check.name!r} is used twice; each check has its own name")
+        seen.add(check.name)
+    return checks
+
+
 class TestCommand(Model):
     __test__ = False          # a test runner must not take this model for a test case
     kind: Literal["process"] = Field(_TESTS["kind"], title="Kind", description="How the tests are run. Only a process is built.")
@@ -173,6 +193,7 @@ class TestCommand(Model):
     env: list[EnvName] = Field([], title="Environment variables", description="Names passed to the command in addition to HOME, PATH, LANG, TERM and USER.")
     sandbox: Literal["bwrap", "none"] = Field(_TESTS["sandbox"], title="Sandbox", description="bwrap: the root is read-only, the home is empty and only the worktree is writable. none: the command runs as you, with nothing between it and your files.")
     network: bool = Field(_TESTS["network"], title="Network", description="With the sandbox: on leaves the host network in place; off gives the command none.")
+    checks: Annotated[list[Check], AfterValidator(_named_once)] = Field([], title="Checks", description="More commands (a type check, a lint), run in order after the tests with the same working directory, environment, sandbox and network; the time limit applies to each.")
 
 
 class ExtraAllow(Model):
