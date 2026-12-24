@@ -273,10 +273,10 @@ At start `serve` writes `state_dir/log-destination.json` (mode 0600, `credential
 
 ### 4.6 Hooks and the background rule
 
-`logs.install_hooks(store)` is called by `serve` once the runner exists:
+`logs.install_hooks(store)` is called by `serve` twice: with no store as soon as the secrets are set, and again once the runner exists:
 
 - `threading.excepthook(args)`: ERROR line and `store.failure("background_error", {"where": thread name, "error_type": ..., "error": scrubbed message cut at 300}, throttle=True)` (the derived key holds the thread name in `where`).
-- `sys.excepthook`: the same for the main thread, then one ERROR line with the file, line and function of the innermost frames. The default hook is not run, except for a `KeyboardInterrupt`: it prints the message and the traceback unscrubbed. `serve` installs the hooks with no store as soon as the secrets are set, and again once there is one.
+- `sys.excepthook`: the same for the main thread, then one ERROR line per exception of the chain with its type and the file, line and function of the innermost frames. The default hook is never run: it prints messages and tracebacks unscrubbed. A `KeyboardInterrupt` writes only the chain lines.
 - Inside `Server.handle_error` (`web.py:989`), which already writes only the exception type and file:line because a traceback can carry request text and a settings request carries a secret (S§9.2), the line and the event carry the type and the location only: `background_error` with `where: "request"`. A `ConnectionError` there is the client having gone away (A85): the line, no event.
 
 Every loop that is meant to run for ever catches `Exception` per round, reports it with `failure(...)` and goes on: `Collector.loop` (A5), `Scheduler.loop` (already per duty, A13), `Approvals.retry_async` (A68).

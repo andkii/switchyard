@@ -596,8 +596,8 @@ class Serve(unittest.TestCase):
 
             def fails(*args, **kwargs):
                 seen.append(sys.excepthook)
-                raise OSError("port taken")
-            with mock.patch.object(web, "Server", side_effect=fails), mock.patch.object(web, "make_runner"), self.assertRaises(OSError):
+                raise RuntimeError("no runner")
+            with mock.patch.object(web, "Server", side_effect=fails), mock.patch.object(web, "make_runner"), self.assertRaises(RuntimeError):
                 web.serve(cfg, collector.Collector(cfg, sources={}))
             self.assertIsNot(seen[0], sys.__excepthook__)
 

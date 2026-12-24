@@ -516,14 +516,26 @@ class Hooks(Reset):
         default.assert_not_called()                          # it would print the message as it is
         self.assertNotIn(SECRET, text)
         self.assertEqual(len(lines), 2, lines)
-        self.assertRegex(lines[1], r" ERROR web uncaught exception in main, raised at test_switchyard_logs.py:\d+ fails < ")
+        self.assertRegex(lines[1], r" ERROR web uncaught exception in main: ValueError raised at tests/test_switchyard_logs.py:\d+ fails < ")
         self.assertEqual([e["data"]["where"] for e in self.store.events(kind="background_error")], ["main"])
 
-    def test_an_interrupt_is_left_to_the_default_hook(self):
+    def test_an_interrupt_during_a_failure_says_where_both_were_and_no_message(self):
+        logs.set_secrets(lambda: [SECRET])
         logs.install_hooks(self.store)
+        try:
+            try:
+                raise ValueError(f"first {SECRET}")
+            except ValueError:
+                raise KeyboardInterrupt
+        except KeyboardInterrupt as err:
+            error = err
         with mock.patch.object(sys, "__excepthook__") as default:
-            capture(lambda: sys.excepthook(KeyboardInterrupt, KeyboardInterrupt(), None))
-        default.assert_called_once()
+            lines, text = capture(lambda: sys.excepthook(KeyboardInterrupt, error, error.__traceback__))
+        default.assert_not_called()                          # it prints the chain with its messages
+        self.assertNotIn(SECRET, text)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("interrupted in main: KeyboardInterrupt raised at tests/test_switchyard_logs.py:", lines[0])
+        self.assertIn("ValueError raised at tests/", lines[1])
         self.assertEqual(self.store.events(kind="background_error"), [])
 
 

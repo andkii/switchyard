@@ -536,7 +536,7 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
     token = kept["token"] if kept else secrets.token_urlsafe(32)
     logs.set_secrets(secret_values(collector, token))       # before the runner: its recovery writes events and lines
     logs.known_secrets()        # read now, on one thread: a line logged while the first read runs would have nothing to replace
-    logs.install_hooks(None)    # until there is a store: starting the runner or binding the port may raise too
+    logs.install_hooks(None)    # until there is a store: making the server and its runner may raise too
     server = Server(config.server.port, collector, token,
                     runner=None if setup else make_runner(config, collector), config_path=config_path, running=running, execv=execv,
                     setup=setup, draft_error=draft_error)
