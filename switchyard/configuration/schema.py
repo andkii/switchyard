@@ -161,6 +161,28 @@ class Tracker(Model):
 
 _TESTS: dict[str, Any] = {f.name: f.default for f in dataclasses.fields(TestDefaults) if f.default is not dataclasses.MISSING}
 EnvName = Annotated[str, StringConstraints(pattern=r"^[A-Z_][A-Z0-9_]*$")]
+IDENTITY: JsonDict = {"identity": True}          # a name that other settings and the program refer to: chosen when the entry is made, read-only after (design S10)
+
+
+def _not_the_tests(name: str) -> str:
+    if name == "tests":
+        raise ValueError("'tests' is the name of the command itself; choose another")
+    return name
+
+
+class Check(Model):
+    name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,31}$"), AfterValidator(_not_the_tests)] = Field(title="Name", description="Lower-case letters, digits, _ and -, at most 32; unique in the list. The row and the stages name the check by it.",
+                                                                                                                       json_schema_extra=IDENTITY)
+    command: Annotated[list[NonEmpty], Field(min_length=1)] = Field(title="Command", description="The command, then its arguments; never a shell string.")
+
+
+def _named_once(checks: list[Check]) -> list[Check]:
+    seen: set[str] = set()
+    for i, check in enumerate(checks):
+        if check.name in seen:
+            raise ValueError(f"[{i}].name {check.name!r} is used twice; each check has its own name")
+        seen.add(check.name)
+    return checks
 
 
 class TestCommand(Model):
@@ -173,6 +195,7 @@ class TestCommand(Model):
     env: list[EnvName] = Field([], title="Environment variables", description="Names passed to the command in addition to HOME, PATH, LANG, TERM and USER.")
     sandbox: Literal["bwrap", "none"] = Field(_TESTS["sandbox"], title="Sandbox", description="bwrap: the root is read-only, the home is empty and only the worktree is writable. none: the command runs as you, with nothing between it and your files.")
     network: bool = Field(_TESTS["network"], title="Network", description="With the sandbox: on leaves the host network in place; off gives the command none.")
+    checks: Annotated[list[Check], AfterValidator(_named_once)] = Field([], title="Checks", description="More commands (a type check, a lint), run in order after the tests with the same working directory, environment, sandbox and network; the time limit applies to each.")
 
 
 class ExtraAllow(Model):
@@ -187,9 +210,6 @@ def refers_to(table: str, *also: str, here: bool = False) -> JsonDict:
     """The kind of a setting that names an entry of another table: the page offers the entries that exist (and `also`, fixed names) instead of a box.
     `here`: the table is the one inside the same entry (a pipeline's own stages), not a table of the config."""
     return {"refers_to": table, **({"also": list(also)} if also else {}), **({"here": True} if here else {})}
-
-
-IDENTITY: JsonDict = {"identity": True}          # a name that other settings and the program refer to: chosen when the entry is made, read-only after (design S10)
 
 
 class Project(Model):

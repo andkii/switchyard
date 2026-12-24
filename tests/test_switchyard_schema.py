@@ -301,6 +301,21 @@ class ProjectsAgentsTrackers(unittest.TestCase):
         self.refused(r"\.tests\.timeout_s: Input should be less than or equal to 3600", tests={"command": ["r"], "timeout_s": 7200})
         self.refused(r"\.tests\.env\[0\]: String should match pattern", tests={"command": ["r"], "env": ["lower"]})
 
+    def test_the_tests_setting_takes_named_checks_and_refuses_a_bad_one_with_the_fields_path(self):
+        tests = self.project(tests={"command": ["r"], "checks": [{"name": "types", "command": ["t"]}, {"name": "lint-2_x", "command": ["l", "."]}]}).tests
+        self.assertEqual([(c.name, c.command) for c in tests.checks], [("types", ["t"]), ("lint-2_x", ["l", "."])])
+        self.assertEqual(self.project(tests={"command": ["r"]}).tests.checks, [])
+
+        def refused(pattern, *checks):
+            self.refused(pattern, tests={"command": ["r"], "checks": list(checks)})
+
+        for bad in ("Types", "1types", "a b", "", "t" * 33, "types\n"):
+            refused(r"\.tests\.checks\[0\]\.name: String should match pattern", {"name": bad, "command": ["t"]})
+        refused(r"\.tests\.checks\[0\]\.name: 'tests' is the name of the command itself", {"name": "tests", "command": ["t"]})
+        refused(r"\.tests\.checks: \[1\]\.name 'types' is used twice", {"name": "types", "command": ["t"]}, {"name": "types", "command": ["u"]})
+        refused(r"\.tests\.checks\[0\]\.command: Input should be a valid list", {"name": "types", "command": "t --all"})
+        refused(r"\.tests\.checks\[0\]\.command: List should have at least 1 item", {"name": "types", "command": []})
+
     def test_the_states_of_a_project_agree(self):
         self.refused(r"^\[\[projects\]\] 'p': auto_dispatch needs state_in_progress and state_in_review", auto_dispatch=True)
         self.refused(r": state_in_progress and state_in_review must be different states", state_in_progress="Doing", state_in_review="Doing")

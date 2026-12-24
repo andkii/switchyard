@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from . import schema
 from ..core import credentials
-from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
+from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Check, Dimension, Limits, Phase, Pipeline, Project, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
 
 SECTIONS = {
     "server": None,          # a model in schema.py, as usage, limits, ask and term
@@ -303,7 +303,8 @@ def parse_projects(raw, agents, trackers):
 def test_command(entry):
     """The runtime form of a project's `tests` table."""
     return TestCommand(command=tuple(entry.command), cwd=entry.cwd, timeout_s=entry.timeout_s, max_output_bytes=entry.max_output_bytes,
-                       env=tuple(entry.env), kind=entry.kind, sandbox=entry.sandbox, network=entry.network)
+                       env=tuple(entry.env), kind=entry.kind, sandbox=entry.sandbox, network=entry.network,
+                       checks=tuple(Check(name=c.name, command=tuple(c.command)) for c in entry.checks))
 
 
 def check_pipelines_against_projects(projects, pipelines, agents):

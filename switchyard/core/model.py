@@ -21,6 +21,13 @@ CLOSED_CATEGORIES = ("completed", "cancelled")
 
 
 @dataclass(frozen=True)
+class Check:
+    """One more command of the test step, run after the tests (docs/designs/test-step.md section 12)."""
+    name: str                               # unique in its list, not "tests"
+    command: tuple[str, ...]                # argv, as TestCommand.command
+
+
+@dataclass(frozen=True)
 class TestCommand:
     """How a project's tests are run by Switchyard itself, outside the agent's session (docs/designs/test-step.md section 3.1)."""
     command: tuple[str, ...]                # argv, never a shell string
@@ -31,6 +38,7 @@ class TestCommand:
     kind: Literal["process"] = "process"    # how the run is carried out; the only kind built
     sandbox: Literal["bwrap", "none"] = "bwrap"
     network: bool = False                   # with the sandbox: true leaves the host network in place
+    checks: tuple[Check, ...] = ()          # run after `command`, in order, each with the settings above
 
 
 @dataclass(frozen=True)

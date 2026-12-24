@@ -10,6 +10,7 @@ import shlex
 from ...integrations import githost, tracker
 from .. import verdict
 from .base import RunnerBase
+from .testing import did_not_pass
 
 
 # The steps of the end of a run, in order (docs/designs/durable-runs.md R4). Each is recorded in `run_steps` when it is done and skipped when
@@ -237,8 +238,9 @@ class Finishing(RunnerBase):
                  f"- Review outcome: {outcome}"]
         tests = self.store.tests(run["id"])
         if project.tests and pipeline.output == "pr":
-            lines.append("- Tests: " + (f"`{shlex.join(project.tests.command)}` {tests[-1]['status']}" + (f" (exit {tests[-1]['exit_code']})" if tests[-1]["exit_code"] is not None else "")
-                                         if tests else "declared but not run"))
+            named = did_not_pass(tests[-1]) if tests else None          # with checks: which commands, since the status may be a check's
+            lines.append("- Tests: " + (named or (f"`{shlex.join(project.tests.command)}` {tests[-1]['status']}" + (f" (exit {tests[-1]['exit_code']})" if tests[-1]["exit_code"] is not None else "")
+                                                  if tests else "declared but not run")))
         if last:
             lines.append("- Last verdict: " + "; ".join(f"{c} {s}" for c, s, _ in last.lines))
             deferred = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings)
@@ -259,7 +261,8 @@ class Finishing(RunnerBase):
         open_items = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings) if last else []
         unverified = self.tests_unverified(run["id"], project, pipeline)
         if unverified:
-            open_items.append(f"the project's tests did not pass: {unverified['status']}" + (f", exit {unverified['exit_code']}" if unverified["exit_code"] is not None else ""))
+            open_items.append(f"the project's checks did not pass: {did_not_pass(unverified)}" if did_not_pass(unverified) else
+                              f"the project's tests did not pass: {unverified['status']}" + (f", exit {unverified['exit_code']}" if unverified["exit_code"] is not None else ""))
         if open_items:
             lines.append("Open items:\n" + "\n".join(f"- {i}" for i in open_items))
         if pipeline.output == "report":
