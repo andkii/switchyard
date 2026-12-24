@@ -441,8 +441,8 @@ Refusals (`Refused` in `runner.py`, `ActiveRun` and `StoreError` in `store.py`, 
 | A80 | `web.py:592` `OSError` / `SubprocessError` setting `core.hooksPath` | V (500) | `git_error` (`set hooks`) |
 | A81 | `web.py:641`, `:740` the tracker did not answer a Check or the project listing in Setup | V (`ok: false`) | log-only: the answer to the owner's test click is the error |
 | A82 | `web.py:881` `claude stop` failed | V (502), L | `run_error` (`stop session`) |
-| A83 | `web.py:914`, `:933`, `:944` tracker reads for the task drawer, the closed fold and the task view | V (502), L | `tracker_error` (`task view`, `closed tasks`), throttled per task or project |
-| A84 | `web.py:955` `claude logs` failed | V (502), L | `run_error` (`session logs`), throttled per session |
+| A83 | `web.py:914`, `:933`, `:944` tracker reads for the task drawer, the closed fold and the task view | V (502), L | `tracker_error` (`task view`, `closed tasks:<project>`), throttled per task or project |
+| A84 | `web.py:955` `claude logs` failed | V (502), L | `run_error` (`session logs:<session id>`), throttled per session |
 | A85 | `web.py:317`, `:334`, `:977`; `ask.py:88` to `:139`; `term.py:134` to `:240` the client went away, a child had already exited, a PTY ended: `BrokenPipe`, `ConnectionReset`, `ProcessLookupError`, `OSError` on closing | L or D | log-only: the other end left or the process was already gone; the terminal's own protocol failures (`term.py:301` to `:307`) are already one line each and keep it |
 | A86 | `ask.py:88` the Ask could not start `claude`; `web.py:315` the stream's `done` with an error; `web.py:414` a transcript read failed | V (streamed error, 502), L | `run_error` for the first two (`ask`); `web.py:414` is a local file read: log-only WARN |
 | A87 | `web.py:989` `Server.handle_error`: an uncaught exception in a request thread; the client sees a dropped connection | L (type and place) | `background_error` (`request`), type and place only (O8), throttled by place |

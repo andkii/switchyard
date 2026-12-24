@@ -19,6 +19,11 @@ class TaskRoutes(RouteBase):
         tasks = self.server.collector.snapshot()[1]["tasks"].get(project)
         return next((t for t in tasks if t["ref"] == ref), None) if isinstance(tasks, list) else None
 
+    def task_read_failed(self, project, ref, err):
+        """The tracker did not give a task: an event under the task's key when the collector's last read has it, else under the ref."""
+        key = (self.open_task(project, ref) or {}).get("key") or ref
+        self.failure("tracker_error", {"what": "task view", "error": str(err)}, task=key, throttle=True)
+
     def task_detail(self, project_id, ref):
         """GET /api/tasks/<project>/<ref>[?fresh]: the tracker's `fetch` for one task (brief and criteria included)."""
         config = self.server.collector.config
@@ -31,6 +36,7 @@ class TaskRoutes(RouteBase):
             task = self.server.task_views.task(project, ref)
         except tracker.TrackerError as err:
             self.log_message("task %s/%s: %s", project_id, ref, err)
+            self.task_read_failed(project_id, ref, err)
             return self.send_json(502, {"error": str(err)})
         runner = self.server.runner
         if isinstance(task, dict):     # the approval is Switchyard's, so it is read now, not from the 30 s cache
@@ -50,6 +56,8 @@ class TaskRoutes(RouteBase):
                                           CLOSED_CATEGORIES, limit=CLOSED_LIMIT)
         except tracker.TrackerError as err:
             self.log_message("closed %s: %s", project_id, err)
+            # the project is in `what`, so the throttle holds back a repeat of this project's read only
+            self.failure("tracker_error", {"what": f"closed tasks:{project_id}", "error": str(err)}, throttle=True)
             return self.send_json(502, {"error": str(err)})
         return self.send_json(200, {"tasks": [asdict(t) for t in tasks]})
 
@@ -61,4 +69,5 @@ class TaskRoutes(RouteBase):
             return self.send_json(404, {"error": f"unknown project {project_id!r}"})
         except tracker.TrackerError as err:
             self.log_message("task view %s/%s: %s", project_id, ref, err)
+            self.task_read_failed(project_id, ref, err)
             return self.send_json(502, {"error": str(err)})

@@ -12,7 +12,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, records
+from switchyard.runs.store import Store
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
 
@@ -209,6 +210,47 @@ class TrackerStates(unittest.TestCase):
         self.assertEqual(self.get("/api/closed/one", token=None)[0], 401)
         self.assertEqual(self.get("/api/closed/nope"), (404, {"error": "unknown project 'nope'"}))
         self.assertEqual(self.get("/api/closed/bad")[0], 502)
+
+
+class RouteFailure(unittest.TestCase):
+    """A web route whose tool call fails leaves an event (observability.md 5.2 row A83, the one test for the routes that call a tool)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        cfg = config.parse({
+            "server": {"state_dir": d},
+            "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
+            "agents": {"claude": {"command": "claude"}},
+            "trackers": {"t": {"command": ["false"]}},
+            "projects": [{"id": "ex", "repo": d, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
+        })
+        c = collector.Collector(cfg, sources={})
+        self.store = Store(os.path.join(d, "switchyard.sqlite3"))
+        self.server = web.Server(0, c, token=TOKEN, runner=web.Runner(cfg, self.store, c))
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.store.close()
+        self.tmp.cleanup()
+
+    def get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", path, headers={web.TOKEN_HEADER: TOKEN})
+        res = conn.getresponse()
+        res.read()
+        conn.close()
+        return res.status
+
+    def test_a_failed_task_read_is_one_tracker_error_event_in_the_window(self):
+        self.assertEqual(self.get("/api/tasks/ex/r1"), 502)
+        events = records.query(self.store, kind="tracker_error")
+        self.assertEqual([(e["data"]["what"], e["task"], e["level"]) for e in events], [("task view", "r1", "error")])
+        self.assertEqual(self.get("/api/tasks/ex/r1"), 502)
+        self.assertEqual(len(records.query(self.store, kind="tracker_error")), 1)
 
 
 class Detail(unittest.TestCase):
