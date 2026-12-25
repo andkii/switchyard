@@ -131,6 +131,35 @@ class ServeInSetupMode(unittest.TestCase):
                 proc.send_signal(signal.SIGTERM)
                 proc.wait(timeout=10)
 
+    def test_a_sigterm_that_arrives_inside_a_finalizer_still_stops_the_server(self):
+        # SWYD-81: an exception raised by the signal handler there is ignored by Python, so the stop was lost.
+        script = """
+import signal, sys
+from switchyard import __main__, web
+
+class Finalized:
+    def __del__(self):
+        signal.raise_signal(signal.SIGTERM)
+
+original, seen = web.Server.service_actions, []
+
+def service_actions(server):
+    if not seen:
+        seen.append(Finalized())
+        seen[0] = None          # the last reference goes: the signal is handled inside __del__
+    original(server)
+
+web.Server.service_actions = service_actions
+sys.exit(__main__.main(sys.argv[1:]))
+"""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.toml")
+            with open(path, "w") as f:
+                f.write(f'[server]\nport = 0\nstate_dir = "{d}/state"\n')
+            done = subprocess.run([sys.executable, "-c", script, "serve", "--config", path], cwd=ROOT, text=True,
+                                  capture_output=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
 
 class Agents(unittest.TestCase):
     def test_the_agents_found_on_path_with_their_versions_and_the_standard_pipelines_parse(self):
@@ -297,7 +326,6 @@ class Api(unittest.TestCase):
                 proc.send_signal(signal.SIGTERM)
                 proc.wait(timeout=10)
 
-    @unittest.skip("quarantined, SWYD-81: the server once did not exit within 10 s of SIGTERM in CI")
     def test_setup_mode_starts_no_runner_even_when_pipelines_and_claude_are_configured(self):
         import signal
         with tempfile.TemporaryDirectory() as d:
