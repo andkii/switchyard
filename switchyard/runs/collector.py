@@ -65,6 +65,16 @@ class Collector:
         self.failing: dict[str, str | None] = {}
         # (kind, data) -> whether the failure was stored as an event; set by `serve`, None without a store
         self.report: Callable[[str, dict], bool] | None = None
+        # key -> whether its recovery was recorded; set by `record_in`, None without a store
+        self.recovered: Callable[[str], bool] | None = None
+
+    def record_in(self, store):
+        """Keep the failures in `store`. The sources it has as failing are taken as failing here too, so that the first good
+        read after a restart is a recovery, and the same error met again is not a new event."""
+        self.report = lambda kind, data: (store.source_failed(data["source"], data["error"]) if kind == "source_error"
+                                          else store.failure(kind, data, throttle=True))
+        self.recovered = store.source_recovered
+        self.failing.update({key: None for key in store.failing_sources()})
 
     def note(self, key, error):
         """The result of one read of `key`: its error message, or None. Reported by transition, not by round (observability.md 4.6):
@@ -77,8 +87,11 @@ class Collector:
                 stored = error
             self.failing[key] = stored
         elif key in self.failing:
-            del self.failing[key]
-            LOG.info(f"source recovered: {key}")
+            if self.recovered is None or self.recovered(key):
+                del self.failing[key]
+                LOG.info(f"source recovered: {key}")
+            else:
+                self.failing[key] = None          # not written: tried again at the next good round
 
     def background_error(self, where, err):
         """An exception that no source's error holds, as an event."""

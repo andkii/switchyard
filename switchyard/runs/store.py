@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS events (
   kind   TEXT NOT NULL,
   data   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS source_errors (
+  source TEXT PRIMARY KEY,
+  error  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS approvals (
   project  TEXT NOT NULL,
   task_ref TEXT NOT NULL,
@@ -818,6 +822,39 @@ class Store:
             except Exception:               # never raises, whatever the log does
                 pass
             return False
+
+    # --- standing source errors (design observability.md 4.6) -----------------------------------------------------
+
+    def failing_sources(self):
+        """The sources whose last recorded error has had no recovery since, from this process or one before it."""
+        return [r["source"] for r in self.db.execute("SELECT source FROM source_errors").rows]
+
+    def source_failed(self, source, error):
+        """`failure` for a `source_error`, throttled, but no second event for the text already recorded for `source` with no recovery
+        since (a restart meets a standing error again). Never raises. True when the error is recorded, now or before."""
+        try:
+            error = _scrubbed(error, logs.known_secrets())
+            with self.transaction():                # the event and what is remembered of it, together or not at all
+                row = self.db.execute("SELECT error FROM source_errors WHERE source = ?", (source,)).rows
+                if row and row[0]["error"] == error:
+                    LOG.info(f"source still failing, already recorded: {source}")
+                    return True
+                if not self.failure("source_error", {"source": source, "error": error}, throttle=True):
+                    return False
+                self.db.execute("INSERT OR REPLACE INTO source_errors (source, error) VALUES (?, ?)", (source, error))
+            return True
+        except Exception as err:
+            LOG.error(f"source error not recorded: {source}: {type(err).__name__}: {err}")
+            return False
+
+    def source_recovered(self, source):
+        """Forget the recorded error of `source`, so its return is an event again. Never raises. False when that could not be written."""
+        try:
+            self.db.execute("DELETE FROM source_errors WHERE source = ?", (source,))
+        except Exception as err:
+            LOG.error(f"source recovery not recorded: {source}: {type(err).__name__}: {err}")
+            return False
+        return True
 
     def prune_events(self, before, protect):
         """Delete the events older than `before` (epoch seconds) whose kind is not in `protect`; the only deletion of events.

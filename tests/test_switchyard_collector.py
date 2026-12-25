@@ -300,6 +300,50 @@ class Failures(unittest.TestCase):
             c.run_source("hand_sessions")
         self.assertIn("source recovered: hand_sessions", out.getvalue())
 
+    def restarted(self, message):
+        """One round of a new process: a new store on the same file and a new collector wired as `serve` wires it."""
+        db = store.Store(os.path.join(self.tmp.name, "s.sqlite3"))
+        self.addCleanup(db.close)
+
+        def source():
+            if message is None:
+                return []
+            raise RuntimeError(message)
+        c = collector.Collector(make_config(self.tmp.name, ["true"]), sources={"hand_sessions": source})
+        c.record_in(db)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            c.run_source("hand_sessions")
+        return out.getvalue()
+
+    def test_a_standing_error_is_one_event_across_restarts(self):
+        for _ in range(3):
+            self.restarted("probe failed")
+        self.assertEqual(self.stored(), ["probe failed"])
+        self.assertEqual(records.unseen_errors(self.store)["count"], 1)
+        self.restarted("another")                              # a changed text is news
+        self.restarted("another")
+        self.assertEqual(self.stored(), ["probe failed", "another"])
+
+    def test_an_error_that_comes_back_after_a_recovery_is_a_new_event(self):
+        self.restarted("probe failed")
+        self.assertIn("source recovered: hand_sessions", self.restarted(None))        # the recovery is of the process before
+        self.restarted("probe failed")
+        self.assertEqual(self.stored(), ["probe failed", "probe failed"])
+        self.assertEqual(records.unseen_errors(self.store)["count"], 2)
+
+    def test_a_recovery_that_could_not_be_written_is_tried_again(self):
+        c = self.collector_of(mock.Mock(side_effect=[RuntimeError("A"), [], []]), None)
+        c.record_in(self.store)
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.run_source("hand_sessions")
+            with mock.patch.object(self.store, "db") as db:
+                db.execute.side_effect = sqlite3.OperationalError("database is locked")
+                c.run_source("hand_sessions")
+            self.assertEqual(self.store.failing_sources(), ["hand_sessions"])
+            c.run_source("hand_sessions")
+        self.assertEqual(self.store.failing_sources(), [])
+
     def test_an_exception_with_no_message_is_still_a_failure(self):
         c = self.collector_of(mock.Mock(side_effect=RuntimeError()), self.store.failure)
         with contextlib.redirect_stderr(io.StringIO()):
