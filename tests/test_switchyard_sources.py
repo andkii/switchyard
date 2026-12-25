@@ -410,16 +410,24 @@ class CodexUsage(TempDirTest):
         launcher_pid = os.path.join(self.dir, "launcher-child.pid")      # one per case: a case must not read what another wrote
         stubborn_pid = os.path.join(self.dir, "stubborn-child.pid")
         real = self.fake("ok")
+
+        def after(pid_file):        # answers only once its launcher has written the pid: the probe kills the group as soon as it has the answer
+            return write_exe(self.dir, "codex-after-" + os.path.basename(pid_file), f"""
+                import os, sys, time
+                while not (os.path.exists({pid_file!r}) and os.path.getsize({pid_file!r})):
+                    time.sleep(0.01)
+                os.execv({real!r}, [{real!r}, *sys.argv[1:]])
+                """)
         launcher = write_exe(self.dir, "codex-launcher", f"""
             import subprocess, sys
-            child = subprocess.Popen([{real!r}, *sys.argv[1:]])
+            child = subprocess.Popen([{after(launcher_pid)!r}, *sys.argv[1:]])
             open({launcher_pid!r}, "w").write(str(child.pid))
             child.wait()
             """)
         stubborn = write_exe(self.dir, "codex-stubborn", f"""
             import os, signal, subprocess, sys, time
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            child = subprocess.Popen([{real!r}, *sys.argv[1:]])
+            child = subprocess.Popen([{after(stubborn_pid)!r}, *sys.argv[1:]])
             open({stubborn_pid!r}, "w").write(str(child.pid))
             child.wait()
             time.sleep(60)
