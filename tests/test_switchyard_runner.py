@@ -3989,11 +3989,11 @@ class SendBack(Dying):
         r = self.make()
         first = self.finished(r)
         port = self.serve(r)
-        text = "Handle the empty file\n" + "x" * 5000 + "\nand say so\u202e"
+        text = "Handle the empty file\n" + "x" * 5000 + "\nand say so\u202e\U000e0041\ufe0f\tnow"
         error, out = self.propose(port, first["id"], text)
         self.assertFalse(error, out)
         self.assertEqual(out["summary"], f"Send back run {first['id'][:8]} (ex/1) with these findings, in full:\n"      # all of it, nothing hidden
-                                         "Handle the empty file\n" + "x" * 5000 + "\nand say so ")
+                                         "Handle the empty file\n" + "x" * 5000 + "\nand say so<U+202E><U+E0041><U+FE0F>\tnow")
         self.assertEqual([x["id"] for x in r.store.runs()], [first["id"]])                    # no run yet
         self.assertEqual(r.store.events(first["id"], "owner_action"), [])
         status, done = self.confirm(port, out["pending"])
@@ -4011,7 +4011,19 @@ class SendBack(Dying):
         self.pr("MERGED")                                                 # the owner merged while the proposal waited
         status, done = self.confirm(port, out["pending"])
         self.assertEqual((status, done["refused"]), (409, "pr"), done)
+        self.assertEqual(done["proposed"], {"run": first["id"], "text": FOUND})          # the card is gone: the page keeps the text
         self.assertEqual([x["id"] for x in r.store.runs()], [first["id"]])
+
+    def test_what_the_store_and_the_config_refuse_is_not_proposed(self):
+        r = self.make()
+        first = self.finished(r)
+        port = self.serve(r)
+        with mock.patch.object(runner.sent_back, "derive", return_value=None):
+            error, said = self.propose(port, first["id"])
+        self.assertTrue(error and "409" in said, said)
+        r.store.event("pr_closed", {"state": "MERGED", "at": 1}, first["id"])
+        error, said = self.propose(port, first["id"])
+        self.assertTrue(error and "409" in said, said)
 
     def test_a_send_back_that_cannot_be_is_not_proposed_and_keeping_changes_is_the_owners_choice(self):
         r = self.make()
@@ -4041,6 +4053,11 @@ class SendBack(Dying):
         detail = r.run_detail(again["id"])
         self.assertEqual((detail["sent_back_from"], detail["sent_back_text"]), (first["id"], FOUND))
         self.assertIsNone(r.run_detail(first["id"])["sent_back_text"])
+        with mock.patch.object(runner.sent_back, "derive", return_value=None):      # its pipeline lost the stage since it was sent back
+            self.assertIn("no write stage that runs on findings", offer(again["id"])["why_not"])
+        with mock.patch.object(r, "send_back_of", side_effect=KeyError("no send_back event")):
+            detail = r.run_detail(again["id"])
+        self.assertEqual((detail["sent_back_from"], detail["sent_back_text"]), (first["id"], None))
         r.store.event("pr_closed", {"state": "MERGED", "at": 1}, again["id"])
         self.assertIsNone(offer(again["id"]))
 

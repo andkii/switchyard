@@ -13,6 +13,20 @@ function draftOf(id) {
 }
 
 /**
+ * A proposed send-back that was refused at its confirmation: its text goes into the run's field, after what the owner has typed there, with the refusal.
+ * @param {string} id the run
+ * @param {string} text the proposed findings
+ * @param {string} refusal
+ * @param {string[]} [changes] the uncommitted paths, when those are what refused it
+ */
+export function keepProposal(id, text, refusal, changes) {
+  const draft = draftOf(id);
+  const kept = draft.text.trim() && draft.text !== text ? `${draft.text}\n\n${text}` : text;
+  Object.assign(draft, {open: true, text: kept, refusal, changes: changes || []});
+  draft.paint();
+}
+
+/**
  * The parts of an ended run's row: `button` goes beside Reviewed, `form` under the row. A pipeline that cannot run a send-back has the reason in place
  * of the button and no form; a run that is not one to send back has neither.
  * @param {Run} run
@@ -22,7 +36,12 @@ export function sendBack(run) {
   if (run.send_back.why_not) return {button: el("span", {class: "muted"}, `cannot be sent back: ${run.send_back.why_not}`), form: null};
   const draft = draftOf(run.id);
   const submit = async keep => {
-    if (draft.busy || !draft.text.trim()) return;
+    if (draft.busy) return;
+    if (!draft.text.trim()) {
+      Object.assign(draft, {refusal: "Write the findings first: the new run is told this text.", changes: []});
+      draft.paint();
+      return;
+    }
     Object.assign(draft, {busy: true, refusal: "", changes: []});
     draft.paint();
     try {
@@ -43,6 +62,7 @@ export function sendBack(run) {
   draft.paint = () => {
     form.hidden = !draft.open;
     area.value = draft.text;
+    area.readOnly = draft.busy;      // what is typed while the request is out would be lost when it succeeds
     send.disabled = draft.busy;
     said.replaceChildren(...(draft.refusal ? [el("div", {class: "bad"}, draft.refusal)] : []),
       ...(draft.changes.length ? [el("ul", null, ...draft.changes.map(path => el("li", null, path))),

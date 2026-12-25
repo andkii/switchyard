@@ -13,13 +13,14 @@ export function notice(text, bad) {
 }
 
 // A POST the owner chose to make; a refusal (a gate, a claim) is shown as it came, not as an error page.
-export async function act(path, body, done) {
+export async function act(path, body, done, refused) {
   try {
     const out = await api(path, "POST", body);
     notice(done || "Done.");
     return out;
   } catch (err) {
     notice(err.message, true);
+    if (refused) refused(err);
     return null;
   }
 }

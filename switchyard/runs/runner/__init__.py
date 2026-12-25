@@ -716,14 +716,18 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         stages = self.store.stages(run_id)
         return run if stages and stages[-1]["status"] == "needs_input" else None
 
-    def context(self, run, config=None):
-        """The project, task and pipeline of a run, in the running config or in `config` (a saved one that a restart would run)."""
+    def configured(self, run, config=None):
+        """The project, task and pipeline of a run as the config names them: what a sent-back run's task and pipeline are made from."""
         config = config or self.config
         project = {p.id: p for p in config.projects}[run["project"]]
         task = Task(**json.loads(run["task_snapshot"]) | {"criteria": tuple(json.loads(run["task_snapshot"])["criteria"])})
-        name = self.pipeline_name(run, project, task, config)
-        pipeline = config.pipelines[name]
+        return project, task, config.pipelines[self.pipeline_name(run, project, task, config)]
+
+    def context(self, run, config=None):
+        """The project, task and pipeline of a run, in the running config or in `config` (a saved one that a restart would run)."""
+        project, task, pipeline = self.configured(run, config)
         if run["sent_back_from"]:                  # docs/designs/send-back.md section 3: the one place that gives such a run its task and pipeline
+            name = self.pipeline_name(run, project, task, config or self.config)
             pipeline = sent_back.derive(pipeline)
             if pipeline is None:
                 raise KeyError(f"the pipeline {name!r} can no longer run a send-back")

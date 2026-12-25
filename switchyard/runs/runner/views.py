@@ -9,7 +9,6 @@ import os
 
 from .. import verdict
 from ..store import STAGE_FIGURE_COLUMNS
-from . import sent_back
 from .base import RunnerBase
 from .types import Refused
 from ...core import logs
@@ -69,18 +68,16 @@ class RunViews(RunnerBase):
         """`figures_of` over every stage of the given run rows: what a task or a design has cost over all its runs (SWYD-35, SWYD-54)."""
         return self.figures_of([s for r in runs for s in self.store.stages(r["id"])])
 
-    def send_back_offer(self, run, pr_url, pipeline):
+    def send_back_offer(self, run, pr_url):
         """Whether the page offers Send back for this run (send-back.md section 5): None when it is not a run to send back, else {"why_not"}, a
-        reason when its pipeline cannot run a send-back. Read from the store only: the pull request, the task and the usage are asked at the click."""
-        if not run["ended_at"] or not pr_url or pipeline is None or self.store.events(run["id"], "pr_closed"):
+        reason when its pipeline cannot run a send-back. Read from the store and the config only: the pull request, the task and the usage are asked at
+        the click."""
+        if not run["ended_at"] or not pr_url:
             return None
         try:
-            self.gate_send_back_run(run)
+            return {"why_not": self.gate_send_back_known(run)}
         except Refused:          # the normal answer for most runs: nothing is refused until the owner asks
             return None
-        if sent_back.derive(pipeline) is None:
-            return {"why_not": "its pipeline has no write stage that runs on findings"}
-        return {"why_not": None}
 
     def run_view(self, run, reviewed=None, superseded=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
@@ -114,7 +111,7 @@ class RunViews(RunnerBase):
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
                 "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed, "waits": self.limit_wait(run_id, current),
                 "sent_back_from": run["sent_back_from"], "superseded": run_id in superseded,      # superseded: not in Needs you (send-back.md B8)
-                "send_back": self.send_back_offer(run, pr, pipeline),
+                "send_back": self.send_back_offer(run, pr),
                 "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
                              and run["next_stage"] < len(pipeline.stages) else None}}
 

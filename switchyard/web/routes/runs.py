@@ -3,11 +3,20 @@
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
+import re
 import urllib.parse
 
 from ...runs.runner.types import Refused
 from ...runs.workflow import WorkflowError
 from .base import RouteBase
+
+# Characters that count as printable and show nothing: variation selectors, joiners and fillers. Each can carry text that an agent reads.
+BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+
+def unhidden(text):
+    """`text` with each character that would not show written as <U+XXXX>: for a text the owner confirms and an agent then reads as it is."""
+    return "".join(c if c in "\n\t" or c.isprintable() and not BLANK.match(c) else f"<U+{ord(c):04X}>" for c in text.replace("\r\n", "\n"))
 
 
 class RunRoutes(RouteBase):
@@ -152,9 +161,11 @@ class RunRoutes(RouteBase):
             if keep:
                 return 400, "handing uncommitted changes to the agent is the owner's choice on the page"
             try:
-                runner.gate_send_back_run(run)
+                why_not = runner.gate_send_back_known(run)
             except Refused as refused:
                 return 409, refused.message
+            if why_not:
+                return 409, f"that run cannot be sent back: {why_not}"
         return None, None
 
     def send_back_run(self, run_id, body):
@@ -170,7 +181,7 @@ class RunRoutes(RouteBase):
         run = self.runner.store.run(run_id) or {}                    # the run is there: `check_run_action` or `check_send_back` found it
         label = f"run {run_id[:8]} ({run.get('project')}/{run.get('task_ref')})"
         if action == "send_back":
-            return f"Send back {label} with these findings, in full:\n" + self.plain(body["text"].strip(), keep_newlines=True)
+            return f"Send back {label} with these findings, in full:\n" + unhidden(body["text"].strip())
         if action == "answer":
             return f"Answer {label}, in full:\n" + self.plain(body["text"].strip(), keep_newlines=True)     # all of it: it is what the agent will read
         return f"Stop {label}"
@@ -210,4 +221,6 @@ class RunRoutes(RouteBase):
             return self.send_json(404, {"error": f"no action for {action.path}"})
         code, value = found["perform"](action.body)          # the action is spent either way; the audit says what came of it
         self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
+        if action.tool == "send_back_run" and code != 200:       # the page puts the text into the run's field: the proposal that held it is spent
+            value = dict(value, proposed={"run": parts[0], "text": action.body["text"]})
         return self.send_json(code, dict(value, confirmed=action.id))
