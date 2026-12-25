@@ -1,7 +1,7 @@
 // The rules of schemamodel.js: what the server's schema says of a setting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
+import {entryOf, entryReady, fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
 
 const schema = {properties: {
   usage: {title: "Usage", properties: {
@@ -162,6 +162,16 @@ test("a name another setting holds inside a list of tables, such as a workflow's
   const rows = [[["pipelines", "docs", "output"], "design"], [["workflows", "flow", "phases"], [{name: "design", pipeline: "docs"}, {name: "implement", pipeline: "deliver"}]]];
   assert.deepEqual(referrers(schema, rows, "pipelines", "docs", []), [["workflows", "flow", "phases", "0", "pipeline"]]);
   assert.deepEqual(referrers(schema, rows, "pipelines", "nope", []), []);
+});
+
+test("a project or retention value the file does not set is the model's default without the overlay", () => {
+  const file = new Map([["projects\u0000a\u0000auto_dispatch", true]]);
+  const flag = {type: "boolean", default: false};
+  assert.equal(fileValueOf(["projects", "a", "auto_dispatch"], false, flag, file), true);
+  assert.equal(fileValueOf(["projects", "b", "auto_dispatch"], true, flag, file), false);
+  assert.equal(fileValueOf(["retention", "events_days"], 5, {type: "integer", default: 30}, file), 30);
+  assert.equal(fileValueOf(["usage", "max_age_s"], 5, {type: "integer", default: 30}, file), 5);
+  assert.equal(fileValueOf(["projects", "b", "x"], "shown", undefined, file), "shown");
 });
 
 test("the values of a project that nothing sets are offered at any depth, with the model's default", () => {

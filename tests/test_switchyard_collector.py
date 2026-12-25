@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.runs import collector, records, store
 from switchyard.configuration import config  # noqa: E402
@@ -343,6 +344,106 @@ class Failures(unittest.TestCase):
             self.assertEqual(self.store.failing_sources(), ["hand_sessions"])
             c.run_source("hand_sessions")
         self.assertEqual(self.store.failing_sources(), [])
+
+    def test_an_error_back_before_an_unwritten_recovery_is_written_is_a_new_event(self):
+        clock = [1_000_000]
+        self.store.clock = lambda: clock[0]
+        c = self.collector_of(mock.Mock(side_effect=[RuntimeError("A"), [], RuntimeError("A"), RuntimeError("A"), RuntimeError("A")]), None)
+        c.record_in(self.store)
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.run_source("hand_sessions")
+            clock[0] += store.THROTTLE_S
+            c.recovered = mock.Mock(return_value=False)
+            c.run_source("hand_sessions")            # good, not written
+            c.run_source("hand_sessions")            # failing again, still not written: no event yet, and not taken as recorded
+            self.assertEqual(self.stored(), ["A"])
+            c.recovered = self.store.source_recovered
+            c.run_source("hand_sessions")
+            c.run_source("hand_sessions")
+        self.assertEqual(self.stored(), ["A", "A"])
+
+    def test_what_is_kept_for_a_source_no_longer_configured_is_forgotten(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            for key in ("tasks:gone", "codex_usage", "tasks:ex", "hand_sessions"):
+                self.store._held.clear()
+                self.assertTrue(self.store.source_failed(key, "A"))
+        c = collector.Collector(make_config(self.tmp.name, ["true"]), sources={"tasks": list, "hand_sessions": list})
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            c.record_in(self.store)
+        self.assertEqual(sorted(self.store.failing_sources()), ["hand_sessions", "tasks:ex"])
+        self.assertEqual(sorted(c.failing), ["hand_sessions", "tasks:ex"])
+        self.assertIn("source no longer configured, its error is forgotten: tasks:gone", out.getvalue())
+        self.store._held.clear()                       # a later process
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.store.source_failed("tasks:gone", "A")              # configured again: news
+        self.assertEqual([e["data"]["source"] for e in self.store.events(kind="source_error")].count("tasks:gone"), 2)
+
+    def test_failing_sources_that_cannot_be_read_do_not_stop_the_start(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.store.source_failed("hand_sessions", "A")
+        self.store._held.clear()
+        c = self.collector_of(mock.Mock(side_effect=[RuntimeError("A"), []]), None)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            with mock.patch.object(self.store, "db") as db:
+                db.execute.side_effect = sqlite3.OperationalError("database is locked")
+                c.record_in(self.store)
+            self.assertIn("failing sources not read: OperationalError: database is locked", out.getvalue())
+            c.run_source("hand_sessions")
+            self.assertEqual(self.stored(), ["A"])         # still the same standing error
+            c.run_source("hand_sessions")
+        self.assertEqual(self.store.failing_sources(), [])
+
+    def test_a_held_back_source_error_does_not_wait_for_the_database(self):
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertTrue(self.store.source_failed("hand_sessions", "A"))
+            with mock.patch.object(self.store, "db") as db:
+                self.assertFalse(self.store.source_failed("hand_sessions", "B"))
+            db.execute.assert_not_called()
+        self.assertIn("error=B", out.getvalue())
+
+    def test_a_source_error_the_database_refuses_keeps_its_line_and_is_written_later(self):
+        real = self.store.db.execute
+        for statement in ("BEGIN", "INSERT OR REPLACE INTO source_errors", "COMMIT"):
+            with self.subTest(statement=statement):
+                key = statement.split()[0].lower()
+
+                def refuse(sql, args=()):
+                    if sql.startswith(statement):
+                        raise sqlite3.OperationalError("database is locked")
+                    return real(sql, args)
+                out = io.StringIO()
+                with contextlib.redirect_stderr(out):
+                    with mock.patch.object(self.store.db, "execute", side_effect=refuse):
+                        self.assertFalse(self.store.source_failed(key, "A"))
+                    self.store.db.raw.rollback()          # a refused COMMIT leaves the transaction open
+                    self.assertEqual(out.getvalue().count(f"source_error: source={key} error=A"), 1, out.getvalue())
+                    self.assertIn(f"source error not recorded: {key}", out.getvalue())
+                    self.assertNotIn(key, self.store.failing_sources())
+                    self.assertNotIn(key, self.stored_sources())
+                    self.assertTrue(self.store.source_failed(key, "A"))           # its throttle key was not kept
+                self.assertIn(key, self.stored_sources())
+
+    def stored_sources(self):
+        return [e["data"]["source"] for e in self.store.events(kind="source_error")]
+
+    def test_serve_keeps_the_standing_errors_in_the_runners_store(self):
+        from switchyard import web
+        from test_switchyard_logs import restore_globals, web_config          # here: that module imports this one
+        restore_globals(self)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.store.source_failed("hand_sessions", "probe failed")
+        self.store._held.clear()                                       # the process that wrote it has ended
+        c = collector.Collector(web_config(self.tmp.name, port=0), sources={"hand_sessions": mock.Mock(side_effect=RuntimeError("probe failed"))})
+        runner = mock.Mock(store=self.store)
+        with mock.patch.object(web.Server, "serve_forever", lambda server: None), mock.patch.object(web, "make_runner", return_value=runner), \
+                mock.patch.object(web, "make_scheduler", return_value=None), mock.patch.object(web.signal, "signal"), \
+                mock.patch.object(c, "start"), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            web.serve(c.config, c)
+            c.run_source("hand_sessions")
+        self.assertEqual(self.stored(), ["probe failed"])
 
     def test_an_exception_with_no_message_is_still_a_failure(self):
         c = self.collector_of(mock.Mock(side_effect=RuntimeError()), self.store.failure)

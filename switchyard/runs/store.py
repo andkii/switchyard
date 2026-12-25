@@ -793,10 +793,9 @@ class Store:
             now, previous, suppressed = self.clock(), None, 0
             if throttle:
                 with self._held_lock:
-                    previous = self._held.get(key)
-                    if previous and now - previous[0] < THROTTLE_S:
-                        previous[1] += 1
+                    if self._hold_back(key, now):
                         return False
+                    previous = self._held.get(key)
                     suppressed = previous[1] if previous else 0
                     self._held[key] = [now, 0]
                     if len(self._held) > THROTTLE_KEYS_MAX:
@@ -823,27 +822,51 @@ class Store:
                 pass
             return False
 
+    def _hold_back(self, key, now):
+        """Count one more failure of `key` when its event was written less than THROTTLE_S ago. The caller holds `_held_lock`."""
+        previous = self._held.get(key)
+        if previous and now - previous[0] < THROTTLE_S:
+            previous[1] += 1
+            return True
+        return False
+
     # --- standing source errors (design observability.md 4.6) -----------------------------------------------------
 
     def failing_sources(self):
-        """The sources whose last recorded error has had no recovery since, from this process or one before it."""
-        return [r["source"] for r in self.db.execute("SELECT source FROM source_errors").rows]
+        """The sources whose last recorded error has had no recovery since, from this process or one before it. Never raises.
+        None when that cannot be read, which is not the same as no source."""
+        try:
+            return [r["source"] for r in self.db.execute("SELECT source FROM source_errors").rows]
+        except Exception as err:
+            LOG.error(f"failing sources not read: {type(err).__name__}: {err}")
+            return None
 
     def source_failed(self, source, error):
         """`failure` for a `source_error`, throttled, but no second event for the text already recorded for `source` with no recovery
         since (a restart meets a standing error again). Never raises. True when the error is recorded, now or before."""
+        logged = False                      # whether the error's own line is written
+        data = None                         # set once scrubbed: nothing else of the error is ever logged
         try:
-            error = _scrubbed(error, logs.known_secrets())
+            data = _scrubbed({"source": source, "error": error}, logs.known_secrets())
+            error = data["error"]
+            with self._held_lock:           # before the transaction: a held-back event never waits for the database
+                held = self._hold_back(throttle_key("source_error", data, None, None), self.clock())
+            if held:
+                self._log_event("source_error", data, None, None, level_of("source_error", data))
+                return False
             with self.transaction():                # the event and what is remembered of it, together or not at all
                 row = self.db.execute("SELECT error FROM source_errors WHERE source = ?", (source,)).rows
                 if row and row[0]["error"] == error:
                     LOG.info(f"source still failing, already recorded: {source}")
                     return True
-                if not self.failure("source_error", {"source": source, "error": error}, throttle=True):
+                logged = True
+                if not self.failure("source_error", data, throttle=True):
                     return False
                 self.db.execute("INSERT OR REPLACE INTO source_errors (source, error) VALUES (?, ?)", (source, error))
             return True
         except Exception as err:
+            if not logged and data:         # `failure` was not reached: the error still gets its line
+                self._log_event("source_error", data, None, None, level_of("source_error", data))
             LOG.error(f"source error not recorded: {source}: {type(err).__name__}: {err}")
             return False
 

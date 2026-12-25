@@ -90,6 +90,20 @@ export function unsetValue(field) {
 }
 
 /**
+ * What a setting is without the overlay: the file's value. One of [retention] or of a project that the file does not set is the model's default, so
+ * that typing the default takes it out of the overlay; any other is what the drawer shows.
+ * @param {string[]} path
+ * @param {any} shown the value the drawer shows
+ * @param {Field | undefined} field
+ * @param {Map<string, any>} fileLeaves the file's values, by path joined with NUL
+ */
+export function fileValueOf(path, shown, field, fileLeaves) {
+  const key = path.join("\u0000");
+  if (fileLeaves.has(key)) return fileLeaves.get(key);
+  return (path[0] === "retention" || path[0] === "projects") && field ? unsetValue(field) : shown;
+}
+
+/**
  * The values of each project that neither the file nor the overlay sets, at any depth (`tests.command`, `extra_allow.write`), so that the page offers
  * them to be set. A setting with only one possible value is not offered.
  * @param {[string[], any][]} all the settings there are
