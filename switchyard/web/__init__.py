@@ -66,7 +66,7 @@ CSP = "default-src 'self'"
 TERM_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
 TOKEN_HEADER = "X-Switchyard-Token"
 KEEPALIVE_S = 15
-MAX_BODY = 16384
+MAX_BODY = 262144          # 20,000 characters of a send-back or a design change, 12 bytes each at most in JSON's escapes, and room for the rest
 LOG = logs.logger("web")
 
 
@@ -286,6 +286,23 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
         self.log_message("run %s try now: %s", run_id[:8], out.get("error") or "ok")
         return self.send_json(out.pop("code", 200), out)
 
+    def run_send_back(self, run_id):
+        """POST /api/runs/<id>/send_back {text, keep_changes}: a new run on the same branch with the owner's findings (docs/designs/send-back.md)."""
+        asked = self.owner_body()
+        if asked is None:
+            return
+        runner, body = asked
+        text, keep = body.get("text"), body.get("keep_changes", False)
+        if not isinstance(text, str) or not text.strip() or len(text) > self.MAX_FINDINGS:
+            return self.send_json(400, {"error": f"text is the findings, 1 to {self.MAX_FINDINGS} characters"})
+        if not isinstance(keep, bool):
+            return self.send_json(400, {"error": "keep_changes must be true or false"})
+        if runner.store.run(run_id) is None:
+            return self.send_json(404, {"error": f"no run {run_id!r}"})
+        out = runner.send_back(run_id, text, keep)
+        self.log_message("run %s send back: %s", run_id[:8], out.get("run_id") or f"refused at {out['refused']}")
+        return self.send_json(409 if "refused" in out else 200, out)
+
     def task_decision(self, project, ref, what):
         """POST /api/tasks/<project>/<ref>/approve {run?}, /withdraw and /done."""
         asked = self.owner_body()
@@ -349,6 +366,7 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
 
     MAX_FIELD = 200            # a project id or task ref in a proposal
     MAX_ANSWER = 4000          # the page's own limit for an answer
+    MAX_FINDINGS = 20000       # the text of a send-back (docs/designs/send-back.md section 5)
 
     @staticmethod
     def plain(text, limit=None, keep_newlines=False):

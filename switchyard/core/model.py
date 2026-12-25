@@ -18,6 +18,7 @@ StateCategory = Literal["backlog", "unstarted", "started", "completed", "cancell
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")    # design workflow.md section 5B.1
 OPEN_CATEGORIES = ("backlog", "unstarted", "started")
 CLOSED_CATEGORIES = ("completed", "cancelled")
+FINDINGS_FIX = "findings_fix"       # the stage a sent-back run adds (docs/designs/send-back.md B2); no configured stage may have this name
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,6 @@
 """The git host: GitHub through the `gh` CLI, as plain functions (design D8)."""
 import json
+import os
 import re
 import subprocess
 
@@ -103,12 +104,60 @@ def is_conventional(subject):
     return CONVENTIONAL.fullmatch(subject) is not None
 
 
-def add_worktree(repo, path, branch, start, existing=False):
-    """A worktree on a new branch from `start`, or on `branch` as it is when `existing` (a design revision, workflow.md 6.3)."""
+def add_worktree(repo, path, branch, start, existing=False, force=False):
+    """A worktree on a new branch from `start`, or on `branch` as it is when `existing` (a design revision, workflow.md 6.3). `force` (`git worktree
+    add -f`) takes a path that git still lists for a directory that was deleted by hand."""
     if existing:
-        git(repo, "worktree", "add", "-q", path, branch)
+        git(repo, "worktree", "add", "-q", *(["-f"] if force else []), path, branch)
     else:
         git(repo, "worktree", "add", "-q", path, "-b", branch, start)
+
+
+def worktrees(repo):
+    """[(real path, branch or None)] of every worktree git lists, the main checkout and those whose directory is gone included."""
+    out: list[tuple[str, str | None]] = []
+    for line in git(repo, "worktree", "list", "--porcelain").stdout.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            out.append((os.path.realpath(value), None))
+        elif key == "branch" and out:
+            out[-1] = (out[-1][0], value.removeprefix("refs/heads/"))
+    return out
+
+
+def current_branch(worktree):
+    """The branch the worktree is on, or None (a detached HEAD)."""
+    proc = git(worktree, "symbolic-ref", "-q", "--short", "HEAD", check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def find_rev(repo, ref):
+    """The commit `ref` names, or None when there is no such ref."""
+    proc = git(repo, "rev-parse", "--verify", "-q", ref, check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def merge_base(repo, one, other):
+    return git(repo, "merge-base", one, other).stdout.strip()
+
+
+def create_branch(repo, branch, commit):
+    git(repo, "branch", "-q", branch, commit)
+
+
+def fast_forward(repo, worktree, branch, old, new):
+    """Move `branch` from `old` on to `new`, a descendant of it: in its `worktree` when that is there (git refuses rather than overwrite a change in
+    it), else the ref alone."""
+    if os.path.isdir(worktree):
+        git(worktree, "merge", "-q", "--ff-only", new)
+    else:
+        git(repo, "update-ref", f"refs/heads/{branch}", new, old)
+
+
+def uncommitted_paths(worktree):
+    """The paths `git status` names in the worktree, new files one by one."""
+    out = git(worktree, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", errors="replace").stdout
+    return [entry[3:] for entry in out.split("\0") if entry]
 
 
 def remove_worktree(repo, path):

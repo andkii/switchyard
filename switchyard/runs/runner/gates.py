@@ -4,6 +4,8 @@ checks them in order and starts the run.
 A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
+import contextlib
+import json
 import os
 import threading
 import time
@@ -13,7 +15,8 @@ from typing import Any
 
 from ...agents.drivers import claude
 from ...integrations import githost, tracker
-from ..store import ActiveRun
+from ..store import PR_OUTCOMES, ActiveRun
+from . import sent_back
 from .types import Active, Refused
 from .base import RunnerBase
 
@@ -196,6 +199,10 @@ class Gates(RunnerBase):
             run = self.gate_start(project, task, pipeline, trigger, workflow)
         except Refused as r:
             return self.refuse(project_id, task_ref, r.gate, r.message, quiet, key=r.key or (task.key if task else None))
+        return self.start_thread(run, project, task, pipeline, wait)
+
+    def start_thread(self, run, project, task, pipeline, wait=False):
+        """The thread of a run that was just claimed. {"run_id"} or {"refused", "message"}."""
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), name=f"run-{run['id'][:8]}", daemon=True)
         with self.lock:
             self.threads[run["id"]] = thread
@@ -210,13 +217,14 @@ class Gates(RunnerBase):
             thread.join()
         return {"run_id": run["id"]}
 
-    def gate_task(self, project, task_ref, ready=True, unstarted=False):
-        """`ready` False: a design revision or retry of a task that is already in the owner's hands, so approval is not asked again."""
+    def gate_task(self, project, task_ref, ready=True, unstarted=False, state=True):
+        """`ready` False: a design revision or retry of a task that is already in the owner's hands, so approval is not asked again. `state` False:
+        a send-back, which does not ask the task's state either (docs/designs/send-back.md B5)."""
         try:
             task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
         except tracker.TrackerError as err:
             raise Refused("is_ready", f"the task could not be read from the tracker: {err}") from None
-        if not ready and task.category in ("completed", "cancelled"):
+        if state and not ready and task.category in ("completed", "cancelled"):
             raise Refused("is_ready", f"{task.key} is in a {task.category} state: its design cannot go on", task.key)
         if unstarted and task.category not in ("backlog", "unstarted"):         # a child: the owner's Approve is its approval, the tracker's state says whether it was taken
             raise Refused("is_ready", f"{task.key} is in state {task.state!r} (category {task.category}): only a child in a backlog or unstarted state runs", task.key)
@@ -262,24 +270,15 @@ class Gates(RunnerBase):
         reason = self.usage_gate(author)
         if reason:
             raise Refused("usage", reason)
-        with self.lock:
-            if self.restarting:
-                raise Refused("restarting", "the server is restarting to apply settings")
-            why = self.hold() if self.hold else None
-            if why:
-                raise Refused("selftest", why)
-            active = [r for r in self.store.runs(active_only=True) if r["id"] in self.active]
-            if len(active) >= self.config.limits.max_parallel:
-                raise Refused("concurrency", f"{len(active)} runs are active (max_parallel {self.config.limits.max_parallel})")
-            per_agent = self.config.limits.max_parallel_per_agent.get(author)
-            if per_agent is not None and sum(1 for r in active if r["author"] == author) >= per_agent:
-                raise Refused("concurrency", f"{author} already has {per_agent} active runs (max_parallel_per_agent)")
+        child = workflow.get("plan_id") if workflow else None          # a child's run is an ordinary run on its own branch
+        reuse = workflow["row"]["design_branch"] if workflow and not child and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
+        # a reused worktree is one `remove_worktree` could be removing, which it does under `worktree_lock`
+        with self.worktree_lock if reuse else contextlib.nullcontext(), self.lock:
+            self.gate_slot(author)
             run_id = str(uuid.uuid4())
             branch = project.branch.format(key=task.key, run8=run_id[:8])
             worktree = os.path.join(project.repo, project.worktree_dir, f"run-{task.key}-{run_id[:8]}")
-            child = workflow.get("plan_id") if workflow else None          # a child's run is an ordinary run on its own branch
             workflow_id = workflow["row"]["id"] if workflow else None
-            reuse = workflow["row"]["design_branch"] if workflow and not child and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
             try:
                 if reuse:          # a revision or a retry goes on the design branch, so the PR keeps one history (workflow.md 6.3)
                     branch = reuse
@@ -301,3 +300,137 @@ class Gates(RunnerBase):
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author, run_id)
         return self.store.require_run(run_id)
+
+    def gate_slot(self, author):
+        """What may not be so when a run of `author` is claimed; asked under `lock`, which the claim is made under."""
+        if self.restarting:
+            raise Refused("restarting", "the server is restarting to apply settings")
+        why = self.hold() if self.hold else None
+        if why:
+            raise Refused("selftest", why)
+        active = [r for r in self.store.runs(active_only=True) if r["id"] in self.active]
+        if len(active) >= self.config.limits.max_parallel:
+            raise Refused("concurrency", f"{len(active)} runs are active (max_parallel {self.config.limits.max_parallel})")
+        per_agent = self.config.limits.max_parallel_per_agent.get(author)
+        if per_agent is not None and sum(1 for r in active if r["author"] == author) >= per_agent:
+            raise Refused("concurrency", f"{author} already has {per_agent} active runs (max_parallel_per_agent)")
+
+    # --- send back (docs/designs/send-back.md) --------------------------------------------------------------------
+
+    def send_back(self, run_id: str, text: str, keep_changes: bool = False) -> dict:
+        """A finished run sent back with the owner's findings: the gates of B5 to B7, then a new run on the same branch and worktree, in its own
+        thread. {"run_id"} or {"refused", "message", "changes"?}; `changes` are the uncommitted paths that `keep_changes` hands to the agent."""
+        run = self.store.run(run_id)
+        if run is None:
+            return self.refuse(None, run_id, "run", "no run with that id")
+        try:
+            project, task, url = self.gate_send_back(run, text)
+            new = self.gate_send_back_start(run, project, task, url, text, keep_changes)
+        except Refused as r:
+            out = self.refuse(run["project"], run["task_ref"], r.gate, r.message, key=r.key or json.loads(run["task_snapshot"]).get("key"))
+            return dict(out, changes=r.changes) if r.changes else out
+        return self.start_thread(new, *self.context(new))
+
+    def gate_newest(self, run):
+        newest = self.store.newest_run(run["project"], run["task_ref"])
+        if newest is None or newest["id"] != run["id"]:
+            raise Refused("newest", "a newer run of this task exists: only the newest run can be sent back")
+
+    def gate_send_back(self, run, text):
+        """The gates that change nothing: (project, task, the open pull request's URL)."""
+        if not isinstance(text, str) or not text.strip():
+            raise Refused("text", "sending a run back needs the findings as text")
+        if not run["ended_at"]:
+            raise Refused("run", "that run has not ended")
+        self.gate_newest(run)
+        if run["workflow_id"] and not run["plan_id"]:
+            raise Refused("pipeline", "a design run is not sent back this way: use Request changes on the design page")
+        if run["outcome"] == "design_change":
+            raise Refused("outcome", "that run found that the design is wrong: use Send back to design on the design page")
+        if not (run["outcome"] in PR_OUTCOMES or run["sent_back_from"] and run["outcome"] in ("failed", "stopped")):
+            raise Refused("outcome", f"a run that ended {run['outcome']} cannot be sent back")
+        project = self.projects.get(run["project"])
+        if project is None:
+            raise Refused("project", f"{run['project']!r} is not a project of the config")
+        task = self.gate_task(project, run["task_ref"], ready=False, state=False)
+        phase = None
+        if run["plan_id"]:                  # a child of a design workflow runs the workflow's implement pipeline (B14)
+            flow = self.store.require_workflow(run["workflow_id"])
+            workflow = self.config.workflows.get(flow["kind"])
+            phase = next((p for p in workflow.phases if p.name == "implement"), None) if workflow else None
+            if phase is None:
+                raise Refused("pipeline", f"the workflow of {flow['kind']!r} has no implement phase in the config", task.key)
+        if sent_back.derive(self.gate_pipeline(project, task, phase)) is None:
+            raise Refused("pipeline", f"{task.key} cannot be sent back: its pipeline makes no pull request or has no write stage that runs on findings", task.key)
+        try:
+            githost.fetch_origin(project.repo)
+        except githost.GitHostError as err:
+            raise Refused("fetch", str(err), task.key) from None
+        try:
+            prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
+        except githost.GitHostError as err:
+            raise Refused("pr", f"the pull request could not be read: {err}", task.key) from None
+        url = next((p["url"] for p in prs if p.get("state") == "OPEN" and p.get("url")), None)
+        if url is None:
+            raise Refused("pr", f"{run['branch']} has no open pull request: a send-back pushes to the open one", task.key)
+        reason = self.usage_gate(project.author)
+        if reason:
+            raise Refused("usage", reason, task.key)
+        return project, task, url
+
+    def gate_send_back_start(self, run, project, task, url, text, keep_changes):
+        """Under `worktree_lock`: a slot, the branch as the new run takes it, then, under `lock` too, the run's row, the owner's action and
+        `pr_created` in one transaction. `lock` is not held while git works on the branch."""
+        with self.worktree_lock:
+            self.gate_newest(run)                       # a second send-back of the run stops here, before it touches the branch
+            with self.lock:
+                self.gate_slot(project.author)          # a refusal for a slot leaves the branch as it is
+            tip, changes = self.gate_branch(project, run, keep_changes)
+            try:                         # what the diff is taken against: a default branch the owner merged in is not in it
+                base = githost.merge_base(project.repo, f"origin/{project.default_branch}", tip)
+            except githost.GitHostError as err:
+                raise Refused("fetch", f"the merge base of origin/{project.default_branch} and {run['branch']} was not found: {err}", task.key) from None
+            run_id = str(uuid.uuid4())
+            events = [("owner_action", {"action": "send_back", "run": run_id, "text": text, "changes": changes}, run["id"]),
+                      ("pr_created", {"url": url}, run_id)]
+            with self.lock:
+                self.gate_slot(project.author)          # again, as a dispatch may have taken the slot, or made a run of this task, while git worked
+                self.gate_newest(run)
+                try:
+                    self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, "send_back",
+                                         workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events)
+                except ActiveRun:
+                    raise Refused("claim", f"{task.key} already has an active run", task.key) from None
+                self.active[run_id] = Active(project.author, run_id)
+        return self.store.require_run(run_id)
+
+    def gate_branch(self, project, run, keep_changes):
+        """The branch as it is, a remote that is ahead fast-forwarded into it (B6, B7): (its tip, the uncommitted paths). Nothing is reset or deleted."""
+        branch, worktree = run["branch"], run["worktree"]
+        there = os.path.isdir(worktree)
+        try:
+            elsewhere = next((path for path, on in githost.worktrees(project.repo)
+                              if on == branch and path != os.path.realpath(worktree) and os.path.isdir(path)), None)
+            if elsewhere:
+                raise Refused("branch", f"{branch} is checked out in {elsewhere}: switch that checkout to another branch first")
+            if there and githost.current_branch(worktree) != branch:
+                raise Refused("branch", f"the worktree {worktree} is not on {branch}: check that branch out there first")
+            changes = githost.uncommitted_paths(worktree) if there else []
+            if changes and not keep_changes:
+                raise Refused("uncommitted", f"the worktree has uncommitted changes: {', '.join(changes)}. Commit or undo them, or send back again and "
+                              "hand them to the agent", changes=changes)
+            local = githost.find_rev(project.repo, f"refs/heads/{branch}")
+            remote = githost.find_rev(project.repo, f"refs/remotes/origin/{branch}")
+            if local is None:
+                if remote is None:
+                    raise Refused("branch", f"the branch {branch} is gone, here and on origin")
+                githost.create_branch(project.repo, branch, remote)
+                return remote, changes
+            if remote is None or githost.is_ancestor(project.repo, remote, local):
+                return local, changes
+            if not githost.is_ancestor(project.repo, local, remote):
+                raise Refused("branch", f"{branch} and origin/{branch} have diverged: merge or rebase one onto the other first")
+            githost.fast_forward(project.repo, worktree, branch, local, remote)
+            return remote, changes
+        except githost.GitHostError as err:
+            raise Refused("branch", f"{branch} could not be used: {err}") from None

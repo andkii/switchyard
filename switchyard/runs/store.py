@@ -220,7 +220,8 @@ RUN_PHASES = ("setup", "stages", "waiting", "finishing", "done")         # where
 RUN_POSITION_COLUMNS = {"phase": "TEXT", "next_stage": "INTEGER", "pending_outcome": "TEXT", "pending_answer": "TEXT"}       # the stored position; a run made before them has neither (null)
 STAGE_FIGURE_COLUMNS = {"input_tokens": "INTEGER", "output_tokens": "INTEGER", "cache_write_tokens": "INTEGER", "cache_read_tokens": "INTEGER", "cost_usd": "REAL"}     # the counts and cost of the stage's result line (SWYD-36); old rows have none
 STAGE_PROCESS_COLUMNS = ("pid", "pid_started")        # the stage's process and its start time (docs/designs/durable-runs.md R8)
-RUN_COLUMNS_ADDED = ("workflow_id", "plan_id")          # P2d: a run made for a workflow, and the plan entry of a child
+RUN_COLUMNS_ADDED = ("workflow_id", "plan_id",          # P2d: a run made for a workflow, and the plan entry of a child
+                     "sent_back_from", "start_commit")  # docs/designs/send-back.md section 3: the run this one goes on from, and the branch's tip at its start
 
 
 class StoreError(RuntimeError):
@@ -418,8 +419,9 @@ class Store:
         self.db.close()
 
     def start_run(self, run_id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, trigger="owner",
-                  workflow_id=None, plan_id=None):
-        """Insert the run, which is the claim on the task; ActiveRun when the task already has an active one."""
+                  workflow_id=None, plan_id=None, start_commit=None, sent_back_from=None, events=()):
+        """Insert the run, which is the claim on the task; ActiveRun when the task already has an active one. `start_commit` is the branch's tip
+        (`base_commit` when not given). `events` are (kind, data, run id) written in the same transaction as the row."""
         try:
             with self.transaction():
                 self.db.execute("INSERT INTO runs (id, project, task_ref, task_snapshot, author, worktree, branch, base_commit, started_at, phase)"
@@ -428,7 +430,10 @@ class Store:
                                  base_commit, self.now()))
                 if workflow_id:
                     self.db.execute("UPDATE runs SET workflow_id = ?, plan_id = ? WHERE id = ?", (workflow_id, plan_id, run_id))
+                self.db.execute("UPDATE runs SET start_commit = ?, sent_back_from = ? WHERE id = ?", (start_commit or base_commit, sent_back_from, run_id))
                 self.event("run_started", {"project": project, "task_ref": task_ref, "branch": branch, "trigger": trigger}, run_id)
+                for kind, data, of_run in events:
+                    self.event(kind, data, of_run)
         except sqlite3.IntegrityError:
             # the claim, not a reused run id or a missing column: the open run of this task is there to be seen
             if self.active_run(project, task_ref):
@@ -546,6 +551,11 @@ class Store:
 
     def runs_of(self, project, task_ref):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? ORDER BY started_at DESC, id DESC", (project, task_ref))]
+
+    def newest_run(self, project, task_ref):
+        """The run of the task that was made last, or None: by the order the rows were written, since two can start in one second and a clock can be set back."""
+        row = self.db.execute("SELECT * FROM runs WHERE project = ? AND task_ref = ? ORDER BY rowid DESC LIMIT 1", (project, task_ref)).fetchone()
+        return dict(row) if row else None
 
     def recent_ended(self, limit):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, id LIMIT ?", (int(limit),))]

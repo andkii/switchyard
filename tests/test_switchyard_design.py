@@ -2,6 +2,7 @@
 scratch repository with a bare remote.
 Run: python3 -m unittest discover -s tests -p "test_switchyard_design.py"
 """
+import dataclasses
 import http.client
 import json
 import os
@@ -655,6 +656,42 @@ class Children(DesignBase):
         self.assertNotEqual(run["branch"], self.state(wid)["design_branch"])        # a child is an ordinary run on its own branch
         self.assertEqual(self.r.store.scores_of(run["id"]), [])                     # the design rubric is not read for it
         self.assertEqual(self.state(wid)["state"], "implementing")                  # P2e-2 decides what a finished child means
+
+    def test_a_child_that_is_sent_back_stays_a_child_and_runs_the_implement_pipeline(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": "OPEN", "url": "https://github.com/example/repo/pull/7"}], f)
+        again = self.r.send_back(out["run_id"], "Handle the empty file")
+        self.assertIn("run_id", again, again)
+        self.r.join(again["run_id"], 60)
+        run = self.r.store.run(again["run_id"])
+        self.assertEqual((run["workflow_id"], run["plan_id"], run["outcome"]), (wid, "S1", "review_ready"))
+        self.assertEqual([s["name"] for s in self.r.store.stages(run["id"])], ["findings_fix", "review"])
+        view = self.r.run_view(run)                                             # the implement pipeline's caps, not those of the task's kind
+        self.assertEqual((view["stage"]["caps"], view["run_caps"]), ({"turns": 25, "seconds": 900}, {"turns": 215, "seconds": 9900}))
+        self.r.config = dataclasses.replace(self.r.config, workflows={})
+        refused = self.r.send_back(again["run_id"], "Again")
+        self.assertEqual(refused.get("refused"), "pipeline", refused)
+        self.assertIn("no implement phase", refused["message"])
+
+    def test_the_view_of_a_design_run_has_the_caps_of_the_design_pipeline(self):
+        view = self.r.run_view(self.r.store.run(self.start()["run_id"]))
+        self.assertEqual((view["stage"]["caps"], view["run_caps"]), ({"turns": 20, "seconds": 600}, {"turns": 200, "seconds": 6000}))
+
+    def test_a_revision_is_claimed_under_the_lock_of_the_worktrees_it_reuses(self):
+        wid = self.start()["workflow_id"]
+        self.view(comments=["Please cut S2."])
+        original, held = self.r.store.start_run, []
+
+        def start_run(*args, **kw):
+            held.append(self.r.worktree_lock.locked())
+            return original(*args, **kw)
+        self.r.store.start_run = start_run
+        self.r.join(self.flows.request_changes(wid, "Cut S2.")["run_id"], 60)
+        self.assertEqual(held, [True])
 
     def test_a_child_waits_for_its_dependencys_merged_pr(self):
         wid, _ = self.approved()

@@ -160,10 +160,13 @@ class OwnerActions(RunnerBase):
         project = self.projects[run["project"]]
         if not os.path.isdir(run["worktree"]):
             return {"error": "the worktree is already gone"}
-        try:
-            githost.remove_worktree(project.repo, run["worktree"])
-        except githost.GitHostError as err:
-            self.store.failure("git_error", {"what": "remove worktree", "error": str(err)}, run_id)
-            return {"error": str(err)}
+        with self.worktree_lock:         # a send-back claims the same path under it (docs/designs/send-back.md B12); not `lock`, which `stop` and the stages wait for
+            if any(r["worktree"] == run["worktree"] for r in self.store.runs(active_only=True)):
+                return {"error": "an active run uses this worktree; stop it first"}
+            try:
+                githost.remove_worktree(project.repo, run["worktree"])
+            except githost.GitHostError as err:
+                self.store.failure("git_error", {"what": "remove worktree", "error": str(err)}, run_id)
+                return {"error": str(err)}
         self.event("owner_action", {"action": "remove worktree", "path": run["worktree"]}, run_id)
         return {"removed": run["worktree"]}
