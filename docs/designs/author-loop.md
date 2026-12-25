@@ -27,10 +27,13 @@ From the Claude Code documentation (settings reference and the sandbox pages at 
 | # | Decision | Why |
 |---|---|---|
 | L1 | A write stage may declare `shell = true`. It gets `Bash`, inside Claude Code's sandbox, with settings that Switchyard writes: `failIfUnavailable`, `allowUnsandboxedCommands = false`, `autoAllowBashIfSandboxed`, `strictAllowlist`. No role list can allow `Bash` by itself: `enforce.forbidden` is unchanged. | One named way to get a shell, always with its boundary. |
-| L2 | The sandbox denies reading the credential paths of `gh`, git and SSH, and denies writing `<repo>/.git/hooks` and `<repo>/.git/config`. No domain is allowed unless the project names it. | Without network and without the login the shell cannot push or merge. Switchyard runs `git` in the main checkout, so planted hooks or config would run outside the sandbox. |
-| L3 | A project may name `unsandboxed` command patterns (for Docker: `docker compose *`). The setting is guarded and the page says that such a command can do anything the owner's user can, Docker included (which is root on the machine). | A project that develops in containers has no sandboxed way to run its tests. The owner chooses this per project; it is never a default. |
+| L2 | The sandbox denies reading Switchyard's state directory (API token, stored tracker credentials, run store), its configuration directory, and the credential paths of `gh`, git and SSH. It denies writing `<repo>/.git/hooks`, `<repo>/.git/config`, the hooks directory and `.claude/settings*` in both trees. No domain is allowed unless the project names it. | The `Read` and `Edit` deny rules of `enforce.deny_rules` do not bind a shell, so the sandbox must repeat them. Without network and login the shell cannot push or merge, and Switchyard runs `git` in the main checkout, where planted hooks or config would run unsandboxed. |
+| L3 | A project may set `docker = true`, which runs `docker compose *`, and no other command, outside the sandbox. Switchyard itself adds the allow entry for it (`enforce.forbidden` keeps refusing `docker` in a role list). The setting is guarded and the page says that it gives the agent everything the owner's user has, and root, so push and merge too. | A project that develops in containers has no sandboxed way to run its tests. The owner chooses this per project; it is never a default. |
 | L4 | A later write stage may declare `continues = "<stage>"`. It resumes that stage's session with its own prompt. A read stage can never declare it, so a review stays cold (D10). | The author already knows the code. |
 | L5 | The test step is unchanged. Switchyard still runs the tests after each write stage and decides the outcome from its own run, not from what the agent says. | An agent's report that tests passed is not evidence. |
+| L7 | A stage with a shell is told so: the sentences that say it cannot run tests (`prompts/author.md`, `{test_output}` before the first test run) are replaced for it. | Otherwise the agent follows its prompt and never runs them. |
+| L8 | `continues` resumes the named stage's session with the model, effort and plugins that stage started with. In a derived pipeline that has no such stage (a sent-back run), the stage starts a new session. | A send-back removes the author stage. |
+| L9 | `[projects.shell]` and the generated sandbox settings are part of the selftest marker, and the selftest runs under them. | A changed boundary must be tested before it is used. |
 | L6 | `deliver` is unchanged. The new pipeline is added beside it. | A comparison needs both. |
 
 ## 4. Data model
@@ -44,7 +47,7 @@ class StageSpec:            # two fields added to the existing class
 @dataclass(frozen=True)
 class ShellSettings:        # Project.shell, table [projects.shell], guarded
     allowed_domains: tuple[str, ...] = ()
-    unsandboxed: tuple[str, ...] = ()     # command patterns run outside the sandbox (L3)
+    docker: bool = False                  # `docker compose *` runs outside the sandbox (L3)
 ```
 
 Refused when the config is loaded: `shell` or `continues` on a read stage; `continues` naming a stage that is missing, later, not a write stage, or of another agent; `shell` on an agent whose driver is not `claude`.
@@ -56,8 +59,8 @@ run_caps = { turns = 300, seconds = 9900 }
 stages = [
   { name = "author",        role = "write", agent = "author", prompt = "prompts/author.md",      caps = { turns = 80, seconds = 3600 }, asks = true, shell = true },
   { name = "defect_review", role = "read",  agent = "claude", prompt = "prompts/review.md",      caps = { turns = 25, seconds = 900 } },
-  { name = "fix",           role = "write", agent = "author", prompt = "prompts/fix.md",         caps = { turns = 40, seconds = 1800 }, when = "on_findings", shell = true, continues = "author" },
-  { name = "final_check",   role = "read",  agent = "claude", prompt = "prompts/final_check.md", caps = { turns = 25, seconds = 900 }, when = "on_findings" },
+  { name = "fix",           role = "write", agent = "author", prompt = "prompts/fix.md",         caps = { turns = 40, seconds = 1800 }, when = "on_findings", shell = true, continues = "author", asks = true },
+  { name = "final_check",   role = "read",  agent = "claude", prompt = "prompts/criteria.md",    caps = { turns = 25, seconds = 900 }, when = "after_fix" },
 ]
 ```
 
@@ -65,7 +68,7 @@ stages = [
 
 ## 5. What the shell changes in S§10
 
-S§10 keeps `git push`, `git config` and `gh` out of the tool lists. With a shell that list no longer says what the agent can run. The boundary becomes the sandbox (network, credential reads, writes) plus the guard plugin and the deny rules as a second layer. With an `unsandboxed` pattern there is no boundary for those commands.
+S§10 keeps `git push`, `git config` and `gh` out of the tool lists. With a shell that list no longer says what the agent can run. The boundary becomes the sandbox (network, credential reads, writes) plus the guard plugin and the deny rules as a second layer. With `docker = true` there is no boundary at all, since Docker is root. This is an exception to the repository rule against adding a path by which an agent could push, merge or reach the tracker, and only the owner can grant it (Q1). The shell can also write the rest of the shared `.git`, other branches' refs included, because `git commit` needs it.
 
 GitHub branch protection does not close the gap by itself: it binds other logins, and the owner's own login is exempt where "enforce for administrators" is off, as it is on this repository today.
 
@@ -79,12 +82,13 @@ Each is unknown today, and a failed one changes the design.
 2. Does `git commit` work in a run's worktree with `.git/hooks` and `.git/config` denied?
 3. Do `gh`, `git push` and reading the `gh` login fail from inside the shell?
 4. Do this repository's tests, which use `bubblewrap` themselves and bind local ports, run inside the sandbox?
-5. Does an `unsandboxed` pattern match `docker compose` when the agent writes it with variables in front or in a pipeline?
+5. Does `docker compose` run outside the sandbox under `--permission-prompts none` with Switchyard's allow entry, also with variables in front or in a pipeline?
 6. `socat` is not installed on the owner's machine; the sandbox needs it.
+7. Does reading each path of L2 fail from the shell, and can a settings file in the worktree widen the generated sandbox settings?
 
 ## 7. Comparison
 
-- Five tasks of different size, each run through both pipelines from the same base commit, the same model and effort.
+- Five tasks of different size, each run through both pipelines from the same base commit, with the same model and effort set on every stage of both.
 - Per run: cost, wall time, outcome, turns, and the number of important findings an outside `/code-review medium` then confirms.
 - `deliver_loop` replaces `deliver` as the default only if it has no more confirmed important findings in total, and costs or takes less. Anything else is reported to the owner with the numbers. Five tasks show a large difference and not a small one.
 
@@ -94,6 +98,6 @@ S1 the spike of section 6. S2 `shell` and the generated sandbox settings, with t
 
 ## 9. Questions for the owner
 
-- **Q1. Sandboxed shell by default, unsandboxed only for named patterns?** *Recommendation:* yes (L1 to L3). The alternative is a shell with no sandbox, as in a session you start yourself: simpler and works with every tool, but a run nobody watches can then push and merge.
+- **Q1. Sandboxed shell by default, unsandboxed only for named patterns?** *Recommendation:* yes (L1 to L3), with `docker = true` only for a project that needs it. The alternative is a shell with no sandbox, as in a session you start yourself: simpler and works with every tool, but a run nobody watches can then push and merge.
 - **Q2. Drop `criteria_check` in the new pipeline?** *Recommendation:* yes, as above. Keeping it would isolate the effect of the shell and the continued session, at the price of testing something other than what was proposed.
 - **Q3. Is a separate `run_tests` tool (SWYD-83) still wanted?** *Recommendation:* decide after the spike. If the sandbox runs a project's tests, the tool adds nothing.
