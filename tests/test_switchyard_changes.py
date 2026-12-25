@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 CHANGES = pathlib.Path(__file__).resolve().parent.parent / "changes"
 
@@ -33,7 +34,8 @@ class Entries(unittest.TestCase):
 class Merge(unittest.TestCase):
     def test_two_branches_that_each_add_their_own_file_merge_with_no_conflict(self):
         with tempfile.TemporaryDirectory() as repo:
-            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}      # no signing or hooks of the machine
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}       # a GIT_DIR of a hook would aim git elsewhere
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")             # no signing or hooks of the machine
 
             def git(*args):
                 done = subprocess.run(["git", "-C", repo, "-c", "user.name=a", "-c", "user.email=a@example.test", *args],
@@ -56,6 +58,13 @@ class Merge(unittest.TestCase):
             for key in ("EX-1", "EX-2"):
                 git("merge", "-q", "--no-ff", "--no-edit", key)
             self.assertEqual(sorted(os.listdir(os.path.join(repo, "changes"))), ["EX-1.md", "EX-2.md", "README.md"])
+
+    def test_a_git_dir_of_the_caller_is_not_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = os.path.join(tmp, "other.git")
+            with mock.patch.dict(os.environ, {"GIT_DIR": other}):
+                self.test_two_branches_that_each_add_their_own_file_merge_with_no_conflict()
+            self.assertFalse(os.path.exists(other))
 
 
 if __name__ == "__main__":
