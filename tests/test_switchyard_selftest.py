@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from switchyard.configuration import config, init
 from switchyard.cli import doctor
 from switchyard.agents import selftest  # noqa: E402
+from switchyard.agents.drivers import claude
 from test_switchyard_runs import raw_config  # noqa: E402
 
 FAKE = '''
@@ -322,6 +323,10 @@ class Selftest(Base):
     def test_a_usage_limit_without_a_reset_time_says_so(self):
         self.set("mode", "limited_no_reset")
         self.assertIn("refused by the usage limit (five_hour window), which gave no reset time; You have hit your limit", self.run_selftest()[1])
+
+    def test_an_error_result_with_no_text_does_not_give_success_as_the_reason(self):
+        read = claude.StageRead(saw_result=True, is_error=True, subtype="success")
+        self.assertEqual(selftest.stage_error(read, 1, ""), "exited 1: no result line and nothing on stderr")
 
     def test_a_stage_that_exits_0_with_an_error_result_fails(self):
         self.set("mode", "error_exit_0")

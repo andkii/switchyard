@@ -336,7 +336,7 @@ def marker_current(config):
 def stage_error(read, code, stderr):
     """Why a stage ended with an error. The reason can be in the stream on stdout alone, with nothing on stderr."""
     how = f"exited {code}" if code else "ended with an error"
-    said = [(read.text.strip() or read.subtype or "")[-300:]]
+    said = [(read.text.strip() or (read.subtype if read.subtype != "success" else "") or "")[-300:]]     # "success" is no reason
     if read.limited and read.is_error:                  # an unknown status alone is no refusal (claude.rate_limited)
         until = (time.strftime("resets at %Y-%m-%d %H:%M", time.localtime(read.limited_until)) if read.limited_until is not None
                  else "gave no reset time")
