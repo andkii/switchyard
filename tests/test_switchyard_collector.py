@@ -395,6 +395,20 @@ class Failures(unittest.TestCase):
             c.run_source("hand_sessions")
         self.assertEqual(self.store.failing_sources(), [])
 
+    def test_a_source_that_never_failed_logs_no_recovery_when_the_failing_ones_could_not_be_read(self):
+        c = self.collector_of(mock.Mock(side_effect=[[], RuntimeError("A"), []]), None)
+        with mock.patch.object(self.store, "failing_sources", return_value=None):
+            c.record_in(self.store)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            c.run_source("hand_sessions")
+        self.assertNotIn("source recovered", out.getvalue())
+        self.assertEqual(c.failing, {})
+        with contextlib.redirect_stderr(out):
+            c.run_source("hand_sessions")
+            c.run_source("hand_sessions")
+        self.assertEqual(out.getvalue().count("source recovered: hand_sessions"), 1, out.getvalue())   # one that did fail
+
     def test_a_held_back_source_error_does_not_wait_for_the_database(self):
         out = io.StringIO()
         with contextlib.redirect_stderr(out):

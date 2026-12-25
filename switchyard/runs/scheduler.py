@@ -25,7 +25,8 @@ OBSERVE_EVERY_S = 300           # a run's PR is looked at at most this often
 AWAIT_DAYS = 30                 # a run that ended longer ago is not counted as awaiting the owner
 DAY_S = 86400
 TASK_GATES = {"is_ready", "pipeline", "criteria", "claim"}
-PROJECT_GATES = {"project", "selftest", "hooks_path", "fetch", "gh_remote"}
+PROJECT_GATES = {"project", "selftest", "hooks_path", "fetch"}
+PR_GATES = {"gh_remote"}        # holds for the project's tasks that end with a pull request, not for its report tasks
 AGENT_GATES = {"usage", "concurrency"}
 
 
@@ -305,12 +306,12 @@ class Scheduler:
             return
         candidates = self.candidates()
         candidates.sort(key=lambda c: self.attempted.get(c[0], 0))                      # least recently attempted first; stable otherwise
-        skip_projects, skip_authors, attempts = set(), set(), 0
+        skip_projects, skip_prs, skip_authors, attempts = set(), set(), set(), 0
         for key, project_id, task in candidates:
             if attempts >= PER_TICK or free <= 0:
                 break
             project = self.runner.projects[project_id]
-            if project_id in skip_projects or project.author in skip_authors:
+            if project_id in skip_projects or project.author in skip_authors or (project_id in skip_prs and self.opens_pr(project, task)):
                 continue
             with self.lock:
                 if self.read_state()["paused"] or self.stopped.is_set():
@@ -335,10 +336,17 @@ class Scheduler:
                 continue
             if gate in PROJECT_GATES:
                 skip_projects.add(project_id)
+            elif gate in PR_GATES:
+                skip_prs.add(project_id)
             elif gate in AGENT_GATES:
                 skip_authors.add(project.author)
             else:                               # restarting, start, a gate not in the table: the server's, so the tick ends
                 return
+
+    def opens_pr(self, project, task):
+        """Whether the listed task's pipeline ends with a pull request. False for a kind that names no pipeline: `dispatch` says why."""
+        pipeline = self.config.pipelines.get(task.get("kind") or project.default_kind)
+        return pipeline is not None and pipeline.opens_pr
 
     def candidates(self):
         """[(key, project id, task)] of the ready tasks of the projects with auto_dispatch that pass the loop guard."""

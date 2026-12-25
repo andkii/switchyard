@@ -68,6 +68,7 @@ class Collector:
         # key -> whether its recovery was recorded; set by `record_in`, None without a store
         self.recovered: Callable[[str], bool] | None = None
         self.unrecorded: set[str] = set()     # keys whose last recovery could not be written: the store still holds their old error
+        self.assumed: set[str] = set()        # keys in `failing` only because the store could not say: not known to have failed
 
     def record_in(self, store):
         """Keep the failures in `store`. The sources it has as failing are taken as failing here too, so that the first good
@@ -80,6 +81,7 @@ class Collector:
         stored = store.failing_sources()
         if stored is None:          # not known (the store logged why): each may be failing, so its first good read forgets its error
             self.failing.update({key: None for key in keys})
+            self.assumed.update(keys)
             return
         for key in stored:
             if key in keys:
@@ -95,6 +97,7 @@ class Collector:
         A recovery that was not stored is written before any later error of the key is reported.
         Not to be called while holding `cond`: the report writes the store, whose writes call `poke`."""
         if error is not None:
+            self.assumed.discard(key)             # it has failed now: its recovery is one
             if key in self.unrecorded and self.recovered is not None:       # the recovery before this error is written first
                 if not self.recovered(key):
                     self.failing[key] = None          # the old error would pass for this one: tried again at the next round
@@ -108,7 +111,9 @@ class Collector:
             if self.recovered is None or self.recovered(key):
                 del self.failing[key]
                 self.unrecorded.discard(key)
-                LOG.info(f"source recovered: {key}")
+                if key not in self.assumed:
+                    LOG.info(f"source recovered: {key}")
+                self.assumed.discard(key)
             else:
                 self.failing[key] = None          # not written: tried again at the next round, good or not
                 self.unrecorded.add(key)

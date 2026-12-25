@@ -289,7 +289,7 @@ class GhRemote(Base):
         self.assertEqual((self.records(), r.store.runs()), ([], []))
         worktrees = os.path.join(self.repo, ".claude", "worktrees")
         self.assertEqual([n for n in (os.listdir(worktrees) if os.path.isdir(worktrees) else []) if n.startswith("run-")], [])
-        self.assertIn("gh_remote", scheduler.PROJECT_GATES)          # the scheduler leaves the project's other tasks alone too
+        self.assertIn("gh_remote", scheduler.PR_GATES)               # the scheduler leaves the project's other PR tasks alone too
 
     def test_a_pipeline_that_opens_no_pull_request_does_not_ask_gh(self):
         self.gh_says(self.UNKNOWN_HOST)

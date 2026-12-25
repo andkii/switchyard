@@ -340,7 +340,8 @@ One `Scheduler` in `switchyard/scheduler.py` with a thread that calls `tick(now)
 | Gate | Scope | The tick |
 |---|---|---|
 | `is_ready` (including a tracker read failure), `pipeline`, `criteria`, `claim` | the task | skips the task |
-| `project`, `selftest`, `hooks_path`, `fetch`, `gh_remote` | the project | skips the project for this tick |
+| `project`, `selftest`, `hooks_path`, `fetch` | the project | skips the project for this tick |
+| `gh_remote` | the project's tasks whose pipeline opens a pull request (by the listed kind, or `default_kind`) | skips those for this tick; its report tasks are attempted |
 | `usage`, `concurrency` | the author agent | skips every project of that author for this tick |
 | `restarting`, `start`, a gate not in this table | the server | ends the tick, records nothing |
 
