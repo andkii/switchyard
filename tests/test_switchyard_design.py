@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from switchyard.agents import selftest
 from switchyard.core import logs
 from switchyard.integrations import githost, tracker
-from switchyard.runs import scheduler, verdict, workflow
+from switchyard.runs import runner, scheduler, verdict, workflow
 from switchyard import web  # noqa: E402
 from switchyard.runs.store import StoreError  # noqa: E402
 from test_switchyard_runner import Api, Base, FAIL, NAMES, PASS, TURN_CAPPED, pipelines, task  # noqa: E402
@@ -98,6 +98,18 @@ class FixRound(DesignBase):
         posted = [c["argv"][-1] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
         self.assertTrue(any("review `review`" in c for c in posted) and any("review `final_check`" in c for c in posted))
         self.assertTrue(any("author reply `fix`" in c for c in posted))              # what the author left open is on the pull request
+
+    def test_the_authors_reply_is_posted_when_the_usage_limit_cut_the_fix_off(self):
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"texts": [FINDINGS, PASS + SCORES]},
+                       "fix": {"limit_status": "rejected", "window": "five_hour", "resets_at": 1, "is_error": True, "exit": 1, "commit": False},
+                       "answer": {"text": "Left open: the size of S2."}})
+        with mock.patch.object(runner, "LIMIT_MARGIN_S", 0):
+            out = self.start()
+        self.assertEqual([(s["name"], s["status"]) for s in self.r.store.stages(out["run_id"])],
+                         [("design", "succeeded"), ("review", "succeeded"), ("fix", "failed"), ("answer:fix", "succeeded"), ("final_check", "succeeded")])
+        posted = [c["argv"][-1] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
+        self.assertEqual([c for c in posted if "Left open: the size of S2." in c and "author reply" in c], [c for c in posted if "author reply" in c])
+        self.assertEqual(len([c for c in posted if "author reply" in c]), 1)
 
     def test_no_findings_no_fix_round(self):
         self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS + SCORES}})

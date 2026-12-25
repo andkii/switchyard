@@ -321,7 +321,12 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
         return self.send_json(200, out)
 
     def usage_refusal(self):
-        """Why the usage gate refuses a Claude session now, or None. Readings older than max_age_s count as unknown (D11)."""
+        """Why the usage gate refuses a Claude session now, or None. A usage-limit refusal the runner still waits out refuses (usage-limit.md U3);
+        for the ceilings, readings older than max_age_s count as unknown (D11)."""
+        runner = self.server.runner
+        refusal = runner.limit_refusal("claude") if runner is not None else None
+        if refusal:
+            return refusal
         usage = self.server.collector.config.usage
         _, state = self.server.collector.snapshot()
         for r in state["usage"]:

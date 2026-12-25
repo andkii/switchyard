@@ -6,6 +6,7 @@ A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (sto
 
 import os
 import threading
+import time
 import uuid
 from dataclasses import asdict
 
@@ -19,16 +20,20 @@ class Gates(RunnerBase):
     # --- usage -------------------------------------------------------------------------------------------------
 
     def usage_readings(self, agent):
-        """Newest reading per window for `agent`: our own rate_limit_events (newest `usage` event) and the collector's."""
+        """Newest reading per window for `agent`: our own rate_limit_events (newest `usage` event) and the collector's. Newest by when the figure
+        was printed, where that is known: a stage that ends later may bring an older one."""
         newest = {}
+
+        def seen(r):
+            return r.get("printed_at", r["observed_at"])
         for e in self.store.events(kind="usage", limit=200):
             r = e["data"]
-            if r.get("agent") == agent and (r["window"] not in newest or r["observed_at"] >= newest[r["window"]]["observed_at"]):
+            if r.get("agent") == agent and (r["window"] not in newest or seen(r) >= seen(newest[r["window"]])):
                 newest[r["window"]] = r
         if self.collector is not None:
             _, state = self.collector.snapshot()
             for r in state["usage"]:
-                if r["agent"] == agent and (r["window"] not in newest or r["observed_at"] > newest[r["window"]]["observed_at"]):
+                if r["agent"] == agent and (r["window"] not in newest or seen(r) > seen(newest[r["window"]])):
                     newest[r["window"]] = r
         return newest
 
@@ -66,9 +71,45 @@ class Gates(RunnerBase):
                 return new_model or model, new_effort or effort, reason
         return model, effort, "base"
 
+    def limited(self, agent):
+        """{window, until} of the usage-limit refusal `agent` still waits out, else None (docs/designs/usage-limit.md U2 to U4). A `stage_limited`
+        of the agent is in force until its `until`, or until a newer reading of its window is under 100 %; readings of any age count. Of several
+        in force (runs refused side by side, in different windows) the latest `until` is the one waited for."""
+        def lifts(reading, event):
+            if reading is None or reading["used_pct"] >= 100:
+                return False
+            if "printed_at" in reading:
+                return reading["printed_at"] > event["at"]
+            # a status line stamps its file when it is drawn, over figures of the session's last answer: only a new window is news there
+            return reading["observed_at"] > event["at"] and reading["resets_at"] > (event["data"].get("resets_at") or 0)
+        now = self.clock()
+        ahead = [e for e in self.store.events(kind="stage_limited", limit=200) if e["data"].get("agent") == agent and e["data"]["until"] > now]
+        if not ahead:
+            return None
+        readings, held = self.usage_readings(agent), []
+        for event in ahead:
+            if not lifts(readings.get(event["data"]["window"]), event):
+                held.append(event["data"])
+        if not held:
+            return None
+        last = max(held, key=lambda data: data["until"])
+        return {"window": last["window"], "until": last["until"]}
+
+    def limit_refusal(self, agent):
+        """Why no session of `agent` may start while it is `limited`, else None: asked by a stage, a dispatch and the Ask box."""
+        limit = self.limited(agent)
+        if limit is None:
+            return None
+        until = time.strftime("%Y-%m-%d %H:%M", time.localtime(limit["until"]))
+        return f"{agent} was refused by the usage limit ({limit['window'] or 'unnamed'} window): no session until {until}"
+
     def usage_gate(self, agent):
-        """None when a stage of `agent` may start; else the reason. D11: at or over the ceiling refuses; with no reading, or only
-        old ones, at most one stage of the agent runs at a time (that stage's own rate_limit_event is the next reading)."""
+        """None when a stage of `agent` may start; else the reason. A usage-limit refusal still in force refuses first (usage-limit.md U3). D11:
+        at or over the ceiling refuses; with no reading, or only old ones, at most one stage of the agent runs at a time (that stage's own
+        rate_limit_event is the next reading)."""
+        refusal = self.limit_refusal(agent)
+        if refusal:
+            return refusal
         usage = self.config.usage
         fresh = self.fresh_readings(agent, usage)
         for window, r in fresh.items():

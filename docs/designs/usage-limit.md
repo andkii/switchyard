@@ -53,7 +53,7 @@ class StageRead:
     limited_until: int | None = None   # its resetsAt; None: no refusal, or no usable time
 
 # runs/runner/gates.py
-def limited(self, agent) -> dict | None:       # {window, until} of the newest stage_limited still in force, else None
+def limited(self, agent) -> dict | None:       # {window, until} of the stage_limited in force with the latest until, else None
 ```
 
 | Event | Level | Data |
@@ -61,13 +61,13 @@ def limited(self, agent) -> dict | None:       # {window, until} of the newest s
 | **new** `stage_limited` | warn, kept | `seq`, `name`, `agent`, `window`, `resets_at`, `until` |
 | `owner_action` | as now | `{action: "try_now", agent}`: a `stage_limited` older than it is not in force |
 
-`limited` reads the newest `stage_limited` of the agent. It is in force when `until` is ahead, no later `try_now` names the agent, and no reading of the same window observed after it is under 100 %.
+A `stage_limited` of the agent is in force when its `until` is ahead, no later `try_now` names the agent, and no reading of the same window printed after it is under 100 %. A stage is read at its end, so its reading may be older than the refusal of a stage beside it: `printed_at` (the `written_at` of the log line) says how old the figure is, and the newest reading of a window is chosen by it. A reading without it (the status-line snapshot, whose time is that of the drawing and not of the figure) ends the wait only when its `resets_at` is later than that of the refusal; a reset redeemed early that keeps the same `resets_at` is seen only when a stage that is still running prints a figure, else it needs Try now. A refusal that a later line of the same stage takes back (the window is allowed again) is no refusal. `limited` answers with the one in force that has the latest `until`: two runs may be refused side by side in different windows, and a later, shorter wait does not replace a longer one.
 
 ## 4. Flow
 
 ```
 end_stage (a live stage, and one finalised from its log: one decision for both)
-  read.limited and an error result, limited_until known, fewer than CUT_OFFS_MAX cut-offs of this stage?
+  read.limited and an error result, limited_until known, this cut-off of the stage not the CUT_OFFS_MAX-th?
     no  -> `capped`, as now
     yes -> one transaction: the row with all its figures, status failed, output LIMITED
                             the position back at this stage, pending_answer = LIMITED_PROMPT
@@ -122,7 +122,7 @@ The waiting stage has a row `queued` and no process. Before L1 its text was gone
 | Piece | What | Depends on |
 |---|---|---|
 | L1 (built, SWYD-67) | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last four rows) | nothing |
-| L2 | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5) | L1 |
+| L2 (built, SWYD-69) | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5). `limited` ends by the time and by a newer reading (U4's first half); `try_now` has no writer until L3, which adds both | L1 |
 | L3 | The page line, the ticket comment and Try now (U4, U7) | L2 |
 | L4 (built, SWYD-68) | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
 

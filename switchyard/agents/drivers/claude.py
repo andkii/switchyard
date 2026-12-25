@@ -2,6 +2,7 @@
 
 Shapes read from Claude Code 2.1.347 (docs/research/agent-orchestrators.md section 1.3 and section 7).
 """
+import datetime
 import glob
 import json
 import os
@@ -421,6 +422,8 @@ class StageRead:
     turns: int | None = None
     text: str = ""
     limited: bool = False                # a rate_limit_event refused the call (see rate_limited below)
+    limited_window: str | None = None    # rateLimitType of the refusal, known window or not
+    limited_until: int | None = None     # its resetsAt (unix s); None: no refusal, or no usable time
     readings: tuple = ()                 # UsageReading dicts from the newest rate_limit_event
     input_tokens: int | None = None      # the counts and the cost of the result line (SWYD-36); None when the line does not say
     output_tokens: int | None = None
@@ -430,8 +433,10 @@ class StageRead:
 
 
 def usage_readings(message, observed_at):
-    """UsageReading dicts from one `rate_limit_event` line. `utilization` is a fraction (R§7.1): 0.63 is 63 %."""
+    """UsageReading dicts from one `rate_limit_event` line. `utilization` is a fraction (R§7.1): 0.63 is 63 %. `observed_at` is when the stage was
+    read, at its end; `printed_at`, there when the line says when it was written, is how old the figure is: which of two is the newer is told by it."""
     info = message.get("rate_limit_info")
+    printed = printed_at(message)
     windows = info.get("unifiedWindows") if isinstance(info, dict) else None
     out = []
     for name in WINDOWS:
@@ -440,10 +445,18 @@ def usage_readings(message, observed_at):
             continue
         try:
             out.append({"agent": "claude", "window": name, "used_pct": round(float(w["utilization"]) * 100, 4),
-                        "resets_at": int(w["resetsAt"]), "source": "claude_rate_limit_event", "observed_at": int(observed_at)})
+                        "resets_at": int(w["resetsAt"]), "source": "claude_rate_limit_event", "observed_at": int(observed_at), **({} if printed is None else {"printed_at": printed})})
         except (KeyError, TypeError, ValueError):
             continue
     return out
+
+
+def printed_at(message):
+    """The unix time of a line's `written_at` (ISO 8601; every `rate_limit_event` of Claude Code 2.1.349 to 2.1.358 has one), or None."""
+    try:
+        return int(datetime.datetime.fromisoformat(message["written_at"]).timestamp())
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 def rate_limited(message):
@@ -452,6 +465,22 @@ def rate_limited(message):
     info = message.get("rate_limit_info")
     status = info.get("status") if isinstance(info, dict) else None
     return isinstance(status, str) and status not in ("allowed", "allowed_warning")
+
+
+def allowed_again(info, window):
+    """Whether a later `rate_limit_info` says that the refused `window` is allowed: as the window the line is about, or in `unifiedWindows`."""
+    if info.get("status") not in ("allowed", "allowed_warning"):
+        return False
+    windows = info.get("unifiedWindows")
+    entry = windows.get(window) if isinstance(windows, dict) else None
+    return info.get("rateLimitType") == window or (isinstance(entry, dict) and entry.get("status") in ("allowed", "allowed_warning"))
+
+
+def refusal(info):
+    """(window, reset time) of a refusing `rate_limit_info` (its `rateLimitType` and `resetsAt`, R§7.1); either is None when the line does not say."""
+    window, until = info.get("rateLimitType"), info.get("resetsAt")
+    usable = isinstance(until, (int, float)) and not isinstance(until, bool) and 0 < until < float("inf")
+    return window if isinstance(window, str) else None, int(until) if usable else None
 
 
 def read_stage(lines, observed_at=None):
@@ -477,7 +506,11 @@ def read_stage(lines, observed_at=None):
             readings = usage_readings(message, now)
             if readings:
                 read.readings = tuple(readings)
-            read.limited = read.limited or rate_limited(message)
+            if rate_limited(message):                  # the newest refusal is the one that is waited for
+                read.limited = True
+                read.limited_window, read.limited_until = refusal(message["rate_limit_info"])
+            elif read.limited and isinstance(message.get("rate_limit_info"), dict) and allowed_again(message["rate_limit_info"], read.limited_window):
+                read.limited, read.limited_window, read.limited_until = False, None, None       # the session went on: an error after this is another one
         elif kind == "result":
             read.saw_result = True
             read.subtype = subtype if isinstance(subtype, str) else None

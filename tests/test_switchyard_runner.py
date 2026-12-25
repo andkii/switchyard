@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -v
 import contextlib
 import copy
 import dataclasses
+import datetime
 import http.client
 import io
 import json
@@ -88,7 +89,8 @@ if kind in ("author", "fix") and b.get("commit", True):
 for path in b.get("loose", []):                                # written after the commit: never added
     open(path, "w").write("loose\n")
 util = b.get("util", 0.2)
-print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": b.get("limit_status", "allowed"), "unifiedWindows": {
+refused = {k: b[v] for k, v in (("rateLimitType", "window"), ("resetsAt", "resets_at")) if v in b}    # what a refusing event names
+print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": b.get("limit_status", "allowed"), **refused, "unifiedWindows": {
     "five_hour": {"utilization": util, "resetsAt": 1900000000, "status": "allowed"},
     "seven_day": {"utilization": 0.1, "resetsAt": 1900100000, "status": "allowed"}}}}), flush=True)
 texts = b.get("texts")
@@ -97,6 +99,8 @@ result = {"type": "result", "subtype": b.get("subtype", "success"), "is_error": 
 if "usage" in b:
     result["usage"], result["total_cost_usd"] = b["usage"], b.get("cost")
 print(json.dumps(result), flush=True)
+if b.get("linger"):                                            # the result is written and the process does not exit
+    time.sleep(b["linger"])
 sys.exit(b.get("exit", 0))
 '''
 FAKE_GH = r'''
@@ -1549,9 +1553,11 @@ class OrphanStage(Base):
 
     def test_the_start_time_of_a_process_is_read_past_a_name_with_brackets(self):
         link = os.path.join(self.dir, "a b) c")
-        shutil.copy(shutil.which("sleep"), link)
-        proc = subprocess.Popen([link, "5"], start_new_session=True)
-        self.addCleanup(lambda: (proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL), proc.wait()))
+        # a copy of the shell, not of `sleep`: that is a multi-command binary on Ubuntu 26.04 (uutils), which exits at once under an unknown name
+        shutil.copy(shutil.which("sh"), link)
+        proc = subprocess.Popen([link, "-c", "read line"], stdin=subprocess.PIPE, start_new_session=True)        # `read` is a builtin: no other program runs
+        self.addCleanup(lambda: (proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL), proc.wait(), proc.stdin.close()))
+        self.assertIn("(a b) c)", self.proc_state(proc.pid))
         self.assertEqual(type(runner.process_start(proc.pid)), int, self.proc_state(proc.pid))
         self.assertEqual(runner.process_start(proc.pid), runner.process_start(proc.pid))
         os.killpg(proc.pid, signal.SIGKILL)
@@ -1734,13 +1740,13 @@ class Dying(Base):
                 die()
         r.store.done_step = done
 
-    def reopen(self, r, run_id, marker=True):
+    def reopen(self, r, run_id, marker=True, wait=30, **kw):
         """A second runner on the first one's database, which recovers: the next server."""
         r2 = runner.Runner(config.parse(copy.deepcopy(self.raw)), store.Store(os.path.join(self.dir, f"s{self.runners.index(r)}.db")),
-                           gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02)
+                           gh=os.path.join(self.bin, "gh"), marker_current=lambda: marker, usage_wait_s=0.05, poll_s=0.02, **kw)
         self.runners.append(r2)
         r2.recover()
-        r2.join(run_id, 30)
+        r2.join(run_id, wait)
         return r2
 
 
@@ -2456,6 +2462,263 @@ class MarkDone(Base):
 
 def asdict_task():
     return {"ref": "1", "key": "L-1", "title": "Task 1", "state": "Todo", "kind": "deliver"}
+
+
+REFUSED = {"limit_status": "rejected", "window": "five_hour", "resets_at": 1, "util": 1, "is_error": True, "exit": 1, "turns": 4,   # as the logs of
+           "text": "You've hit your limit", "usage": {"input_tokens": 6, "output_tokens": 2574}, "cost": 0.5}                             # real runs end
+
+
+class UsageLimit(Dying):
+    """A stage the plan's usage limit refuses is cut off, waits for the reset and goes on (docs/designs/usage-limit.md U1 to U3, U5). The runner's
+    clock is `time.time() + self.ahead`, so no test waits for the margin."""
+
+    def setUp(self):
+        super().setUp()
+        self.ahead = 0
+        self.behavior({"review": REFUSED, "answer": {"text": PASS}})
+
+    def clock(self):
+        return time.time() + self.ahead
+
+    def waits(self, r, run_id):
+        """Until the run has a `stage_limited` event and its continuation waits at the usage gate."""
+        deadline = time.monotonic() + 20
+        while not (r.store.events(run_id, "stage_limited") and run_id in r.active and r.active[run_id].at_gate):
+            self.assertLess(time.monotonic(), deadline, r.store.stages(run_id))
+            time.sleep(0.02)
+
+    def waiting(self, r):
+        run_id = r.dispatch("ex", "1")["run_id"]
+        self.waits(r, run_id)
+        return run_id
+
+    def goes_on(self, r, run_id):
+        self.ahead = 10 ** 6
+        r.join(run_id, 30)
+        return r.store.run(run_id)
+
+    def rows(self, r, run_id):
+        return [(s["name"], s["status"]) for s in r.store.stages(run_id)]
+
+    CONTINUED = [("author", "succeeded"), ("review", "failed"), ("answer:review", "succeeded")]
+
+    def test_a_refused_stage_is_cut_off_waits_and_its_session_is_continued(self):
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        run = r.store.run(run_id)
+        self.assertEqual((run["ended_at"], run["phase"], run["next_stage"], run["pending_answer"]), (None, "stages", 1, recovery.LIMITED_PROMPT))
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "failed"), ("answer:review", "queued")])
+        self.assertEqual(self.records("answer"), [])                                   # it waits
+        self.assertIn("refused by the usage limit", r.store.events(run_id, "dispatch_refused")[0]["data"]["message"])
+        self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r, run_id), self.CONTINUED)
+        cut = r.store.stages(run_id)[1]
+        self.assertEqual((cut["output"], cut["turns"], cut["input_tokens"], cut["output_tokens"], cut["cost_usd"]), (recovery.LIMITED, 4, 6, 2574, 0.5))
+        argv = self.records("review")[0]["argv"]
+        first = argv[argv.index("--session-id") + 1]
+        resumed = self.records("answer")[0]
+        self.assertEqual(resumed["argv"][resumed["argv"].index("--resume") + 1], first)
+        self.assertEqual(resumed["prompt"], recovery.LIMITED_PROMPT)
+        self.assertEqual([len(self.records(k)) for k in ("author", "review", "answer")], [1, 1, 1])
+        self.assertEqual([e["data"]["status"] for e in r.store.events(run_id, "stage_ended")], ["succeeded", "failed", "succeeded"])
+        pipeline = r.context(r.store.run(run_id))[2]
+        self.assertEqual(r.resume_point(dict(r.store.run(run_id), phase="stages", next_stage=2), pipeline), 2)     # a later death of the server can resume
+
+    def test_a_server_that_dies_inside_the_cut_off_stores_none_of_it_and_the_next_one_finalises_the_stage_from_its_log(self):
+        r = self.make(clock=self.clock)
+        write = r.store.event
+
+        def event(kind, data, *args, **kw):
+            if kind == "stage_limited":                  # inside the transaction: after the row and the position, before the commit
+                r.finish = lambda *a, **k: None          # a killed process runs no `finally`
+                r.store.set_position = lambda *a, **k: None
+                raise Died()
+            write(kind, data, *args, **kw)
+        r.store.event = event
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        run, review = r.store.run(run_id), r.store.stages(run_id)[1]
+        self.assertEqual((review["status"], review["output"], review["turns"]), ("running", None, None))
+        self.assertEqual((run["ended_at"], run["next_stage"], run["pending_answer"]), (None, 1, None))
+        self.assertEqual(r.store.events(run_id, "stage_limited"), [])
+        started = int(self.clock())
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)                                        # the reset (1) passed while the server was down
+        self.waits(r2, run_id)
+        run, review = r2.store.run(run_id), r2.store.stages(run_id)[1]
+        self.assertEqual((review["status"], review["output"], review["turns"], review["cost_usd"]), ("failed", recovery.LIMITED, 4, 0.5))
+        self.assertEqual((run["phase"], run["next_stage"], run["pending_answer"]), ("stages", 1, recovery.LIMITED_PROMPT))
+        data = r2.store.events(run_id, "stage_limited")[0]["data"]
+        self.assertEqual((data["seq"], data["name"], data["agent"], data["window"], data["resets_at"]), (2, "review", "claude", "five_hour", 1))
+        self.assertTrue(started + recovery.LIMIT_MARGIN_S <= data["until"] <= int(self.clock()) + recovery.LIMIT_MARGIN_S, data)
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r2, run_id), self.CONTINUED)
+        self.assertEqual([len(self.records(k)) for k in ("author", "review", "answer")], [1, 1, 1])
+
+    def test_a_refusal_in_an_unknown_window_waits_until_a_minute_after_its_reset(self):
+        reset = int(time.time()) + 3600
+        self.behavior({"review": dict(REFUSED, window="model_weekly", resets_at=reset), "answer": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        data = r.store.events(run_id, "stage_limited")[0]["data"]
+        self.assertEqual((data["window"], data["until"]), ("model_weekly", reset + recovery.LIMIT_MARGIN_S))
+        self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
+
+    def test_a_refusal_with_no_reset_time_or_beside_a_turn_cap_is_capped(self):
+        no_time = {k: v for k, v in REFUSED.items() if k != "resets_at"}
+        for refused in (no_time, dict(REFUSED, subtype="error_max_turns")):
+            with self.subTest(refused=refused):
+                self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file.")])
+                self.behavior({"review": refused})
+                r = self.make(clock=self.clock)
+                run, run_id = self.run_to_end(r)
+                self.assertEqual((run["outcome"], self.rows(r, run_id)[-1]), ("capped", ("review", "capped")))
+                self.assertEqual(r.store.events(run_id, "stage_limited"), [])
+
+    def test_the_fifth_cut_off_of_a_stage_is_capped(self):
+        self.behavior({"review": REFUSED, "answer": REFUSED})
+        r = self.make(clock=self.clock)
+        run_id = r.dispatch("ex", "1")["run_id"]
+        deadline = time.monotonic() + 40
+        while r.store.run(run_id)["ended_at"] is None:
+            self.assertLess(time.monotonic(), deadline, self.rows(r, run_id))
+            self.ahead += 1000                             # past each wait, and past the age of the refused stage's own readings
+            time.sleep(0.05)
+        r.join(run_id, 20)
+        self.assertEqual(r.store.run(run_id)["outcome"], "capped")
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "failed"), *[("answer:review", "failed")] * 3, ("answer:review", "capped")])
+        self.assertEqual(len(r.store.events(run_id, "stage_limited")), recovery.CUT_OFFS_MAX - 1)
+
+    def test_limited_holds_with_old_readings_and_ends_by_the_time_and_by_a_newer_reading(self):
+        start = int(time.time())
+        now = [start]
+        r = self.make(clock=lambda: now[0])
+        r.store.clock = lambda: now[0]
+
+        def reading(window, pct):
+            r.store.event("usage", {"agent": "claude", "window": window, "used_pct": pct, "resets_at": 2_000_000_000,
+                                    "source": "claude_rate_limit_event", "observed_at": int(now[0])})
+
+        def limited(window, until):
+            r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": window, "resets_at": until - 60, "until": until})
+
+        reading("five_hour", 100.0)
+        limited("five_hour", start + 10000)
+        now[0] = start + 5000                              # every reading is older than max_age_s
+        self.assertEqual(r.limited("claude"), {"window": "five_hour", "until": start + 10000})
+        self.assertIsNone(r.limited("codex"))
+        self.assertIn("refused by the usage limit (five_hour window)", r.usage_gate("claude"))
+        out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out["refused"], "usage", out)
+        self.assertIn("refused by the usage limit", out["message"])
+        reading("seven_day", 10.0)                         # another window says nothing about this one
+        reading("five_hour", 100.0)
+        self.assertIsNotNone(r.limited("claude"))
+        now[0] += 1
+        reading("five_hour", 40.0)                         # a reset the owner redeemed early
+        self.assertIsNone(r.limited("claude"))
+        self.assertIsNone(r.usage_gate("claude"))
+        limited("model_weekly", now[0] + 100)
+        now[0] += 99
+        self.assertIsNotNone(r.usage_gate("claude"))
+        now[0] += 1
+        self.assertIsNone(r.limited("claude"))
+        weekly, short = now[0] + 10000, now[0] + 100
+        limited("seven_day", weekly)
+        limited("five_hour", short)                        # a run beside it, refused later in a shorter window, does not shorten the wait
+        self.assertEqual(r.limited("claude"), {"window": "seven_day", "until": weekly})
+        now[0] += 1
+        reading("seven_day", 40.0)                         # the weekly refusal ends early: the other one is still in force
+        self.assertEqual(r.limited("claude"), {"window": "five_hour", "until": short})
+        now[0] = short
+        self.assertIsNone(r.limited("claude"))
+
+    def test_a_figure_printed_before_the_refusal_and_stored_after_it_does_not_end_the_wait(self):
+        start = int(time.time())
+        now = [start]
+        r = self.make(clock=lambda: now[0])
+        r.store.clock = lambda: now[0]
+
+        def reading(pct, printed):
+            line = {"type": "rate_limit_event", "written_at": datetime.datetime.fromtimestamp(printed, datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "rate_limit_info": {"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": pct / 100, "resetsAt": 2_000_000_000}}}}
+            for data in claude.read_stage([json.dumps(line)], observed_at=now[0]).readings:
+                r.store.event("usage", data)
+        reading(100, start)
+        r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": start + 9940, "until": start + 10000})
+        now[0] += 60
+        reading(85, start - 300)                           # a stage beside it ends now: its figure is from before the refusal
+        self.assertIsNotNone(r.limited("claude"))
+        self.assertEqual(r.usage_readings("claude")["five_hour"]["used_pct"], 100)
+        reading(5, start + 30)
+        self.assertIsNone(r.limited("claude"))
+        reading(85, start - 200)                           # an older one stored last does not hide it
+        self.assertIsNone(r.limited("claude"))
+
+    def test_a_status_line_figure_ends_the_wait_only_with_a_new_window(self):
+        start = int(time.time())
+        r = self.make(clock=lambda: start + 60)
+        r.store.clock = lambda: start
+        r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": start + 9940, "until": start + 10000})
+        for resets_at, held in ((start + 9940, True), (start + 9940 + 18000, False)):
+            with self.subTest(resets_at=resets_at):
+                usage = [{"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": resets_at, "source": "claude_statusline", "observed_at": start + 30}]
+                r.collector = mock.Mock(snapshot=lambda usage=usage: (1, {"usage": usage}))
+                self.assertEqual(r.limited("claude") is not None, held)
+
+    def test_a_refusal_the_same_stage_recovered_from_is_no_refusal(self):
+        def event(status, window, **windows):
+            return json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": window, "resetsAt": 2_000_000_000,
+                                                                               "unifiedWindows": {w: {"utilization": 0.5, "resetsAt": 2_000_000_000, "status": s} for w, s in windows.items()}}})
+        error = json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "API Error"})
+        refused = event("rejected", "seven_day", seven_day="rejected")
+        for later, limited in (([], True), ([event("allowed", "seven_day")], False), ([event("allowed_warning", "five_hour", seven_day="allowed")], False),
+                               ([event("allowed", "five_hour", seven_day="rejected")], True), ([event("allowed", "seven_day"), refused], True)):
+            with self.subTest(later=later):
+                read = claude.read_stage([refused, *later, error])
+                self.assertEqual((read.limited, read.limited_window, read.limited_until), (True, "seven_day", 2_000_000_000) if limited else (False, None, None))
+
+    def test_a_server_that_dies_after_the_cut_off_is_stored_continues_the_session_once(self):
+        r = self.make(clock=self.clock)
+        write = r.store.event
+
+        def event(kind, data, *args, **kw):
+            write(kind, data, *args, **kw)
+            if kind == "stage_ended" and data["name"] == "review":        # the cut-off is committed, the continuation has no row
+                r.finish = lambda *a, **k: None          # a killed process runs no `finally`
+                r.store.set_position = lambda *a, **k: None
+                raise Died()
+        r.store.event = event
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "failed")])
+        self.assertEqual(r.store.run(run_id)["pending_answer"], recovery.LIMITED_PROMPT)
+        self.restarted(r, run_id)
+
+    def test_a_server_that_stops_while_the_continuation_waits_continues_the_session_once(self):
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        r.shutdown()
+        r.join(run_id, 10)
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "failed"), ("answer:review", "queued")])
+        self.assertEqual((r.store.run(run_id)["ended_at"], r.store.run(run_id)["pending_answer"]), (None, recovery.LIMITED_PROMPT))
+        self.restarted(r, run_id)
+
+    def restarted(self, r, run_id):
+        """The next server takes up a run with a stored cut-off: it waits, then continues the session once."""
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.waits(r2, run_id)
+        self.assertIsNone(r2.store.run(run_id)["ended_at"])
+        self.assertEqual(self.records("answer"), [])
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r2, run_id), self.CONTINUED)
+        self.assertEqual([len(self.records(k)) for k in ("author", "review", "answer")], [1, 1, 1])
+        self.assertEqual(self.records("answer")[0]["prompt"], recovery.LIMITED_PROMPT)
+
+    def test_a_refused_stage_killed_at_its_time_cap_is_capped(self):
+        self.behavior({"review": dict(REFUSED, linger=30)})          # the refusal and the error result are in the log, the process stays
+        r = self.make(lambda raw: raw["pipelines"]["deliver"]["stages"][1]["caps"].update(seconds=3), clock=self.clock)
+        run, run_id = self.run_to_end(r)
+        self.assertEqual((run["outcome"], self.rows(r, run_id)[-1]), ("capped", ("review", "capped")))
+        self.assertEqual(r.store.stages(run_id)[-1]["turns"], 4)                     # the result line was read
+        self.assertEqual(r.store.events(run_id, "stage_limited"), [])
 
 
 class Units(unittest.TestCase):

@@ -26,7 +26,7 @@ from .finish import Finishing
 from .gates import Gates
 from .owner import OwnerActions
 from .process import run_argv
-from .recovery import Recovery
+from .recovery import CUT_OFFS_MAX, LIMIT_MARGIN_S, LIMITED, LIMITED_PROMPT, Recovery
 from .testing import Testing, did_not_pass
 from .views import RunViews
 from .types import Active, Refused, process_start  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
@@ -37,6 +37,7 @@ PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktr
 SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 LEFT = "left"               # what a stage and its run "end" with when the server stops while the stage waits at the usage gate: nothing is written, the next start goes on (never stored)
+CUT = "cut_off"             # what a stage the usage limit cut off "ends" with: the run goes on to continue it (its row is `failed`)
 LOG = logs.logger("runner")
 
 
@@ -192,7 +193,9 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
 
     @staticmethod
     def after_stage(spec, result):
-        """None when the stage succeeded and the run goes on, else the (outcome, summary) the run ends, waits or is left with."""
+        """None when the run goes on (the stage succeeded, or was cut off and is continued), else the (outcome, summary) the run ends, waits or is left with."""
+        if result["status"] == CUT:
+            return None
         if result["status"] == LEFT:
             return LEFT, {}
         if result["status"] == "needs_input":
@@ -497,9 +500,14 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def end_stage(self, run, pipeline, spec, seq, name, read, code, active, exit_code):
         """What a stage's end writes, for a stage that ended in this server and for one finalised from its log after a restart: its status and
         output from what it said (`code` is the exit code the status is judged by, `exit_code` the one stored), the scores of a review, and the
-        row and the run's new position in one transaction. Returns (status, output)."""
+        row and the run's new position in one transaction. A stage the usage limit cut off (docs/designs/usage-limit.md U1, U2) ends `failed`
+        with LIMITED, and the same transaction puts the run back at it with the prompt that continues its session and writes `stage_limited`.
+        Returns (status, output); the status of a cut-off stage is CUT."""
         run_id = run["id"]
         status, output = self.stage_status(spec, read, code, active)
+        limit = self.cut_off(run_id, spec, seq, read, active) if status == "capped" else None
+        if limit:
+            status, output = "failed", LIMITED
         problem = None
         if status == "succeeded" and spec.role == "read":
             status, output, problem = self.score_stage(run, seq, status, output)
@@ -510,7 +518,11 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                                     **{k: v for k, v in (("input_tokens", read.input_tokens), ("output_tokens", read.output_tokens), ("cache_write_tokens", read.cache_write_tokens),
                                                          ("cache_read_tokens", read.cache_read_tokens), ("cost_usd", read.cost_usd)) if v is not None})
             index = pipeline.stages.index(spec)
-            self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
+            if limit:
+                self.store.set_position(run_id, "stages", index, answer=LIMITED_PROMPT)
+                self.event("stage_limited", limit, run_id)
+            else:
+                self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
         ended = {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": exit_code}
         try:                                       # the commit the stage left: what its tests or its verdict are of (docs/designs/usage-limit.md U10)
             ended["head"] = githost.rev(run["worktree"], "HEAD")
@@ -521,7 +533,21 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         if problem:                                # scrubbed before the cut: half a secret would not be recognised
             ended["error"] = credentials.scrub_values(problem, logs.known_secrets())[:300]
         self.event("stage_ended", ended, run_id)
-        return status, output
+        return CUT if limit else status, output
+
+    def cut_off(self, run_id, spec, seq, read, active):
+        """The data of the `stage_limited` event when the `capped` stage `seq` is to be continued after the reset, else None and it stays `capped`
+        (docs/designs/usage-limit.md U1, U2, U5): the usage limit ended it (not the wall-clock kill or the turn cap), its result is an error, the
+        refusal names a reset time, and it is not the CUT_OFFS_MAX-th cut-off of this stage in the run."""
+        if active.killed_for == "wall_clock" or read.subtype == "error_max_turns" or not (read.limited and read.is_error) or read.limited_until is None:
+            return None
+        rows = self.store.stages(run_id)
+        before = sum(1 for r in rows if r["name"].removeprefix("answer:") == spec.name and r["output"] == LIMITED)
+        if before + 1 >= CUT_OFFS_MAX:
+            return None
+        row = next(r for r in rows if r["seq"] == seq)
+        return {"seq": seq, "name": row["name"], "agent": row["agent"], "window": read.limited_window, "resets_at": read.limited_until,
+                "until": max(read.limited_until, int(self.clock())) + LIMIT_MARGIN_S}
 
     @staticmethod
     def write_prompt(proc, prompt, run_id):

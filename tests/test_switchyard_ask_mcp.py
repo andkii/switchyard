@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from switchyard.agents import ask, mcp
-from switchyard.runs import collector, records
+from switchyard.runs import collector, records, runner
 from switchyard.runs.store import Store
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
@@ -271,6 +271,26 @@ class AskEndpoint(Fixture):
         self.c.run_source("claude_usage")
         self.assertEqual(self.post({"text": "q"})[0], 200)
 
+    def test_a_usage_limit_refusal_still_in_force_refuses_ask(self):
+        """docs/designs/usage-limit.md U3: with the only usage reading too old to count, the stored refusal still refuses."""
+        db = Store(os.path.join(self.tmp.name, "runs.db"))
+        self.addCleanup(db.close)
+        ahead = [0]
+        self.server.runner = runner.Runner(self.c.config, db, self.c, clock=lambda: time.time() + ahead[0])
+        self.usage[:] = [{"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": 0, "source": "statusline",
+                          "observed_at": int(time.time()) - 5000}]
+        self.c.run_source("claude_usage")
+
+        def limited(until):
+            db.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": until - 60, "until": until})
+
+        limited(int(time.time()) + 3600)
+        status, body = self.post({"text": "q"})
+        self.assertEqual(status, 429)
+        self.assertIn("refused by the usage limit (five_hour window)", body["error"])
+        ahead[0] = 3600                                                  # its time has passed
+        self.assertEqual(self.post({"text": "q"})[0], 200)
+
 
 class AskDisconnect(Fixture):
     ask_seconds = 2            # the fake sleeps 30 s and teardown waits for the Ask cap: 15 s made this one test 8% of the suite
@@ -318,7 +338,7 @@ def record_events(test):
     """Give the server of a Fixture a store, as a runner has it."""
     db = Store(os.path.join(test.tmp.name, "events.sqlite3"))
     test.addCleanup(db.close)
-    test.server.runner = SimpleNamespace(store=db)
+    test.server.runner = SimpleNamespace(store=db, limit_refusal=lambda agent: None)
     return db
 
 
