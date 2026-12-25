@@ -2721,6 +2721,77 @@ class UsageLimit(Dying):
         self.assertEqual(r.store.events(run_id, "stage_limited"), [])
 
 
+    # --- what a waiting run says, and Try now (usage-limit.md U4, U7) ---
+
+    def waits_told(self, ref="1"):
+        return [c for c in self.comments(ref) if "waits for the" in str(c)]
+
+    def told(self, r, run_id):
+        deadline = time.monotonic() + 20
+        while not r.store.events(run_id, "limit_wait"):
+            self.assertLess(time.monotonic(), deadline, r.store.events(run_id))
+            time.sleep(0.02)
+
+    def test_the_run_view_and_its_detail_say_what_the_run_waits_for(self):
+        reset = int(time.time()) + 3600
+        self.behavior({"review": dict(REFUSED, window="seven_day", resets_at=reset), "answer": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        expected = {"agent": "claude", "window": "seven_day", "until": reset + recovery.LIMIT_MARGIN_S, "text": "waits for the claude weekly limit"}
+        view = next(v for v in r.runs_state() if v["id"] == run_id)
+        self.assertEqual((view["waits"], view["stage"]["status"], view["stage"]["last_output_at"]), (expected, "queued", None))      # no output: never stalled
+        self.assertEqual(r.run_detail(run_id)["waits"], expected)
+        self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
+        self.assertIsNone(r.run_detail(run_id)["waits"])
+
+    def test_one_ticket_comment_for_a_wait_that_spans_a_restart(self):
+        reset = int(time.time()) + 3600
+        self.behavior({"review": dict(REFUSED, resets_at=reset), "answer": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        self.told(r, run_id)
+        until = time.strftime("%Y-%m-%d %H:%M", time.localtime(reset + recovery.LIMIT_MARGIN_S))
+        (comment,) = self.waits_told()
+        self.assertIn(f"run {run_id[:8]} waits for the claude five-hour limit, until {until}.", str(comment))
+        r.shutdown()
+        r.join(run_id, 10)
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.waits(r2, run_id)
+        time.sleep(0.3)                                      # several checks of the gate
+        self.assertEqual(len(self.waits_told()), 1)
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+        self.assertEqual(len(self.waits_told()), 1)
+
+    def test_try_now_over_http_is_the_pages_only_and_the_stage_starts(self):
+        reset = int(time.time()) + 3600
+        self.behavior({"review": dict(REFUSED, resets_at=reset), "answer": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        server = web.Server(0, collector.Collector(r.config, sources={}), token=Api.TOKEN, runner=r)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+
+        def post(run_id, **headers):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=30)
+            conn.request("POST", f"/api/runs/{run_id}/try_now", body="{}",
+                         headers={"Content-Type": "application/json", web.TOKEN_HEADER: Api.TOKEN, **headers})
+            res = conn.getresponse()
+            res.read()
+            conn.close()
+            return res.status
+        run_id = self.waiting(r)
+        self.assertEqual(post(run_id, **{"X-Switchyard-Origin": "mcp"}), 403)
+        self.assertEqual(post(run_id, Origin="http://evil.test"), 403)
+        self.assertEqual(r.store.events(run_id, "owner_action"), [])
+        self.assertEqual(post("nope"), 404)
+        self.assertEqual(self.records("answer"), [])
+        self.assertEqual(post(run_id), 200)                  # the clock stands: the reading of 100 % is fresh and the reset is an hour away
+        r.join(run_id, 30)
+        self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r, run_id), self.CONTINUED)
+        self.assertEqual([e["data"] for e in r.store.events(run_id, "owner_action")], [{"action": "try_now", "agent": "claude"}])
+        self.assertEqual(post(run_id), 409)                  # it waits no more
+
+
 class Units(unittest.TestCase):
     def test_render_fills_placeholders_once_and_leaves_task_text_alone(self):
         out = runner.render("{task.title} / {diff} / {nope} / {", {"task.title": "has {diff} in it", "diff": "D"})

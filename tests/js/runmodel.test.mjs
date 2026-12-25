@@ -1,7 +1,7 @@
 // The rules of runmodel.js: what waits for the owner, and which runs fold into which. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey, costText, runOfSession, liveTokensText, figureText, tokenText, totalText} from "../../switchyard/static/js/runmodel.js";
+import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, taskKey, costText, runOfSession, liveTokensText, figureText, tokenText, totalText, waitText} from "../../switchyard/static/js/runmodel.js";
 
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
@@ -101,6 +101,13 @@ test("a running stage is quiet for the time since its last output, and flagged p
   assert.equal(stalled(running(1000, {stall_after: undefined}), 1299), false);
   assert.equal(silentFor(run({status: "ended", stage: {last_output_at: 1000}}), 5000), null);          // an ended run is never quiet
   assert.equal(silentFor(running(null), 5000), null);                  // a stage that has written nothing yet
+});
+
+test("a run that waits for a usage limit says for what and until when, and is not flagged as quiet", () => {
+  const waits = {agent: "claude", window: "seven_day", until: 2000, text: "waits for the claude weekly limit"};
+  assert.equal(waitText(waits, t => "t" + t), "waits for the claude weekly limit, until t2000");
+  const waiting = run({status: "running", outcome: null, waits, stage: {status: "queued", last_output_at: null, stall_after: 120}});
+  assert.equal(stalled(waiting, 10 ** 9), false);
 });
 
 test("a run's stored position is said in words, and a resume is said once it happened", () => {

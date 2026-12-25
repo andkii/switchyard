@@ -54,12 +54,18 @@ class StageRead:
 
 # runs/runner/gates.py
 def limited(self, agent) -> dict | None:       # {window, until} of the stage_limited in force with the latest until, else None
+def limit_wait(self, run_id, stage) -> dict | None:   # {agent, window, until, text} while the run's queued stage waits for it; `run_view.waits`
 ```
 
 | Event | Level | Data |
 |---|---|---|
 | **new** `stage_limited` | warn, kept | `seq`, `name`, `agent`, `window`, `resets_at`, `until` |
 | `owner_action` | as now | `{action: "try_now", agent}`: a `stage_limited` older than it is not in force |
+| **new** `limit_wait` | info, kept | `seq`, `agent`, `window`, `until`: the ticket was told of the wait of the stage row `seq` |
+
+**Try now and the ceiling.** The refused stage stored a reading of 100 % that is fresh for `max_age_s`, so the ceiling would hold the stage that Try now was pressed for. A reading of 100 % of a window whose refusal Try now set aside therefore counts only when it says something newer than the press: printed after it, or, without `printed_at`, seen after it with a later `resets_at`. A reading under 100 % still meets its ceiling. A stage that is refused again writes a new `stage_limited`, which is in force.
+
+**What a waiting run says.** The row and the drawer write "waits for the <agent> <window> limit, until <time>" (`five-hour`, `weekly`, else the CLI's own name of the window) in place of the stage's clock and caps; a queued stage has no output time, so it is never flagged as quiet. The ticket gets the same words once per wait: a wait is that of one stage row's `seq`, which a restart keeps. A comment the tracker refuses is tried again at the next start. `POST /api/runs/<id>/try_now` is the page's only and answers 409 when the run does not wait for a limit.
 
 A `stage_limited` of the agent is in force when its `until` is ahead, no later `try_now` names the agent, and no reading of the same window printed after it is under 100 %. A stage is read at its end, so its reading may be older than the refusal of a stage beside it: `printed_at` (the `written_at` of the log line) says how old the figure is, and the newest reading of a window is chosen by it. A reading without it (the status-line snapshot, whose time is that of the drawing and not of the figure) ends the wait only when its `resets_at` is later than that of the refusal; a reset redeemed early that keeps the same `resets_at` is seen only when a stage that is still running prints a figure, else it needs Try now. A refusal that a later line of the same stage takes back (the window is allowed again) is no refusal. `limited` answers with the one in force that has the latest `until`: two runs may be refused side by side in different windows, and a later, shorter wait does not replace a longer one.
 
@@ -123,7 +129,7 @@ The waiting stage has a row `queued` and no process. Before L1 its text was gone
 |---|---|---|
 | L1 (built, SWYD-67) | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last four rows) | nothing |
 | L2 (built, SWYD-69) | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5). `limited` ends by the time and by a newer reading (U4's first half); `try_now` has no writer until L3, which adds both | L1 |
-| L3 | The page line, the ticket comment and Try now (U4, U7) | L2 |
+| L3 (built, SWYD-70) | The page line, the ticket comment and Try now (U4, U7) | L2 |
 | L4 (built, SWYD-68) | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
 
 Not here: sending findings or a new instruction into a run that has ended (SWYD-59).

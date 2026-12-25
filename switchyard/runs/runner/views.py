@@ -93,7 +93,7 @@ class RunViews(RunnerBase):
                 "figures": self.figures_of(stages),
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
-                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed,
+                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed, "waits": self.limit_wait(run_id, current),
                 "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
                              and run["next_stage"] < len(pipeline.stages) else None}}
 

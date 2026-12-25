@@ -277,6 +277,15 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
         out = asked[0].mark_reviewed(run_id)
         return self.send_json(out.pop("code", 200), out)
 
+    def run_try_now(self, run_id):
+        """POST /api/runs/<id>/try_now: end the wait for a usage limit (usage-limit.md U4)."""
+        asked = self.owner_body()
+        if asked is None:
+            return
+        out = asked[0].try_now(run_id)
+        self.log_message("run %s try now: %s", run_id[:8], out.get("error") or "ok")
+        return self.send_json(out.pop("code", 200), out)
+
     def task_decision(self, project, ref, what):
         """POST /api/tasks/<project>/<ref>/approve {run?}, /withdraw and /done."""
         asked = self.owner_body()

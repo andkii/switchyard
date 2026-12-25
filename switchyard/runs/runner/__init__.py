@@ -352,7 +352,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         reading, two stages cannot both start. A refused stage waits without using the run caps (S§7.2) and the owner can stop
         the run meanwhile: the process, or None when `active.stop` is set (by the owner, or by the server's stop: `active.closed`). Once a
         restart has begun no stage leaves the gate (docs/designs/usage-limit.md U8)."""
-        refused_once = False
+        refused_once = told = False
         while True:
             with self.start_lock:
                 if active.stop.is_set():
@@ -367,7 +367,31 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if not refused_once:
                 self.event("dispatch_refused", {"gate": "usage", "stage": spec.name, "message": reason}, run_id)
                 refused_once = True
+            if not told and not self.restarting:
+                told = self.tell_limit_wait(run)
             active.stop.wait(self.usage_wait_s)
+
+    def tell_limit_wait(self, run):
+        """One ticket comment for each wait at a usage limit (docs/designs/usage-limit.md U7): True when this wait needs no more telling. A wait is
+        that of one stage row's `seq`, which the row keeps when a restart drops and remakes it; the event `limit_wait` says it was told. A comment
+        the tracker refused is not marked: the next start tries again."""
+        run_id = run["id"]
+        rows = self.store.stages(run_id)
+        wait = self.limit_wait(run_id, rows[-1] if rows else None)
+        if wait is None:                 # it waits for something else: the limit may be what holds it later
+            return False
+        seq = rows[-1]["seq"]
+        if any(e["data"]["seq"] == seq for e in self.store.events(run_id, "limit_wait")):
+            return True
+        project = self.projects.get(run["project"])
+        if project is None:
+            LOG.warn(f"the ticket was not told of the wait: {run['project']!r} is not a project of the config", run=run_id)
+            return True
+        until = time.strftime("%Y-%m-%d %H:%M", time.localtime(wait["until"]))
+        if self.tracker_step(project, run_id, "comment usage limit wait", tracker.comment, run["task_ref"],
+                             f"Switchyard: run {run_id[:8]} {wait['text']}, until {until}."):
+            self.event("limit_wait", {"seq": seq, "agent": wait["agent"], "window": wait["window"], "until": wait["until"]}, run_id)
+        return True
 
     def open_private(self, path):
         """A log file only the owner can read (it holds agent output)."""
