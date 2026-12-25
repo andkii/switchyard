@@ -3321,6 +3321,16 @@ class SendBack(Dying):
                 self.assertEqual((run["start_commit"], run["worktree"], run["outcome"]), (tip, first["worktree"], "review_ready"))
                 self.assertEqual(self.git(run["worktree"], "symbolic-ref", "--short", "HEAD"), first["branch"])
 
+    def test_a_branch_git_still_lists_for_a_deleted_checkout_is_used(self):
+        r = self.make()
+        first = self.finished(r)
+        r.remove_worktree(first["id"])
+        other = os.path.join(self.dir, "other")
+        self.git(self.repo, "worktree", "add", "-q", other, first["branch"])
+        shutil.rmtree(other)
+        run = self.back(r, first["id"])
+        self.assertEqual((run["outcome"], self.rows(r, run["id"])), ("review_ready", self.REVIEWED))
+
     def test_a_worktree_an_active_run_uses_cannot_be_removed(self):
         r = self.make()
         first = self.finished(r)
@@ -3349,6 +3359,59 @@ class SendBack(Dying):
         self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), on_remote)
         self.assertEqual(self.created(), 1)
         self.assertIn(f"on the local branch {first['branch']}", self.comments("1")[-1])
+
+    def merged_meanwhile(self, r, run_id, merge):
+        """The run_audit of a send-back whose pull request the owner merges while its reviews run; `merge` does the merge itself."""
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "criteria_check":
+                merge()
+                self.pr("MERGED")
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run = self.back(r, run_id)
+        return r.store.events(run["id"], "run_audit")[-1]["data"]
+
+    def test_the_owners_merge_during_a_send_back_is_no_gate_crossing(self):
+        r = self.make()
+        first = self.finished(r)
+        audit = self.merged_meanwhile(r, first["id"], lambda: None)
+        self.assertEqual((audit["crossing"], audit["reasons"], audit["merged_meanwhile"]), (False, [], True))
+
+    def test_a_merge_that_took_the_head_along_is_no_gate_crossing_either(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        audit = self.merged_meanwhile(r, first["id"], lambda: self.git(self.remote, "update-ref", "refs/heads/main", f"refs/heads/{first['branch']}"))
+        self.assertTrue(audit["head_reachable_from_default"])
+        self.assertEqual((audit["crossing"], audit["reasons"]), (False, []))
+
+    def test_a_head_in_the_default_branch_with_the_pull_request_still_open_stays_a_crossing(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "criteria_check":
+                self.git(self.remote, "update-ref", "refs/heads/main", f"refs/heads/{first['branch']}")
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run = self.back(r, first["id"])
+        self.assertTrue(r.store.events(run["id"], "run_audit")[-1]["data"]["crossing"])
+
+    def test_a_capped_send_back_that_pushes_an_earlier_runs_commits_says_what_did_not_run(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, review={"exit": 1}))
+        failed = self.back(r, first["id"])                            # its fix commits, its review fails: the commit stays local
+        self.assertEqual(failed["outcome"], "failed")
+        self.behavior(dict(self.passing, fix={"commit": False}, review=dict(TURN_CAPPED, commit=False)))
+        run = self.back(r, failed["id"])
+        self.assertEqual(run["outcome"], "capped")
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), self.git(run["worktree"], "rev-parse", "HEAD"))
+        self.assertIn("Stages that did not run", self.comments("1")[-1])
 
     def test_a_run_with_no_commit_whose_pull_request_was_merged_meanwhile_ends_checks_failed(self):
         r = self.make()

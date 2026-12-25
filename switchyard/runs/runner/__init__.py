@@ -231,7 +231,9 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             wf = self.store.workflow(run["workflow_id"]) if run["workflow_id"] and not run["plan_id"] else None      # the design run's, not a child's
             if not os.path.isdir(run["worktree"]):
                 again = bool(run["sent_back_from"])      # a removed worktree is made again on the branch as it is (docs/designs/send-back.md B6)
-                listed = again and any(path == os.path.realpath(run["worktree"]) for path, _ in githost.worktrees(project.repo))
+                # git refuses a path or a branch that it still lists for a directory that is gone: `gate_branch` let those through, so the add is forced
+                listed = again and any(path == os.path.realpath(run["worktree"]) or on == run["branch"] and not os.path.isdir(path)
+                                       for path, on in githost.worktrees(project.repo))
                 githost.add_worktree(project.repo, run["worktree"], run["branch"], run["base_commit"],
                                      existing=again or bool(wf and wf["design_branch"]), force=listed)
             if wf and wf["design_branch"]:               # start from what the PR holds: a commit of an earlier run that was never pushed is dropped

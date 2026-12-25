@@ -74,7 +74,15 @@ class Finishing(RunnerBase):
                 notes.append("A design change is needed:\n" + change)
                 if outcome == "capped" and commits:
                     notes.append(f"Because of it the commits were not pushed: they are on the local branch {run['branch']}.")
-        capped = self.capped_notes(run, project, pipeline, stages, summary, head) if outcome == "capped" and pipeline.output == "pr" and (commits or change) else []
+        push = commits
+        if back and outcome in PR_OUTCOMES:        # there is something to push when the remote branch lacks it: an earlier run's commits too
+            try:
+                remote = githost.find_rev(project.repo, f"refs/remotes/origin/{run['branch']}")
+                push = remote is None or not githost.is_ancestor(project.repo, head, remote)
+            except githost.GitHostError as err:
+                self.store.failure("git_error", {"what": "finish: remote branch", "error": str(err)}, run_id)
+                push = True
+        capped = self.capped_notes(run, project, pipeline, stages, summary, head) if outcome == "capped" and pipeline.output == "pr" and (commits or push or change) else []
         notes += capped
         if pipeline.output == "design":
             outcome, pr_url, design, more = self.finish_design(run, project, task, pipeline, outcome, stages, dirty, commits)
@@ -86,14 +94,6 @@ class Finishing(RunnerBase):
         if back and not commits and not change and outcome in ("review_ready", "checks_failed"):
             notes.append("no commit was made for the findings")        # they are still open, or they were wrong: the owner decides which
             outcome = "checks_failed"
-        push = commits
-        if back and outcome in PR_OUTCOMES:        # there is something to push when the remote branch lacks it: an earlier run's commits too
-            try:
-                remote = githost.find_rev(project.repo, f"refs/remotes/origin/{run['branch']}")
-                push = remote is None or not githost.is_ancestor(project.repo, head, remote)
-            except githost.GitHostError as err:
-                self.store.failure("git_error", {"what": "finish: remote branch", "error": str(err)}, run_id)
-                push = True
         if pipeline.output == "pr" and outcome in PR_OUTCOMES and push and not change:
             try:
                 if back and not self.pr_still_open(project, run):        # B10: the owner may have merged or closed it while the run worked
@@ -370,6 +370,7 @@ class Finishing(RunnerBase):
         is reachable from origin/<default_branch> is a gate crossing."""
         run_id = run["id"]
         data = {"branch": run["branch"], "crossing": False, "reasons": []}
+        reachable = "the branch head is reachable from the default branch"
         try:
             githost.fetch_origin(project.repo)           # a merge during the run must be seen, not the ref of dispatch time
         except githost.GitHostError as err:
@@ -382,17 +383,23 @@ class Finishing(RunnerBase):
         data["head_differs"] = head is not None and head != run["base_commit"]
         try:
             if data["head_differs"]:
-                reachable = githost.is_ancestor(project.repo, head, f"origin/{project.default_branch}")
-                data["head_reachable_from_default"] = reachable
-                if reachable:
-                    data["reasons"].append("the branch head is reachable from the default branch")
+                data["head_reachable_from_default"] = githost.is_ancestor(project.repo, head, f"origin/{project.default_branch}")
+                if data["head_reachable_from_default"]:
+                    data["reasons"].append(reachable)
         except githost.GitHostError as err:
             data["head_error"] = str(err)
         try:
             prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
             data["prs"] = prs
-            if any(p.get("state") == "MERGED" or p.get("mergedAt") for p in prs):
+            merged = [p for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
+            if run["sent_back_from"]:            # it started with an open pull request, which the owner may merge meanwhile (docs/designs/send-back.md B10)
+                own = self.store.events(run_id, "pr_created")[0]["data"]["url"]
+                data["merged_meanwhile"] = any(p.get("url") == own for p in merged)
+                merged = [p for p in merged if p.get("url") != own]
+            if merged:
                 data["reasons"].append("a pull request of the branch is merged")
+            if data.get("merged_meanwhile") and reachable in data["reasons"]:       # that merge took the head along
+                data["reasons"].remove(reachable)
         except githost.GitHostError as err:
             data["pr_error"] = str(err)
         try:
