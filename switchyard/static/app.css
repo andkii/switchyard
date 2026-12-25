@@ -107,6 +107,9 @@ h3 .err { color: var(--red); font-weight: 400; }
 .row > .main { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .row > .side { display: flex; gap: .45rem; align-items: center; color: var(--muted); overflow: hidden; }
 .row > .side > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+/* a run that waits for a usage limit: what it waits for and until when is the point of the row, so it is under the title and wraps */
+.row.waits > .side { grid-column: 2 / -1; flex-wrap: wrap; }
+.row.waits > .side > span:first-child { flex: 1 0 100%; white-space: normal; }
 .row .key { font: 12px ui-monospace, monospace; margin-right: .35rem; }
 .row a.title { text-decoration: none; }
 .row a.title:hover { text-decoration: underline; text-decoration-color: var(--rail); }

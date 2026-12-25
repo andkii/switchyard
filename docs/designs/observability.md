@@ -150,6 +150,7 @@ EVENT_KINDS: dict[str, EventKind] = {...}      # the table below
 | `stage_finalised_from_log` | info | no | name, status | added by SWYD-38 |
 | `stage_interrupted` | warn | no | name | added by SWYD-38: the stage's process died with the server |
 | `stage_limited` | warn | yes | name, agent, window, until | added by SWYD-69: the usage limit cut a stage off; the usage gate reads it (usage-limit.md U2, U3) |
+| `limit_wait` | info | yes | agent, window, until | added by SWYD-70: the ticket was told what a run waits for; once per wait (usage-limit.md U7) |
 | `tests_ended` | info | no | status, exit_code | added by SWYD-51 |
 | `tests_skipped` | info | no | reason | added by SWYD-51 |
 | **new** `git_error` | error | no | what, error | a failed `git` or `gh` call (`GitHostError`) |

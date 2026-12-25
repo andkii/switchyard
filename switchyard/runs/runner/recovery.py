@@ -257,9 +257,10 @@ class Recovery(RunnerBase):
 
     def busy(self):
         """True while a run is active and does anything but wait at the usage gate (docs/designs/usage-limit.md U8); one the owner has stopped is on
-        its way out of the gate. A run waiting for an answer holds no thread and does not count."""
+        its way out of the gate, and one whose ticket is being told of the wait is not only waiting. A run waiting for an answer holds no thread and
+        does not count."""
         with self.lock:
-            return any(not active.at_gate or active.stop.is_set() for active in self.active.values())
+            return any(not active.at_gate or active.stop.is_set() or active.telling.locked() for active in self.active.values())
 
     def begin_restart(self):
         """True and no run may start, leave the usage gate or be stopped from now on, when none is `busy`; else False and nothing changes.
@@ -300,13 +301,18 @@ class Recovery(RunnerBase):
     def shutdown(self):
         """At server stop: kill every stage process group, so no agent goes on spending plan usage with nobody to record it. A stage that waits at
         the usage gate has no process: its thread leaves it as it is and the next start goes on with it (docs/designs/usage-limit.md U8), unless the
-        owner had stopped the run before. Under `start_lock`: a process is either started and killed here, or never started."""
+        owner had stopped the run before. Under `start_lock`: a process is either started and killed here, or never started. A ticket comment that
+        is being posted for a wait is let finish and be marked, outside the locks."""
         with self.start_lock, self.lock:
-            for active in self.active.values():
+            stopping = list(self.active.values())
+            for active in stopping:
                 if not active.stop.is_set():
                     active.closed = True
                 active.stop.set()
                 active.kill()
+        for active in stopping:
+            with active.telling:
+                pass
 
     def join(self, run_id, timeout=None):
         thread = self.threads.get(run_id)

@@ -9,11 +9,23 @@ import threading
 import time
 import uuid
 from dataclasses import asdict
+from typing import Any
 
+from ...agents.drivers import claude
 from ...integrations import githost, tracker
 from ..store import ActiveRun
 from .types import Active, Refused
 from .base import RunnerBase
+
+LIMIT_WINDOWS = {"five_hour": "five-hour", "seven_day": "weekly"}      # the windows as the page and the ticket name them; another is named as the CLI does
+
+
+def news(reading, at, resets_at):
+    """Whether `reading` says something that was not known at time `at` of a window then due to reset at `resets_at`."""
+    if "printed_at" in reading:
+        return reading["printed_at"] > at
+    # a status line stamps its file when it is drawn, over figures of the session's last answer: only a new window is news there
+    return reading["observed_at"] > at and reading["resets_at"] > (resets_at or 0)
 
 
 class Gates(RunnerBase):
@@ -38,9 +50,27 @@ class Gates(RunnerBase):
         return newest
 
     def fresh_readings(self, agent, usage=None):
-        """The newest reading of each window that is recent enough to count and has not reset (the usage gate and `auto` share it)."""
+        """The newest reading of each window that is recent enough to count and has not reset (the usage gate and `auto` share it), without the
+        full ones that the owner's Try now set aside."""
         usage, now = usage or self.config.usage, self.clock()        # a caller that also reads a ceiling passes its own: a save can swap the config between two reads
-        return {w: r for w, r in self.usage_readings(agent).items() if now - r["observed_at"] <= usage.max_age_s and r["resets_at"] >= now}
+        fresh = [r for r in self.usage_readings(agent).values() if now - r["observed_at"] <= usage.max_age_s and r["resets_at"] >= now]
+        return {r["window"]: r for r in self.without_set_aside(agent, fresh)}
+
+    def without_set_aside(self, agent, readings):
+        """`readings` of `agent` without the full ones that the owner's Try now set aside (the usage gate, `auto` and the Ask box share it). One
+        counts again only with news (usage-limit.md U4): else the ceiling would hold what Try now was pressed for."""
+        tried = self.store.tried_now(agent) if any(r["used_pct"] >= 100 for r in readings) else None
+        if tried is None:
+            return readings
+        refused: dict[str | None, float] = {}                                               # window -> the latest reset of the refusals that Try now set aside
+        for e in self.store.events(kind="stage_limited", limit=200):
+            data = e["data"]
+            if data.get("agent") == agent and e["id"] < tried["id"]:
+                refused[data["window"]] = max(refused.get(data["window"], 0), data.get("resets_at") or 0)
+        if any(window not in claude.WINDOWS for window in refused):      # a refusal that names no window we read may be of any full one; only a
+            for window in claude.WINDOWS:                                # figure printed after the press is news then (its reset cannot be compared)
+                refused.setdefault(window, float("inf"))
+        return [r for r in readings if r["used_pct"] < 100 or r["window"] not in refused or news(r, tried["at"], refused[r["window"]])]
 
     def choose_model(self, spec, task, agent_name):
         """(model, effort, reason) for a stage (workflow.md 5E): the stage's own value, else its kind of work's row, else None (the CLI's
@@ -73,19 +103,19 @@ class Gates(RunnerBase):
 
     def limited(self, agent):
         """{window, until} of the usage-limit refusal `agent` still waits out, else None (docs/designs/usage-limit.md U2 to U4). A `stage_limited`
-        of the agent is in force until its `until`, or until a newer reading of its window is under 100 %; readings of any age count. Of several
-        in force (runs refused side by side, in different windows) the latest `until` is the one waited for."""
+        of the agent is in force until its `until`, until a newer reading of its window is under 100 %, or until the owner's Try now; readings of
+        any age count. Of several in force (runs refused side by side, in different windows) the latest `until` is the one waited for."""
         def lifts(reading, event):
             if reading is None or reading["used_pct"] >= 100:
                 return False
-            if "printed_at" in reading:
-                return reading["printed_at"] > event["at"]
-            # a status line stamps its file when it is drawn, over figures of the session's last answer: only a new window is news there
-            return reading["observed_at"] > event["at"] and reading["resets_at"] > (event["data"].get("resets_at") or 0)
+            return news(reading, event["at"], event["data"].get("resets_at"))
         now = self.clock()
         ahead = [e for e in self.store.events(kind="stage_limited", limit=200) if e["data"].get("agent") == agent and e["data"]["until"] > now]
         if not ahead:
             return None
+        tried = self.store.tried_now(agent)
+        if tried is not None:
+            ahead = [e for e in ahead if e["id"] > tried["id"]]
         readings, held = self.usage_readings(agent), []
         for event in ahead:
             if not lifts(readings.get(event["data"]["window"]), event):
@@ -94,6 +124,19 @@ class Gates(RunnerBase):
             return None
         last = max(held, key=lambda data: data["until"])
         return {"window": last["window"], "until": last["until"]}
+
+    def limit_wait(self, run_id, stage) -> dict[str, Any] | None:
+        """{agent, window, until, text} while the run's `stage` (its newest row) waits at the usage gate for a usage-limit refusal, else None
+        (usage-limit.md U7): `text` is what the page and the ticket say, before the time."""
+        active = self.active.get(run_id)
+        if active is None or not active.at_gate or stage is None or stage["status"] != "queued":
+            return None
+        limit = self.limited(stage["agent"])
+        if limit is None:
+            return None
+        window = LIMIT_WINDOWS.get(limit["window"], limit["window"])
+        text = f"waits for the {' '.join(filter(None, (stage['agent'], window)))} limit"
+        return {"agent": stage["agent"], "window": limit["window"], "until": limit["until"], "text": text}
 
     def limit_refusal(self, agent):
         """Why no session of `agent` may start while it is `limited`, else None: asked by a stage, a dispatch and the Ask box."""

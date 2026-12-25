@@ -352,7 +352,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         reading, two stages cannot both start. A refused stage waits without using the run caps (S§7.2) and the owner can stop
         the run meanwhile: the process, or None when `active.stop` is set (by the owner, or by the server's stop: `active.closed`). Once a
         restart has begun no stage leaves the gate (docs/designs/usage-limit.md U8)."""
-        refused_once = False
+        refused_once = told = False
         while True:
             with self.start_lock:
                 if active.stop.is_set():
@@ -367,7 +367,43 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if not refused_once:
                 self.event("dispatch_refused", {"gate": "usage", "stage": spec.name, "message": reason}, run_id)
                 refused_once = True
+            if not told and not self.restarting:
+                try:
+                    told = self.tell_limit_wait(run, active)
+                except Exception as err:         # the comment only informs: whatever stops it, the stage goes on waiting
+                    told = True
+                    self.store.failure("background_error", {"where": "runner.tell_limit_wait", "error_type": type(err).__name__, "error": str(err)}, run_id)
             active.stop.wait(self.usage_wait_s)
+
+    def tell_limit_wait(self, run, active):
+        """One ticket comment for each wait at a usage limit (docs/designs/usage-limit.md U7): True when this wait needs no more telling. A wait is
+        that of one stage row's `seq`, which the row keeps when a restart drops and remakes it; the event `limit_wait` says it was told. A comment
+        the tracker refused is not marked: the next start tries again. `active.telling` is held from before the comment until it is marked, so
+        neither a restart nor the server's orderly stop comes between the two and posts it twice."""
+        run_id = run["id"]
+        rows = self.store.stages(run_id)
+        wait = self.limit_wait(run_id, rows[-1] if rows else None)
+        if wait is None:                 # it waits for something else: the limit may be what holds it later
+            return False
+        seq = rows[-1]["seq"]
+        if any(e["data"]["seq"] == seq for e in self.store.events(run_id, "limit_wait")):
+            return True
+        project = self.projects.get(run["project"])
+        if project is None:
+            LOG.warn(f"the ticket was not told of the wait: {run['project']!r} is not a project of the config", run=run_id)
+            return True
+        until = time.strftime("%Y-%m-%d %H:%M", time.localtime(wait["until"]))
+        with self.start_lock:           # `begin_restart` and `shutdown` take it too: they see `telling` held, or this sees that they came first
+            if active.stop.is_set() or self.restarting:
+                return False
+            active.telling.acquire()
+        try:
+            if self.tracker_step(project, run_id, "comment usage limit wait", tracker.comment, run["task_ref"],
+                                 f"Switchyard: run {run_id[:8]} {wait['text']}, until {until}."):
+                self.event("limit_wait", {"seq": seq, "agent": wait["agent"], "window": wait["window"], "until": wait["until"]}, run_id)
+        finally:
+            active.telling.release()
+        return True
 
     def open_private(self, path):
         """A log file only the owner can read (it holds agent output)."""
@@ -538,14 +574,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def cut_off(self, run_id, spec, seq, read, active):
         """The data of the `stage_limited` event when the `capped` stage `seq` is to be continued after the reset, else None and it stays `capped`
         (docs/designs/usage-limit.md U1, U2, U5): the usage limit ended it (not the wall-clock kill or the turn cap), its result is an error, the
-        refusal names a reset time, and it is not the CUT_OFFS_MAX-th cut-off of this stage in the run."""
+        refusal names a reset time, and it is not the CUT_OFFS_MAX-th cut-off of this stage in the run since the owner's last Try now: the bound is
+        there for a loop nobody foresaw, and a refusal the owner asked for is not one."""
         if active.killed_for == "wall_clock" or read.subtype == "error_max_turns" or not (read.limited and read.is_error) or read.limited_until is None:
             return None
         rows = self.store.stages(run_id)
-        before = sum(1 for r in rows if r["name"].removeprefix("answer:") == spec.name and r["output"] == LIMITED)
+        row = next(r for r in rows if r["seq"] == seq)
+        tried = self.store.tried_now(row["agent"])
+        before = sum(1 for e in self.store.events(run_id, "stage_limited")
+                     if e["data"]["name"].removeprefix("answer:") == spec.name and (tried is None or e["id"] > tried["id"]))
         if before + 1 >= CUT_OFFS_MAX:
             return None
-        row = next(r for r in rows if r["seq"] == seq)
         return {"seq": seq, "name": row["name"], "agent": row["agent"], "window": read.limited_window, "resets_at": read.limited_until,
                 "until": max(read.limited_until, int(self.clock())) + LIMIT_MARGIN_S}
 

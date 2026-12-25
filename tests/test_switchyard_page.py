@@ -114,6 +114,27 @@ class GuardMarks(unittest.TestCase):
         self.assertEqual(json.loads(out), [settings.is_guarded(p) for p in self.PATHS])
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class UsageLimitWait(unittest.TestCase):
+    """A run that waits for a usage limit (usage-limit.md U7): what its row and drawer write, and that it is not flagged as stalled."""
+
+    def test_the_wait_is_written_with_its_time_and_a_waiting_run_is_not_stalled(self):
+        script = ('import {waitText, stalled} from "' + os.path.abspath(os.path.join(JS, "runmodel.js")) + '";'
+                  'const waits = {text: "waits for the claude weekly limit", until: 7};'
+                  'const run = {status: "running", waits, stage: {status: "queued", last_output_at: null, stall_after: 1}};'
+                  'console.log(JSON.stringify([waitText(waits, t => "T" + t), stalled(run, 1e9)]));')
+        out = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), ["waits for the claude weekly limit, until T7", False])
+
+    def test_the_row_and_the_drawer_write_it_and_the_row_has_try_now(self):
+        source = modules()["runs"]
+        self.assertIn("if (r.waits) return `${st.name} · ${waitText(r.waits, when)}`;", source)          # capsText: the row's text and the drawer's line
+        self.assertIn('el("span", {"data-run-id": r.id}, capsText(r))', source)
+        self.assertIn('"data-run-id": d.id}, capsText(d))', source)
+        self.assertIn('side, r.waits ? "waits" : "")', source)                      # the class that lets the text wrap (app.css)
+        self.assertIn('act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now")', source)
+
+
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
     LEAVES = [("server", "port"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),

@@ -198,6 +198,7 @@ EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
     "stage_finalised_from_log": EventKind("info", False, ("name", "status")),
     "stage_interrupted": EventKind("warn", False, ("name",)),        # its process died with the server
     "stage_limited": EventKind("warn", True, ("name", "agent", "window", "until")),      # the usage gate reads it (usage-limit.md U2, U3)
+    "limit_wait": EventKind("info", True, ("agent", "window", "until")),     # the ticket was told of a wait: once per wait, also after a restart (usage-limit.md U7)
     "tests_ended": EventKind("info", False, ("status", "exit_code")),
     "tests_skipped": EventKind("info", False, ("reason",)),
     "git_error": EventKind("error", False, ("what", "error")),       # a failed `git` or `gh` call
@@ -916,6 +917,15 @@ class Store:
         """The ids of the runs the owner marked reviewed (an `owner_action` with the action `reviewed`)."""
         rows = self.db.execute("SELECT run_id, data FROM events WHERE kind = 'owner_action' AND run_id IS NOT NULL").rows    # stop, answer, reviewed: per run
         return {r["run_id"] for r in rows if json.loads(r["data"]).get("action") == "reviewed"}
+
+    def tried_now(self, agent):
+        """The newest `owner_action` `try_now` that names `agent` (the owner's Try now, usage-limit.md U4), with its id and time, or None."""
+        rows = self.db.execute("SELECT id, at, data FROM events WHERE kind = 'owner_action' AND data LIKE '%\"try_now\"%' ORDER BY id DESC").rows
+        for row in rows:
+            data = json.loads(row["data"])
+            if data.get("action") == "try_now" and data.get("agent") == agent:
+                return {"id": row["id"], "at": row["at"]}
+        return None
 
     def events(self, run_id=None, kind=None, limit=None):
         """Events in order; with `limit`, the newest `limit` of them (still in order)."""

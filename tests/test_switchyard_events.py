@@ -65,7 +65,7 @@ class Base(unittest.TestCase):
 
 class Registry(unittest.TestCase):
     def test_every_kind_has_level_keep_and_show(self):
-        self.assertEqual(len(store.EVENT_KINDS), 37)             # the 31 the code wrote before, the five new ones and stage_limited
+        self.assertEqual(len(store.EVENT_KINDS), 38)             # the 31 the code wrote before, the five new ones, stage_limited and limit_wait
         for name, entry in store.EVENT_KINDS.items():
             self.assertIsInstance(entry, store.EventKind, name)
             self.assertIn(entry.level, ("info", "warn", "error"), name)
@@ -77,7 +77,7 @@ class Registry(unittest.TestCase):
 
     def test_what_the_code_reads_back_is_kept(self):
         for name in ("run_started", "owner_action", "pr_created", "run_summary", "run_audit", "run_ended", "task_rearmed", "pr_closed",
-                     "run_resumed", "scheduler_paused", "guard_missing", "stage_limited"):
+                     "run_resumed", "scheduler_paused", "guard_missing", "stage_limited", "limit_wait"):
             self.assertTrue(store.EVENT_KINDS[name].keep, name)
         for name in ("usage", "tracker_error", "run_error", "git_error", "retention", "tests_ended"):
             self.assertFalse(store.EVENT_KINDS[name].keep, name)

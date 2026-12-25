@@ -74,6 +74,7 @@ class Active:
         self.stop = threading.Event()
         self.closed = False                # the server's orderly stop set `stop`, not the owner: a stage that waits at the usage gate is left for the next start
         self.at_gate = False               # its stage waits at the usage gate (set under `Runner.start_lock`): it has a `queued` row and no process
+        self.telling = threading.Lock()    # held while its ticket is told of a wait and the telling is marked (`Runner.tell_limit_wait`)
         self.killed_for = None             # "wall_clock" or "guard_missing", set by the runner that killed it
         self.tool = None                   # the name of the tool the agent has called and not yet had the result of, from the stream; only the name, kept in memory
         self.tokens = None                 # (input, cache write, cache read) of the messages of the stage so far, from the stream; counts only, kept in memory (SWYD-35)

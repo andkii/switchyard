@@ -76,6 +76,22 @@ class OwnerActions(RunnerBase):
             self.event("owner_action", {"action": "reviewed"}, run_id)
         return {"reviewed": run_id}
 
+    def try_now(self, run_id):
+        """The owner's Try now (docs/designs/usage-limit.md U4): the refusals of the waiting run's agent stored so far are no longer in force, so
+        its stage starts at the next check of the gate. {trying, agent} or {error, code}."""
+        run = self.store.run(run_id)
+        if run is None:
+            return {"error": "no run with that id", "code": 404}
+        with self.lock:
+            if self.restarting:
+                return {"error": "the server is restarting to apply settings", "code": 409}
+        rows = self.store.stages(run_id)
+        wait = self.limit_wait(run_id, rows[-1] if rows else None)
+        if wait is None:
+            return {"error": "that run does not wait for a usage limit", "code": 409}
+        self.event("owner_action", {"action": "try_now", "agent": wait["agent"]}, run_id)
+        return {"trying": run_id, "agent": wait["agent"]}
+
     def stop(self, run_id):
         with self.lock:                          # the flag is set under the lock: a restart sees a run that waits, or one that was stopped
             active = self.active.get(run_id)
