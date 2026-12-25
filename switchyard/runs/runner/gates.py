@@ -68,16 +68,22 @@ class Gates(RunnerBase):
         return model, effort, "base"
 
     def limited(self, agent):
-        """{window, until} of the usage-limit refusal `agent` still waits out, else None (docs/designs/usage-limit.md U2 to U4): the newest
-        `stage_limited` of the agent, until `until`, or until a newer reading of the refused window is under 100 %. Readings of any age count."""
-        event = next((e for e in reversed(self.store.events(kind="stage_limited", limit=200)) if e["data"].get("agent") == agent), None)
-        if event is None or event["data"]["until"] <= self.clock():
+        """{window, until} of the usage-limit refusal `agent` still waits out, else None (docs/designs/usage-limit.md U2 to U4). A `stage_limited`
+        of the agent is in force until its `until`, or until a newer reading of its window is under 100 %; readings of any age count. Of several
+        in force (runs refused side by side, in different windows) the latest `until` is the one waited for."""
+        now = self.clock()
+        ahead = [e for e in self.store.events(kind="stage_limited", limit=200) if e["data"].get("agent") == agent and e["data"]["until"] > now]
+        if not ahead:
             return None
-        window = event["data"]["window"]
-        reading = self.usage_readings(agent).get(window)
-        if reading is not None and reading["observed_at"] > event["at"] and reading["used_pct"] < 100:
+        readings, held = self.usage_readings(agent), []
+        for event in ahead:
+            reading = readings.get(event["data"]["window"])
+            if reading is None or reading["observed_at"] <= event["at"] or reading["used_pct"] >= 100:
+                held.append(event["data"])
+        if not held:
             return None
-        return {"window": window, "until": event["data"]["until"]}
+        last = max(held, key=lambda data: data["until"])
+        return {"window": last["window"], "until": last["until"]}
 
     def limit_refusal(self, agent):
         """Why no session of `agent` may start while it is `limited`, else None: asked by a stage, a dispatch and the Ask box."""

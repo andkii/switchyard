@@ -275,7 +275,8 @@ class AskEndpoint(Fixture):
         """docs/designs/usage-limit.md U3: with the only usage reading too old to count, the stored refusal still refuses."""
         db = Store(os.path.join(self.tmp.name, "runs.db"))
         self.addCleanup(db.close)
-        self.server.runner = runner.Runner(self.c.config, db, self.c)
+        ahead = [0]
+        self.server.runner = runner.Runner(self.c.config, db, self.c, clock=lambda: time.time() + ahead[0])
         self.usage[:] = [{"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": 0, "source": "statusline",
                           "observed_at": int(time.time()) - 5000}]
         self.c.run_source("claude_usage")
@@ -287,7 +288,7 @@ class AskEndpoint(Fixture):
         status, body = self.post({"text": "q"})
         self.assertEqual(status, 429)
         self.assertIn("refused by the usage limit (five_hour window)", body["error"])
-        limited(int(time.time()) - 1)                                    # the newest refusal is the one that counts, and its time has passed
+        ahead[0] = 3600                                                  # its time has passed
         self.assertEqual(self.post({"text": "q"})[0], 200)
 
 
@@ -337,7 +338,7 @@ def record_events(test):
     """Give the server of a Fixture a store, as a runner has it."""
     db = Store(os.path.join(test.tmp.name, "events.sqlite3"))
     test.addCleanup(db.close)
-    test.server.runner = SimpleNamespace(store=db)
+    test.server.runner = SimpleNamespace(store=db, limit_refusal=lambda agent: None)
     return db
 
 

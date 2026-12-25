@@ -53,7 +53,7 @@ class StageRead:
     limited_until: int | None = None   # its resetsAt; None: no refusal, or no usable time
 
 # runs/runner/gates.py
-def limited(self, agent) -> dict | None:       # {window, until} of the newest stage_limited still in force, else None
+def limited(self, agent) -> dict | None:       # {window, until} of the stage_limited in force with the latest until, else None
 ```
 
 | Event | Level | Data |
@@ -61,7 +61,7 @@ def limited(self, agent) -> dict | None:       # {window, until} of the newest s
 | **new** `stage_limited` | warn, kept | `seq`, `name`, `agent`, `window`, `resets_at`, `until` |
 | `owner_action` | as now | `{action: "try_now", agent}`: a `stage_limited` older than it is not in force |
 
-`limited` reads the newest `stage_limited` of the agent. It is in force when `until` is ahead, no later `try_now` names the agent, and no reading of the same window observed after it is under 100 %.
+A `stage_limited` of the agent is in force when its `until` is ahead, no later `try_now` names the agent, and no reading of the same window observed after it is under 100 %. `limited` answers with the one in force that has the latest `until`: two runs may be refused side by side in different windows, and a later, shorter wait does not replace a longer one.
 
 ## 4. Flow
 

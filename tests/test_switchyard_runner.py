@@ -98,6 +98,8 @@ result = {"type": "result", "subtype": b.get("subtype", "success"), "is_error": 
 if "usage" in b:
     result["usage"], result["total_cost_usd"] = b["usage"], b.get("cost")
 print(json.dumps(result), flush=True)
+if b.get("linger"):                                            # the result is written and the process does not exit
+    time.sleep(b["linger"])
 sys.exit(b.get("exit", 0))
 '''
 FAKE_GH = r'''
@@ -2616,6 +2618,59 @@ class UsageLimit(Dying):
         self.assertIsNotNone(r.usage_gate("claude"))
         now[0] += 1
         self.assertIsNone(r.limited("claude"))
+        weekly, short = now[0] + 10000, now[0] + 100
+        limited("seven_day", weekly)
+        limited("five_hour", short)                        # a run beside it, refused later in a shorter window, does not shorten the wait
+        self.assertEqual(r.limited("claude"), {"window": "seven_day", "until": weekly})
+        now[0] += 1
+        reading("seven_day", 40.0)                         # the weekly refusal ends early: the other one is still in force
+        self.assertEqual(r.limited("claude"), {"window": "five_hour", "until": short})
+        now[0] = short
+        self.assertIsNone(r.limited("claude"))
+
+    def test_a_server_that_dies_after_the_cut_off_is_stored_continues_the_session_once(self):
+        r = self.make(clock=self.clock)
+        write = r.store.event
+
+        def event(kind, data, *args, **kw):
+            write(kind, data, *args, **kw)
+            if kind == "stage_ended" and data["name"] == "review":        # the cut-off is committed, the continuation has no row
+                r.finish = lambda *a, **k: None          # a killed process runs no `finally`
+                r.store.set_position = lambda *a, **k: None
+                raise Died()
+        r.store.event = event
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "failed")])
+        self.assertEqual(r.store.run(run_id)["pending_answer"], recovery.LIMITED_PROMPT)
+        self.restarted(r, run_id)
+
+    def test_a_server_that_stops_while_the_continuation_waits_continues_the_session_once(self):
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        r.shutdown()
+        r.join(run_id, 10)
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "failed"), ("answer:review", "queued")])
+        self.assertEqual((r.store.run(run_id)["ended_at"], r.store.run(run_id)["pending_answer"]), (None, recovery.LIMITED_PROMPT))
+        self.restarted(r, run_id)
+
+    def restarted(self, r, run_id):
+        """The next server takes up a run with a stored cut-off: it waits, then continues the session once."""
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.waits(r2, run_id)
+        self.assertIsNone(r2.store.run(run_id)["ended_at"])
+        self.assertEqual(self.records("answer"), [])
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r2, run_id), self.CONTINUED)
+        self.assertEqual([len(self.records(k)) for k in ("author", "review", "answer")], [1, 1, 1])
+        self.assertEqual(self.records("answer")[0]["prompt"], recovery.LIMITED_PROMPT)
+
+    def test_a_refused_stage_killed_at_its_time_cap_is_capped(self):
+        self.behavior({"review": dict(REFUSED, linger=30)})          # the refusal and the error result are in the log, the process stays
+        r = self.make(lambda raw: raw["pipelines"]["deliver"]["stages"][1]["caps"].update(seconds=3), clock=self.clock)
+        run, run_id = self.run_to_end(r)
+        self.assertEqual((run["outcome"], self.rows(r, run_id)[-1]), ("capped", ("review", "capped")))
+        self.assertEqual(r.store.stages(run_id)[-1]["turns"], 4)                     # the result line was read
+        self.assertEqual(r.store.events(run_id, "stage_limited"), [])
 
 
 class Units(unittest.TestCase):
