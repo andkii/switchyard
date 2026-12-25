@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import config, defaults, schema, settings
 from switchyard.agents import selftest
-from switchyard.runs import store  # noqa: E402
+from switchyard.runs import runner, store  # noqa: E402
 from switchyard.agents.drivers import claude  # noqa: E402
 from switchyard.core.model import AutoRule as AutoRuleOf  # noqa: E402
 from test_switchyard_runner import Base, PASS  # noqa: E402
@@ -288,7 +288,10 @@ class StandardPipelines(unittest.TestCase):
             self.raw.setdefault(table, {}).update(entries)
         self.raw["work"] = {kind: {"model": f"model-{kind}"} for kind in schema.WORK_KINDS}
         cfg = config.parse(self.raw)
-        got = {name: [cfg.work[stage.work].model if stage.work else None for stage in p.stages] for name, p in cfg.pipelines.items()}
+        db = store.Store(os.path.join(self.tmp.name, "s.db"))
+        self.addCleanup(db.close)
+        choose = runner.Runner(cfg, db).choose_model
+        got = {name: [choose(stage, None, "claude")[0] for stage in p.stages] for name, p in cfg.pipelines.items()}
         want = {"deliver": ["implement", "review", "check", "fix", "check"], "investigate": ["investigate", "check"], "design": ["design"] * 4}
         self.assertEqual(got, {name: [f"model-{kind}" for kind in kinds] for name, kinds in want.items()})
 

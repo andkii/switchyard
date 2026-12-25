@@ -293,12 +293,38 @@ class GhRemote(Base):
         self.assertIn("run_id", out, out)
         self.assertTrue(self.records("author"))
 
+    def test_the_refusal_is_found_however_much_gh_prints_after_it(self):
+        self.gh_says(self.UNKNOWN_HOST + "a line of debug output\n" * 40)
+        out = self.make().dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "gh_remote", out)
+        self.assertNotIn("none of the git remotes", out["message"])   # cut for display only: the shown end no longer has it
+
+    def test_gh_that_times_out_or_cannot_start_does_not_refuse_the_run(self):
+        real = subprocess.run
+        for error in (subprocess.TimeoutExpired("gh", 30), FileNotFoundError("gh")):
+            def run(argv, **kw):
+                if argv[1:4] == ["pr", "list", "--limit"]:              # the dispatch gate's read only
+                    raise error
+                return real(argv, **kw)
+
+            with self.subTest(error=error):
+                self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file.")])
+                r = self.make()
+                with mock.patch.object(githost.subprocess, "run", run):
+                    out = r.dispatch("ex", "1", wait=True)
+                self.assertIn("run_id", out, out)
+
 
 class Gates(Base):
     def refused(self, r, ref="1"):
         out = r.dispatch("ex", ref, wait=True)
         self.assertIn("refused", out, out)
         return out
+
+    def fresh_reading(self, r):
+        """A low usage reading: else a second dispatch is refused for `usage` or not by whether the first run's agent process has started yet."""
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 5.0, "resets_at": 2000000000,
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
 
     def test_each_gate_refuses_by_name_and_in_order(self):
         r = self.make()
@@ -339,6 +365,7 @@ class Gates(Base):
     def test_concurrency_and_claim(self):
         self.behavior({"author": {"sleep": 30}})
         r = self.make(lambda raw: (raw["limits"].update(max_parallel=1, max_parallel_per_agent={"claude": 1}), unset_states(raw)))
+        self.fresh_reading(r)
         first = r.dispatch("ex", "1")
         self.assertIn("run_id", first)
         out = r.dispatch("ex", "2")
@@ -371,6 +398,7 @@ class Gates(Base):
     def test_the_claim_prevents_a_second_run_of_a_task(self):
         self.behavior({"author": {"sleep": 30}})
         r = self.make(unset_states)
+        self.fresh_reading(r)
         first = r.dispatch("ex", "1")
         self.assertIn("run_id", first)
         self.assertEqual(r.dispatch("ex", "1")["refused"], "claim")

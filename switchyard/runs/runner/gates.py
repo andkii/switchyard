@@ -263,11 +263,12 @@ class Gates(RunnerBase):
             raise Refused("fetch", str(err)) from None
         if pipeline.opens_pr:                  # before the worktree and any agent: the push step would fail after all the work
             problem = githost.read_problem(project.repo, self.gh)
-            if problem and githost.NO_KNOWN_HOST in problem:
-                raise Refused("gh_remote", f"gh cannot read {project.repo}, so the run could not open its pull request: {problem}. Point a remote of the "
-                                           "repository at a host gh knows, or sign gh in to its host with `gh auth login --hostname <host>`")
-            if problem:                        # no network, say: it may work by the time the run pushes
-                LOG.warn(f"{project.id}: the run is not refused, but gh could not read the repository: {problem}")
+            if problem:
+                said, no_known_host = problem
+                if no_known_host:
+                    raise Refused("gh_remote", f"gh cannot read {project.repo}, so the run could not open its pull request: {said}. Point a remote of "
+                                               "the repository at a host gh knows, or sign gh in to its host with `gh auth login --hostname <host>`")
+                LOG.warn(f"{project.id}: the run is not refused, but gh could not read the repository: {said}")      # no network, say: it may work by the time the run pushes
         author = project.author
         reason = self.usage_gate(author)
         if reason:

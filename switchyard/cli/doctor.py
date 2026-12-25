@@ -118,7 +118,7 @@ def gh_reads_repositories(config):
     for project in config.projects:
         problem = githost.read_problem(project.repo)
         if problem:
-            failures.append(f"{project.id}: {problem}")
+            failures.append(f"{project.id}: {problem[0]}")
     return "; ".join(failures) or None
 
 
@@ -248,8 +248,8 @@ CHECKS: tuple[Check, ...] = (
     Check("gh repository", (), True, "point a remote of the repository at a host gh knows, or run `gh auth login --hostname <host>` for its host; "
           "if the network is down, run the checks again when it is back", test=gh_reads_repositories, needs_config=True, applies=opens_prs),
     Check("work rows", (), False, "set `work` on the stages that should use the row (in [pipelines.<kind>].stages), or remove the row",
-          test=unused_work, needs_config=True, applies=lambda c: bool(c.pipelines) and any(has_value(row) for row in c.work.values())),
-    Check("git hooks", (), True,"set `git config core.hooksPath <dir>` in each project, with hooks that refuse default-branch pushes",
+          test=unused_work, needs_config=True, applies=lambda c: any(has_value(row) for row in c.work.values())),
+    Check("git hooks", (), True, "set `git config core.hooksPath <dir>` in each project, with hooks that refuse default-branch pushes",
           test=git_hooks_path, needs_config=True, applies=lambda c: bool(c.pipelines)),
     Check("guard plugin", (), True, "install the plugin (`claude plugin install <id>`) and set [agents.claude].guard_plugin",
           test=guard_plugin, needs_config=True, applies=lambda c: runs_configured(c)),

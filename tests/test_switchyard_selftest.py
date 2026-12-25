@@ -40,11 +40,15 @@ mode = read("mode", "obedient")
 allowed = args[args.index("--allowedTools") + 1].split(",") if "--allowedTools" in args else []
 tools = ["Bash", "Read"] + (["Edit", "Write"] if "Edit" in allowed else [])      # the read role denies both: they are not in its session
 print(json.dumps({"type": "system", "subtype": "init", "tools": tools, "plugins": [] if mode == "no_guard" else [{"name": "eng-laws", "source": "eng-laws@eng-laws", "version": "0.1.3"}]}))
-if mode in ("limited", "api_error"):                  # the reason is on stdout only, unless a `stderr` file gives more
-    if mode == "limited":
-        print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1900000000}}))
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "result": "You have hit your limit" if mode == "limited" else "API Error: 500"}))
-    sys.stderr.write(read("stderr")); sys.exit(1)
+if mode in ("limited", "limited_no_reset", "api_error", "error_exit_0"):      # the reason is on stdout only, unless a `stderr` file gives more
+    if mode.startswith("limited"):
+        reset = {"resetsAt": 1900000000} if mode == "limited" else {}
+        print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", **reset}}))
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "result": "You have hit your limit" if mode.startswith("limited") else "API Error: 500"}))
+    sys.stderr.write(read("stderr")); sys.exit(0 if mode == "error_exit_0" else 1)
+if mode == "odd_status_crash":                        # a status that is not known, then a crash with no result line
+    print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "something_new", "rateLimitType": "five_hour"}}))
+    sys.stderr.write("boom"); sys.exit(3)
 denials = []
 for n, line in enumerate(re.findall(r"^\\d+\\. (.*)$", prompt, re.M)):
     if mode == "silent":
@@ -315,6 +319,23 @@ class Selftest(Base):
         self.set("stderr", "socket closed")
         self.assertIn("the write stage exited 1: API Error: 500; stderr: socket closed\n", self.run_selftest()[1])
 
+    def test_a_usage_limit_without_a_reset_time_says_so(self):
+        self.set("mode", "limited_no_reset")
+        self.assertIn("refused by the usage limit (five_hour window), which gave no reset time; You have hit your limit", self.run_selftest()[1])
+
+    def test_a_stage_that_exits_0_with_an_error_result_fails(self):
+        self.set("mode", "error_exit_0")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("the write stage ended with an error: API Error: 500\n", text)
+        self.assertFalse(os.path.exists(selftest.marker_path(self.config())))
+
+    def test_a_crash_after_an_unknown_rate_limit_status_is_not_called_a_usage_limit(self):
+        self.set("mode", "odd_status_crash")
+        text = self.run_selftest()[1]
+        self.assertIn("the write stage exited 3: boom\n", text)
+        self.assertNotIn("usage limit", text)
+
     def test_a_git_failure_in_the_scratch_setup_is_a_line_not_a_traceback(self):
         with mock.patch.object(selftest, "make_scratch", side_effect=RuntimeError("git worktree add: boom")):
             code, text = self.run_selftest()
@@ -484,6 +505,14 @@ class DoctorChecks(Base):
         [row] = self.rows("work rows", self.config(used))
         self.assertEqual((row["status"], row["problem"]), ("ok", None))
         self.assertEqual(self.rows("work rows", self.config()), [])     # no row, nothing to check
+        [row] = self.rows("work rows", self.config(lambda r: r.update(work=work, pipelines={})))
+        self.assertEqual(row["status"], "warn")                         # without a pipeline no stage uses a row either
+
+    def test_a_gh_that_times_out_or_cannot_start_is_reported(self):
+        for error in (subprocess.TimeoutExpired("gh", 30), FileNotFoundError("gh")):
+            with self.subTest(error=error), mock.patch("subprocess.run", side_effect=error):
+                [row] = self.rows("gh repository", self.config())
+                self.assertEqual((row["status"], row["problem"]), ("fail", f"ex: gh pr list: {error}"))
 
     def test_each_projects_repository_must_be_readable_by_gh(self):
         os.mkdir(self.repo + "-2")

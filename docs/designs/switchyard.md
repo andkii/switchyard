@@ -154,19 +154,19 @@ extra_allow = { write = [], read = [] }   # project tools added to the agent's r
 output = "pr"                     # must contain a write stage; Switchyard pushes and opens the PR
 run_caps = { turns = 215, seconds = 9900 }
 stages = [
-  { name = "author",         role = "write", agent = "author", prompt = "prompts/author.md",   caps = { turns = 50, seconds = 2700 }, asks = true },
-  { name = "defect_review",  role = "read",  agent = "claude", prompt = "prompts/review.md",   caps = { turns = 25, seconds = 900 } },
-  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 } },
-  { name = "fix",            role = "write", agent = "author", prompt = "prompts/fix.md",      caps = { turns = 40, seconds = 1800 }, when = "on_findings", asks = true },
-  { name = "final_check",    role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, when = "after_fix" },
+  { name = "author",         role = "write", agent = "author", prompt = "prompts/author.md",   caps = { turns = 50, seconds = 2700 }, asks = true, work = "implement" },
+  { name = "defect_review",  role = "read",  agent = "claude", prompt = "prompts/review.md",   caps = { turns = 25, seconds = 900 }, work = "review" },
+  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, work = "check" },
+  { name = "fix",            role = "write", agent = "author", prompt = "prompts/fix.md",      caps = { turns = 40, seconds = 1800 }, when = "on_findings", asks = true, work = "fix" },
+  { name = "final_check",    role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, when = "after_fix", work = "check" },
 ]
 
 [pipelines.investigate]
 output = "report"                 # read stages only; the report is posted to the ticket, no PR
 run_caps = { turns = 125, seconds = 6300 }
 stages = [
-  { name = "investigate",    role = "read",  agent = "author", prompt = "prompts/investigate.md", caps = { turns = 50, seconds = 2700 }, asks = true },
-  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/answers.md",     caps = { turns = 25, seconds = 900 } },
+  { name = "investigate",    role = "read",  agent = "author", prompt = "prompts/investigate.md", caps = { turns = 50, seconds = 2700 }, asks = true, work = "investigate" },
+  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/answers.md",     caps = { turns = 25, seconds = 900 }, work = "check" },
 ]
 ```
 
