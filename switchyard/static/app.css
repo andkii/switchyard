@@ -108,8 +108,8 @@ h3 .err { color: var(--red); font-weight: 400; }
 .row > .side { display: flex; gap: .45rem; align-items: center; color: var(--muted); overflow: hidden; }
 .row > .side > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 /* a run that waits for a usage limit: what it waits for and until when is the point of the row, so it is under the title and wraps */
-.row.waits > .side { grid-column: 2 / -1; flex-wrap: wrap; }
-.row.waits > .side > span:first-child { flex: 1 0 100%; white-space: normal; }
+.row.waits > .side, .row.acts > .side { grid-column: 2 / -1; flex-wrap: wrap; }
+.row.waits > .side > span:first-child, .row.acts > .side > span:first-child { flex: 1 0 100%; white-space: normal; }
 .row .key { font: 12px ui-monospace, monospace; margin-right: .35rem; }
 .row a.title { text-decoration: none; }
 .row a.title:hover { text-decoration: underline; text-decoration-color: var(--rail); }
@@ -313,6 +313,7 @@ body.dragging iframe { pointer-events: none; }
 .proposal textarea, .proposal input.wide { width: 100%; box-sizing: border-box; font: inherit; }
 .pending-act { display: flex; gap: .5rem; align-items: center; margin-top: .3rem; flex-wrap: wrap; }
 .pending-act button, .row .side button, .answer button { cursor: pointer; }
+.row .side .pending-act { margin-top: 0; flex-wrap: nowrap; }
 .answer { margin: .2rem 0 .6rem 1.4rem; }
 .answer textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: .3rem .4rem; margin: .3rem 0; }
 .event { font-size: .85em; }

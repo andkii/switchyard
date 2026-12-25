@@ -358,10 +358,8 @@ class Gates(RunnerBase):
         if child is None or child["dropped_at"]:
             raise Refused("workflow", f"{run['plan_id']} was dropped from the design: its run cannot be sent back")
 
-    def gate_send_back(self, run, text):
-        """The gates that change nothing: (project, task, the open pull request's URL)."""
-        if not isinstance(text, str) or not text.strip():
-            raise Refused("text", "sending a run back needs the findings as text")
+    def gate_send_back_run(self, run):
+        """The gates of a send-back that read the store only: what the page asks before it offers Send back, and a proposal before it waits."""
         if not run["ended_at"]:
             raise Refused("run", "that run has not ended")
         self.gate_newest(run)
@@ -375,6 +373,25 @@ class Gates(RunnerBase):
         if not (run["outcome"] in PR_OUTCOMES or run["sent_back_from"] and run["outcome"] in ("failed", "stopped")):
             raise Refused("outcome", f"a run that ended {run['outcome']} cannot be sent back")
         self.gate_child(run)
+
+    def gate_send_back_known(self, run):
+        """What the store and the config say against a send-back, without asking the tracker or the host: what the page asks before it offers Send back,
+        and a proposal before it waits. Refused when it is not a run to send back; the reason when its pipeline cannot run one, else None.
+        `send_back` itself asks the host for the pull request: one closed and opened again can be sent back."""
+        self.gate_send_back_run(run)
+        if self.store.events(run["id"], "pr_closed"):
+            raise Refused("pr", "the pull request of that run was seen as merged or closed")
+        try:
+            pipeline = self.configured(run)[2]
+        except (LookupError, TypeError, ValueError, StopIteration):
+            raise Refused("project", "the project or the pipeline of that run is gone from the config") from None
+        return None if sent_back.derive(pipeline) is not None else "its pipeline has no write stage that runs on findings"
+
+    def gate_send_back(self, run, text):
+        """The gates that change nothing: (project, task, the open pull request's URL)."""
+        if not isinstance(text, str) or not text.strip():
+            raise Refused("text", "sending a run back needs the findings as text")
+        self.gate_send_back_run(run)
         project = self.projects.get(run["project"])
         if project is None:
             raise Refused("project", f"{run['project']!r} is not a project of the config")

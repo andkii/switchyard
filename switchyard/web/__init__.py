@@ -230,6 +230,11 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
                     "check": lambda b: self.check_run_action(run_id, what, b),
                     "perform": lambda b: self.run_action(run_id, what, b),
                     "summary": lambda b: self.run_summary(run_id, what, b)}
+        if path.startswith("/api/runs/") and len(parts) == 2 and parts[1] == "send_back":
+            run_id = parts[0]
+            return {"tool": "send_back_run", "body": True, "check": lambda b: self.check_send_back(run_id, b),
+                    "perform": lambda b: self.send_back_run(run_id, b),
+                    "summary": lambda b: self.run_summary(run_id, "send_back", b)}
         if path.startswith("/api/worktrees/") and len(parts) == 2 and parts[1] == "remove":
             return {"tool": None, "body": False, "check": none, "perform": lambda b: self.run_action(parts[0], "remove", b), "summary": None}
         if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "stop":
@@ -285,23 +290,6 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
         out = asked[0].try_now(run_id)
         self.log_message("run %s try now: %s", run_id[:8], out.get("error") or "ok")
         return self.send_json(out.pop("code", 200), out)
-
-    def run_send_back(self, run_id):
-        """POST /api/runs/<id>/send_back {text, keep_changes}: a new run on the same branch with the owner's findings (docs/designs/send-back.md)."""
-        asked = self.owner_body()
-        if asked is None:
-            return
-        runner, body = asked
-        text, keep = body.get("text"), body.get("keep_changes", False)
-        if not isinstance(text, str) or not text.strip() or len(text) > self.MAX_FINDINGS:
-            return self.send_json(400, {"error": f"text is the findings, 1 to {self.MAX_FINDINGS} characters"})
-        if not isinstance(keep, bool):
-            return self.send_json(400, {"error": "keep_changes must be true or false"})
-        if runner.store.run(run_id) is None:
-            return self.send_json(404, {"error": f"no run {run_id!r}"})
-        out = runner.send_back(run_id, text, keep)
-        self.log_message("run %s send back: %s", run_id[:8], out.get("run_id") or f"refused at {out['refused']}")
-        return self.send_json(409 if "refused" in out else 200, out)
 
     def task_decision(self, project, ref, what):
         """POST /api/tasks/<project>/<ref>/approve {run?}, /withdraw and /done."""

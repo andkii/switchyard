@@ -482,6 +482,7 @@ TOOLS: tuple[McpTool, ...]
 | `start_run` | `POST /api/runs` `{project, task_ref}` | yes | P2 |
 | `stop_run` | `POST /api/runs/{id}/stop` | yes | P2 |
 | `answer_run` | `POST /api/runs/{id}/answer` `{text}` | yes | P2 |
+| `send_back_run` | `POST /api/runs/{id}/send_back` `{text}` (`send-back.md`) | yes | P2 |
 | `stop_session` | `POST /api/sessions/{id}/stop` | yes | P2 |
 | `get_run` | `GET /api/runs/{id}` (stages, outcomes, log tail) | no | P2 |
 

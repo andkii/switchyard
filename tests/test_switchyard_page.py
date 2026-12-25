@@ -165,6 +165,206 @@ class UsageLimitWait(unittest.TestCase):
         self.assertIn('act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now")', source)
 
 
+# Just enough of a browser for sendback.js: the elements `el` builds, the storage state.js reads at import, and a `fetch` that answers from a list.
+FAKE_DOM = r"""
+class N {
+  constructor(tag) { Object.assign(this, {tag, children: [], dataset: {}, on: {}, value: "", hidden: false, disabled: false, className: ""}); }
+  append(...c) { this.children.push(...c); }
+  replaceChildren(...c) { this.children = c; }
+  setAttribute(k, v) { if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; }
+  addEventListener(k, f) { this.on[k] = f; }
+  focus() {}
+  get textContent() { return this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
+  set textContent(t) { this.children = [String(t)]; }
+}
+const noticeLine = new N("div"), sent = [], replies = [];
+const fakes = {Node: N, document: {createElement: t => new N(t), getElementById: () => noticeLine},
+  sessionStorage: {getItem: () => null}, localStorage: {getItem: () => null, removeItem() {}}, setTimeout: () => 0,
+  window: {addEventListener() {}},
+  fetch: async (path, options) => { sent.push([path, options.body === undefined ? null : JSON.parse(options.body)]); const [status, body] = replies.shift(); return {ok: status < 400, status, json: async () => body}; }};
+for (const [name, value] of Object.entries(fakes)) Object.defineProperty(globalThis, name, {value, configurable: true, writable: true});
+const all = (node, tag) => node.children.filter(c => typeof c !== "string").flatMap(c => [...(c.tag === tag ? [c] : []), ...all(c, tag)]);
+const press = (node, text) => all(node, "button").find(b => b.textContent === text).on.click();
+"""
+
+
+# What renderNeeds asks of the page besides: the panel's box, the two selectors it reads typed text with, and focus. A finished run that can be sent back.
+FAKE_PANEL = r"""
+const box = new N("div"), count = new N("span");
+document.getElementById = id => ({needs: box, "n-needs": count, notice: noticeLine})[id];
+box.querySelectorAll = selector => selector === ".answer textarea" ? all(box, "div").filter(d => d.className === "answer").flatMap(d => all(d, "textarea")) : [];
+N.prototype.focus = function () { document.activeElement = this; };
+N.prototype.setSelectionRange = function (from, to) { Object.assign(this, {selectionStart: from, selectionEnd: to}); };
+const run = {id: "r1", project: "p", task_ref: "1", key: "P-1", title: "T", status: "ended", outcome: "review_ready", reviewed: false, superseded: false,
+             workflow_id: null, plan_id: null, started_at: 1, ended_at: 2, pr_url: null, send_back: {why_not: null}, sent_back_from: null};
+const st = {pending: [], runs: [run], workflows: [], proposals: [], hand_sessions: [], events: {count: 0, events: []}};
+const proposal = {id: "p1", tool: "send_back_run", summary: "Send back", expires_at: 1e12};
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class SendBackOnThePage(unittest.TestCase):
+    """The Send back field of an ended run and the drawer lines of a sent-back one (send-back.md section 5), run in node."""
+
+    def run_page(self, body):
+        script = FAKE_DOM + f'const {{sendBack, sentBackNodes}} = await import("{os.path.abspath(os.path.join(JS, "sendback.js"))}");' + body
+        done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_run_that_can_be_sent_back_has_the_button_and_the_field_and_others_do_not(self):
+        out = self.run_page("""
+            const can = sendBack({id: "r1", send_back: {why_not: null}});
+            const closed = can.form.hidden;
+            can.button.on.click();
+            const not = sendBack({id: "r2", send_back: null});
+            const why = sendBack({id: "r3", send_back: {why_not: "no such stage"}});
+            console.log(JSON.stringify([can.button.textContent, closed, can.form.hidden, all(can.form, "textarea").length,
+              all(can.form, "button").map(b => b.textContent), not.button, not.form, why.button.textContent, why.form]));
+        """)
+        self.assertEqual(out, ["Send back", True, False, 1, ["Send back"], None, None, "cannot be sent back: no such stage", None])
+
+    def test_a_refusal_shows_its_reason_and_keeps_the_text_also_after_a_redraw(self):
+        out = self.run_page("""
+            const run = {id: "r 1", send_back: {why_not: null}};
+            const first = sendBack(run);
+            first.button.on.click();
+            const area = all(first.form, "textarea")[0];
+            area.value = "Handle the empty file";
+            area.on.input();
+            replies.push([409, {refused: "usage", message: "over the ceiling"}]);
+            const pending = press(first.form, "Send back");
+            const again = sendBack(run);                 // the panel is drawn again while the request is out
+            await pending;
+            console.log(JSON.stringify([sent, all(again.form, "textarea")[0].value, again.form.hidden, again.form.textContent]));
+        """)
+        self.assertEqual(out[0], [["/api/runs/r%201/send_back", {"text": "Handle the empty file", "keep_changes": False}]])
+        self.assertEqual(out[1:3], ["Handle the empty file", False])
+        self.assertIn("refused at the usage gate: over the ceiling", out[3])
+
+    def test_a_second_press_sends_nothing_and_the_field_is_locked_while_the_request_is_out(self):
+        out = self.run_page("""
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}});
+            button.on.click();
+            const area = all(form, "textarea")[0], send = all(form, "button")[0];
+            area.value = "Again";
+            area.on.input();
+            replies.push([200, {run_id: "n"}], [200, {run_id: "m"}]);
+            const first = press(form, "Send back"), during = [send.disabled, area.readOnly];
+            const second = press(form, "Send back");
+            await Promise.all([first, second]);
+            console.log(JSON.stringify([sent.length, during, [send.disabled, area.readOnly]]));
+        """)
+        self.assertEqual(out, [1, [True, True], [False, False]])
+
+    def test_text_that_arrives_while_a_send_is_out_stays_in_the_field(self):
+        out = self.run_page(f'const {{keepProposal}} = await import("{os.path.abspath(os.path.join(JS, "sendback.js"))}");' + """
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}});
+            button.on.click();
+            const area = all(form, "textarea")[0];
+            area.value = "Mine";
+            area.on.input();
+            replies.push([200, {run_id: "n"}]);
+            const pending = press(form, "Send back");
+            keepProposal("r1", "Proposed", "refused");
+            await pending;
+            console.log(JSON.stringify([sent[0][1].text, area.value, form.hidden]));
+        """)
+        self.assertEqual(out, ["Mine", "Proposed", False])
+
+    def test_an_empty_field_sends_nothing_and_says_why(self):
+        out = self.run_page("""
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}});
+            button.on.click();
+            const area = all(form, "textarea")[0];
+            area.value = "  ";
+            area.on.input();
+            await press(form, "Send back");
+            console.log(JSON.stringify([sent.length, form.textContent]));
+        """)
+        self.assertEqual(out[0], 0)
+        self.assertIn("Write the findings first", out[1])
+
+    def run_panel(self, body):
+        return self.run_page(FAKE_PANEL + f'const {{renderNeeds}} = await import("{os.path.abspath(os.path.join(JS, "needs.js"))}");' + body)
+
+    def test_a_row_with_send_back_has_its_actions_on_their_own_line(self):
+        out = self.run_panel("""
+            const rows = () => all(box, "div").filter(d => d.className.startsWith("row")).map(d => d.className);
+            renderNeeds(st);
+            const can = rows();
+            run.send_back = null;
+            renderNeeds(st);
+            console.log(JSON.stringify([can, rows()]));
+        """)
+        self.assertEqual(out, [["row acts"], ["row"]])
+
+    def test_a_redraw_of_needs_you_keeps_the_open_form_the_text_and_the_focus(self):
+        out = self.run_panel("""
+            renderNeeds(st);
+            press(box, "Send back");
+            const area = all(box, "textarea")[0];
+            area.value = "Half typed";
+            area.on.input();
+            area.setSelectionRange(2, 4);
+            st.pending = [proposal];
+            renderNeeds(st);
+            const again = all(box, "textarea")[0], form = all(box, "div").find(d => d.className === "answer");
+            console.log(JSON.stringify([again !== area, again.value, form.hidden, document.activeElement === again, again.selectionStart, again.selectionEnd]));
+        """)
+        self.assertEqual(out, [True, "Half typed", False, True, 2, 4])
+
+    def test_a_refused_confirmation_puts_the_proposed_text_into_the_runs_field(self):
+        out = self.run_panel("""
+            st.pending = [proposal];
+            renderNeeds(st);
+            replies.push([409, {refused: "usage", message: "over the ceiling", confirmed: "p1", proposed: {run: "r1", text: "From the model"}}]);
+            const confirm = all(box, "button").find(b => b.textContent === "Confirm");
+            await confirm.on.click({target: {parentNode: {querySelectorAll: () => []}}});
+            st.pending = [];
+            renderNeeds(st);
+            const form = all(box, "div").find(d => d.className === "answer");
+            console.log(JSON.stringify([all(form, "textarea")[0].value, form.hidden, form.textContent]));
+        """)
+        self.assertEqual(out[:2], ["From the model", False])
+        self.assertIn("refused at the usage gate: over the ceiling", out[2])
+
+    def test_uncommitted_changes_are_listed_and_can_be_handed_to_the_agent(self):
+        out = self.run_page("""
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}});
+            button.on.click();
+            const area = all(form, "textarea")[0];
+            area.value = "Again";
+            area.on.input();
+            replies.push([409, {refused: "uncommitted", message: "the worktree has uncommitted changes", changes: ["a.txt", "b.txt"]}], [200, {run_id: "n"}]);
+            await press(form, "Send back");
+            const listed = all(form, "li").map(li => li.textContent);
+            await press(form, "Send back and hand these changes to the agent");
+            console.log(JSON.stringify([listed, sent.map(s => s[1]), area.value, form.hidden, all(form, "li").length, noticeLine.textContent]));
+        """)
+        self.assertEqual(out, [["a.txt", "b.txt"], [{"text": "Again", "keep_changes": False}, {"text": "Again", "keep_changes": True}],
+                               "", True, 0, "Sent back: a new run started."])
+
+    def test_the_drawer_of_a_sent_back_run_names_the_run_and_shows_the_text(self):
+        out = self.run_page("""
+            const opened = [];
+            const box = new N("div");
+            box.append(...sentBackNodes({sent_back_from: "0123456789abcdef", sent_back_text: "Fix <b>this</b>\\nand that"}, id => opened.push(id)));
+            all(box, "a")[0].on.click({preventDefault() {}});
+            console.log(JSON.stringify([box.children.map(c => c.textContent), opened, sentBackNodes({sent_back_from: null}, () => {})]));
+        """)
+        self.assertEqual(out, [["sent back from run 01234567", "Fix <b>this</b>\nand that"], ["0123456789abcdef"], []])
+
+    def test_needs_you_puts_it_beside_reviewed_and_the_drawer_has_the_lines(self):
+        needs = modules()["needs"]
+        self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run
+        self.assertIn("reviewedButton(r), back.button)", needs)                         # one that ended badly
+        self.assertIn("...runs.map(endedOrWaitingRow(newest)),", needs)
+        self.assertIn("finishedRow(r, back.button), back.form,", needs)
+        self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back])", needs)        # drawn again when the offer changes
+        self.assertIn("nodes.push(...sentBackNodes(d, openRun));", modules()["runs"])
+
+
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
     LEAVES = [("server", "port"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),

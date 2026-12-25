@@ -21,6 +21,7 @@ class RouteBase(BaseHTTPRequestHandler):
     query: dict[str, list[str]]
     MAX_FIELD: int
     MAX_ANSWER: int
+    MAX_FINDINGS: int
 
     @property
     def runner(self) -> "Runner":

@@ -5,6 +5,7 @@ import {errorLines} from "./events.js";
 import {act, notice} from "./notice.js";
 import {needsOwner, needsRuns} from "./runmodel.js";
 import {answerForm, earlierRuns, openRun, runLabel, runRow} from "./runs.js";
+import {keepProposal, sendBack} from "./sendback.js";
 import {needsYou, notRunning, sessionRow, sessionsShown} from "./sessions.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
@@ -19,7 +20,7 @@ export function renderNeeds(st) {
   const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length + st.events.count;     // errors belong to no project: the filter does not hide them
   document.getElementById("n-needs").textContent = total;
   const box = document.getElementById("needs");
-  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title]), finished.map(r => [r.id, r.pr_url]), proposed, needs, stale.map(s => s.id), st.events.count, st.events.events.map(e => e.id)]);
+  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title]), finished.map(r => [r.id, r.pr_url, r.send_back]), proposed, needs, stale.map(s => s.id), st.events.count, st.events.events.map(e => e.id)]);
   if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
   box.dataset.sig = sig;
   const typed = new Map([.../** @type {NodeListOf<HTMLTextAreaElement>} */ (box.querySelectorAll(".answer textarea"))].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
@@ -28,9 +29,12 @@ export function renderNeeds(st) {
                                                                                                          from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
-    ...runs.map(r => el("div", null, runRow(r, undefined, r.status === "ended" ? reviewedButton(r) : null), r.status === "waiting" ? answerForm(r) : null, earlierRuns(newest.earlier(r), r.id))),
+    ...runs.map(endedOrWaitingRow(newest)),
     ...designs.map(workflowRow),
-    ...finished.map(r => el("div", null, finishedRow(r), earlierRuns(newest.earlier(r), r.id))),
+    ...finished.map(r => {
+      const back = sendBack(r);
+      return el("div", null, finishedRow(r, back.button), back.form, earlierRuns(newest.earlier(r), r.id));
+    }),
     ...proposed.map(proposalCard),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
     ...errorLines(st),                                   // last: a burst of failures must not push a waiting run off the screen
@@ -111,11 +115,20 @@ function workflowRow(w) {
               el("button", {type: "button", title: "Open the design: its runs, reviews and the buttons to approve or ask for changes", onclick: () => openWorkflow(w.id)}, "Open")]);
 }
 
-function finishedRow(r) {
+// A run in Needs you that waits for an answer (the field is under its row) or ended badly (Reviewed, and Send back when it can be sent back).
+const endedOrWaitingRow = newest => r => {
+  const back = sendBack(r);          // nothing for a run that has not ended: the server offers none
+  const actions = r.status === "ended" ? el("span", {class: "pending-act"}, reviewedButton(r), back.button) : null;
+  const main = runRow(r, undefined, actions);
+  if (back.button) main.className += " acts";          // three buttons do not fit beside the title
+  return el("div", null, main, r.status === "waiting" ? answerForm(r) : null, back.form, earlierRuns(newest.earlier(r), r.id));
+};
+
+function finishedRow(r, sendBackButton) {
   return row(lamp("green", "finished"), [projectPrefix(r.project), runLabel(r)],
              ["finished, ready for your review", r.pr_url ? link(r.pr_url, "pull request") : null,
               el("button", {type: "button", title: "Open the run's report", onclick: () => openRun(r.id)}, "Open"),
-              reviewedButton(r)]);
+              reviewedButton(r), sendBackButton], sendBackButton ? "acts" : "");
 }
 
 function reviewedButton(r) {
@@ -128,7 +141,10 @@ export const expiry = p => { const left = Math.max(0, Math.round(p.expires_at - 
 function pendingCard(p) {
   const once = how => async e => {                      // one press: the action is spent whatever comes of it
     for (const b of e.target.parentNode.querySelectorAll("button")) b.disabled = true;
-    await act(`/api/pending/${encodeURIComponent(p.id)}/${how}`, undefined, how === "confirm" ? "Confirmed." : "Cancelled.");
+    await act(`/api/pending/${encodeURIComponent(p.id)}/${how}`, undefined, how === "confirm" ? "Confirmed." : "Cancelled.", err => {
+      const back = err.body && err.body.proposed;       // a refused send-back: its text goes to the run's field, so that it is not lost with the card
+      if (back) keepProposal(back.run, back.text, err.message, err.body.changes);
+    });
   };
   return el("div", {class: "pending"},
             el("div", null, el("b", null, "A model proposed:")),
