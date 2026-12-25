@@ -190,6 +190,22 @@ class Dispatch(Base):
         self.tick(10)
         self.assertEqual(len(self.runner.calls), 1)
 
+    def test_a_capped_run_counts_as_unreviewed_only_with_a_pull_request(self):
+        self.make(limits={"max_unreviewed": 1})
+        self.resume()
+        self.store.start_run("bare", "ex", "8", {}, "claude", "/w", "b8", "base")
+        self.store.end_run("bare", "capped")
+        self.ready("1")
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)                      # nothing of it waits for a merge
+        self.store.start_run("old", "ex", "9", {}, "claude", "/w", "b9", "base")
+        self.store.event("pr_created", {"url": "u"}, "old")
+        self.store.end_run("old", "capped")
+        self.ready("2")
+        self.tick(10)
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.sched.view()["waiting"]["ex/"]["gate"], "backlog")
+
     def test_a_run_ended_over_30_days_ago_is_not_counted(self):
         self.make(limits={"max_unreviewed": 1})
         self.resume()
@@ -456,10 +472,16 @@ class Crossings(Base):
 
 
 class Observer(Base):
-    def ended_with_pr(self):
+    def ended_with_pr(self, outcome="review_ready"):
         self.store.start_run("r", "ex", "1", {}, "claude", "/w", "agent/x", "base")
         self.store.event("pr_created", {"url": "u"}, "r")
-        self.store.end_run("r", "review_ready")
+        self.store.end_run("r", outcome)
+
+    def test_the_merge_of_a_capped_runs_pull_request_is_recorded(self):
+        self.ended_with_pr("capped")
+        with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": 1, "state": "MERGED", "mergedAt": "2026-01-02T00:00:00Z", "closedAt": "x"}]):
+            self.tick()
+        self.assertEqual([(e["run_id"], e["data"]["state"]) for e in self.store.events(kind="pr_closed")], [("r", "MERGED")])
 
     def test_a_merged_or_closed_pr_is_written_once(self):
         self.ended_with_pr()
@@ -468,6 +490,17 @@ class Observer(Base):
             self.tick(1000)
         closed = self.store.events(kind="pr_closed")
         self.assertEqual([(e["data"]["state"], e["data"]["at"]) for e in closed], [("MERGED", "2026-01-02T00:00:00Z")])
+
+    def test_the_branch_a_pr_was_merged_into_is_recorded(self):
+        for bases, want in ((["main"], "main"), (["elsewhere"], "elsewhere"), (["elsewhere", "main"], "main")):
+            with self.subTest(bases=bases):
+                self.sched.observed = {}
+                self.store.db.execute("DELETE FROM events")
+                self.store.db.execute("DELETE FROM runs")
+                self.ended_with_pr()
+                with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": n, "state": "MERGED", "mergedAt": "x", "baseRefName": b} for n, b in enumerate(bases)]):
+                    self.sched.observe_prs(self.store.run("r")["ended_at"])
+                self.assertEqual([e["data"]["base"] for e in self.store.events(kind="pr_closed")], [want])
 
     def test_an_open_pr_writes_nothing_and_a_failing_gh_is_one_event(self):
         self.ended_with_pr()

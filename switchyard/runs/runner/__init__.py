@@ -512,6 +512,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             index = pipeline.stages.index(spec)
             self.store.set_position(run_id, *(("stages", index + 1) if status == "succeeded" else ("waiting",) if status == "needs_input" else ("finishing",)))
         ended = {"seq": seq, "name": name, "status": status, "turns": read.turns, "exit_code": exit_code}
+        try:                                       # the commit the stage left: what its tests or its verdict are of (docs/designs/usage-limit.md U10)
+            ended["head"] = githost.rev(run["worktree"], "HEAD")
+        except githost.GitHostError as err:
+            LOG.warn(f"the commit stage {seq} ended at was not read: {err}", run=run_id)
+        if status == "capped":
+            ended["cap"] = self.cap_reached(spec, read, code, active)
         if problem:                                # scrubbed before the cut: half a secret would not be recognised
             ended["error"] = credentials.scrub_values(problem, logs.known_secrets())[:300]
         self.event("stage_ended", ended, run_id)
@@ -565,6 +571,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                         self.event("guard_missing", {"guard_plugin": guard, "plugins": sorted(p for p in read.plugins if p)}, run_id)
                         active.kill()
 
+    @staticmethod
+    def cap_reached(spec, read, code, active):
+        """The cap that ended a stage, in words for the owner, or None: the wall-clock kill, the turn cap, then the plan's usage limit."""
+        if active.killed_for == "wall_clock":
+            return f"the time cap of stage {spec.name} ({spec.caps.seconds} s)"
+        if read.subtype == "error_max_turns":
+            return f"the turn cap of stage {spec.name} ({spec.caps.turns} turns)"
+        if read.limited and (read.is_error or code != 0):
+            return f"the plan's usage limit, in stage {spec.name}"
+        return None
+
     def stage_status(self, spec, read, code, active):
         """S§6.5, in this order: stopped, guard missing, wall-clock kill, turn cap, rate limit, questions, empty review, success."""
         text = read.text
@@ -572,12 +589,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return "stopped", text
         if active.killed_for == "guard_missing":
             return "failed", "the session's init line lacked the guard plugin; the stage was killed"
-        if active.killed_for == "wall_clock":
-            return "capped", text or f"killed after {spec.caps.seconds} s"
-        if read.subtype == "error_max_turns":
-            return "capped", text
-        if read.limited and (read.is_error or code != 0):
-            return "capped", text
+        if self.cap_reached(spec, read, code, active):
+            return "capped", text or (f"killed after {spec.caps.seconds} s" if active.killed_for == "wall_clock" else "")
         if code == 0 and read.saw_result and not read.is_error:
             if verdict.asks_questions(text):
                 return ("needs_input" if spec.asks else "failed"), text
@@ -588,15 +601,20 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
 
     # --- outcomes -------------------------------------------------------------------------------------------------
 
-    def last_verdict(self, pipeline, stages):
-        """The output of the last read stage that has at least one criterion line (S§6.5), parsed; None when there is none."""
+    def verdict_row(self, pipeline, stages):
+        """The last read stage that has at least one criterion line (S§6.5), as (row, its output parsed); None when there is none."""
         last = None
         for row in stages:
             if self.spec_of(pipeline, row).role == "read" and row["status"] == "succeeded":
                 v = verdict.parse(row["output"] or "")
                 if v.has_criteria:
-                    last = v
+                    last = row, v
         return last
+
+    def last_verdict(self, pipeline, stages):
+        """The output of the last read stage that has at least one criterion line (S§6.5), parsed; None when there is none."""
+        found = self.verdict_row(pipeline, stages)
+        return found[1] if found else None
 
     def outcome_of(self, pipeline, stages):
         """`checks_failed` when the last verdict has a FAIL or no PASS; `review_ready` when it has no FAIL and a PASS."""

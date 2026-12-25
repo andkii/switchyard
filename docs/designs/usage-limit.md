@@ -1,6 +1,6 @@
 # A run that hits the usage limit or a cap (SWYD-64)
 
-A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; of section 8, L1 is built. On 2026-12-24 the owner accepted the recommendation of every question in section 7.
+A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; section 8 says what is built. On 2026-12-24 the owner accepted the recommendation of every question in section 7.
 
 Read with: `docs/designs/switchyard.md` S§6.5 (stage status), S§7.2 (stages, the usage gate), S§7.4 (the end of a run), `docs/designs/durable-runs.md` R7 (a cut-off session is continued).
 
@@ -30,8 +30,8 @@ Read in the code and in the logs of real runs on 2026-12-24, not assumed.
 | U8 | A server that stops in order leaves a waiting stage as it is; only the owner's Stop ends the run. The page allows a restart while every active run is waiting. | `Runner.shutdown` sets the same flag as Stop, so today it would end the run `stopped`. |
 | U9 | A run that ends `capped` with commits, in a pipeline whose output is `pr`, is pushed and gets a **draft** pull request. The outcome stays `capped`. | The work is not lost and not hidden. A draft, because reviews are missing and it must not look ready. |
 | U10 | The body of that pull request, and the ticket comment, name the cap, the stages that did not run, and whether the tests and the last verdict are of the last commits. | A `fix` stage may commit and then hit its cap: the test row and the verdict before it say nothing about those commits. |
-| U11 | A `capped` run with a pull request counts wherever a `checks_failed` one does: the scheduler's unreviewed work, the observer, and `Workflows.child_merged`. | Otherwise its merge is not seen, and the children that depend on it stay blocked. |
-| U12 | A capped child whose last write stage says `## Design change needed` is not pushed; the text goes into the ticket comment. The outcome stays `capped`. | The author said the work is wrong; workflow.md P2e-2 pushes nothing in that case. |
+| U11 | A `capped` run with a pull request counts wherever a `checks_failed` one does: the scheduler's unreviewed work, the observer, and `Workflows.child_merged`. Its merge also makes the child done for `Workflows.check_ready`, as that of a `checks_failed` one does. | Otherwise its merge is not seen, the children that depend on it stay blocked, and the workflow never becomes `ready`: a merged child cannot run again. |
+| U12 | A capped child whose last write stage says `## Design change needed` is not pushed; the text goes into the ticket comment, which also names the local branch that holds the commits. The outcome stays `capped`. When the last write stage is the capped one and does not say it, the last write stage that succeeded decides: its heading still holds the push back, also when the capped stage committed. | The author said the work is wrong; workflow.md P2e-2 pushes nothing in that case. A stage that was cut off gave no final report, so nothing says that its commits settled the note; the owner decides from the branch. |
 | U13 | `failed` and `stopped` runs, and capped design runs, are not changed: no push. | `failed` includes a push that was refused and a worktree that could not be made; `stopped` is the owner's own act. |
 
 ## 3. Data model
@@ -82,7 +82,7 @@ The turns of a cut-off stage count toward the run's caps, as those of every stag
 
 **A stage that wrote.** An author or fix session may have been cut off between an edit and its commit. The continuation prompt says to check `git status` and `git log` before repeating a step. The test step runs only after a stage that succeeded, so it does not run on the half-made state.
 
-**The end of a capped run.** `step_publish` treats `capped` like `checks_failed` for the design-change check and the push, with `draft=True` (`ensure_pr` has the argument) and without changing the outcome. A dirty worktree is a note. A push that fails is a note and a `git_error`; the outcome stays `capped`, since the cap is what ended the run.
+**The end of a capped run.** `step_publish` treats `capped` like `checks_failed` for the design-change check and the push, with `draft=True` (`ensure_pr` has the argument) and without changing the outcome. A dirty worktree is a note. A push that fails is a note and a `git_error`; the outcome stays `capped`, since the cap is what ended the run. Whether the tests and the last verdict are of the last commits is told by commit, not by time: `stage_ended` carries `head`, the commit the stage left, and the end of the run compares it with the branch. A capped stage's event also carries `cap`, the cap in words. A capped `fix` that does not say `## Design change needed` was cut off, so it settles no such note of the author stage before it: that run is not pushed.
 
 ## 5. A server that stops while a run waits
 
@@ -124,6 +124,6 @@ The waiting stage has a row `queued` and no process. Before L1 its text was gone
 | L1 (built, SWYD-67) | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last four rows) | nothing |
 | L2 | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5) | L1 |
 | L3 | The page line, the ticket comment and Try now (U4, U7) | L2 |
-| L4 | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
+| L4 (built, SWYD-68) | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
 
 Not here: sending findings or a new instruction into a run that has ended (SWYD-59).

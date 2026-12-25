@@ -14,6 +14,7 @@ from typing import Any, Callable
 from ..core import credentials, logs
 from ..integrations import githost
 from .retention import sweep
+from .store import PR_OUTCOMES
 
 FILE = "scheduler.json"
 SWEEP_EVERY_S = 3600            # the retention sweep runs at start, then at most this often
@@ -122,7 +123,8 @@ class Scheduler:
         self.last_tick = now
         failed = False
         # check_crossings is first and its failure stops the dispatch of this tick: a pause that could not be written fails closed
-        duties: tuple[Callable[..., Any], ...] = (self.check_crossings, self.rearm, self.observe_prs, self.dispatch_ready, self.retention)
+        duties: tuple[Callable[..., Any], ...] = (self.check_crossings, self.rearm, self.observe_prs, self.ready_workflows, self.dispatch_ready,
+                                                self.retention)
         for duty in duties:
             if self.stopped.is_set():
                 return
@@ -215,7 +217,7 @@ class Scheduler:
         closed = {e["run_id"] for e in self.store.events(kind="pr_closed")}
         opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
         pr_runs = [r for r in self.store.recent_ended(10000)
-                   if r["outcome"] in ("review_ready", "checks_failed") and r["id"] in opened and r["id"] not in closed
+                   if r["outcome"] in PR_OUTCOMES and r["id"] in opened and r["id"] not in closed
                    and now - r["ended_at"] < AWAIT_DAYS * DAY_S]
         return waiting, pr_runs
 
@@ -236,7 +238,9 @@ class Scheduler:
             if prs and not any(p.get("state") == "OPEN" for p in prs):
                 merged = any(p.get("state") == "MERGED" or p.get("mergedAt") for p in prs)
                 at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
-                self.store.event("pr_closed", {"state": "MERGED" if merged else "CLOSED", "at": at}, run["id"])
+                bases = [p.get("baseRefName") for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
+                base = project.default_branch if project.default_branch in bases else next(iter(bases), None)
+                self.store.event("pr_closed", {"state": "MERGED" if merged else "CLOSED", "at": at, "base": base}, run["id"])
         if not due:                 # nothing was looked at this tick: the last answer stands
             return
         self.observer_error = "; ".join(errors) or None
@@ -244,6 +248,12 @@ class Scheduler:
             self.observer_failing = False
         elif not self.observer_failing:                 # stays False until the event is stored: a failed write is tried again
             self.observer_failing = self.store.failure("git_error", {"what": "pr observer", "error": self.observer_error})
+
+    def ready_workflows(self, now):
+        """A workflow whose last open child was merged by the owner becomes `ready` (workflow.md 6.3): no run ends then, so nothing else asks."""
+        for row in self.store.workflows(active_only=True):
+            if row["state"] == "implementing":
+                self.runner.workflows.check_ready(row)
 
     # --- dispatch (5D.2) -----------------------------------------------------------------------------------------
 

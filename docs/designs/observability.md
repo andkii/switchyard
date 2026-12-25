@@ -127,7 +127,7 @@ EVENT_KINDS: dict[str, EventKind] = {...}      # the table below
 | `dispatch_refused` | warn | no | gate, message | |
 | `run_started` | info | yes | project, task_ref, trigger | the scheduler's 24 h cap counts it (`scheduler.py:243`) |
 | `stage_started` | info | no | name, agent | |
-| `stage_ended` | info | no | name, status, error | gains `error` for a status other than `succeeded` (A29 to A32) |
+| `stage_ended` | info | no | name, status, error | gains `error` for a status other than `succeeded` (A29 to A32); `head`, the commit the stage left, and for a `capped` stage `cap`, the cap in words, are read at the end of the run (usage-limit.md U10) |
 | `usage` | info | no | agent, window, used_pct | the largest class; only the newest 200 are read (`runner.py:136`) |
 | `tracker_call` | info | no | what | |
 | `tracker_error` | error | no | what, project, error | `project` where the data has one |

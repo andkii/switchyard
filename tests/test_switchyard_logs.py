@@ -157,7 +157,7 @@ class CallSites(unittest.TestCase):
         config = types.SimpleNamespace(server=types.SimpleNamespace(state_dir="/nonexistent"), projects=[])
         sched = scheduler.Scheduler(config, types.SimpleNamespace(store=mock.Mock()), None)     # the duty's event goes to it
         with mock.patch.object(sched, "check_crossings", side_effect=OSError("disk")), \
-                mock.patch.object(sched, "rearm"), mock.patch.object(sched, "observe_prs"), \
+                mock.patch.object(sched, "rearm"), mock.patch.object(sched, "observe_prs"), mock.patch.object(sched, "ready_workflows"), \
                 mock.patch.object(sched, "dispatch_ready"), mock.patch.object(sched, "retention"):
             lines, _ = capture(lambda: sched.tick(0))
         self.assertEqual(len(lines), 1, lines)

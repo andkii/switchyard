@@ -9,9 +9,11 @@ import shlex
 
 from ...integrations import githost, tracker
 from .. import verdict
+from ..store import PR_OUTCOMES
 from .base import RunnerBase
 from .testing import did_not_pass
 
+NOT_ALWAYS = {"on_findings": " (runs only on findings)", "after_fix": " (runs only after a fix)"}        # how a stage with such a `when` is named among those that did not run
 
 # The steps of the end of a run, in order (docs/designs/durable-runs.md R4). Each is recorded in `run_steps` when it is done and skipped when
 # it is recorded: a restart in the middle of the end goes on from the first step with no record. A step does what its name says and, for a
@@ -46,23 +48,32 @@ class Finishing(RunnerBase):
         run_id = run["id"]
         pr_url, notes = None, []
         stages = self.store.stages(run_id)
+        head = run["base_commit"]
         try:
-            commits = githost.rev(run["worktree"], "HEAD") != run["base_commit"] if os.path.isdir(run["worktree"]) else False
+            if os.path.isdir(run["worktree"]):
+                head = githost.rev(run["worktree"], "HEAD")
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": "finish: head", "error": str(err)}, run_id)
-            commits = False
+        commits = head != run["base_commit"]
         try:
             dirty = os.path.isdir(run["worktree"]) and githost.is_dirty(run["worktree"])
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": "finish: dirty", "error": str(err)}, run_id)
             dirty = False
         design, change = {}, ""
-        if run["plan_id"] and outcome in ("review_ready", "checks_failed"):        # a child's author found the design wrong (workflow.md 6.3)
+        if run["plan_id"] and outcome in PR_OUTCOMES:        # a child's author found the design wrong (workflow.md 6.3)
             last = next((s for s in reversed(stages) if s["status"] == "succeeded" and self.spec_of(pipeline, s).role == "write"), None)
+            if outcome == "capped" and self.spec_of(pipeline, stages[-1]).role == "write" and verdict.design_change(stages[-1]["output"] or ""):
+                last = stages[-1]              # the capped stage itself said it; one that did not say it was cut off, and settles no earlier note
             change = verdict.design_change(last["output"] or "") if last else ""        # the last author stage only: a reviewer quoting it, or a note a later fix settled, is not it
             if change:
-                outcome = "design_change"
+                if outcome != "capped":        # a capped run stays capped: the text goes to the ticket and nothing is pushed (docs/designs/usage-limit.md U12)
+                    outcome = "design_change"
                 notes.append("A design change is needed:\n" + change)
+                if outcome == "capped" and commits:
+                    notes.append(f"Because of it the commits were not pushed: they are on the local branch {run['branch']}.")
+        capped = self.capped_notes(run, project, pipeline, stages, summary, head) if outcome == "capped" and pipeline.output == "pr" and (commits or change) else []
+        notes += capped
         if pipeline.output == "design":
             outcome, pr_url, design, more = self.finish_design(run, project, task, pipeline, outcome, stages, dirty, commits)
             notes += more
@@ -70,17 +81,48 @@ class Finishing(RunnerBase):
             notes.append("the worktree has uncommitted changes: they are not in the pushed branch or the pull request")
             if outcome == "review_ready":
                 outcome = "checks_failed"
-        if pipeline.output == "pr" and outcome in ("review_ready", "checks_failed") and commits:
+        if pipeline.output == "pr" and outcome in PR_OUTCOMES and commits and not change:
             try:
                 githost.push_branch(project.repo, run["branch"], project.default_branch)
-                pr_url = self.ensure_pr(project, run, lambda: self.pr_title(project, run, task), self.pr_body(run, project, task, pipeline, stages, outcome))
+                pr_url = self.ensure_pr(project, run, lambda: self.pr_title(project, run, task), self.pr_body(run, project, task, pipeline, stages, outcome, capped),
+                                        draft=outcome == "capped")
             except githost.GitHostError as err:
                 notes.append(f"push or pull request failed: {err}")
-                outcome = "failed"
+                if outcome != "capped":        # the cap is what ended a capped run
+                    outcome = "failed"
                 self.store.failure("git_error", {"what": "push or pr create", "error": str(err)}, run_id)
         elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed"):
             notes.append("the run made no commits: no branch pushed, no pull request")
         self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
+
+    def capped_notes(self, run, project, pipeline, stages, summary, head):
+        """What a capped run did not do (docs/designs/usage-limit.md U10), for its pull request and its ticket comment: the cap, the stages that did
+        not run, and whether the tests and the last verdict are of `head`, the last commit. A stage's commit is in its `stage_ended` event."""
+        run_id, last = run["id"], stages[-1]
+        ended = {e["data"]["seq"]: e["data"] for e in self.store.events(run_id, "stage_ended")}
+        cap = summary.get("error") or ended.get(last["seq"], {}).get("cap") or f"a cap of stage {last['name']}"
+        spec = self.spec_of(pipeline, last)
+        missing = [] if last["status"] in ("succeeded", "capped") else [f"{spec.name} (its continuation)"]
+        missing += [s.name + NOT_ALWAYS.get(s.when, "") for s in pipeline.stages[pipeline.stages.index(spec) + 1:]]
+        notes = [f"Cap reached: {cap}", f"Stages that did not run: {', '.join(missing) or 'none'}"]
+
+        def of_last_commits(what, seq):
+            seen = ended.get(seq, {}).get("head")
+            if seen is None:                   # an event the retention sweep deleted while the run waited, or a commit that could not be read
+                notes.append(f"Not known to be of the last commits: {what}")
+            elif seen != head:
+                notes.append(f"Older than the last commits, and so not about them: {what}")
+        tests = self.store.tests(run_id)
+        if tests:
+            of_last_commits("the test results", tests[-1]["after_seq"])
+        elif project.tests:
+            notes.append("The tests did not run.")
+        reviewed = self.verdict_row(pipeline, stages)
+        if reviewed:
+            of_last_commits(f"the last verdict (stage {reviewed[0]['name']})", reviewed[0]["seq"])
+        else:
+            notes.append("No review gave a verdict.")
+        return notes
 
     def pr_title(self, project, run, task):
         """The title of a run's pull request, which becomes the squash commit: the subject of the branch's oldest commit when that is a Conventional
@@ -231,14 +273,14 @@ class Finishing(RunnerBase):
         started = self.store.events(run_id, "run_started")
         return (started[0]["data"].get("trigger") if started else None) or "owner"
 
-    def pr_body(self, run, project, task, pipeline, stages, outcome):
+    def pr_body(self, run, project, task, pipeline, stages, outcome, capped):
         agents = sorted({s["agent"] for s in stages})
         last = self.last_verdict(pipeline, stages)
         lines = [f"Delegation record for {task.key}: {task.title}", "",
                  f"- Delegated: the task's acceptance criteria, to {', '.join(agents)} in a worktree on `{run['branch']}` (run {run['id'][:8]})"
                  + (", started by the scheduler." if self.trigger_of(run["id"]) == "auto" else "."),
                  "- Stages: " + "; ".join(f"{s['name']} ({s['status']}, {s['turns'] or 0} turns)" for s in stages),
-                 f"- Review outcome: {outcome}"]
+                 f"- Review outcome: {outcome}", *(f"- {note}" for note in capped)]
         tests = self.store.tests(run["id"])
         if project.tests and pipeline.output == "pr":
             named = did_not_pass(tests[-1]) if tests else None          # with checks: which commands, since the status may be a check's
