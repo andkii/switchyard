@@ -55,9 +55,10 @@ Decided 2026-12-15:
 | Background, process alive | Interactive terminal | `claude attach <id>` in a PTY |
 | Background, process gone | Read-only transcript | the session's JSONL |
 | Interactive (owner's own terminal) | Read-only live transcript | the session's JSONL |
-| Switchyard stage (`claude -p`, P2) | Read-only live stream | the stage log `state_dir/logs/<run>/<seq>.jsonl` (S§6.4) |
+| Switchyard stage (`claude -p`, P2) | Read-only live transcript, from the run drawer | the session's JSONL (SWYD-85) |
 
-Transcripts are served by `GET /api/sessions/<session id>/transcript[?since=<byte offset>]`. Interactive sessions have no `id`, so this endpoint takes the `sessionId`, and only one that is in the current list (as for logs, S§9.1).
+Transcripts are served by `GET /api/sessions/<session id>/transcript[?since=<byte offset>]`. Interactive sessions have no `id`, so this endpoint takes the `sessionId`, and only one that is in the current list (as for logs, S§9.1) or that is the session of a stage of a stored run (SWYD-85). A stage that is queued or running and has no file yet gets 200 with no messages and `next` 0, so the window goes on asking.
+- **The run drawer (SWYD-85).** It names the run's task: the key linked to the tracker, a button to the task view, and the brief and acceptance criteria from the run's snapshot (`task` in `GET /api/runs/<id>`: `url`, `brief`, `criteria`), so what the run was given, not what the tracker says now. Each stage with a `session_id` has a Transcript button.
 - **File.** Found as `~/.claude/projects/*/<sessionId>.jsonl`, by the session id from `claude agents`, so the directory name is not rebuilt from the cwd. A listed session with no file gets 404: seen 2026-12-15 for an old interactive session that `claude agents` still lists.
 - **Response.** `{id, messages, next, truncated}`. `messages` come from the complete lines after the offset. A line still being written waits for the next request, and `next` is the offset to ask for then.
 - **First read.** Without `since`, only the last 2 MB are read (`truncated` is then true), because transcripts reach 60 MB (observed 2026-12-15).
@@ -690,7 +691,7 @@ CREATE TABLE scores (
   - Clicking a source line adds a line comment: `POST /repos/{o}/{r}/pulls/{n}/comments` with `body`, `commit_id` (the head SHA), `path`, `line` and `side=RIGHT` (GitHub REST docs, "Create a review comment for a pull request", read 2026-12-15). A design doc is a new file in its PR, so every line is in the diff and can take a comment.
   - A general comment uses `gh pr comment`.
   - Existing comments show beside their lines.
-- **Live pieces (SWYD-35).** Under the flow graph the drawer lists each piece whose run is working now, with the Running panel's line (`capsText`: stage, time and turns against the caps, tool in use, time of the last output), updated once a second from the state the page already has; a node of the graph itself keeps its stored state.
+- **Live pieces (SWYD-35).** Under the flow graph the drawer lists each piece whose run is working now, with the run's status line (`capsText`, the one in the tooltip of its row: stage, time and turns against the caps, tool in use, time of the last output), updated once a second from the state the page already has; a node of the graph itself keeps its stored state.
 - **Children, by what they depend on (SWYD-50).** The design's drawer lists its pieces ordered by `depends_on` (pieces with nothing to wait for first, then each level after the pieces it comes after; a dropped piece last), each with what blocks it in words, from `taskmodel.pieceStatus`, the one function the Tasks list also uses for the same piece: "merged"; "waits for design PR #n to merge" while that pull request is open; "waits for <pieces>" until the pull request of each is merged; "its task is <state>: no run can start it" when the task is already started or finished; otherwise "ready" (in green). The merge state comes from the page's state (`merged`, `prs`), not from a second computation.
 - **Reviews.** One card per cold review: the reviewer stage, verdict lines, findings, and a bar per score with its reason. Scores from earlier revisions show as small marks, so the trend is visible.
 - **Actions.**

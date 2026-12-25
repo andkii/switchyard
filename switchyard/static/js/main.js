@@ -7,7 +7,7 @@ import {initLayout} from "./layout.js";
 import {expiry, renderNeeds} from "./needs.js";
 import {setRenderer} from "./redraw.js";
 import {render} from "./render.js";
-import {capsText} from "./runs.js";
+import {capsText, redrawBadges} from "./runs.js";
 import {openSettings} from "./settings.js";
 import {openSetup} from "./setup.js";
 import {now, state} from "./state.js";
@@ -20,6 +20,10 @@ function tick() {
   for (const n of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-run-id]"))) {
     const r = (state.snapshot.runs || []).find(x => x.id === n.dataset.runId);
     if (r && r.status === "running") n.textContent = capsText(r);
+  }
+  for (const n of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-badges]"))) {
+    const r = (state.snapshot.runs || []).find(x => x.id === n.dataset.badges);
+    if (r && r.status === "running") redrawBadges(n, r);
   }
   for (const n of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-pending-id]"))) {
     const p = (state.snapshot.pending || []).find(x => x.id === n.dataset.pendingId);

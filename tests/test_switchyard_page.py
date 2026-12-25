@@ -159,19 +159,18 @@ class UsageLimitWait(unittest.TestCase):
     def test_the_row_and_the_drawer_write_it_and_the_row_has_try_now(self):
         source = modules()["runs"]
         self.assertIn("if (r.waits) return `${st.name} · ${waitText(r.waits, when)}`;", source)          # capsText: the row's text and the drawer's line
-        self.assertIn('el("span", {"data-run-id": r.id}, capsText(r))', source)
         self.assertIn('"data-run-id": d.id}, capsText(d))', source)
-        self.assertIn('side, r.waits ? "waits" : "")', source)                      # the class that lets the text wrap (app.css)
+        self.assertIn('side, live ? "live" : "")', source)                          # the class that lets the badges and the title wrap (app.css)
         self.assertIn('act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now")', source)
 
 
 # Just enough of a browser for sendback.js: the elements `el` builds, the storage state.js reads at import, and a `fetch` that answers from a list.
 FAKE_DOM = r"""
 class N {
-  constructor(tag) { Object.assign(this, {tag, children: [], dataset: {}, on: {}, value: "", hidden: false, disabled: false, className: ""}); }
+  constructor(tag) { Object.assign(this, {tag, children: [], dataset: {}, on: {}, style: {}, attrs: {}, value: "", hidden: false, disabled: false, className: ""}); }
   append(...c) { this.children.push(...c); }
   replaceChildren(...c) { this.children = c; }
-  setAttribute(k, v) { if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; }
+  setAttribute(k, v) { this.attrs[k] = v; if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; }
   addEventListener(k, f) { this.on[k] = f; }
   focus() {}
   get textContent() { return this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
@@ -363,6 +362,91 @@ class SendBackOnThePage(unittest.TestCase):
         self.assertIn("finishedRow(r, back.button), back.form,", needs)
         self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back])", needs)        # drawn again when the offer changes
         self.assertIn("nodes.push(...sentBackNodes(d, openRun));", modules()["runs"])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class RunningRowAndRunView(unittest.TestCase):
+    """A running run's row (badges, and the whole line in a tooltip) and what the run drawer shows of its task and sessions (SWYD-85), run in node."""
+
+    def run_page(self, body):
+        script = FAKE_DOM + (f'const {{runRow, redrawBadges, openRun, onOpenTask}} = await import("{os.path.abspath(os.path.join(JS, "runs.js"))}");'
+                             'const badges = node => all(node, "span").filter(s => s.className === "badge" || s.className === "badge warn");'
+                             'const started = Date.now() / 1000;'
+                             'const run = {id: "r1", project: "ex", task_ref: "1", key: "EX-1", title: "Add it", status: "running", pr_url: null, waits: null,'
+                             '  figures: {input: 6, output: 7, cache_write: 8, cache_read: 9, cost_usd: 1.25, stages: 1, of: 2},'
+                             '  stage: {name: "author", status: "running", started_at: started - 90, turns: 12, caps: {turns: 50, seconds: 2700},'
+                             '          last_output_at: started, stall_after: 300, tool: "Bash", tokens: null}};') + body
+        done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_running_row_has_its_badges_and_the_whole_line_with_the_cost_in_a_tooltip(self):
+        out = self.run_page("""
+            const node = runRow(run);
+            const holder = all(node, "span").find(s => s.className === "badges");
+            const tip = all(holder, "span").find(s => s.className === "tip");
+            const shown = badges(node).map(b => b.textContent);
+            run.stage.last_output_at = started - 400;
+            redrawBadges(holder, run);
+            console.log(JSON.stringify([node.className, shown, holder.attrs.tabindex, holder.attrs["aria-describedby"] === tip.attrs.id, tip.attrs.role,
+              tip.children.map(c => c.textContent), badges(holder).filter(b => b.className === "badge warn").map(b => b.textContent),
+              all(node, "a")[0].textContent]));
+        """)
+        self.assertEqual(out[:5], ["row live", ["author", "1m30s/45m00s", "12/50 turns"], "0", True, "tooltip"])
+        self.assertEqual(out[5][0], "author 1m30s/45m00s 12/50 turns · Bash · output now")
+        self.assertEqual(out[5][1], "USD 1.25 so far")
+        self.assertEqual(out[6:], [["quiet 6m40s"], "EX-1 Add it"])
+
+    def test_a_run_that_waits_at_a_usage_limit_says_so_in_a_badge(self):
+        out = self.run_page("""
+            run.waits = {text: "waits for the claude weekly limit", until: 7};
+            console.log(JSON.stringify(badges(runRow(run)).map(b => b.textContent)));
+        """)
+        self.assertEqual(out[0], "author")
+        self.assertTrue(out[1].startswith("waits for the claude weekly limit, until "), out)
+        self.assertEqual(len(out), 2)
+
+    def test_the_drawer_shows_the_task_and_opens_the_task_view_and_a_stages_transcript(self):
+        out = self.run_page("""
+            const boxes = {};
+            document.getElementById = id => boxes[id] ||= new N("div");
+            document.body = new N("body");
+            Object.assign(globalThis, {innerWidth: 1280, innerHeight: 800});
+            const opened = [];
+            onOpenTask((project, ref) => opened.push([project, ref]));
+            const stage = {seq: 1, name: "author", status: "running", session_id: "s-1", turns: 1, exit_code: null, output: null};
+            replies.push([200, {...run, stage: null, turns: 1, seconds: 2, run_caps: null, stages: [stage, {...stage, seq: 2, session_id: null}], events: [],
+              chain: [], sent_back_from: null, task: {url: "https://tracker.example/EX-1", brief: "Add the file.", criteria: ["add a file", "test it"]}}]);
+            replies.push([200, {messages: [], next: 0, truncated: false}]);
+            const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done)); };
+            openRun("r1");
+            await settle();
+            const body = boxes["drawer-body"];
+            press(body, "Task view");
+            const buttons = all(body, "button").filter(b => b.textContent === "Transcript");
+            buttons[0].on.click();
+            await settle();
+            console.log(JSON.stringify([all(body, "a").map(a => [a.textContent, a.attrs.href]), all(body, "p").filter(p => p.className === "brief").map(p => p.textContent),
+              all(body, "li").map(li => li.textContent), opened, buttons.length, sent.at(-1)[0]]));
+        """)
+        self.assertIn(["EX-1", "https://tracker.example/EX-1"], out[0])
+        self.assertEqual(out[1:], [["Add the file."], ["add a file", "test it"], [["ex", "1"]], 1, "/api/sessions/s-1/transcript"])
+
+    def test_a_redraw_gives_the_focus_back_to_the_badges_that_had_it(self):
+        out = self.run_page(f'const {{replaceKeepingFocus}} = await import("{os.path.abspath(os.path.join(JS, "dom.js"))}");' + """
+            const before = new N("span"), after = new N("span"), box = new N("div");
+            before.dataset.badges = after.dataset.badges = "r1";
+            let focused = 0;
+            after.focus = () => { focused++; };
+            box.contains = node => node === before;
+            box.querySelector = selector => selector === '[data-badges="r1"]' ? after : null;
+            document.activeElement = before;
+            replaceKeepingFocus(box, [after]);
+            document.activeElement = new N("button");
+            replaceKeepingFocus(box, [after]);
+            console.log(JSON.stringify([focused]));
+        """)
+        self.assertEqual(out, [1])
 
 
 class SchemaLabels(unittest.TestCase):

@@ -1,9 +1,9 @@
 // The task view: one task with its children, open PRs and sessions, in the place of the panels, at an address of its own.
 import {api} from "./api.js";
-import {el, empty, lamp, link, row} from "./dom.js";
+import {el, empty, lamp, link, replaceKeepingFocus, row} from "./dom.js";
 import {closeDrawer} from "./drawer.js";
 import {CHECK_LAMP, REVIEW} from "./prs.js";
-import {runRow} from "./runs.js";
+import {onOpenTask, runRow} from "./runs.js";
 import {sessionRow} from "./sessions.js";
 
 // It takes the place of the panels. Its address is ?task=<project>/<ref>, a query because the fragment carries the
@@ -39,6 +39,8 @@ export function openTaskView(project, ref) {
   showTaskView({project, ref});
 }
 
+onOpenTask(openTaskView);
+
 function closeTaskView() {
   if (history.state && history.state.tv) { history.back(); return; }   // opened in this page: step back (popstate follows)
   history.replaceState(null, "", location.pathname);                  // opened from an address: no entry to step back to
@@ -59,7 +61,7 @@ export async function refreshTaskView() {
   }
   if (seq !== taskViewSeq || taskView !== target) return;
   const box = document.getElementById("taskview"), top = box.scrollTop;
-  box.replaceChildren(...nodes);
+  replaceKeepingFocus(box, nodes);
   box.scrollTop = top;               // a refresh on a state event must not jump the page to the top
 }
 

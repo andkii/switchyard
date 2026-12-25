@@ -633,6 +633,10 @@ class Store:
     def stages(self, run_id):
         return [dict(r) for r in self.db.execute("SELECT * FROM stages WHERE run_id = ? ORDER BY seq", (run_id,))]
 
+    def stages_of_session(self, session_id):
+        """The stage rows of one agent session (an answer stage goes on in the session of the stage it answers); empty when no stored run has it."""
+        return [dict(r) for r in self.db.execute("SELECT * FROM stages WHERE session_id = ? ORDER BY run_id, seq", (session_id,))]
+
     # --- workflows (workflow.md 6.3, 6.6) ---------------------------------------------------------------------------
 
     def start_workflow(self, workflow_id, project, task_ref, kind, state="designing", reason="started"):

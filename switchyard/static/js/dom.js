@@ -44,6 +44,14 @@ export function row(lampNode, main, side, cls) {
 
 export const empty = text => el("div", {class: "empty"}, text);
 
+// Replaces what a box shows and gives the focus back to the run's badges that had it (`data-badges`), so that a tooltip open by keyboard survives a redraw.
+export function replaceKeepingFocus(box, nodes) {
+  const focused = /** @type {HTMLElement | null} */ (document.activeElement);
+  const held = focused && focused.dataset && focused.dataset.badges && box.contains(focused) ? focused.dataset.badges : null;
+  box.replaceChildren(...nodes);
+  if (held) /** @type {HTMLElement | null} */ (box.querySelector(`[data-badges="${held}"]`))?.focus({preventScroll: true});
+}
+
 // A folded list that always shows its count. `key` names it across re-renders.
 export function fold(key, summary, rows) {
   const d = el("details", {open: openFolds.has(key)}, el("summary", null, summary), rows);

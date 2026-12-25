@@ -1773,6 +1773,20 @@ class StageFigures(Base):
         stored = json.dumps([[row[k] for k in store.STAGE_FIGURE_COLUMNS] for row in r.store.stages(run_id)] + [detail["figures"]])
         self.assertNotIn(self.SECRET, stored)                                                       # only the numbers are taken from the line
 
+    def test_the_run_detail_carries_the_task_of_the_snapshot_and_the_sessions_of_the_stages(self):
+        self.behavior({"author": {"text": "done"}, "review": {"text": PASS}})
+        r = self.make()
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        data = self.tracker_data()
+        data["tasks"][0]["brief"] = "Changed since."
+        self.write_tracker(data["tasks"])
+        detail = r.run_detail(run_id)
+        self.assertEqual((detail["task"]["brief"], detail["task"]["criteria"]), ("Add the file.", ["add a file", "test it"]))
+        self.assertEqual(detail["task"]["url"], json.loads(r.store.run(run_id)["task_snapshot"])["url"])
+        sessions = [s["session_id"] for s in r.store.stages(run_id)]
+        self.assertTrue(all(sessions))
+        self.assertEqual([s["session_id"] for s in detail["stages"]], sessions)
+
     def test_an_answer_stage_is_a_stage_of_its_own_in_the_total(self):
         self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n", "usage": self.FIGURES, "cost": 0.25},
                        "answer": {"text": "done", "usage": dict(self.FIGURES, output_tokens=100), "cost": 0.5}, "review": {"text": PASS}})

@@ -1,4 +1,5 @@
 // What counts as waiting on the owner, and which runs fold into which: the rules over the runs the server sends, with no DOM.
+import {mmss} from "./dom.js";
 
 /** How long the running stage's agent has written nothing, in seconds; null when the run is not running a stage that has written. @param {Run} r @param {number} at the time now, in seconds */
 export const silentFor = (r, at) => (r.status === "running" && r.stage && r.stage.last_output_at) ? Math.max(0, at - r.stage.last_output_at) : null;
@@ -11,7 +12,25 @@ export const stalled = (r, at) => (silentFor(r, at) ?? 0) > ((r.stage && r.stage
 /** What a run that waits for a usage limit says (usage-limit.md U7). @param {{text: string, until: number}} waits `run_view.waits` @param {(t: number) => string} time how a time is written */
 export const waitText = (waits, time) => `${waits.text}, until ${time(waits.until)}`;
 
-export const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed", "design_change"]);
+/**
+ * The badges of a running run's row (SWYD-85): the stage, its time and turns against the caps, and a warning when it is quiet. A run that waits for a
+ * usage limit has no clock: its stage and, in full, what it waits for (usage-limit.md U7).
+ * @param {Run} r
+ * @param {number} at the time now, in seconds
+ * @param {(t: number) => string} time how a time is written
+ * @returns {{text: string, warn?: boolean}[]}
+ */
+export function rowBadges(r, at, time) {
+  const st = r.stage;
+  if (!st) return [{text: "starting"}];
+  if (r.waits) return [{text: st.name}, {text: waitText(r.waits, time), warn: true}];
+  const sec = st.started_at && r.status === "running" ? at - st.started_at : 0;
+  const c = st.caps;
+  return [{text: st.name}, {text: mmss(sec) + (c ? "/" + mmss(c.seconds) : "")}, {text: `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`},
+          ...(stalled(r, at) ? [{text: "quiet " + mmss(silentFor(r, at)), warn: true}] : [])];
+}
+
+export const BAD_OUTCOME =new Set(["checks_failed", "capped", "failed", "design_change"]);
 
 // A run that ended `review_ready` waits for the owner to read it until Reviewed (workflow.md 5F.1).
 // A design run of a workflow is not one: the workflow is what waits for the owner, once, whatever its number of revisions (workflowRow).
