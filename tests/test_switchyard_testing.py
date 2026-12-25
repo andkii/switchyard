@@ -313,6 +313,13 @@ class TestOutput(StepBase):
         self.assertIn("no reason was recorded", r.test_text(run_id, project, pipeline))
         self.assertNotIn("None", r.test_text(run_id, project, pipeline))
 
+    def test_a_clock_set_back_during_the_tests_does_not_give_a_negative_duration(self):
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        r.store.end_test(run_id, 1, [self.script], "passed", "bwrap", started_at=5, ended_at=4, exit_code=0)
+        project, _, pipeline = r.context(r.store.run(run_id))
+        self.assertIn("exit 0 in 0 s.", r.test_text(run_id, project, pipeline))
+
     def test_a_project_with_no_tests_says_so_in_words_and_never_leaves_the_placeholder_empty(self):
         r = self.make()
         self.run_to_end(r)

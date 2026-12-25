@@ -29,6 +29,7 @@ class RunnerBase:
     threads: dict[str, threading.Thread]
     lock: threading.RLock
     start_lock: threading.Lock           # taken before `lock`, never while holding it
+    worktree_lock: threading.Lock        # taken before `lock`, never while holding it
     marking: set[tuple[str, str]]        # (project, task) being marked done
     hold: Callable[[], str | None] | None
     runs_cache: tuple[int, float, list[dict]] | None

@@ -4,6 +4,7 @@ checks them in order and starts the run.
 A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (store, config, projects, clock, active).
 """
 
+import contextlib
 import json
 import os
 import threading
@@ -269,14 +270,15 @@ class Gates(RunnerBase):
         reason = self.usage_gate(author)
         if reason:
             raise Refused("usage", reason)
-        with self.lock:
+        child = workflow.get("plan_id") if workflow else None          # a child's run is an ordinary run on its own branch
+        reuse = workflow["row"]["design_branch"] if workflow and not child and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
+        # a reused worktree is one `remove_worktree` could be removing, which it does under `worktree_lock`
+        with self.worktree_lock if reuse else contextlib.nullcontext(), self.lock:
             self.gate_slot(author)
             run_id = str(uuid.uuid4())
             branch = project.branch.format(key=task.key, run8=run_id[:8])
             worktree = os.path.join(project.repo, project.worktree_dir, f"run-{task.key}-{run_id[:8]}")
-            child = workflow.get("plan_id") if workflow else None          # a child's run is an ordinary run on its own branch
             workflow_id = workflow["row"]["id"] if workflow else None
-            reuse = workflow["row"]["design_branch"] if workflow and not child and workflow["row"]["design_branch"] and not workflow.get("new_branch") else None
             try:
                 if reuse:          # a revision or a retry goes on the design branch, so the PR keeps one history (workflow.md 6.3)
                     branch = reuse
@@ -377,10 +379,12 @@ class Gates(RunnerBase):
         return project, task, url
 
     def gate_send_back_start(self, run, project, task, url, text, keep_changes):
-        """Under `lock`: a slot, the branch as the new run takes it, then the run's row, the owner's action and `pr_created` in one transaction."""
-        with self.lock:
-            self.gate_slot(project.author)
-            self.gate_newest(run)
+        """Under `worktree_lock`: a slot, the branch as the new run takes it, then, under `lock` too, the run's row, the owner's action and
+        `pr_created` in one transaction. `lock` is not held while git works on the branch."""
+        with self.worktree_lock:
+            self.gate_newest(run)                       # a second send-back of the run stops here, before it touches the branch
+            with self.lock:
+                self.gate_slot(project.author)          # a refusal for a slot leaves the branch as it is
             tip, changes = self.gate_branch(project, run, keep_changes)
             try:                         # what the diff is taken against: a default branch the owner merged in is not in it
                 base = githost.merge_base(project.repo, f"origin/{project.default_branch}", tip)
@@ -389,12 +393,15 @@ class Gates(RunnerBase):
             run_id = str(uuid.uuid4())
             events = [("owner_action", {"action": "send_back", "run": run_id, "text": text, "changes": changes}, run["id"]),
                       ("pr_created", {"url": url}, run_id)]
-            try:
-                self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, "send_back",
-                                     workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events)
-            except ActiveRun:
-                raise Refused("claim", f"{task.key} already has an active run", task.key) from None
-            self.active[run_id] = Active(project.author, run_id)
+            with self.lock:
+                self.gate_slot(project.author)          # again, as a dispatch may have taken the slot, or made a run of this task, while git worked
+                self.gate_newest(run)
+                try:
+                    self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, "send_back",
+                                         workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events)
+                except ActiveRun:
+                    raise Refused("claim", f"{task.key} already has an active run", task.key) from None
+                self.active[run_id] = Active(project.author, run_id)
         return self.store.require_run(run_id)
 
     def gate_branch(self, project, run, keep_changes):

@@ -115,7 +115,7 @@ def add_worktree(repo, path, branch, start, existing=False, force=False):
 
 def worktrees(repo):
     """[(real path, branch or None)] of every worktree git lists, the main checkout and those whose directory is gone included."""
-    out = []
+    out: list[tuple[str, str | None]] = []
     for line in git(repo, "worktree", "list", "--porcelain").stdout.splitlines():
         key, _, value = line.partition(" ")
         if key == "worktree":

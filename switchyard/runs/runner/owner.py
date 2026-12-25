@@ -160,7 +160,7 @@ class OwnerActions(RunnerBase):
         project = self.projects[run["project"]]
         if not os.path.isdir(run["worktree"]):
             return {"error": "the worktree is already gone"}
-        with self.lock:                  # a send-back claims the same path under it (docs/designs/send-back.md B12)
+        with self.worktree_lock:         # a send-back claims the same path under it (docs/designs/send-back.md B12); not `lock`, which `stop` and the stages wait for
             if any(r["worktree"] == run["worktree"] for r in self.store.runs(active_only=True)):
                 return {"error": "an active run uses this worktree; stop it first"}
             try:

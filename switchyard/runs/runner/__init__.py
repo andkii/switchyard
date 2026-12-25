@@ -76,6 +76,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         self.active = {}                      # run id -> Active
         self.threads = {}
         self.lock = threading.RLock()
+        self.worktree_lock = threading.Lock() # one send-back or worktree removal at a time, held across git; taken before `lock`, never while holding it
         self.laws = None
         self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
         self.marking = set()                  # (project, task) being marked done, so a double click writes once

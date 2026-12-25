@@ -53,8 +53,10 @@ ALTER TABLE runs ADD COLUMN start_commit   TEXT;   -- the branch's tip when the 
 The text is stored once, in that event. The event, the row of the new run and its `pr_created` are written in one transaction, so a server that dies between them leaves all or none.
 
 ```python
-# runs/runner/sent_back.py
+# core/model.py: `configuration/config.py` refuses the name, and `runs/runner/sent_back.py` makes the stage
 FINDINGS_FIX = "findings_fix"
+
+# runs/runner/sent_back.py
 def derive(pipeline: Pipeline) -> Pipeline | None: ...        # section 4; None when the pipeline has no `on_findings` write stage
 def with_findings(task: Task, text: str) -> Task: ...         # the task with the criterion of B4 added last; not stored in the snapshot
 

@@ -98,7 +98,7 @@ class Testing(RunnerBase):
         if row is None:
             return f"Switchyard will run the tests (`{command}`) after this stage ends, outside your session. You cannot run them yourself."
         stage = next((s["name"] for s in self.store.stages(run_id) if s["seq"] == row["after_seq"]), "an earlier stage")
-        seconds = (row["ended_at"] or 0) - (row["started_at"] or 0)
+        seconds = max(0, (row["ended_at"] or 0) - (row["started_at"] or 0))      # a system clock set back while the commands ran
         head = {"passed": f"Switchyard ran the tests (`{command}`) after stage `{stage}`: exit 0 in {seconds} s.",
                 "failed": f"Switchyard ran the tests (`{command}`) after stage `{stage}`: exit {row['exit_code']} in {seconds} s.",
                 "timeout": f"Switchyard ran the tests (`{command}`) after stage `{stage}`: they were killed after {project.tests.timeout_s} s, the time limit.",

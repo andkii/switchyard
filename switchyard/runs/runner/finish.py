@@ -112,6 +112,8 @@ class Finishing(RunnerBase):
                 self.store.failure("git_error", {"what": "push or pr create", "error": str(err)}, run_id)
         elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed") and not back:
             notes.append("the run made no commits: no branch pushed, no pull request")
+        elif back and not push and outcome in PR_OUTCOMES and not change:      # nothing to push, also when this step repeats after its own push: the run still belongs to its pull request
+            pr_url = self.store.events(run_id, "pr_created")[-1]["data"]["url"]
         self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
 
     def capped_notes(self, run, project, pipeline, stages, summary, head):
