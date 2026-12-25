@@ -607,7 +607,8 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
                     signal.signal(sig, signal.SIG_DFL)
                 except ValueError:
                     pass
-            server.exec_self()
+            if not server.stop_requested:        # looked at after the reset: a SIGTERM from here on ends the process itself
+                server.exec_self()
         if scheduler is not None:
             scheduler.stop()
         if server.runner:

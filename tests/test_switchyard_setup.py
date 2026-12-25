@@ -131,8 +131,8 @@ class ServeInSetupMode(unittest.TestCase):
                 proc.send_signal(signal.SIGTERM)
                 proc.wait(timeout=10)
 
-    def test_a_sigterm_that_arrives_inside_a_finalizer_still_stops_the_server(self):
-        # SWYD-81: an exception raised by the signal handler there is ignored by Python, so the stop was lost.
+    def serve_with(self, service_actions):
+        """`serve` in a process of its own, with `service_actions` run as the serve loop's; `original` is the real one."""
         script = """
 import signal, sys
 from switchyard import __main__, web
@@ -142,13 +142,8 @@ class Finalized:
         signal.raise_signal(signal.SIGTERM)
 
 original, seen = web.Server.service_actions, []
-
-def service_actions(server):
-    if not seen:
-        seen.append(Finalized())
-        seen[0] = None          # the last reference goes: the signal is handled inside __del__
-    original(server)
-
+web.Server.exec_self = lambda server: print("restarted", flush=True)
+""" + service_actions + """
 web.Server.service_actions = service_actions
 sys.exit(__main__.main(sys.argv[1:]))
 """
@@ -159,6 +154,26 @@ sys.exit(__main__.main(sys.argv[1:]))
             done = subprocess.run([sys.executable, "-c", script, "serve", "--config", path], cwd=ROOT, text=True,
                                   capture_output=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+
+    def test_a_sigterm_that_arrives_inside_a_finalizer_still_stops_the_server(self):
+        # SWYD-81: an exception raised by the signal handler there is ignored by Python, so the stop was lost.
+        self.serve_with("""
+def service_actions(server):
+    if not seen:
+        seen.append(Finalized())
+        seen[0] = None          # the last reference goes: the signal is handled inside __del__
+    original(server)
+""")
+
+    def test_a_sigterm_during_a_restart_stops_the_server_instead_of_restarting_it(self):
+        out = self.serve_with("""
+def service_actions(server):
+    server.restart_requested = True
+    signal.raise_signal(signal.SIGTERM)
+    original(server)
+""")
+        self.assertNotIn("restarted", out)
 
 
 class Agents(unittest.TestCase):
