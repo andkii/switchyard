@@ -1,8 +1,8 @@
 # Send back a finished run with findings (SWYD-59)
 
-A run has ended and its pull request is open. The owner, or a review made outside Switchyard, finds a defect. Today the only way on is to check out the agent's branch and commit by hand. This document proposes **Send back**: the owner's text becomes the findings of a new run on the same branch, which fixes, reviews and checks again and pushes to the same pull request.
+A run has ended and its pull request is open. The owner, or a review made outside Switchyard, finds a defect. Today the only way on is to check out the agent's branch and commit by hand. **Send back** makes the owner's text the findings of a new run on the same branch, which fixes, reviews and checks again and pushes to the same pull request.
 
-Status: a proposal. Nothing is built. The questions for the owner are in section 7.
+Status: accepted by the owner on 2026-12-24 (section 7). Section 8 says what is built.
 
 Read with: `docs/designs/switchyard.md` S§7 (runs), `docs/designs/workflow.md` 6.3 (how a design is sent back), `docs/designs/durable-runs.md` R4 (the steps of a run's end), `docs/designs/usage-limit.md` U9 (drafts of capped runs).
 
@@ -17,7 +17,7 @@ Read in the code on 2026-12-24.
 - **An open pull request is reused.** `ensure_pr` finds the open one of the branch before it makes one.
 - **It is needed often.** A separate `/code-review medium` after the pipeline had passed found 12 defects worth fixing in five pull requests in a row (156, 158, 159, 160 and 161). Each was fixed by hand on the agent's branch, and those fixes had tests but no second review.
 
-## 2. Decisions proposed
+## 2. Decisions
 
 | # | Decision | Why |
 |---|---|---|
@@ -76,27 +76,28 @@ An opening fix that makes no commit ends the run `checks_failed` with the note "
 ## 5. The page and the API
 
 - An ended run that can be sent back has **Send back** beside **Reviewed**: a text field and a button. A refusal is shown with its reason and keeps the text.
-- `POST /api/runs/<id>/send_back {"text": "..."}`: the page's only (`only=OWNER` in `web/router.py`), as `reviewed` is; 403 for the MCP header or a cross Origin. At most 20,000 characters.
+- `POST /api/runs/<id>/send_back {"text": "..."}`, at most 20,000 characters. The page, and any request with the server's token, sends back at once; a cross Origin is refused.
+- Over MCP it is an action like `start_run`: the tool `send_back_run` proposes it, and nothing happens until the owner confirms it on the page, where the text is shown in full. The gates are checked again at the confirmation.
 - The drawer of the new run says "sent back from run <id>" and shows the text.
 
 ## 6. What this does not do
 
 - It does not run `/code-review` as a stage. The pipeline already has a cold review, `defect_review`, and it missed the 12 defects of section 1. Whether its prompt, its cap or its input is the reason is not known. That is a measurement on those five diffs and a ticket of its own; adding a second reviewer before knowing would only add cost.
-- It does not read comments from the pull request (question 2).
+- It does not read comments from the pull request (section 7, answer 2).
 - It does not merge the default branch into the branch. A conflict stays the owner's.
 
-## 7. Questions for the owner
+## 7. The owner's answers (2026-12-24)
 
-1. **Review after a send-back: all reviews (B3), or only `final_check`?** Recommended: all. It costs about 20 to 45 turns more per send-back, by the turns of the last runs, and it is the review those hand-made fixes never had.
-2. **Where do the findings come from: the text field only, or also your comments on the pull request?** Recommended: the text field only, first. It is the smaller change, and what the agent is told is exactly what you see.
-3. **May a tool send back over the API as the page does, with your token?** Recommended: yes for the token, no for MCP, as for `reviewed` and Approve. An agent that Switchyard runs must not be able to start runs.
+1. **Review after a send-back:** all reviews (B3), not only `final_check`. It costs about 20 to 45 turns more per send-back, by the turns of the last runs, and it is the review those hand-made fixes never had.
+2. **Where the findings come from:** the text field only. Comments on the pull request are not read: what the agent is told is exactly what the owner sees.
+3. **Who may send back:** the page and a request with the token directly, MCP as a proposal the owner confirms. No setting lets MCP act without the confirmation: nothing needs it now, and it would let any MCP client spend the plan's usage.
 
 ## 8. Pieces
 
 | Piece | Content | Checked by |
 |---|---|---|
-| B-1 | The columns, `send_back` with its gates and its route, the opening fix and the stage order | Runner tests: every refusal of B5 and B6; the order of section 4; a server that dies in the opening fix goes on; no commit gives `checks_failed`. Route tests: 403, 404, 409 |
+| B-1 | The columns, `send_back` with its gates and its route, the opening fix and the stage order | Runner tests: every refusal of B5 and B6; the order of section 4; a server that dies in the opening fix goes on; no commit gives `checks_failed`. Route tests: a cross Origin, an unknown run, a refusal |
 | B-2 | The end: `start_commit`, the pull request comment, the draft marked ready, the child of a workflow | Runner tests with the fake `gh` |
-| B-3 | The button, the text field, the drawer line | Page tests, and a check in a browser |
+| B-3 | The button, the text field, the drawer line, the MCP tool `send_back_run` | Page tests, a test that the tool only proposes, and a check in a browser |
 
-Each piece is one ticket and one pull request. After B-1 and B-2 a send-back works through the API; B-3 puts it on the page.
+Each piece is one ticket and one pull request. After B-1 and B-2 a send-back works through the API; B-3 puts it on the page. None is built yet.
