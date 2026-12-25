@@ -570,9 +570,13 @@ class Workflows:
             row = self.get(workflow_id)
             if row["ended_at"]:
                 raise WorkflowError(f"the workflow is {row['state']}: nothing to stop")
+            if self.runner.restarting:                       # its run could not be stopped now (`Runner.stop`)
+                raise WorkflowError("the server is restarting to apply settings")
             for run in self.store.runs(active_only=True):
                 if run["workflow_id"] == workflow_id:
-                    self.runner.stop(run["id"])
+                    refused = self.runner.stop(run["id"]).get("error")
+                    if refused and not self.store.require_run(run["id"])["ended_at"]:        # a restart or a stop of the server came first: the run goes on after it, so its workflow is not stopped (one that has ended meanwhile is no obstacle)
+                        raise WorkflowError(refused)
                     self.runner.join(run["id"], 30)          # its outcome may move the workflow first: the stop is then of what it became
             try:
                 self.store.transition(workflow_id, "stopped", "owner", reason.strip() or "stopped by you",

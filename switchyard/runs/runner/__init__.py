@@ -36,6 +36,7 @@ from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "commits", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output")
 SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
+LEFT = "left"               # what a stage and its run "end" with when the server stops while the stage waits at the usage gate: nothing is written, the next start goes on (never stored)
 LOG = logs.logger("runner")
 
 
@@ -119,7 +120,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def execute(self, run, project, task, pipeline, ending=None):
         """The thread of a run, for a start, an answer and a restart alike (docs/designs/durable-runs.md R2): `advance` until it says how the
         run ends, then `finish`. Where the run is comes from its stored row, not from arguments. `ending` is the (outcome, summary) of a run
-        that had begun to end."""
+        that had begun to end. A run LEFT at the usage gate by the server's stop does not end: the thread ends without `finish`."""
         run_id = run["id"]
         outcome, summary = "failed", {}
         try:
@@ -135,12 +136,13 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             self.store.failure("run_error", summary, run_id)
         finally:
             try:
-                if outcome != "needs_input":
+                if outcome not in ("needs_input", LEFT):
                     self.store.set_position(run_id, "finishing", pending=(outcome, summary))
             except Exception as err:           # the position is a record; a run that cannot be recorded still ends
                 self.store.failure("run_error", {"error": f"position: {type(err).__name__}: {err}"}, run_id)
             try:
-                self.finish(run, project, task, pipeline, outcome, summary)
+                if outcome != LEFT:
+                    self.finish(run, project, task, pipeline, outcome, summary)
             except Exception as err:           # nothing may leave a run half ended with its claim held for ever
                 self.store.failure("run_error", {"error": f"finish: {type(err).__name__}: {err}"}, run_id)
                 if not self.store.require_run(run_id)["ended_at"] and outcome != "needs_input":
@@ -190,7 +192,9 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
 
     @staticmethod
     def after_stage(spec, result):
-        """None when the stage succeeded and the run goes on, else the (outcome, summary) the run ends or waits with."""
+        """None when the stage succeeded and the run goes on, else the (outcome, summary) the run ends, waits or is left with."""
+        if result["status"] == LEFT:
+            return LEFT, {}
         if result["status"] == "needs_input":
             return "needs_input", {"stage": spec.name, "questions": verdict.questions(result["output"])}
         if result["status"] != "succeeded":
@@ -343,11 +347,15 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def start_stage_process(self, agent_name, argv, run, spec, active, errlog, run_id):
         """Start the process when the usage gate allows it, checking the gate and starting under one lock so that, with no usage
         reading, two stages cannot both start. A refused stage waits without using the run caps (S§7.2) and the owner can stop
-        the run meanwhile: the process, or None when stopped."""
+        the run meanwhile: the process, or None when `active.stop` is set (by the owner, or by the server's stop: `active.closed`). Once a
+        restart has begun no stage leaves the gate (docs/designs/usage-limit.md U8)."""
         refused_once = False
         while True:
             with self.start_lock:
-                reason = self.usage_gate(agent_name)
+                if active.stop.is_set():
+                    return None
+                reason = "the server is restarting" if self.restarting else self.usage_gate(agent_name)
+                active.at_gate = bool(reason)
                 if not reason:
                     proc = subprocess.Popen(argv, cwd=run["worktree"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
                                             text=True, env=claude.stage_env(os.environ), start_new_session=True)
@@ -356,8 +364,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if not refused_once:
                 self.event("dispatch_refused", {"gate": "usage", "stage": spec.name, "message": reason}, run_id)
                 refused_once = True
-            if active.stop.wait(self.usage_wait_s):
-                return None
+            active.stop.wait(self.usage_wait_s)
 
     def open_private(self, path):
         """A log file only the owner can read (it holds agent output)."""
@@ -403,14 +410,19 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         plugins = claude.resolved_plugins(agent.plugins, row.plugins if row else None)
         if before is not None and before["plugins"] is not None:      # a resumed session keeps the plugins it started with, whatever the config says now
             plugins = json.loads(before["plugins"])
-        with self.store.transaction():             # the answer's stage has its row: the stored text is not needed any more
-            self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason, plugins=plugins)
-            if resume:
-                self.store.clear_answer(run_id)
+        self.store.add_stage(run_id, seq, name, agent_name, "queued", session_id, model=model, effort=effort, model_reason=reason, plugins=plugins)
         settings_path = os.path.join(self.config.server.state_dir, f"stage-settings-{run_id[:8]}-{seq}.json")
 
+        def leave_queue(**fields):
+            """The row is `queued` no more: its process has started, or the stage ended without one. Only then does the stored text of a continuation
+            go, in the same transaction: a server that dies while the stage waits leaves the text (docs/designs/usage-limit.md section 5)."""
+            with self.store.transaction():
+                self.store.update_stage(run_id, seq, **fields)
+                if resume:
+                    self.store.clear_answer(run_id)
+
         def fail(message):
-            self.store.update_stage(run_id, seq, status="failed", ended_at=self.store.now(), output=message)
+            leave_queue(status="failed", ended_at=self.store.now(), output=message)
             self.event("stage_ended", {"seq": seq, "name": name, "status": "failed", "error": message}, run_id)
             return {"status": "failed", "output": message}
         try:
@@ -434,10 +446,13 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 proc = self.start_stage_process(agent_name, argv, run, spec, active, errlog, run_id)
             except OSError as err:
                 return fail(f"cannot start {agent.command}: {err}")
+            if proc is None and active.closed:
+                LOG.info(f"stage {seq} ({name}) waits at the usage gate and the server stops: the next start goes on with it", run=run_id)
+                return {"status": LEFT, "output": ""}
             if proc is None:
-                self.store.update_stage(run_id, seq, status="stopped", ended_at=self.store.now())
+                leave_queue(status="stopped", ended_at=self.store.now())
                 return {"status": "stopped", "output": ""}
-            self.store.update_stage(run_id, seq, status="running", started_at=self.store.now(), pid=proc.pid, pid_started=process_start(proc.pid))
+            leave_queue(status="running", started_at=self.store.now(), pid=proc.pid, pid_started=process_start(proc.pid))
             self.event("stage_started", {"seq": seq, "name": name, "agent": agent_name, "session_id": session_id}, run_id)
             reader = threading.Thread(target=self.read_lines, args=(proc, lines, log, agent.guard_plugin, active, run_id, seq), daemon=True)
             reader.start()
@@ -465,7 +480,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 Active.kill_group(proc, run_id)
             return fail(f"stage failed in the runner: {type(err).__name__}: {err}")
         finally:
-            active.proc = None
+            active.proc, active.at_gate = None, False
             # a process that escaped the group may still hold the pipe: closing under a blocked reader would hang the run
             reader_done = reader is None or not reader.is_alive()
             for handle in ((proc.stdout if proc and reader_done else None), log if reader_done else None, errlog):
@@ -621,17 +636,19 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         stages = self.store.stages(run_id)
         return run if stages and stages[-1]["status"] == "needs_input" else None
 
-    def context(self, run):
-        project = self.projects[run["project"]]
+    def context(self, run, config=None):
+        """The project, task and pipeline of a run, in the running config or in `config` (a saved one that a restart would run)."""
+        config = config or self.config
+        project = {p.id: p for p in config.projects}[run["project"]]
         task = Task(**json.loads(run["task_snapshot"]) | {"criteria": tuple(json.loads(run["task_snapshot"])["criteria"])})
-        return project, task, self.config.pipelines[self.pipeline_name(run, project, task)]
+        return project, task, config.pipelines[self.pipeline_name(run, project, task, config)]
 
-    def pipeline_name(self, run, project, task):
+    def pipeline_name(self, run, project, task, config):
         """The pipeline of a run: a workflow's design run names the design phase's, any other the task's kind (or the project's)."""
         if run["workflow_id"]:
             row = self.store.require_workflow(run["workflow_id"])
             name = "implement" if run["plan_id"] else "design"
-            phase = next(p for p in self.config.workflows[row["kind"]].phases if p.name == name)
+            phase = next(p for p in config.workflows[row["kind"]].phases if p.name == name)
             return phase.pipeline
         return task.kind or project.default_kind
 

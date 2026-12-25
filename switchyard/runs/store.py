@@ -453,7 +453,7 @@ class Store:
 
     def begin_answer(self, run_id, next_stage, text):
         """The owner's answer, stored with the run's move from `waiting` back to `stages` (the asking stage's turn again), so that a restart before
-        the answer's stage has a row still has the text. False when the run is not waiting (a run that began waiting before positions were stored has none and counts as waiting: its rows say so)."""
+        the answer's process has started still has the text. False when the run is not waiting (a run that began waiting before positions were stored has none and counts as waiting: its rows say so)."""
         with self.transaction():
             cur = self.db.execute("UPDATE runs SET phase = 'stages', next_stage = ?, pending_answer = ? WHERE id = ? AND ended_at IS NULL AND (phase = 'waiting' OR phase IS NULL)",
                                   (next_stage, text, run_id))
@@ -470,7 +470,7 @@ class Store:
         return cur.rowcount == 1
 
     def clear_answer(self, run_id):
-        """The answer's stage has its row: the text is not needed any more."""
+        """The process of the answer's stage has started, or the stage or the run ended without one: the text is not needed any more."""
         self.db.execute("UPDATE runs SET pending_answer = NULL WHERE id = ?", (run_id,))
         self.changed()
 

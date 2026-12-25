@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -20,7 +21,7 @@ from switchyard.cli import doctor
 from switchyard.core import logs
 from switchyard.agents import mcp, selftest
 from switchyard import web  # noqa: E402
-from test_switchyard_runner import Base  # noqa: E402
+from test_switchyard_runner import PASS, Base  # noqa: E402
 
 TOKEN = "test-token-0123456789"
 
@@ -735,7 +736,7 @@ class Restart(Fixture):
 
     def test_a_run_that_claims_just_before_the_check_blocks_the_restart_and_one_just_after_is_refused(self):
         self.serve()
-        self.runner.active["claimed"] = object()                             # a claim made under the lock, its thread not yet started
+        self.runner.active["claimed"] = runner.Active("claude")                           # a claim made under the lock, its thread not yet started
         self.assertFalse(self.runner.begin_restart())
         self.assertFalse(self.runner.restarting)
         del self.runner.active["claimed"]
@@ -761,6 +762,202 @@ class Restart(Fixture):
         self.server.config_path = None
         for method, path, body in (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None)):
             self.assertIn(self.call(method, path, body)[0], (404, 409))
+
+
+class RestartWhileWaiting(Fixture):
+    """The page's restart while runs wait at the usage gate (docs/designs/usage-limit.md U8)."""
+
+    def setUp(self):
+        super().setUp()
+        self.behavior({"review": {"text": PASS}})
+        self.refusal = None
+        marker = mock.patch.object(selftest, "marker_current", return_value=True)          # the saved config's marker; the runner has its own
+        self.marker = marker.start()
+        self.addCleanup(marker.stop)
+
+    def serve_with_a_gate(self):
+        """The server, whose gate answers `self.refusal` to a stage and lets every dispatch, made by this thread, through."""
+        self.serve()
+        caller = threading.current_thread()
+        self.runner.usage_gate = lambda agent: None if threading.current_thread() is caller else self.refusal
+
+    def wait_for(self, found):
+        deadline = time.monotonic() + 20
+        while not found():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+
+    def waiting(self, ref="1"):
+        """A run of task `ref` that waits at the gate."""
+        self.refusal = "over the ceiling"
+        run_id = self.runner.dispatch("ex", ref)["run_id"]
+        self.wait_for(lambda: self.runner.active[run_id].at_gate)
+        return run_id
+
+    def leave(self, run_id):
+        self.runner.shutdown()
+        self.runner.join(run_id, 15)
+        self.assertIsNone(self.runner.store.run(run_id)["ended_at"])
+
+    def test_a_restart_while_every_run_waits_is_possible_and_the_next_server_goes_on(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        out = self.call("GET", "/api/settings")[1]
+        self.assertEqual((out["restart_possible"], out["restart_blocker"]), (True, None))
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+        self.refusal = None                                                          # the gate would let the stage through now
+        time.sleep(0.4)                                                              # several of its checks (every 0.05 s)
+        self.assertTrue(self.runner.active[run_id].at_gate)
+        self.assertEqual(self.runner.store.events(run_id, "stage_started"), [])
+        self.assertEqual(self.runner.dispatch("ex", "2")["refused"], "restarting")
+        self.assertIn("restarting", self.runner.stop(run_id)["error"])
+        self.thread.join(10)
+        self.server.exec_self()
+        self.runner.join(run_id, 15)
+        self.assertEqual(self.exec_calls, [(sys.executable, sys.orig_argv)])
+        self.assertIsNone(self.runner.store.run(run_id)["ended_at"])
+        after = runner.Runner(config.load(self.path), store.Store(os.path.join(self.dir, "serve.db")), gh=os.path.join(self.bin, "gh"),
+                              marker_current=lambda: True, usage_wait_s=0.05, poll_s=0.02)
+        self.runners.append(after)
+        after.recover()
+        after.join(run_id, 30)
+        self.assertEqual(after.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(len(self.records("author")), 1)
+
+    def test_a_browser_that_goes_away_does_not_cancel_the_restart(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        handler = self.server.RequestHandlerClass
+        send = handler.send_json
+
+        def gone(this, status, data, *args, **kwargs):
+            if isinstance(data, dict) and data.get("restarting"):
+                raise BrokenPipeError
+            return send(this, status, data, *args, **kwargs)
+        with mock.patch.object(handler, "send_json", gone), self.assertRaises((http.client.HTTPException, OSError)):
+            self.call("POST", "/api/restart")
+        self.thread.join(10)
+        self.assertFalse(self.thread.is_alive())
+        self.assertTrue(self.server.restart_requested)
+        self.leave(run_id)
+
+    def test_a_restart_is_refused_while_one_run_waits_and_another_does_not(self):
+        self.behavior({"author": {"sleep": 60}})
+        self.serve_with_a_gate()
+        running = self.runner.dispatch("ex", "1")["run_id"]
+        self.wait_for(lambda: self.runner.store.events(running, "stage_started"))
+        waiting = self.waiting("2")
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 409, out)
+        self.assertIn("run is active", out["error"])
+        self.assertFalse(self.runner.restarting or self.server.restarting)
+        self.runner.stop(running)
+        self.runner.join(running, 15)
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+        self.leave(waiting)
+
+    def test_no_stage_leaves_the_gate_between_the_check_and_the_restart(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        busy = self.runner.busy
+
+        def slow():                              # the gate opens while the check is made
+            answer, self.refusal = busy(), None
+            time.sleep(0.4)
+            self.assertEqual(self.runner.store.events(run_id, "stage_started"), [])
+            return answer
+
+        with mock.patch.object(self.runner, "busy", side_effect=slow):
+            self.assertTrue(self.runner.begin_restart())
+        time.sleep(0.4)
+        self.assertEqual(self.runner.store.events(run_id, "stage_started"), [])
+        self.leave(run_id)
+
+    def test_a_run_the_owner_has_stopped_does_not_count_as_waiting(self):
+        self.serve_with_a_gate()
+        self.runner.active["x"] = active = runner.Active("claude")
+        active.at_gate = True
+        self.assertFalse(self.runner.busy())
+        active.stop.set()                                                            # it is about to end: its push and comments are not to be cut off
+        self.assertTrue(self.runner.busy())
+        self.assertFalse(self.runner.begin_restart())
+        del self.runner.active["x"]
+
+    def test_a_saved_config_with_which_the_waiting_run_could_not_go_on_blocks_the_restart(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        other = copy.deepcopy(self.raw)
+        other["pipelines"]["deliver"]["stages"][0]["name"] = "draft"
+        for raw, marker, words in ((other, True, "stages"), (self.raw, False, "selftest")):
+            with self.subTest(words=words):
+                with open(self.path, "w") as f:
+                    f.write(toml(raw))
+                self.marker.return_value = marker
+                status, out = self.call("POST", "/api/restart")
+                self.assertEqual(status, 409, out)
+                self.assertIn(run_id[:8], out["error"])
+                self.assertIn(words, out["error"])
+                self.assertFalse(self.runner.restarting or self.server.restarting)
+        self.refusal = None                                                          # the refused restart holds nothing back
+        self.runner.join(run_id, 30)
+        self.assertEqual(self.runner.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_check_that_fails_partway_leaves_no_restart_behind(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        self.marker.side_effect = KeyError("claude")                                 # what a saved config with no such agent raises
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 500, out)
+        self.assertIn("KeyError", out["error"])
+        self.assertFalse(self.runner.restarting or self.server.restarting or self.server.restart_requested)
+        self.assertEqual([e["data"]["where"] for e in self.runner.store.events(None, "background_error")], ["restart check"])
+        self.refusal = None                                                          # the stage leaves the gate: nothing holds it
+        self.runner.join(run_id, 30)
+        self.assertEqual(self.runner.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_worktree_in_which_the_waiting_run_could_not_go_on_blocks_the_restart(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        worktree = self.runner.store.run(run_id)["worktree"]
+
+        def refused(words):
+            status, out = self.call("POST", "/api/restart")
+            self.assertEqual(status, 409, out)
+            self.assertIn(run_id[:8], out["error"])
+            self.assertIn(words, out["error"])
+            self.assertFalse(self.runner.restarting or self.server.restarting)
+        shell = subprocess.Popen(["sleep", "60"], cwd=worktree)                      # the owner's shell in the worktree
+        try:
+            refused("is open in its worktree")
+        finally:
+            shell.kill()
+            shell.wait()
+        os.rename(worktree, worktree + ".away")
+        refused("its worktree is gone")
+        os.rename(worktree + ".away", worktree)
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+        self.leave(run_id)
+
+    def test_a_restart_while_an_answer_waits_is_possible_unless_its_stage_is_gone_from_the_saved_config(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        self.serve_with_a_gate()
+        run_id = self.runner.dispatch("ex", "1", wait=True)["run_id"]
+        self.refusal = "over the ceiling"
+        self.assertEqual(self.runner.answer(run_id, "take the second one"), {"run_id": run_id})
+        self.wait_for(lambda: self.runner.active[run_id].at_gate)
+        other = copy.deepcopy(self.raw)
+        other["pipelines"]["deliver"]["stages"][0]["name"] = "draft"                 # the stage that asked
+        with open(self.path, "w") as f:
+            f.write(toml(other))
+        status, out = self.call("POST", "/api/restart")
+        self.assertEqual(status, 409, out)
+        self.assertIn("stages of its pipeline changed", out["error"])
+        self.assertFalse(self.runner.restarting or self.server.restarting)
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        self.assertEqual(self.call("POST", "/api/restart")[0], 200)
+        self.leave(run_id)
+        self.assertEqual(self.runner.store.run(run_id)["pending_answer"], "take the second one")
 
 
 class Guards(Fixture):
