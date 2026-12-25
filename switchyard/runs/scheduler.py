@@ -150,8 +150,9 @@ class Scheduler:
 
     def retention(self, now):
         """The retention sweep (observability.md 4.4), when the last one is SWEEP_EVERY_S old. The time is taken first, so a
-        sweep that raises is tried again in an hour and not at every tick."""
-        if self.swept_at is not None and now - self.swept_at < SWEEP_EVERY_S:
+        sweep that raises is tried again in an hour and not at every tick. A last sweep in the future (the system clock was set
+        back) does not hold the next one."""
+        if self.swept_at is not None and 0 <= now - self.swept_at < SWEEP_EVERY_S:
             return
         self.swept_at = now
         sweep(self.config, self.store, self.runner.active, now)

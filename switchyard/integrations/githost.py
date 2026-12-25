@@ -63,10 +63,11 @@ def open_prs(repo, command="gh", timeout=60):
 
 # --- git and gh for runs (design S§7.1, S§7.4) -----------------------------------------------------------------------
 
-def git(repo, *args, timeout=120, check=True):
-    """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails)."""
+def git(repo, *args, timeout=120, check=True, errors=None):
+    """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails). `errors` is how output that
+    is not text in this locale is decoded (`subprocess.run`; None raises UnicodeError)."""
     try:
-        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout,
+        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors=errors, timeout=timeout,
                               stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"git {args[0]}: {err}") from None
@@ -124,6 +125,24 @@ def diff_text(worktree, base_commit):
     """What the run changed since `base_commit`, committed or not, new files included, as text."""
     mark_new_files(worktree)
     return git(worktree, "diff", base_commit).stdout
+
+
+def commits_text(worktree, base_commit):
+    """The commits after `base_commit`, oldest first: a line with the short hash and the subject, then one line per file with its status letter
+    (A added, M modified, D deleted), and last the files with changes that are in no commit. A merge commit lists what it brought to the branch (its
+    first parent), so a file changed only while merging is listed too. UTF-8 whatever the repository's log encoding is; a byte that is not UTF-8
+    is replaced, so one odd subject does not stop the stage."""
+    mark_new_files(worktree)
+    out = git(worktree, "log", "--reverse", "--diff-merges=first-parent", "--name-status", "--no-renames", "--encoding=UTF-8", "--format=%x00%h %s",
+              f"{base_commit}..HEAD", "--", errors="replace").stdout
+    lines = []
+    for entry in out.split("\0")[1:]:
+        subject, *files = [line for line in entry.split("\n") if line]
+        lines += [f"- {subject}", *(f"  {f}" for f in files)]
+    loose = git(worktree, "diff", "--name-status", "--no-renames", "HEAD", "--", errors="replace").stdout.splitlines()
+    if loose:
+        lines += ["- (not committed)", *(f"  {f}" for f in loose)]
+    return "\n".join(lines) or "(no commits)"
 
 
 def changed_paths(worktree, base_commit):

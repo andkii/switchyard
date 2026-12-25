@@ -33,7 +33,7 @@ from .types import Active, Refused, process_start  # noqa: F401  (Active and Ref
 from ..store import StoreError
 from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 
-PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output")
+PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "commits", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output")
 SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 LOG = logs.logger("runner")
@@ -308,6 +308,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 if len(text.encode()) > limit:
                     raise ValueError(f"the diff is {len(text.encode())} bytes, over max_diff_bytes {limit}: a smaller task is needed")
                 values["diff"] = text
+        if "{commits}" in template:
+            values["commits"] = githost.commits_text(run["worktree"], run["base_commit"])
         if "{rubric}" in template:
             rubric = self.rubric_of(run)
             values["rubric"] = "\n".join(f"- {d.id}: {d.question} A 10 means: {d.high_means}." for d in rubric.dimensions) if rubric else "(no rubric)"
