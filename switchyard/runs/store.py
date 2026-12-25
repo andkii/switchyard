@@ -399,6 +399,8 @@ class Store:
             try:
                 self.db.execute("COMMIT")
             except BaseException:
+                if self.db.raw.in_transaction:      # a refused COMMIT leaves it open: no later BEGIN would work, no later write be kept
+                    self.db.raw.rollback()
                 for release in releases:
                     release()
                 raise

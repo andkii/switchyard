@@ -84,7 +84,7 @@ export function widgetFor(field) {
  * @param {Field} field
  * @returns {any}
  */
-export function unsetValue(field) {
+function unsetValue(field) {
   if (field.default !== undefined) return JSON.parse(JSON.stringify(field.default));
   return field.type === "array" ? [] : field.type === "boolean" ? false : null;
 }

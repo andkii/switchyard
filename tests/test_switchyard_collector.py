@@ -418,7 +418,7 @@ class Failures(unittest.TestCase):
                 with contextlib.redirect_stderr(out):
                     with mock.patch.object(self.store.db, "execute", side_effect=refuse):
                         self.assertFalse(self.store.source_failed(key, "A"))
-                    self.store.db.raw.rollback()          # a refused COMMIT leaves the transaction open
+                    self.assertFalse(self.store.db.raw.in_transaction)     # a refused COMMIT must not leave it open
                     self.assertEqual(out.getvalue().count(f"source_error: source={key} error=A"), 1, out.getvalue())
                     self.assertIn(f"source error not recorded: {key}", out.getvalue())
                     self.assertNotIn(key, self.store.failing_sources())
