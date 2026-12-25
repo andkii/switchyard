@@ -10,7 +10,7 @@ Switchyard is a local dashboard and runner for coding agents. Python 3.11 or lat
 
 - You work in your own git worktree on your own branch. Commit your work there with `git add` and `git commit`. You do not push, open pull requests, merge, change git config or touch the tracker: Switchyard does the push and the pull request when the run ends.
 - You cannot run an interpreter (`python3`, `node`, `sh` and the like are refused in your session), so you cannot run the tests. Read the code and the tests carefully instead; CI runs `python3 -m unittest discover -s tests` on the pull request and the reviewers read your diff.
-- A change in behaviour has a test that fails without it, next to the tests of that module (`tests/test_switchyard_<module>.py`), and an entry under "Unreleased" in `CHANGELOG.md`. A change to what the design says is a change to the design section in the same commit.
+- A change in behaviour has a test that fails without it, next to the tests of that module (`tests/test_switchyard_<module>.py`), and its own file `changes/<ticket key>.md` (`changes/<slug>.md` without a ticket) holding its changelog entry; `CHANGELOG.md` is edited at a release only (`changes/README.md`). A change to what the design says is a change to the design section in the same commit.
 - Keep a change to what the task asks. Do not reformat, rename or tidy code you are not changing, and do not delete or shorten existing comments.
 - Commit messages are Conventional Commits with the ticket key at the end of the subject (`fix(runner): ... [SWYD-27]`).
 
