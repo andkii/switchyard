@@ -1,0 +1,1 @@
+- **Try now**, and the end of a wait for the usage limit, no longer depend on the system clock running forward: when the clock was set back between the refusal and the press, the old reading of 100 % counted as news and the stage stayed held. A reading stored before the press, or before the refusal, is never newer than it.
