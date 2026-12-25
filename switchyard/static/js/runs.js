@@ -1,6 +1,6 @@
 // The Running panel and its history, one run's row, and the run drawer (stages, summary, events).
 import {api} from "./api.js";
-import {el, empty, fold, lamp, link, mmss, replaceKeepingFocus, row} from "./dom.js";
+import {el, empty, fold, lamp, link, mmss, placeTip, replaceKeepingFocus, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
 import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, rowBadges, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
@@ -56,18 +56,6 @@ function badgeNodes(r, tip) {
           el("span", {class: "tip", role: "tooltip", id: tip}, all.map(line => el("div", null, line)))];
 }
 
-// Puts the open tooltip against the badges, so that the pointer goes from them into it with no gap to cross: below them, or above when what the panel
-// shows has no room for it below and has above.
-/** @param {HTMLElement} holder the badges */
-function placeTip(holder) {
-  const tip = /** @type {HTMLElement} */ (holder.querySelector(".tip"));
-  const at = holder.getBoundingClientRect(), view = holder.closest(".panel, .taskview")?.getBoundingClientRect();
-  const up = tip.offsetHeight > Math.min(innerHeight, view ? view.bottom : innerHeight) - at.bottom && tip.offsetHeight <= at.top - Math.max(0, view ? view.top : 0);
-  // offsetTop is within the row (the positioned parent); the pixel of overlap covers its rounding
-  tip.style.top = up ? "auto" : `${holder.offsetTop + holder.offsetHeight - 1}px`;
-  tip.style.bottom = up ? `${holder.offsetParent.clientHeight - holder.offsetTop - 1}px` : "auto";
-}
-
 // The tooltip opens on hover and on focus (app.css), so the badges are a stop of the Tab key. A panel scrolls and cuts what hangs out of it, so focus also
 // scrolls the tooltip into view (a panel too short for it on either side).
 let tips = 0;
@@ -81,7 +69,7 @@ function badges(r) {
 // The clock of a running row: only what is inside is replaced, so the focus stays on the badges. An open tooltip is new too, and is placed again.
 export function redrawBadges(node, r) {
   node.replaceChildren(...badgeNodes(r, node.dataset.tip));
-  if (node.matches(":hover, :focus")) placeTip(node);
+  if (node.matches(":hover, :focus, .open")) placeTip(node);
 }
 
 export function runRow(r, earlier, action) {

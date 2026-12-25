@@ -44,8 +44,26 @@ export function row(lampNode, main, side, cls) {
 
 export const empty = text => el("div", {class: "empty"}, text);
 
+// Puts the open tooltip against the badges, so that the pointer goes from them into it with no gap to cross: below them, or above when what the panel
+// shows has no room for it below and has above.
+/** @param {HTMLElement} holder the badges */
+export function placeTip(holder) {
+  const tip = /** @type {HTMLElement} */ (holder.querySelector(".tip"));
+  const at = holder.getBoundingClientRect(), view = holder.closest(".panel, .taskview")?.getBoundingClientRect();
+  const up = tip.offsetHeight > Math.min(innerHeight, view ? view.bottom : innerHeight) - at.bottom && tip.offsetHeight <= at.top - Math.max(0, view ? view.top : 0);
+  // offsetTop is within the row (the positioned parent); the pixel of overlap covers its rounding
+  tip.style.top = up ? "auto" : `${holder.offsetTop + holder.offsetHeight - 1}px`;
+  tip.style.bottom = up ? `${/** @type {HTMLElement} */ (holder.offsetParent).clientHeight - holder.offsetTop - 1}px` : "auto";
+}
+
+// A tooltip carried over a redraw is held open by the class `open`: the new badges are not `:hover` while the pointer is beside them, in the tooltip that
+// is not shown yet. The next move of the pointer drops the class, and `:hover` (app.css) says from then on whether it stays open.
+const dropCarried = () => { for (const n of document.querySelectorAll(".badges.open")) n.classList.remove("open"); };
+
 // Replaces what a box shows and gives the focus back to the run's badges that had it (`data-badges`), so that a tooltip open by keyboard survives a redraw.
+// A tooltip open under the pointer stays open too.
 export function replaceKeepingFocus(box, nodes) {
+  const pointed = /** @type {HTMLElement | null} */ (box.querySelector(".badges:hover, .badges.open"))?.dataset.badges;
   const focused = /** @type {HTMLElement | null} */ (document.activeElement);
   const held = focused && focused.dataset && focused.dataset.badges && box.contains(focused) ? focused.dataset.badges : null;
   // Focusing the badges scrolls to their tooltip (runs.js), but a redraw is not the owner focusing them: every scroll position above the box stays.
@@ -54,6 +72,11 @@ export function replaceKeepingFocus(box, nodes) {
   box.replaceChildren(...nodes);
   if (held) /** @type {HTMLElement | null} */ (box.querySelector(`[data-badges="${held}"]`))?.focus({preventScroll: true});
   for (const [n, top] of scrolled) n.scrollTop = top;
+  const again = pointed ? /** @type {HTMLElement | null} */ (box.querySelector(`[data-badges="${pointed}"]`)) : null;
+  if (!again) return;
+  again.classList.add("open");          // before it is placed: a tooltip that is not shown has no height
+  placeTip(again);
+  document.addEventListener("pointermove", dropCarried, {once: true});
 }
 
 // A folded list that always shows its count. `key` names it across re-renders.

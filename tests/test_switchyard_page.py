@@ -173,6 +173,7 @@ class N {
   setAttribute(k, v) { this.attrs[k] = v; if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; }
   addEventListener(k, f) { this.on[k] = f; }
   matches() { return false; }
+  querySelector() { return null; }
   focus() {}
   get textContent() { return this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
   set textContent(t) { this.children = [String(t)]; }
@@ -437,7 +438,7 @@ class RunningRowAndRunView(unittest.TestCase):
         with open(os.path.join(JS, "..", "app.css"), encoding="utf-8") as f:
             css = f.read()
         self.assertIn(".tip { display: none;", css)
-        self.assertIn(".badges:hover .tip, .badges:focus .tip { display: block; }", css)
+        self.assertIn(".badges:hover .tip, .badges:focus .tip, .badges.open .tip { display: block; }", css)
 
     def test_focus_on_the_badges_scrolls_their_tooltip_into_view(self):
         out = self.run_page("""
@@ -566,7 +567,7 @@ class RunningRowAndRunView(unittest.TestCase):
             box.parentElement = panel;
             after.focus = () => { panel.scrollTop = 90; };          // what the badges' focus handler does
             box.contains = () => true;
-            box.querySelector = () => after;
+            box.querySelector = selector => selector === '[data-badges="r1"]' ? after : null;
             document.activeElement = before;
             replaceKeepingFocus(box, [after]);
             console.log(JSON.stringify([panel.scrollTop]));
@@ -588,6 +589,34 @@ class RunningRowAndRunView(unittest.TestCase):
             console.log(JSON.stringify([focused]));
         """)
         self.assertEqual(out, [1])
+
+    def test_a_redraw_keeps_the_tooltip_under_the_pointer_open_until_the_pointer_moves(self):
+        out = self.run_page(f'const {{replaceKeepingFocus}} = await import("{os.path.abspath(os.path.join(JS, "dom.js"))}");' + """
+            const open = new Set(), moves = [], box = new N("div");
+            const holder = () => {
+              const node = all(runRow(run), "span").find(s => s.className === "badges"), tip = {style: {}, offsetHeight: 100};
+              Object.assign(node, {querySelector: () => tip, closest: () => null, getBoundingClientRect: () => ({top: 10, bottom: 30}),
+                offsetTop: 20, offsetHeight: 20, offsetParent: {clientHeight: 44},
+                classList: {add: () => open.add(node), remove: () => open.delete(node)}, tip});
+              return node;
+            };
+            const first = holder(), second = holder(), third = holder();
+            let shown = first, hovered = true;
+            box.contains = () => false;
+            box.querySelector = selector => selector === ".badges:hover, .badges.open" ? (open.has(shown) || (hovered && shown === first) ? shown : null)
+              : selector === '[data-badges="r1"]' ? shown : null;
+            box.replaceChildren = node => { shown = node; };
+            globalThis.innerHeight = 800;
+            document.addEventListener = (type, listener) => moves.push([type, listener]);
+            document.querySelectorAll = () => [...open];
+            replaceKeepingFocus(box, [second]);
+            const carried = [open.has(second), second.tip.style.top];
+            replaceKeepingFocus(box, [third]);          // again before the pointer moves: the new badges were never `:hover`
+            const again = open.has(third);
+            moves.at(-1)[1]();
+            console.log(JSON.stringify([carried, again, moves.at(-1)[0], open.has(third)]));
+        """)
+        self.assertEqual(out, [[True, "39px"], True, "pointermove", False])
 
 
 class SchemaLabels(unittest.TestCase):

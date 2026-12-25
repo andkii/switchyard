@@ -117,13 +117,13 @@ h3 .err { color: var(--red); font-weight: 400; }
 .row.live > .side, .row.live > .side > span:first-child { overflow: visible; }
 .badges { display: flex; flex-wrap: wrap; gap: .25rem; min-width: 0; }
 /* The badges take the whole height and the free width of their line, so that no gap beside a taller button lies between them and the tooltip, and the
-   buttons stay beside them, not under the tooltip. runs.js puts the tooltip against them. */
+   buttons stay beside them, not under the tooltip. dom.js `placeTip` puts the tooltip against them. */
 .row.live .badges { flex: 1 1 8rem; align-self: stretch; align-content: center; }
 .badge { border: 1px solid var(--line); border-radius: 3px; padding: 0 .3rem; font-size: 12px; white-space: normal; }
 .badge.warn { border-color: var(--amber); color: var(--text); }
 .tip { display: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 3; padding: .3rem .5rem; white-space: normal; overflow-wrap: anywhere;
        color: var(--text); background: var(--panel); border: 1px solid var(--rail); border-radius: 3px; box-shadow: 0 6px 24px rgb(0 0 0 / .28); }
-.badges:hover .tip, .badges:focus .tip { display: block; }
+.badges:hover .tip, .badges:focus .tip, .badges.open .tip { display: block; }
 .row .key { font: 12px ui-monospace, monospace; margin-right: .35rem; }
 .row a.title { text-decoration: none; }
 .row a.title:hover { text-decoration: underline; text-decoration-color: var(--rail); }
