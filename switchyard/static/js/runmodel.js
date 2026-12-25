@@ -8,6 +8,9 @@ const DEFAULT_STALL_S = 300;
 /** A running stage that has been quiet for longer than the server's `stall_after` (a display aid: nothing is stopped). @param {Run} r @param {number} at */
 export const stalled = (r, at) => (silentFor(r, at) ?? 0) > ((r.stage && r.stage.stall_after) || DEFAULT_STALL_S);
 
+/** What a run that waits for a usage limit says (usage-limit.md U7). @param {{text: string, until: number}} waits `run_view.waits` @param {(t: number) => string} time how a time is written */
+export const waitText = (waits, time) => `${waits.text}, until ${time(waits.until)}`;
+
 export const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed", "design_change"]);
 
 // A run that ended `review_ready` waits for the owner to read it until Reviewed (workflow.md 5F.1).

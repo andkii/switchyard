@@ -2721,6 +2721,227 @@ class UsageLimit(Dying):
         self.assertEqual(r.store.events(run_id, "stage_limited"), [])
 
 
+    # --- what a waiting run says, and Try now (usage-limit.md U4, U7) ---
+
+    def waits_told(self, ref="1"):
+        return [c for c in self.comments(ref) if "waits for the" in str(c)]
+
+    def told(self, r, run_id):
+        deadline = time.monotonic() + 20
+        while not r.store.events(run_id, "limit_wait"):
+            self.assertLess(time.monotonic(), deadline, r.store.events(run_id))
+            time.sleep(0.02)
+
+    def test_the_run_view_and_its_detail_say_what_the_run_waits_for(self):
+        reset = int(time.time()) + 3600
+        self.behavior({"review": dict(REFUSED, window="seven_day", resets_at=reset), "answer": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        expected = {"agent": "claude", "window": "seven_day", "until": reset + recovery.LIMIT_MARGIN_S, "text": "waits for the claude weekly limit"}
+        view = next(v for v in r.runs_state() if v["id"] == run_id)
+        self.assertEqual((view["waits"], view["stage"]["status"], view["stage"]["last_output_at"]), (expected, "queued", None))      # no output: never stalled
+        self.assertEqual(r.run_detail(run_id)["waits"], expected)
+        self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
+        self.assertIsNone(r.run_detail(run_id)["waits"])
+
+    def test_one_ticket_comment_for_a_wait_that_spans_a_restart(self):
+        reset = int(time.time()) + 3600
+        self.behavior({"review": dict(REFUSED, resets_at=reset), "answer": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        self.told(r, run_id)
+        until = time.strftime("%Y-%m-%d %H:%M", time.localtime(reset + recovery.LIMIT_MARGIN_S))
+        (comment,) = self.waits_told()
+        self.assertIn(f"run {run_id[:8]} waits for the claude five-hour limit, until {until}.", str(comment))
+        r.shutdown()
+        r.join(run_id, 10)
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.waits(r2, run_id)
+        time.sleep(0.3)                                      # several checks of the gate
+        self.assertEqual(len(self.waits_told()), 1)
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+        self.assertEqual(len(self.waits_told()), 1)
+
+    def test_a_refusal_after_try_now_does_not_count_toward_the_bound_of_any_waiting_run(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": dict(REFUSED, resets_at=int(time.time()) + 3600)})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        for n in range(1, recovery.CUT_OFFS_MAX + 2):
+            self.assertEqual(r.try_now(run_id).get("agent"), "claude")
+            deadline = time.monotonic() + 20
+            while len(r.store.events(run_id, "stage_limited")) <= n or not r.limit_wait(run_id, r.store.stages(run_id)[-1]):
+                self.assertIsNone(r.store.run(run_id)["ended_at"], self.rows(r, run_id))
+                self.assertLess(time.monotonic(), deadline, self.rows(r, run_id))
+                time.sleep(0.02)
+        self.assertIsNone(r.store.run(run_id)["ended_at"])
+
+    def test_whatever_stops_the_wait_comment_the_stage_goes_on_waiting(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
+        post = tracker.comment
+
+        def broken(command, project, ref, body):
+            if "waits for the" in body:
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            post(command, project, ref, body)
+        with mock.patch.object(tracker, "comment", broken):
+            r = self.make(clock=self.clock)
+            run_id = self.waiting(r)
+            deadline = time.monotonic() + 20
+            while not r.store.events(run_id, "background_error"):
+                self.assertIsNone(r.store.run(run_id)["ended_at"], self.rows(r, run_id))
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            time.sleep(0.3)                                  # several checks of the gate
+            self.assertEqual(len(r.store.events(run_id, "background_error")), 1)
+            self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
+
+    def test_try_now_sets_a_full_reading_aside_when_the_refusal_named_no_window_we_read(self):
+        start = int(time.time())
+        for window in (None, "seven_day_opus"):
+            with self.subTest(window=window):
+                r = self.make(clock=lambda: start)
+                r.store.clock = lambda: start
+
+                def reading(printed):
+                    r.store.event("usage", {"agent": "claude", "window": "seven_day", "used_pct": 100.0, "resets_at": start + 9000,
+                                            "source": "claude_rate_limit_event", "observed_at": printed, "printed_at": printed})
+                reading(start)
+                r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": window, "resets_at": start + 9000, "until": start + 9060})
+                r.store.event("owner_action", {"action": "try_now", "agent": "claude"})
+                self.assertIsNone(r.usage_gate("claude"))
+                reading(start + 10)                          # printed after the press
+                self.assertIn("at or over the ceiling", r.usage_gate("claude"))
+
+    def test_the_output_of_a_stage_that_waited_is_not_older_than_its_start(self):
+        r = self.make()
+        folder = os.path.join(r.config.server.state_dir, "logs", "r")
+        os.makedirs(folder)
+        path = os.path.join(folder, "1.jsonl")
+        open(path, "w").close()
+        os.utime(path, (1000, 1000))                         # made before the wait
+        stage = {"seq": 1, "status": "running", "started_at": 5000}
+        self.assertEqual(r.last_output_at("r", stage), 5000)
+        os.utime(path, (6000, 6000))
+        self.assertEqual(r.last_output_at("r", stage), 6000)
+
+    def test_try_now_over_http_is_the_pages_only_and_the_stage_starts(self):
+        reset = int(time.time()) + 3600
+        self.behavior({"review": dict(REFUSED, resets_at=reset), "answer": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        server = web.Server(0, collector.Collector(r.config, sources={}), token=Api.TOKEN, runner=r)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+
+        def post(run_id, **headers):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=30)
+            conn.request("POST", f"/api/runs/{run_id}/try_now", body="{}",
+                         headers={"Content-Type": "application/json", web.TOKEN_HEADER: Api.TOKEN, **headers})
+            res = conn.getresponse()
+            res.read()
+            conn.close()
+            return res.status
+        run_id = self.waiting(r)
+        self.assertEqual(post(run_id, **{"X-Switchyard-Origin": "mcp"}), 403)
+        self.assertEqual(post(run_id, Origin="http://evil.test"), 403)
+        self.assertEqual(r.store.events(run_id, "owner_action"), [])
+        self.assertEqual(post("nope"), 404)
+        self.assertEqual(self.records("answer"), [])
+        self.assertEqual(post(run_id), 200)                  # the clock stands: the reading of 100 % is fresh and the reset is an hour away
+        r.join(run_id, 30)
+        self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r, run_id), self.CONTINUED)
+        self.assertEqual([e["data"] for e in r.store.events(run_id, "owner_action")], [{"action": "try_now", "agent": "claude"}])
+        self.assertEqual(post(run_id), 409)                  # it waits no more
+
+    def test_a_restart_or_a_stop_does_not_come_between_the_wait_comment_and_its_mark(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
+        posting, release, post = threading.Event(), threading.Event(), tracker.comment
+        self.addCleanup(release.set)
+
+        def slow(command, project, ref, body):
+            post(command, project, ref, body)                # the tracker has accepted it; the mark is not written yet
+            if "waits for the" in body:
+                posting.set()
+                release.wait(20)
+        with mock.patch.object(tracker, "comment", slow):
+            r = self.make(clock=self.clock)
+            run_id = self.waiting(r)
+            self.assertTrue(posting.wait(20))
+            self.assertTrue(r.busy())
+            self.assertFalse(r.begin_restart())
+            stopping = threading.Thread(target=r.shutdown, daemon=True)
+            stopping.start()
+            stopping.join(0.3)
+            self.assertTrue(stopping.is_alive())             # it lets the comment be marked before the process goes
+            self.assertEqual(r.store.events(run_id, "limit_wait"), [])
+            release.set()
+            stopping.join(20)
+            self.assertFalse(stopping.is_alive())
+        self.assertEqual(len(r.store.events(run_id, "limit_wait")), 1)
+        r.join(run_id, 10)
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.waits(r2, run_id)
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+        self.assertEqual(len(self.waits_told()), 1)
+
+    def test_a_refused_wait_comment_is_not_marked_and_the_next_start_tries_again(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
+        tried, post = [], tracker.comment
+
+        def refuse(command, project, ref, body):
+            if "waits for the" in body:
+                tried.append(body)
+                raise tracker.TrackerError("down")
+            post(command, project, ref, body)
+        with mock.patch.object(tracker, "comment", refuse):
+            r = self.make(clock=self.clock)
+            run_id = self.waiting(r)
+            deadline = time.monotonic() + 20
+            while not r.store.events(run_id, "tracker_error"):
+                self.assertLess(time.monotonic(), deadline, r.store.events(run_id))
+                time.sleep(0.02)
+            time.sleep(0.3)                                  # several checks of the gate
+            self.assertEqual(len(tried), 1)
+            self.assertEqual(r.store.events(run_id, "limit_wait"), [])
+            self.assertIsNone(r.store.run(run_id)["ended_at"])
+            self.assertTrue(r.active[run_id].at_gate)
+            r.shutdown()
+            r.join(run_id, 10)
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.told(r2, run_id)
+        self.assertEqual(len(self.waits_told()), 1)
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+
+    def test_after_try_now_only_news_of_a_full_window_or_a_new_refusal_holds_again(self):
+        start = int(time.time())
+        r = self.make(clock=lambda: start)
+        r.store.clock = lambda: start
+        reset = start + 9000
+
+        def reading(printed):
+            r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": reset,
+                                    "source": "claude_rate_limit_event", "observed_at": printed, "printed_at": printed})
+
+        def limited():
+            r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": reset, "until": reset + 60})
+
+        reading(start)
+        limited()
+        r.store.event("owner_action", {"action": "try_now", "agent": "claude"})
+        self.assertEqual((r.limited("claude"), r.fresh_readings("claude"), r.usage_gate("claude")), (None, {}, None))
+        for resets_at, held in ((reset, False), (reset + 18000, True)):          # a status line: only a new window is news
+            with self.subTest(resets_at=resets_at):
+                line = {"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": resets_at, "source": "claude_statusline",
+                        "observed_at": start + 5}
+                r.collector = mock.Mock(snapshot=lambda line=line: (1, {"usage": [line]}))
+                self.assertEqual(r.usage_gate("claude") is not None, held)
+        r.collector = None
+        reading(start + 10)                                                      # printed after the press
+        self.assertIn("at or over the ceiling", r.usage_gate("claude"))
+        limited()                                                                # the stage was refused again
+        self.assertEqual(r.limited("claude"), {"window": "five_hour", "until": reset + 60})
+
+
 class Units(unittest.TestCase):
     def test_render_fills_placeholders_once_and_leaves_task_text_alone(self):
         out = runner.render("{task.title} / {diff} / {nope} / {", {"task.title": "has {diff} in it", "diff": "D"})

@@ -27,6 +27,7 @@ interface Run { id: string; project: string; task_ref: string | null; key: strin
                 plan_id: string | null; workflow_state: string | null; stage: RunStage | null; turns: number; seconds: number;
                 run_caps: {turns: number; seconds: number} | null; pr_url: string | null; questions: string[] | null; reviewed: boolean;
                 position: {phase: string | null; next_stage: string | null};
+                waits?: {agent: string; window: string | null; until: number; text: string} | null;
                 figures: Figures | null; task_figures?: Figures | null }
 
 interface WorkflowChild { plan_id: string; task_ref: string; task_key: string; depends_on: string[]; dropped: boolean }

@@ -271,6 +271,25 @@ class AskEndpoint(Fixture):
         self.c.run_source("claude_usage")
         self.assertEqual(self.post({"text": "q"})[0], 200)
 
+    def test_after_try_now_ask_is_not_held_by_the_reading_that_was_set_aside(self):
+        """docs/designs/usage-limit.md section 3: Ask sets aside the same full reading as the stages, until there is news of its window."""
+        db = Store(os.path.join(self.tmp.name, "runs.db"))
+        self.addCleanup(db.close)
+        self.server.runner = runner.Runner(self.c.config, db, self.c)
+        now = int(time.time())
+        self.usage[:] = [{"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": now + 3600, "source": "statusline",
+                          "observed_at": now}]
+        self.c.run_source("claude_usage")
+        db.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": now + 3600, "until": now + 3660})
+        self.assertEqual(self.post({"text": "q"})[0], 429)
+        db.event("owner_action", {"action": "try_now", "agent": "claude"})
+        self.assertEqual(self.post({"text": "q"})[0], 200)
+        self.usage[0].update(resets_at=now + 21600, observed_at=int(time.time()) + 5)          # a new window, still full
+        self.c.run_source("claude_usage")
+        status, body = self.post({"text": "q"})
+        self.assertEqual(status, 429)
+        self.assertIn("at or over the ceiling", body["error"])
+
     def test_a_usage_limit_refusal_still_in_force_refuses_ask(self):
         """docs/designs/usage-limit.md U3: with the only usage reading too old to count, the stored refusal still refuses."""
         db = Store(os.path.join(self.tmp.name, "runs.db"))
@@ -338,7 +357,7 @@ def record_events(test):
     """Give the server of a Fixture a store, as a runner has it."""
     db = Store(os.path.join(test.tmp.name, "events.sqlite3"))
     test.addCleanup(db.close)
-    test.server.runner = SimpleNamespace(store=db, limit_refusal=lambda agent: None)
+    test.server.runner = SimpleNamespace(store=db, limit_refusal=lambda agent: None, without_set_aside=lambda agent, readings: readings)
     return db
 
 

@@ -30,11 +30,12 @@ class RunViews(RunnerBase):
 
     def last_output_at(self, run_id, stage):
         """When the running stage's agent last wrote a line: the modified time of the stage's log, which the reader writes as each line comes (None if
-        the stage is not running or has no log yet)."""
+        the stage is not running or has no log yet). Not before the stage's start: the log is made before the wait at the usage gate."""
         if stage["status"] != "running":
             return None
         try:
-            return int(os.stat(os.path.join(self.config.server.state_dir, "logs", run_id, f"{stage['seq']}.jsonl")).st_mtime)
+            written = int(os.stat(os.path.join(self.config.server.state_dir, "logs", run_id, f"{stage['seq']}.jsonl")).st_mtime)
+            return max(written, stage["started_at"] or 0)
         except OSError:
             return None
 
@@ -93,7 +94,7 @@ class RunViews(RunnerBase):
                 "figures": self.figures_of(stages),
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
-                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed,
+                "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed, "waits": self.limit_wait(run_id, current),
                 "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
                              and run["next_stage"] < len(pipeline.stages) else None}}
 

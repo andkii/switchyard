@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
-import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, silentFor, stalled, taskKey, totalText} from "./runmodel.js";
+import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
@@ -13,6 +13,7 @@ export const runLabel = r => el("a", {href: "#", class: "title", onclick: e => {
 export function capsText(r) {
   const st = r.stage;
   if (!st) return "starting";
+  if (r.waits) return `${st.name} · ${waitText(r.waits, when)}`;          // no clock and no caps: nothing runs
   const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
   const c = st.caps;
   const quiet = silentFor(r, now());
@@ -47,9 +48,11 @@ export function runRow(r, earlier, action) {
                 el("span", {"data-run-id": r.id}, capsText(r)),
                 earlier ? el("span", {class: "muted"}, earlier) : null, r.figures ? el("span", {class: "muted", title: totalText(r.figures)}, costText(r.figures, r.status)) : null,
                 r.pr_url ? link(r.pr_url, "pull request") : null, action || null];
+  if (r.waits)
+    side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now"));
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
-  return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side);
+  return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side, r.waits ? "waits" : "");
 }
 
 // The history is one row per task (the newest run), with its earlier runs folded under it; a task with one run is one row.
@@ -74,7 +77,7 @@ export function renderRuns(st) {
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
   document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs in all, ${total.review_ready} ended ready for review, gate crossings: `,
     el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. Switchyard never does these; 0 is what it should be."}, total.crossings)] : []));
-  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, listed.has(r.id), stalled(r, now())]));
+  const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, listed.has(r.id), stalled(r, now()), r.waits]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
   document.getElementById("runs").replaceChildren(
