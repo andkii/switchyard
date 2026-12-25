@@ -251,8 +251,8 @@ class Finishing(RunnerBase):
         for stage in stages:
             if stage["status"] != "succeeded" or not stage["output"]:
                 continue
-            # the author's answer to the findings (a stage run `on_findings`) is posted with the reviews: what was left open is said there
-            fix = pipeline is not None and stage["name"] in {s.name for s in pipeline.stages if s.when == "on_findings"}
+            # the author's answer to the findings (a stage run `on_findings`, or the row that continued it) is posted with the reviews: what was left open is said there
+            fix = pipeline is not None and stage["name"].removeprefix("answer:") in {s.name for s in pipeline.stages if s.when == "on_findings"}
             if not fix and not self.was_scored(stage):
                 continue
             try:

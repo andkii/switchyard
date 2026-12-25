@@ -20,16 +20,20 @@ class Gates(RunnerBase):
     # --- usage -------------------------------------------------------------------------------------------------
 
     def usage_readings(self, agent):
-        """Newest reading per window for `agent`: our own rate_limit_events (newest `usage` event) and the collector's."""
+        """Newest reading per window for `agent`: our own rate_limit_events (newest `usage` event) and the collector's. Newest by when the figure
+        was printed, where that is known: a stage that ends later may bring an older one."""
         newest = {}
+
+        def seen(r):
+            return r.get("printed_at", r["observed_at"])
         for e in self.store.events(kind="usage", limit=200):
             r = e["data"]
-            if r.get("agent") == agent and (r["window"] not in newest or r["observed_at"] >= newest[r["window"]]["observed_at"]):
+            if r.get("agent") == agent and (r["window"] not in newest or seen(r) >= seen(newest[r["window"]])):
                 newest[r["window"]] = r
         if self.collector is not None:
             _, state = self.collector.snapshot()
             for r in state["usage"]:
-                if r["agent"] == agent and (r["window"] not in newest or r["observed_at"] > newest[r["window"]]["observed_at"]):
+                if r["agent"] == agent and (r["window"] not in newest or seen(r) > seen(newest[r["window"]])):
                     newest[r["window"]] = r
         return newest
 
@@ -78,7 +82,7 @@ class Gates(RunnerBase):
         readings, held = self.usage_readings(agent), []
         for event in ahead:
             reading = readings.get(event["data"]["window"])
-            if reading is None or reading["observed_at"] <= event["at"] or reading["used_pct"] >= 100:
+            if reading is None or reading.get("printed_at", reading["observed_at"]) <= event["at"] or reading["used_pct"] >= 100:
                 held.append(event["data"])
         if not held:
             return None

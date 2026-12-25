@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -v
 import contextlib
 import copy
 import dataclasses
+import datetime
 import http.client
 import io
 import json
@@ -2627,6 +2628,40 @@ class UsageLimit(Dying):
         self.assertEqual(r.limited("claude"), {"window": "five_hour", "until": short})
         now[0] = short
         self.assertIsNone(r.limited("claude"))
+
+    def test_a_figure_printed_before_the_refusal_and_stored_after_it_does_not_end_the_wait(self):
+        start = int(time.time())
+        now = [start]
+        r = self.make(clock=lambda: now[0])
+        r.store.clock = lambda: now[0]
+
+        def reading(pct, printed):
+            line = {"type": "rate_limit_event", "written_at": datetime.datetime.fromtimestamp(printed, datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "rate_limit_info": {"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": pct / 100, "resetsAt": 2_000_000_000}}}}
+            for data in claude.read_stage([json.dumps(line)], observed_at=now[0]).readings:
+                r.store.event("usage", data)
+        reading(100, start)
+        r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": start + 9940, "until": start + 10000})
+        now[0] += 60
+        reading(85, start - 300)                           # a stage beside it ends now: its figure is from before the refusal
+        self.assertIsNotNone(r.limited("claude"))
+        self.assertEqual(r.usage_readings("claude")["five_hour"]["used_pct"], 100)
+        reading(5, start + 30)
+        self.assertIsNone(r.limited("claude"))
+        reading(85, start - 200)                           # an older one stored last does not hide it
+        self.assertIsNone(r.limited("claude"))
+
+    def test_a_refusal_the_same_stage_recovered_from_is_no_refusal(self):
+        def event(status, window, **windows):
+            return json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": window, "resetsAt": 2_000_000_000,
+                                                                               "unifiedWindows": {w: {"utilization": 0.5, "resetsAt": 2_000_000_000, "status": s} for w, s in windows.items()}}})
+        error = json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "API Error"})
+        refused = event("rejected", "seven_day", seven_day="rejected")
+        for later, limited in (([], True), ([event("allowed", "seven_day")], False), ([event("allowed_warning", "five_hour", seven_day="allowed")], False),
+                               ([event("allowed", "five_hour", seven_day="rejected")], True), ([event("allowed", "seven_day"), refused], True)):
+            with self.subTest(later=later):
+                read = claude.read_stage([refused, *later, error])
+                self.assertEqual((read.limited, read.limited_window, read.limited_until), (True, "seven_day", 2_000_000_000) if limited else (False, None, None))
 
     def test_a_server_that_dies_after_the_cut_off_is_stored_continues_the_session_once(self):
         r = self.make(clock=self.clock)
