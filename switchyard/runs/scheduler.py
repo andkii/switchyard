@@ -25,7 +25,7 @@ OBSERVE_EVERY_S = 300           # a run's PR is looked at at most this often
 AWAIT_DAYS = 30                 # a run that ended longer ago is not counted as awaiting the owner
 DAY_S = 86400
 TASK_GATES = {"is_ready", "pipeline", "criteria", "claim"}
-PROJECT_GATES = {"project", "selftest", "hooks_path", "fetch"}
+PROJECT_GATES = {"project", "selftest", "hooks_path", "fetch", "gh_remote"}
 AGENT_GATES = {"usage", "concurrency"}
 
 

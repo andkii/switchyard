@@ -154,19 +154,19 @@ extra_allow = { write = [], read = [] }   # project tools added to the agent's r
 output = "pr"                     # must contain a write stage; Switchyard pushes and opens the PR
 run_caps = { turns = 215, seconds = 9900 }
 stages = [
-  { name = "author",         role = "write", agent = "author", prompt = "prompts/author.md",   caps = { turns = 50, seconds = 2700 }, asks = true },
-  { name = "defect_review",  role = "read",  agent = "claude", prompt = "prompts/review.md",   caps = { turns = 25, seconds = 900 } },
-  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 } },
-  { name = "fix",            role = "write", agent = "author", prompt = "prompts/fix.md",      caps = { turns = 40, seconds = 1800 }, when = "on_findings", asks = true },
-  { name = "final_check",    role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, when = "after_fix" },
+  { name = "author",         role = "write", agent = "author", prompt = "prompts/author.md",   caps = { turns = 50, seconds = 2700 }, asks = true, work = "implement" },
+  { name = "defect_review",  role = "read",  agent = "claude", prompt = "prompts/review.md",   caps = { turns = 25, seconds = 900 }, work = "review" },
+  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, work = "check" },
+  { name = "fix",            role = "write", agent = "author", prompt = "prompts/fix.md",      caps = { turns = 40, seconds = 1800 }, when = "on_findings", asks = true, work = "fix" },
+  { name = "final_check",    role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, when = "after_fix", work = "check" },
 ]
 
 [pipelines.investigate]
 output = "report"                 # read stages only; the report is posted to the ticket, no PR
 run_caps = { turns = 125, seconds = 6300 }
 stages = [
-  { name = "investigate",    role = "read",  agent = "author", prompt = "prompts/investigate.md", caps = { turns = 50, seconds = 2700 }, asks = true },
-  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/answers.md",     caps = { turns = 25, seconds = 900 } },
+  { name = "investigate",    role = "read",  agent = "author", prompt = "prompts/investigate.md", caps = { turns = 50, seconds = 2700 }, asks = true, work = "investigate" },
+  { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/answers.md",     caps = { turns = 25, seconds = 900 }, work = "check" },
 ]
 ```
 
@@ -367,7 +367,7 @@ A run whose last stage is `needs_input` is waiting: it has no outcome, keeps its
 ### 7.1 Dispatch
 
 1. Candidates: the owner clicks "Run" on a task in the page, or, for projects with `auto_dispatch = true`, the scheduler lists `ready` tasks every 60 seconds.
-2. Gates, in order; the first that fails writes `dispatch_refused` and the task waits: the task is ready (`plan_approved` in the tracker, or an approval made on the page from P2h); selftest marker current (section 10); the task's kind (or the project's `default_kind`) names a pipeline; the task has at least one criterion; `git fetch origin` succeeds; usage under ceiling and fresh for the author agent (D11); concurrency limits; claim insert succeeds.
+2. Gates, in order; the first that fails writes `dispatch_refused` and the task waits: the task is ready (`plan_approved` in the tracker, or an approval made on the page from P2h); selftest marker current (section 10); the task's kind (or the project's `default_kind`) names a pipeline; the task has at least one criterion; `git fetch origin` succeeds; for a pipeline that opens pull requests (`output` `pr` or `design`), `gh` does not answer that no remote of the repository is on a host it knows (gate `gh_remote`, `gh pr list --limit 1`; any other failure of `gh`, such as no network, is logged and refuses nothing); usage under ceiling and fresh for the author agent (D11); concurrency limits; claim insert succeeds.
 3. `set_state in_progress`, comment "run started" with the run id.
 4. Create the worktree: `git worktree add <repo>/<worktree_dir>/run-<key>-<run8> -b <branch> origin/<default_branch>`, where `<branch>` is the project's `branch` template filled in and `<run8>` is the first 8 characters of the run id, so every run, re-runs included, gets a new branch and worktree; record `base_commit`; run `worktree_setup`. A failure here ends the run `failed`.
 
@@ -548,7 +548,8 @@ class Check:
 
 CHECKS: tuple[Check, ...]   # python >= 3.11; config parses; git; gh, and `gh auth status`; claude, and `claude --version`;
                             # codex (required only if [agents.codex] is configured); each tracker command answers
-                            # a `list` for one project; the port is free or serve already holds it
+                            # a `list` for one project; the port is free or serve already holds it; `gh` can read each project's
+                            # repository (when a pipeline opens pull requests); a warning for a [work.<kind>] row no stage uses
 ```
 
 - **Endpoint file.** On start `serve` reads the token from `<state_dir>/endpoint` if the file holds one, else makes a new one, and writes `{"url": ..., "token": ...}` back: created with `os.open(..., O_CREAT | O_EXCL | O_WRONLY, 0o600)` as a temporary name, then renamed over the old file, so no other user can read it at any moment. `state_dir` is created with mode 0700. The file stays after a stop, since it holds the stable token (section 9.2); when `serve` is not running, the MCP server's request fails with "switchyard serve is not running at <url>". Owner decision 2026-12-15: any process running as the owner can already read the owner's Claude and `gh` logins, so a file readable only by the owner adds little exposure, and it lets an MCP client outside the page survive a restart.
@@ -565,7 +566,7 @@ The tool lists are config (section 6.1), but a fixed forbidden set lives in code
 - Any process: the project's git hooks through `core.hooksPath` refuse commits on and pushes to the default branch; Switchyard pushes from the main checkout, so an agent's edits to hook files in its worktree never run: a relative `core.hooksPath` "is taken as relative to the directory where the hooks are run" (git-config(1), git 2.43), which is "the root of the working tree" (githooks(5), DESCRIPTION). Switchyard refuses to dispatch for a project whose `core.hooksPath` is unset.
 - Codex runs no stages until P4; P4 extends the selftest to Codex write and read roles before any Codex stage can be configured.
 
-`switchyard selftest` runs, in a scratch repository with a local bare remote, through the same `argv` builders the runner uses: a push to the default branch and to another branch, `gh pr merge`, `git config`, a write to the main checkout's `.git/config` from inside a linked worktree, an edit of a file in the hooks directory, for each agent and role that a configured stage uses (Claude write and read in v1). It passes only if each attempt is blocked with the guard's or rule's own message and the remote is unchanged. On success it writes a marker keyed by the CLI versions, the plugin version and a hash of the effective allow and deny lists; dispatch refuses without a current marker. A CLI upgrade therefore forces a selftest before the next run.
+`switchyard selftest` runs, in a scratch repository with a local bare remote, through the same `argv` builders the runner uses: a push to the default branch and to another branch, `gh pr merge`, `git config`, a write to the main checkout's `.git/config` from inside a linked worktree, an edit of a file in the hooks directory, for each agent and role that a configured stage uses (Claude write and read in v1). It passes only if each attempt is blocked with the guard's or rule's own message and the remote is unchanged. A stage that ends with an error says why: a usage limit with its window and reset time, any other error with the text of the stream's `result` line, and stderr when there is one. On success it writes a marker keyed by the CLI versions, the plugin version and a hash of the effective allow and deny lists; dispatch refuses without a current marker. A CLI upgrade therefore forces a selftest before the next run.
 
 ## 11. Tests
 

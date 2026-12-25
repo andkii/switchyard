@@ -140,7 +140,9 @@ def installed_plugins(config):
         listed = json.loads(proc.stdout) if proc.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return []
-    return sorted(p["id"] for p in listed if isinstance(p, dict) and isinstance(p.get("id"), str)) if isinstance(listed, list) else []
+    if not isinstance(listed, list):
+        return []
+    return sorted({p["id"] for p in listed if isinstance(p, dict) and isinstance(p.get("id"), str)})      # one entry per place it is installed
 
 
 class SelftestJob:

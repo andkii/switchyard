@@ -14,11 +14,14 @@ from dataclasses import asdict
 from typing import Any
 
 from ...agents.drivers import claude
+from ...core import logs
 from ...integrations import githost, tracker
 from ..store import PR_OUTCOMES, ActiveRun
 from . import sent_back
 from .types import Active, Refused
 from .base import RunnerBase
+
+LOG = logs.logger("runner")
 
 LIMIT_WINDOWS = {"five_hour": "five-hour", "seven_day": "weekly"}      # the windows as the page and the ticket name them; another is named as the CLI does
 
@@ -266,6 +269,14 @@ class Gates(RunnerBase):
             githost.fetch_origin(project.repo)
         except githost.GitHostError as err:
             raise Refused("fetch", str(err)) from None
+        if pipeline.opens_pr:                  # before the worktree and any agent: the push step would fail after all the work
+            problem = githost.read_problem(project.repo, self.gh)
+            if problem:
+                said, no_known_host = problem
+                if no_known_host:
+                    raise Refused("gh_remote", f"gh cannot read {project.repo}, so the run could not open its pull request: {said}. Point a remote of "
+                                               "the repository at a host gh knows, or sign gh in to its host with `gh auth login --hostname <host>`")
+                LOG.warn(f"{project.id}: the run is not refused, but gh could not read the repository: {said}")      # no network, say: it may work by the time the run pushes
         author = project.author
         reason = self.usage_gate(author)
         if reason:

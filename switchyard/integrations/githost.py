@@ -47,6 +47,24 @@ def parse_prs(data):
             for pr in data]
 
 
+# How gh's refusal begins when no remote of the repository is on a host it knows (read from the strings of the gh binary; it has a second form that
+# goes on "correspond to the GH_HOST environment variable").
+NO_KNOWN_HOST = "none of the git remotes configured for this repository"
+
+
+def read_problem(repo, command="gh", timeout=30):
+    """None when `gh` can list the pull requests of the repository checked out at `repo`, as the end of a run will; else (what it said, cut for
+    display, whether it is that no remote is on a host it knows: looked for in all it printed, since more can follow it)."""
+    try:
+        proc = subprocess.run([command, "pr", "list", "--limit", "1", "--json", "number"],
+                              cwd=repo, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return f"gh pr list: {err}", False
+    if proc.returncode == 0:
+        return None
+    return f"gh pr list: exit {proc.returncode}: {_said(proc.stderr, 300)}", NO_KNOWN_HOST in proc.stderr
+
+
 def open_prs(repo, command="gh", timeout=60):
     """Open pull requests of the repository checked out at `repo`."""
     try:

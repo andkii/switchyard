@@ -120,6 +120,11 @@ class Pipeline:                    # one per task kind, from [pipelines.<kind>]
     stages: tuple[StageSpec, ...]
     proposals_from: str | None = None  # the stage whose output may end with `## Follow-ups` (workflow.md 5F.2); None: the first stage
 
+    @property
+    def opens_pr(self):
+        """A run of it ends with a pull request, so `gh` must be able to read the project's repository."""
+        return self.output in ("pr", "design")
+
 
 @dataclass(frozen=True)
 class Limits:                      # [limits]; initial values of design section 14.2, not measurements

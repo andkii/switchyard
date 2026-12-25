@@ -26,7 +26,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector, records, runner, store, verdict
+from switchyard.runs import collector, records, runner, scheduler, store, verdict
 from switchyard.runs.runner import recovery
 from switchyard.configuration import config
 from switchyard.integrations import githost, tracker
@@ -116,6 +116,9 @@ elif sys.argv[1:3] == ["pr", "view"]:
     path = os.path.join(here, "view.json")
     print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
 elif sys.argv[1:3] == ["pr", "list"]:
+    path = os.path.join(here, "probe-error.txt")
+    if "--limit" in sys.argv and "--head" not in sys.argv and os.path.exists(path):     # the dispatch gate's read only
+        sys.stderr.write(open(path).read()); sys.exit(1)
     path = os.path.join(here, "prs.json")
     print(open(path).read() if os.path.exists(path) else "[]")
 '''
@@ -257,11 +260,71 @@ class Base(unittest.TestCase):
         return [e["kind"] for e in r.store.events(run_id)]
 
 
+class GhRemote(Base):
+    """A repository `gh` cannot open a pull request for is refused before any work."""
+
+    UNKNOWN_HOST = ("none of the git remotes configured for this repository point to a known GitHub host. "
+                    "To tell gh about a new GitHub host, please use `gh auth login`\n")
+
+    def gh_says(self, text):
+        with open(os.path.join(self.bin, "probe-error.txt"), "w") as f:
+            f.write(text)
+
+    def test_no_remote_on_a_known_host_refuses_the_dispatch_before_the_worktree_and_any_agent(self):
+        self.gh_says(self.UNKNOWN_HOST)
+        r = self.make()
+        out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "gh_remote", out)
+        self.assertIn("point to a known GitHub host", out["message"])
+        self.assertIn("gh auth login --hostname", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        worktrees = os.path.join(self.repo, ".claude", "worktrees")
+        self.assertEqual([n for n in (os.listdir(worktrees) if os.path.isdir(worktrees) else []) if n.startswith("run-")], [])
+        self.assertIn("gh_remote", scheduler.PROJECT_GATES)          # the scheduler leaves the project's other tasks alone too
+
+    def test_a_pipeline_that_opens_no_pull_request_does_not_ask_gh(self):
+        self.gh_says(self.UNKNOWN_HOST)
+        out = self.make().dispatch("ex", "3", wait=True)
+        self.assertIn("run_id", out, out)
+
+    def test_another_failure_of_gh_does_not_refuse_the_run(self):
+        self.gh_says("error connecting to api.github.com\n")
+        out = self.make().dispatch("ex", "1", wait=True)
+        self.assertIn("run_id", out, out)
+        self.assertTrue(self.records("author"))
+
+    def test_the_refusal_is_found_however_much_gh_prints_after_it(self):
+        self.gh_says(self.UNKNOWN_HOST + "a line of debug output\n" * 40)
+        out = self.make().dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "gh_remote", out)
+        self.assertNotIn("none of the git remotes", out["message"])   # cut for display only: the shown end no longer has it
+
+    def test_gh_that_times_out_or_cannot_start_does_not_refuse_the_run(self):
+        real = subprocess.run
+        for error in (subprocess.TimeoutExpired("gh", 30), FileNotFoundError("gh")):
+            def run(argv, **kw):
+                if argv[1:4] == ["pr", "list", "--limit"]:              # the dispatch gate's read only
+                    raise error
+                return real(argv, **kw)
+
+            with self.subTest(error=error):
+                self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file.")])
+                r = self.make()
+                with mock.patch.object(githost.subprocess, "run", run):
+                    out = r.dispatch("ex", "1", wait=True)
+                self.assertIn("run_id", out, out)
+
+
 class Gates(Base):
     def refused(self, r, ref="1"):
         out = r.dispatch("ex", ref, wait=True)
         self.assertIn("refused", out, out)
         return out
+
+    def fresh_reading(self, r):
+        """A low usage reading: else a second dispatch is refused for `usage` or not by whether the first run's agent process has started yet."""
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 5.0, "resets_at": 2000000000,
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
 
     def test_each_gate_refuses_by_name_and_in_order(self):
         r = self.make()
@@ -302,6 +365,7 @@ class Gates(Base):
     def test_concurrency_and_claim(self):
         self.behavior({"author": {"sleep": 30}})
         r = self.make(lambda raw: (raw["limits"].update(max_parallel=1, max_parallel_per_agent={"claude": 1}), unset_states(raw)))
+        self.fresh_reading(r)
         first = r.dispatch("ex", "1")
         self.assertIn("run_id", first)
         out = r.dispatch("ex", "2")
@@ -334,6 +398,7 @@ class Gates(Base):
     def test_the_claim_prevents_a_second_run_of_a_task(self):
         self.behavior({"author": {"sleep": 30}})
         r = self.make(unset_states)
+        self.fresh_reading(r)
         first = r.dispatch("ex", "1")
         self.assertIn("run_id", first)
         self.assertEqual(r.dispatch("ex", "1")["refused"], "claim")
