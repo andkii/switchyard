@@ -12,14 +12,14 @@ import subprocess
 import sys
 import time
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from typing import Any, Callable, Iterator
 
 from ..configuration import config as config_module
 from ..core import credentials, endpoint, logs
 from . import preflight
 from ..agents import selftest
-from ..integrations import tracker
+from ..integrations import githost, tracker
 from ..core.model import CLOSED_CATEGORIES
 from ..runs import records
 from ..runs.store import Store
@@ -93,6 +93,33 @@ def git_hooks_path(config, scratch=True):
             refusing.append(f"{project.id}: {problem}")
     found = ([f"core.hooksPath is unset in {', '.join(unset)}"] if unset else []) + refusing
     return "; ".join(found) or None
+
+
+def has_value(row):
+    """Whether a [work.<kind>] row sets anything."""
+    auto = row.auto is not None and any(v is not None for v in astuple(row.auto))
+    return bool(row.model or row.effort or row.plugins or auto)
+
+
+def unused_work(config):
+    """A kind of work with a row that no stage names does nothing, and nothing else would say so."""
+    used = {stage.work for pipeline in config.pipelines.values() for stage in pipeline.stages}
+    unused = [kind for kind, row in config.work.items() if has_value(row) and kind not in used]
+    return "; ".join(f"[work.{kind}] is not used: no stage of any pipeline has work = \"{kind}\"" for kind in unused) or None
+
+
+def opens_prs(config):
+    return bool(config.projects) and any(pipeline.opens_pr for pipeline in config.pipelines.values())
+
+
+def gh_reads_repositories(config):
+    """`gh` can read every project's repository: else a run does all its work and ends failed where it opens the pull request."""
+    failures = []
+    for project in config.projects:
+        problem = githost.read_problem(project.repo)
+        if problem:
+            failures.append(f"{project.id}: {problem[0]}")
+    return "; ".join(failures) or None
 
 
 def guard_plugin(config):
@@ -218,6 +245,10 @@ CHECKS: tuple[Check, ...] = (
           test=credentials_status, needs_config=True, applies=lambda c: bool(credentials.declared(c))),
     Check("tracker", (), True, "check the adapter's environment (Plane: PLANE_API_KEY, PLANE_BASE_URL, "
           "PLANE_WORKSPACE_SLUG; for the service, ~/.config/switchyard/env)", test=trackers_answer, needs_config=True),
+    Check("gh repository", (), True, "point a remote of the repository at a host gh knows, or run `gh auth login --hostname <host>` for its host; "
+          "if the network is down, run the checks again when it is back", test=gh_reads_repositories, needs_config=True, applies=opens_prs),
+    Check("work rows", (), False, "set `work` on the stages that should use the row (in [pipelines.<kind>].stages), or remove the row",
+          test=unused_work, needs_config=True, applies=lambda c: any(has_value(row) for row in c.work.values())),
     Check("git hooks", (), True, "set `git config core.hooksPath <dir>` in each project, with hooks that refuse default-branch pushes",
           test=git_hooks_path, needs_config=True, applies=lambda c: bool(c.pipelines)),
     Check("guard plugin", (), True, "install the plugin (`claude plugin install <id>`) and set [agents.claude].guard_plugin",

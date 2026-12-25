@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from . import schema
 from ..core import credentials
-from ..core.model import AGENT_NAMES, AgentConfig, AutoRule, Caps, Check, Dimension, Limits, Phase, Pipeline, Project, Retention, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
+from ..core.model import AGENT_NAMES, FINDINGS_FIX, AgentConfig, AutoRule, Caps, Check, Dimension, Limits, Phase, Pipeline, Project, Retention, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
 
 SECTIONS = {
     "server": None,          # a model in schema.py, as usage, limits, ask and term
@@ -227,6 +227,8 @@ def parse_pipelines(raw, agents):
         stage_fields: list[dict[str, Any]] = [{**stage.model_dump(), "caps": Caps(**stage.caps.model_dump())} for stage in entry.stages]
         specs = tuple(StageSpec(**fields) for fields in stage_fields)
         for spec in specs:
+            if spec.name == FINDINGS_FIX:
+                raise ConfigError(f"{where}.stages {spec.name!r}: this name is the stage a sent-back run adds; choose another")
             if spec.agent != "author" and spec.agent not in ARGV_AGENTS:
                 raise ConfigError(f"{where}.stages {spec.name!r}.agent {spec.agent!r} has a driver without argv: it runs no stages yet")
             if spec.agent != "author" and spec.agent not in agents:

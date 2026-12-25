@@ -30,7 +30,7 @@ Read in the code on 2026-12-24.
 | B7 | Uncommitted changes in the worktree refuse the send-back and are listed. The owner may then send back again with "hand these changes to the agent": the prompt of `findings_fix` names them and says to commit or undo each. | They are the owner's or were left by a stage that was cut off; Switchyard cannot tell which. A `capped` run often leaves some, so there must be a way on from the page. |
 | B8 | **One branch waits for the owner once**: for its newest run with a pull request. A run that was sent back leaves Needs you and `max_unreviewed`; the new run takes its place when it ends, whatever its outcome. | Two runs of one pull request are one thing to read. |
 | B9 | The new run writes `pr_created` with the known pull request when it starts, and the observer writes `pr_closed` on every ended run of the branch. | A run that pushes nothing still belongs to that pull request: its merge must be seen for Mark done and for a workflow's child. |
-| B10 | Just before the push the pull request is read again. If it is no longer open, nothing is pushed and no pull request is made: the run ends `failed` with a note that names the local branch. | The owner may merge while the run works. `ensure_pr` would open a second pull request, which after a squash merge shows the merged commits again. |
+| B10 | Just before the push the pull request is read again. If it is no longer open, nothing is pushed and no pull request is made: the run ends `failed` with a note that names the local branch. The merge of that pull request is not a gate crossing (`run_audit` says `merged_meanwhile`). | The owner may merge while the run works. `ensure_pr` would open a second pull request, which after a squash merge shows the merged commits again. |
 | B11 | The title and the body of the pull request do not change. The run adds one comment, which says that it replaces the body's record of the reviews: the findings, the outcome, the last verdict, and the notes of a capped run. After a push the pull request is a draft when the run ended `capped`, and ready when it ended `review_ready`; otherwise it stays as it is. A host that refuses the change to a draft (`gh pr ready --undo` depends on the plan) gives a note, and the comment still says what was not reviewed. | The body may have been edited by the owner. A pull request with commits that nobody reviewed must not look ready (`usage-limit.md` U9), and one that is complete must not look like a draft. |
 | B12 | `remove_worktree` is refused while an active run has the same path. | Both runs use one worktree; removing it through the old run would delete the work of the new one. |
 | B13 | No limit on the number of send-backs. | Each one is a click of the owner. Nothing sends back by itself: the laws forbid an unattended loop between agents. |
@@ -53,8 +53,10 @@ ALTER TABLE runs ADD COLUMN start_commit   TEXT;   -- the branch's tip when the 
 The text is stored once, in that event. The event, the row of the new run and its `pr_created` are written in one transaction, so a server that dies between them leaves all or none.
 
 ```python
-# runs/runner/sent_back.py
+# core/model.py: `configuration/config.py` refuses the name, and `runs/runner/sent_back.py` makes the stage
 FINDINGS_FIX = "findings_fix"
+
+# runs/runner/sent_back.py
 def derive(pipeline: Pipeline) -> Pipeline | None: ...        # section 4; None when the pipeline has no `on_findings` write stage
 def with_findings(task: Task, text: str) -> Task: ...         # the task with the criterion of B4 added last; not stored in the snapshot
 
@@ -107,4 +109,4 @@ When neither `findings_fix` nor `fix` made a commit, the run ends `checks_failed
 | B-2 | The end and what follows it (B8, B9, B11, B14): one wait per branch, the observer, the comment, draft and ready | Runner and scheduler tests with the fake `gh`: two send-backs count once; a run with no commit whose pull request is merged is seen as merged; a capped send-back names the reviews that did not run and makes the pull request a draft |
 | B-3 | The button, the text field, the choice of B7, the drawer line, the MCP tool `send_back_run` | Page tests, a test that the tool only proposes, and a check in a browser |
 
-Each piece is one ticket and one pull request, in this order. After B-1 a send-back works through the API; B-3 puts it on the page. None is built yet.
+Each piece is one ticket and one pull request, in this order. After B-1 a send-back works through the API; B-3 puts it on the page. **B-1 is built** (SWYD-71); B-2 and B-3 are not. Until B-3 the route refuses a request that comes over MCP, as no tool proposes it yet. A child of a design workflow already keeps `workflow_id` and `plan_id` (B14); the rest of B14 is B-2.

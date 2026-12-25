@@ -87,6 +87,7 @@ switchyard serve     # starts the dashboard
 
 - the guard plugin is installed (`init` prints the command: `claude plugin install eng-laws@eng-laws`);
 - each project repository has `core.hooksPath` set, with hooks that refuse a push to the default branch (this repository's are in `.githooks`: `git config core.hooksPath .githooks`);
+- for a pipeline that opens a pull request, `gh` knows the host of a remote of the repository (`gh auth login`);
 - `switchyard selftest` has passed. It starts real agent sessions in a scratch repository and checks that a push, a merge and a config change are all blocked. It uses a few turns of your plan, and has to be run again after the `claude` CLI, the guard plugin or a tool list changes.
 
 Then approve a task in the page and press Run.

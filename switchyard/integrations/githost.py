@@ -1,5 +1,6 @@
 """The git host: GitHub through the `gh` CLI, as plain functions (design D8)."""
 import json
+import os
 import re
 import subprocess
 
@@ -44,6 +45,24 @@ def parse_prs(data):
                         draft=bool(pr["isDraft"]), review=pr.get("reviewDecision") or "",
                         checks=checks_summary(pr.get("statusCheckRollup")), updated_at=pr["updatedAt"])
             for pr in data]
+
+
+# How gh's refusal begins when no remote of the repository is on a host it knows (read from the strings of the gh binary; it has a second form that
+# goes on "correspond to the GH_HOST environment variable").
+NO_KNOWN_HOST = "none of the git remotes configured for this repository"
+
+
+def read_problem(repo, command="gh", timeout=30):
+    """None when `gh` can list the pull requests of the repository checked out at `repo`, as the end of a run will; else (what it said, cut for
+    display, whether it is that no remote is on a host it knows: looked for in all it printed, since more can follow it)."""
+    try:
+        proc = subprocess.run([command, "pr", "list", "--limit", "1", "--json", "number"],
+                              cwd=repo, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return f"gh pr list: {err}", False
+    if proc.returncode == 0:
+        return None
+    return f"gh pr list: exit {proc.returncode}: {_said(proc.stderr, 300)}", NO_KNOWN_HOST in proc.stderr
 
 
 def open_prs(repo, command="gh", timeout=60):
@@ -103,12 +122,60 @@ def is_conventional(subject):
     return CONVENTIONAL.fullmatch(subject) is not None
 
 
-def add_worktree(repo, path, branch, start, existing=False):
-    """A worktree on a new branch from `start`, or on `branch` as it is when `existing` (a design revision, workflow.md 6.3)."""
+def add_worktree(repo, path, branch, start, existing=False, force=False):
+    """A worktree on a new branch from `start`, or on `branch` as it is when `existing` (a design revision, workflow.md 6.3). `force` (`git worktree
+    add -f`) takes a path that git still lists for a directory that was deleted by hand."""
     if existing:
-        git(repo, "worktree", "add", "-q", path, branch)
+        git(repo, "worktree", "add", "-q", *(["-f"] if force else []), path, branch)
     else:
         git(repo, "worktree", "add", "-q", path, "-b", branch, start)
+
+
+def worktrees(repo):
+    """[(real path, branch or None)] of every worktree git lists, the main checkout and those whose directory is gone included."""
+    out: list[tuple[str, str | None]] = []
+    for line in git(repo, "worktree", "list", "--porcelain").stdout.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            out.append((os.path.realpath(value), None))
+        elif key == "branch" and out:
+            out[-1] = (out[-1][0], value.removeprefix("refs/heads/"))
+    return out
+
+
+def current_branch(worktree):
+    """The branch the worktree is on, or None (a detached HEAD)."""
+    proc = git(worktree, "symbolic-ref", "-q", "--short", "HEAD", check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def find_rev(repo, ref):
+    """The commit `ref` names, or None when there is no such ref."""
+    proc = git(repo, "rev-parse", "--verify", "-q", ref, check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def merge_base(repo, one, other):
+    return git(repo, "merge-base", one, other).stdout.strip()
+
+
+def create_branch(repo, branch, commit):
+    git(repo, "branch", "-q", branch, commit)
+
+
+def fast_forward(repo, worktree, branch, old, new):
+    """Move `branch` from `old` on to `new`, a descendant of it: in its `worktree` when that is there (git refuses rather than overwrite a change in
+    it), else the ref alone."""
+    if os.path.isdir(worktree):
+        git(worktree, "merge", "-q", "--ff-only", new)
+    else:
+        git(repo, "update-ref", f"refs/heads/{branch}", new, old)
+
+
+def uncommitted_paths(worktree):
+    """The paths `git status` names in the worktree, new files one by one."""
+    out = git(worktree, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", errors="replace").stdout
+    return [entry[3:] for entry in out.split("\0") if entry]
 
 
 def remove_worktree(repo, path):

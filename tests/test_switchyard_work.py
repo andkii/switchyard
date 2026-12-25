@@ -12,9 +12,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.configuration import config, schema, settings
+from switchyard.configuration import config, defaults, schema, settings
 from switchyard.agents import selftest
-from switchyard.runs import store  # noqa: E402
+from switchyard.runs import runner, store  # noqa: E402
 from switchyard.agents.drivers import claude  # noqa: E402
 from switchyard.core.model import AutoRule as AutoRuleOf  # noqa: E402
 from test_switchyard_runner import Base, PASS  # noqa: E402
@@ -272,6 +272,33 @@ class Migration(unittest.TestCase):
                     self.assertEqual((row["output"], row["model"], row["model_seen"], row["cost_usd"], row["input_tokens"]), ("kept", None, None, None, None))        # an old row has no figures
                 finally:
                     opened.close()
+
+
+class StandardPipelines(unittest.TestCase):
+    """The pipelines setup adds, and the built-in design pipeline, name their kinds of work (5E.1): else the table does nothing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raw = raw_config(self.tmp.name)
+
+    def test_a_row_for_each_kind_reaches_the_stages_of_that_kind(self):
+        self.raw["pipelines"] = defaults.standard()["pipelines"]
+        for table, entries in defaults.built_in({}, self.raw).items():
+            self.raw.setdefault(table, {}).update(entries)
+        self.raw["work"] = {kind: {"model": f"model-{kind}"} for kind in schema.WORK_KINDS}
+        cfg = config.parse(self.raw)
+        db = store.Store(os.path.join(self.tmp.name, "s.db"))
+        self.addCleanup(db.close)
+        choose = runner.Runner(cfg, db).choose_model
+        got = {name: [choose(stage, None, "claude")[0] for stage in p.stages] for name, p in cfg.pipelines.items()}
+        want = {"deliver": ["implement", "review", "check", "fix", "check"], "investigate": ["investigate", "check"], "design": ["design"] * 4}
+        self.assertEqual(got, {name: [f"model-{kind}" for kind in kinds] for name, kinds in want.items()})
+
+    def test_a_config_with_its_own_copy_of_the_pipelines_is_not_changed(self):
+        cfg = config.parse(settings.effective(self.raw, {}))
+        for name in ("deliver", "investigate"):
+            self.assertEqual({stage.work for stage in cfg.pipelines[name].stages}, {None}, name)
 
 
 class Overlay(unittest.TestCase):

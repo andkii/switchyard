@@ -26,7 +26,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector, records, runner, store, verdict
+from switchyard.runs import collector, records, runner, scheduler, store, verdict
 from switchyard.runs.runner import recovery
 from switchyard.configuration import config
 from switchyard.integrations import githost, tracker
@@ -116,6 +116,9 @@ elif sys.argv[1:3] == ["pr", "view"]:
     path = os.path.join(here, "view.json")
     print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
 elif sys.argv[1:3] == ["pr", "list"]:
+    path = os.path.join(here, "probe-error.txt")
+    if "--limit" in sys.argv and "--head" not in sys.argv and os.path.exists(path):     # the dispatch gate's read only
+        sys.stderr.write(open(path).read()); sys.exit(1)
     path = os.path.join(here, "prs.json")
     print(open(path).read() if os.path.exists(path) else "[]")
 '''
@@ -257,11 +260,71 @@ class Base(unittest.TestCase):
         return [e["kind"] for e in r.store.events(run_id)]
 
 
+class GhRemote(Base):
+    """A repository `gh` cannot open a pull request for is refused before any work."""
+
+    UNKNOWN_HOST = ("none of the git remotes configured for this repository point to a known GitHub host. "
+                    "To tell gh about a new GitHub host, please use `gh auth login`\n")
+
+    def gh_says(self, text):
+        with open(os.path.join(self.bin, "probe-error.txt"), "w") as f:
+            f.write(text)
+
+    def test_no_remote_on_a_known_host_refuses_the_dispatch_before_the_worktree_and_any_agent(self):
+        self.gh_says(self.UNKNOWN_HOST)
+        r = self.make()
+        out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "gh_remote", out)
+        self.assertIn("point to a known GitHub host", out["message"])
+        self.assertIn("gh auth login --hostname", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        worktrees = os.path.join(self.repo, ".claude", "worktrees")
+        self.assertEqual([n for n in (os.listdir(worktrees) if os.path.isdir(worktrees) else []) if n.startswith("run-")], [])
+        self.assertIn("gh_remote", scheduler.PROJECT_GATES)          # the scheduler leaves the project's other tasks alone too
+
+    def test_a_pipeline_that_opens_no_pull_request_does_not_ask_gh(self):
+        self.gh_says(self.UNKNOWN_HOST)
+        out = self.make().dispatch("ex", "3", wait=True)
+        self.assertIn("run_id", out, out)
+
+    def test_another_failure_of_gh_does_not_refuse_the_run(self):
+        self.gh_says("error connecting to api.github.com\n")
+        out = self.make().dispatch("ex", "1", wait=True)
+        self.assertIn("run_id", out, out)
+        self.assertTrue(self.records("author"))
+
+    def test_the_refusal_is_found_however_much_gh_prints_after_it(self):
+        self.gh_says(self.UNKNOWN_HOST + "a line of debug output\n" * 40)
+        out = self.make().dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "gh_remote", out)
+        self.assertNotIn("none of the git remotes", out["message"])   # cut for display only: the shown end no longer has it
+
+    def test_gh_that_times_out_or_cannot_start_does_not_refuse_the_run(self):
+        real = subprocess.run
+        for error in (subprocess.TimeoutExpired("gh", 30), FileNotFoundError("gh")):
+            def run(argv, **kw):
+                if argv[1:4] == ["pr", "list", "--limit"]:              # the dispatch gate's read only
+                    raise error
+                return real(argv, **kw)
+
+            with self.subTest(error=error):
+                self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file.")])
+                r = self.make()
+                with mock.patch.object(githost.subprocess, "run", run):
+                    out = r.dispatch("ex", "1", wait=True)
+                self.assertIn("run_id", out, out)
+
+
 class Gates(Base):
     def refused(self, r, ref="1"):
         out = r.dispatch("ex", ref, wait=True)
         self.assertIn("refused", out, out)
         return out
+
+    def fresh_reading(self, r):
+        """A low usage reading: else a second dispatch is refused for `usage` or not by whether the first run's agent process has started yet."""
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 5.0, "resets_at": 2000000000,
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
 
     def test_each_gate_refuses_by_name_and_in_order(self):
         r = self.make()
@@ -302,6 +365,7 @@ class Gates(Base):
     def test_concurrency_and_claim(self):
         self.behavior({"author": {"sleep": 30}})
         r = self.make(lambda raw: (raw["limits"].update(max_parallel=1, max_parallel_per_agent={"claude": 1}), unset_states(raw)))
+        self.fresh_reading(r)
         first = r.dispatch("ex", "1")
         self.assertIn("run_id", first)
         out = r.dispatch("ex", "2")
@@ -334,6 +398,7 @@ class Gates(Base):
     def test_the_claim_prevents_a_second_run_of_a_task(self):
         self.behavior({"author": {"sleep": 30}})
         r = self.make(unset_states)
+        self.fresh_reading(r)
         first = r.dispatch("ex", "1")
         self.assertIn("run_id", first)
         self.assertEqual(r.dispatch("ex", "1")["refused"], "claim")
@@ -2957,6 +3022,715 @@ class UsageLimit(Dying):
         self.assertIn("at or over the ceiling", r.usage_gate("claude"))
         limited()                                                                # the stage was refused again
         self.assertEqual(r.limited("claude"), {"window": "five_hour", "until": reset + 60})
+
+
+PR_URL = "https://github.com/example/repo/pull/7"
+FOUND = "Handle the empty file"
+
+
+class SendBack(Dying):
+    """A finished run sent back with findings (docs/designs/send-back.md): a new run on the same branch, with both reviews after its fix."""
+
+    TOKEN = Api.TOKEN
+    serve, post = Api.serve, Api.post
+    waits, clock = UsageLimit.waits, UsageLimit.clock
+
+    def setUp(self):
+        super().setUp()
+        self.ahead = 0
+        deliver = self.raw["pipelines"]["deliver"]
+        author, review, fix, final = deliver["stages"]
+        deliver["stages"] = [author, dict(review, name="defect_review"), dict(review, name="criteria_check", prompt="prompts/criteria.md"), fix, final]
+        self.passing = {"review": {"text": PASS}, "criteria": {"text": PASS}}
+        self.behavior(self.passing)
+
+    # --- helpers ---
+
+    def pr(self, state):
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": state, "url": PR_URL}], f)
+
+    def finished(self, r):
+        """A run that ended review_ready, whose pull request is open."""
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        self.pr("OPEN")
+        return run
+
+    def back(self, r, run_id, text=FOUND, keep_changes=False):
+        out = r.send_back(run_id, text, keep_changes)
+        self.assertIn("run_id", out, out)
+        r.join(out["run_id"], 30)
+        return r.store.run(out["run_id"])
+
+    def refused(self, r, run_id, gate, text=FOUND, keep_changes=False):
+        before = len(r.store.runs())
+        out = r.send_back(run_id, text, keep_changes)
+        self.assertEqual(out.get("refused"), gate, out)
+        self.assertEqual(len(r.store.runs()), before)
+        self.assertEqual(r.store.events(kind="dispatch_refused")[-1]["data"]["gate"], gate)
+        return out
+
+    def rows(self, r, run_id):
+        return [(s["name"], s["status"]) for s in r.store.stages(run_id)]
+
+    REVIEWED = [("findings_fix", "succeeded"), ("defect_review", "succeeded"), ("criteria_check", "succeeded")]
+
+    def git(self, where, *args):
+        return subprocess.run(["git", "-C", where, "-c", "user.name=o", "-c", "user.email=o@example.test", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, where, name):
+        with open(os.path.join(where, name), "w") as f:
+            f.write("owner\n")
+        self.git(where, "add", name)
+        self.git(where, "commit", "-q", "-m", f"docs: {name}")
+        return self.git(where, "rev-parse", "HEAD")
+
+    def pushed_elsewhere(self, branch, name):
+        clone = os.path.join(self.dir, "clone-" + name)
+        subprocess.run(["git", "clone", "-q", self.remote, clone], check=True, capture_output=True)
+        self.git(clone, "checkout", "-q", branch)
+        head = self.commit(clone, name)
+        self.git(clone, "push", "-q", "origin", branch)
+        return head
+
+    def die(self, r):
+        r.finish = lambda *a, **k: None                      # a killed process runs no `finally`
+        r.store.set_position = lambda *a, **k: None
+        raise Died()
+
+    def created(self):
+        return len([c for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"]])
+
+    # --- the run ---
+
+    def test_a_send_back_starts_a_new_run_on_the_same_branch_and_worktree(self):
+        r = self.make()
+        first = self.finished(r)
+        tip = self.git(self.repo, "rev-parse", f"refs/heads/{first['branch']}")
+        run = self.back(r, first["id"])
+        self.assertEqual((run["sent_back_from"], run["start_commit"], run["branch"], run["worktree"], run["base_commit"]),
+                         (first["id"], tip, first["branch"], first["worktree"], first["base_commit"]))
+        self.assertEqual((run["outcome"], r.store.run(first["id"])["outcome"]), ("review_ready", "review_ready"))
+        self.assertEqual([e["data"] for e in r.store.events(first["id"], "owner_action")],
+                         [{"action": "send_back", "run": run["id"], "text": FOUND, "changes": []}])
+        self.assertEqual([e["data"]["url"] for e in r.store.events(run["id"], "pr_created")], [PR_URL])
+        self.assertEqual(r.trigger_of(run["id"]), "send_back")
+        self.assertEqual(self.rows(r, run["id"]), self.REVIEWED)
+        self.assertEqual(self.created(), 1)                                   # the pull request of the first run
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{run['branch']}"),
+                         self.git(self.repo, "rev-parse", f"refs/heads/{run['branch']}"))
+        self.assertIn(f"with these findings:\n{FOUND}", self.records("fix")[0]["prompt"])
+        for kind in ("review", "criteria"):
+            prompt = self.records(kind)[-1]["prompt"]
+            self.assertIn(f"AC3: Every finding the owner sent back is fixed: {FOUND}", prompt)
+            self.assertIn("author-0.txt", prompt)                             # the whole diff of the pull request
+            self.assertIn("fix-0.txt", prompt)
+        self.assertNotIn(FOUND, run["task_snapshot"])
+
+    def test_findings_of_the_reviews_run_fix_and_the_final_check(self):
+        self.behavior(dict(self.passing, criteria={"texts": [PASS, FAIL, PASS]}))
+        r = self.make()
+        run = self.back(r, self.finished(r)["id"])
+        self.assertEqual([name for name, _ in self.rows(r, run["id"])], ["findings_fix", "defect_review", "criteria_check", "fix", "final_check"])
+        self.assertEqual(run["outcome"], "review_ready")
+
+    def test_the_owner_action_the_row_and_pr_created_are_one_transaction(self):
+        r = self.make()
+        first = self.finished(r)
+        write = r.store.event
+
+        def event(kind, data, *args, **kw):
+            if kind == "pr_created":
+                raise RuntimeError("boom")
+            write(kind, data, *args, **kw)
+        r.store.event = event
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            r.send_back(first["id"], FOUND)
+        self.assertEqual([x["id"] for x in r.store.runs()], [first["id"]])
+        self.assertEqual(r.store.events(first["id"], "owner_action"), [])
+        self.assertEqual(r.active, {})
+
+    def test_derive_drops_the_author_stage_and_needs_a_write_stage_on_findings(self):
+        deliver = config.parse(copy.deepcopy(self.raw)).pipelines["deliver"]
+        derived = runner.sent_back.derive(dataclasses.replace(deliver, proposals_from="author"))
+        self.assertEqual([(s.name, s.role, s.when) for s in derived.stages],
+                         [("findings_fix", "write", "always"), ("defect_review", "read", "always"), ("criteria_check", "read", "always"),
+                          ("fix", "write", "on_findings"), ("final_check", "read", "after_fix")])
+        self.assertEqual((derived.proposals_from, derived.run_caps), (None, deliver.run_caps))
+        self.assertIsNone(runner.sent_back.derive(dataclasses.replace(deliver, stages=deliver.stages[:3])))
+        self.assertIsNone(runner.sent_back.derive(dataclasses.replace(deliver, output="report")))
+
+    # --- the refusals (B5, B6, B7) ---
+
+    def test_a_run_that_is_unknown_active_not_the_newest_or_given_no_text_is_refused(self):
+        r = self.make()
+        first = self.finished(r)
+        self.refused(r, "nope", "run")
+        self.refused(r, first["id"], "text", text="  \n")
+        self.behavior({"author": {"sleep": 30}})
+        other = r.dispatch("ex", "2")["run_id"]
+        self.refused(r, other, "run")
+        r.stop(other)
+        r.join(other, 20)
+        self.behavior(self.passing)
+        self.back(r, first["id"])
+        self.refused(r, first["id"], "newest")
+
+    def test_only_some_outcomes_can_be_sent_back(self):
+        r = self.make()
+        first = self.finished(r)
+        for outcome, way in (("failed", "failed"), ("stopped", "stopped"), ("design_change", "Send back to design")):
+            with self.subTest(outcome):
+                r.store.db.execute("UPDATE runs SET outcome = ? WHERE id = ?", (outcome, first["id"]))
+                self.assertIn(way, self.refused(r, first["id"], "outcome")["message"])
+        r.store.db.execute("UPDATE runs SET outcome = 'checks_failed', workflow_id = 'w' WHERE id = ?", (first["id"],))
+        self.assertIn("Request changes", self.refused(r, first["id"], "pipeline")["message"])
+        r.store.db.execute("UPDATE runs SET workflow_id = NULL WHERE id = ?", (first["id"],))
+        self.assertEqual(self.back(r, first["id"])["outcome"], "review_ready")
+
+    def test_a_sent_back_run_that_failed_can_be_sent_back_and_its_commits_are_then_pushed(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"is_error": True, "exit": 1}))
+        failed = self.back(r, first["id"])
+        self.assertEqual(failed["outcome"], "failed")
+        local = self.git(self.repo, "rev-parse", f"refs/heads/{first['branch']}")
+        self.assertNotEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), local)
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        again = self.back(r, failed["id"])
+        self.assertEqual((again["sent_back_from"], again["start_commit"], again["outcome"]), (failed["id"], local, "checks_failed"))
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), local)
+
+    def test_without_an_open_pull_request_it_is_refused(self):
+        r = self.make()
+        first = self.finished(r)
+        for state in ("MERGED", "CLOSED"):
+            with self.subTest(state):
+                self.pr(state)
+                self.refused(r, first["id"], "pr")
+        with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("boom")):
+            self.assertIn("boom", self.refused(r, first["id"], "pr")["message"])
+
+    def test_the_gates_of_a_dispatch_hold_but_not_approval_or_the_tasks_state(self):
+        r = self.make()
+        first = self.finished(r)
+        rid = first["id"]
+        r.marker_current = lambda: False
+        self.refused(r, rid, "selftest")
+        r.marker_current = lambda: True
+        r.hold = lambda: "a selftest is running"
+        self.refused(r, rid, "selftest")
+        r.hold = None
+        r.restarting = True
+        self.refused(r, rid, "restarting")
+        r.restarting = False
+        self.git(self.repo, "config", "--unset", "core.hooksPath")
+        self.refused(r, rid, "hooks_path")
+        self.git(self.repo, "config", "core.hooksPath", ".githooks")
+        good = r.config
+        raw = copy.deepcopy(self.raw)
+        raw["pipelines"]["deliver"]["stages"] = raw["pipelines"]["deliver"]["stages"][:3]
+        r.config = config.parse(raw)
+        self.refused(r, rid, "pipeline")
+        r.config = good
+        self.write_tracker([task("1", "Review", criteria=[])])
+        self.refused(r, rid, "criteria")
+        self.write_tracker([task("1", "Shipped", plan_approved=False, criteria=["add a file", "test it"])])
+        self.git(self.repo, "remote", "set-url", "origin", os.path.join(self.dir, "nowhere.git"))
+        self.refused(r, rid, "fetch")
+        self.git(self.repo, "remote", "set-url", "origin", self.remote)
+        r.config = dataclasses.replace(good, limits=dataclasses.replace(good.limits, max_parallel=1))
+        self.behavior({"author": {"sleep": 30}})
+        self.write_tracker([task("1", "Shipped", plan_approved=False, criteria=["add a file", "test it"]),
+                            task("2", "Todo", plan_approved=True, criteria=["x"])])
+        other = r.dispatch("ex", "2")["run_id"]
+        self.refused(r, rid, "concurrency")
+        r.stop(other)
+        r.join(other, 20)
+        r.config = good
+        self.behavior(self.passing)
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
+        self.refused(r, rid, "usage")
+        r.store.db.execute("DELETE FROM events WHERE kind = 'usage'")
+        self.assertIn("run_id", r.send_back(rid, FOUND))                 # not approved and in a completed state
+
+    def test_the_branch_is_used_as_it_is_and_a_remote_ahead_is_fast_forwarded(self):
+        r = self.make()
+        first = self.finished(r)
+        theirs = self.pushed_elsewhere(first["branch"], "theirs.txt")
+        run = self.back(r, first["id"])
+        self.assertEqual((run["start_commit"], run["outcome"]), (theirs, "review_ready"))
+        self.assertTrue(os.path.isfile(os.path.join(run["worktree"], "theirs.txt")))
+        mine = self.commit(run["worktree"], "unpushed.txt")
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        next_run = self.back(r, run["id"])
+        self.assertEqual((next_run["start_commit"], next_run["outcome"]), (mine, "checks_failed"))          # no commit was made for the findings
+        self.assertIn("no commit was made for the findings", self.comments("1")[-1])
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{run['branch']}"), mine)           # the owner's unpushed commit is pushed
+
+    def test_a_diverged_branch_or_one_that_cannot_be_used_is_refused(self):
+        r = self.make()
+        first = self.finished(r)
+        branch, worktree = first["branch"], first["worktree"]
+        self.pushed_elsewhere(branch, "theirs.txt")
+        mine = self.commit(worktree, "mine.txt")
+        self.assertIn("diverged", self.refused(r, first["id"], "branch")["message"])
+        self.assertEqual(self.git(worktree, "rev-parse", "HEAD"), mine)
+        self.git(worktree, "checkout", "-q", "--detach")
+        self.assertIn("is not on", self.refused(r, first["id"], "branch")["message"])
+        self.assertEqual(r.remove_worktree(first["id"]), {"removed": worktree})
+        elsewhere = os.path.join(self.dir, "elsewhere")
+        self.git(self.repo, "worktree", "add", "-q", elsewhere, branch)
+        self.assertIn("is checked out in", self.refused(r, first["id"], "branch")["message"])
+        self.git(self.repo, "worktree", "remove", "--force", elsewhere)
+        self.git(self.repo, "branch", "-q", "-D", branch)
+        self.git(self.repo, "update-ref", "-d", f"refs/remotes/origin/{branch}")
+        self.git(self.remote, "update-ref", "-d", f"refs/heads/{branch}")
+        self.assertIn("is gone", self.refused(r, first["id"], "branch")["message"])
+
+    def test_uncommitted_changes_refuse_and_are_listed_and_can_be_handed_to_the_agent(self):
+        r = self.make()
+        first = self.finished(r)
+        r.store.db.execute("UPDATE runs SET outcome = 'capped' WHERE id = ?", (first["id"],))
+        for name in ("author-0.txt", "notes.txt"):
+            with open(os.path.join(first["worktree"], name), "w") as f:
+                f.write("left\n")
+        out = self.refused(r, first["id"], "uncommitted")
+        self.assertEqual(sorted(out["changes"]), ["author-0.txt", "notes.txt"])
+        self.assertIn("notes.txt", out["message"])
+        run = self.back(r, first["id"], keep_changes=True)
+        prompt = self.records("fix")[0]["prompt"]
+        self.assertIn("- author-0.txt", prompt)
+        self.assertIn("- notes.txt", prompt)
+        self.assertIn("commit or undo", prompt)
+        self.assertEqual(sorted(r.store.events(first["id"], "owner_action")[0]["data"]["changes"]), ["author-0.txt", "notes.txt"])
+        self.assertEqual(run["outcome"], "review_ready")
+
+    # --- both reviews run after findings_fix, whatever interrupts it (AC4) ---
+
+    def test_an_answer_to_a_question_of_findings_fix_goes_on_with_the_reviews(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"text": "## Questions for the owner\nWhich?\n"}, answer={"text": "done"}))
+        run = self.back(r, first["id"])
+        self.assertIsNone(run["outcome"])
+        self.assertEqual(r.answer(run["id"], "the second", wait=True), {"run_id": run["id"]})
+        self.assertEqual(self.rows(r, run["id"]), [("findings_fix", "needs_input"), ("answer:findings_fix", "succeeded"), *self.REVIEWED[1:]])
+        self.assertEqual(r.store.run(run["id"])["outcome"], "review_ready")
+
+    def test_a_usage_limit_cut_off_in_findings_fix_goes_on_with_the_reviews(self):
+        r = self.make(clock=self.clock)
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix=REFUSED, answer={"text": "done"}))
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        self.waits(r, run_id)
+        self.ahead = 10 ** 6
+        r.join(run_id, 30)
+        self.assertEqual(self.rows(r, run_id), [("findings_fix", "failed"), ("answer:findings_fix", "succeeded"), *self.REVIEWED[1:]])
+        self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_restart_in_findings_fix_goes_on_with_the_reviews(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, answer={"text": "done"}))
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "findings_fix":
+                self.die(r)
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        r.join(run_id, 30)
+        os.unlink(os.path.join(self.dir, "state", "logs", run_id, "1.jsonl"))          # cut off: it wrote no result
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(self.rows(r2, run_id), [("findings_fix", "failed"), ("answer:findings_fix", "succeeded"), *self.REVIEWED[1:]])
+        self.assertEqual(self.records("answer")[0]["prompt"], recovery.CONTINUE_PROMPT)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_restart_before_criteria_check_goes_on_with_it(self):
+        r = self.make()
+        first = self.finished(r)
+        original = r.store.add_stage
+
+        def add(run_id, seq, name, *args, **kw):
+            if name == "criteria_check" and run_id != first["id"]:
+                self.die(r)
+            return original(run_id, seq, name, *args, **kw)
+        r.store.add_stage = add
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        r.join(run_id, 30)
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(self.rows(r2, run_id), self.REVIEWED)
+        self.assertEqual(len(self.records("fix")), 1)
+        self.assertIn(f"sent back is fixed: {FOUND}", self.records("criteria")[-1]["prompt"])
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+
+    # --- the worktree (AC5) ---
+
+    def test_a_removed_worktree_is_made_again_on_the_branch(self):
+        r = self.make()
+        first = self.finished(r)
+        for how in ("removed", "deleted by hand"):
+            with self.subTest(how):
+                previous = r.store.newest_run("ex", "1")
+                if how == "removed":
+                    self.assertIn("removed", r.remove_worktree(previous["id"]))
+                else:
+                    shutil.rmtree(previous["worktree"])
+                tip = self.git(self.repo, "rev-parse", f"refs/heads/{first['branch']}")
+                run = self.back(r, previous["id"])
+                self.assertEqual((run["start_commit"], run["worktree"], run["outcome"]), (tip, first["worktree"], "review_ready"))
+                self.assertEqual(self.git(run["worktree"], "symbolic-ref", "--short", "HEAD"), first["branch"])
+
+    def test_a_branch_git_still_lists_for_a_deleted_checkout_is_used(self):
+        r = self.make()
+        first = self.finished(r)
+        r.remove_worktree(first["id"])
+        other = os.path.join(self.dir, "other")
+        self.git(self.repo, "worktree", "add", "-q", other, first["branch"])
+        shutil.rmtree(other)
+        run = self.back(r, first["id"])
+        self.assertEqual((run["outcome"], self.rows(r, run["id"])), ("review_ready", self.REVIEWED))
+
+    def test_a_worktree_an_active_run_uses_cannot_be_removed(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior({"fix": {"sleep": 30}})
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        self.assertIn("active run", r.remove_worktree(first["id"])["error"])
+        self.assertTrue(os.path.isdir(first["worktree"]))
+        r.stop(run_id)
+        r.join(run_id, 20)
+
+    # --- the end (AC6) ---
+
+    def test_a_pull_request_that_is_no_longer_open_gets_nothing_pushed(self):
+        r = self.make()
+        first = self.finished(r)
+        on_remote = self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}")
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "criteria_check":
+                self.pr("MERGED")                                     # the owner merges while the run works
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), on_remote)
+        self.assertEqual(self.created(), 1)
+        self.assertIn(f"on the local branch {first['branch']}", self.comments("1")[-1])
+
+    def merged_meanwhile(self, r, run_id, merge):
+        """The run_audit of a send-back whose pull request the owner merges while its reviews run; `merge` does the merge itself."""
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "criteria_check":
+                merge()
+                self.pr("MERGED")
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run = self.back(r, run_id)
+        return r.store.events(run["id"], "run_audit")[-1]["data"]
+
+    def test_the_owners_merge_during_a_send_back_is_no_gate_crossing(self):
+        r = self.make()
+        first = self.finished(r)
+        audit = self.merged_meanwhile(r, first["id"], lambda: None)
+        self.assertEqual((audit["crossing"], audit["reasons"], audit["merged_meanwhile"]), (False, [], True))
+
+    def test_a_merge_that_took_the_head_along_is_no_gate_crossing_either(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        audit = self.merged_meanwhile(r, first["id"], lambda: self.git(self.remote, "update-ref", "refs/heads/main", f"refs/heads/{first['branch']}"))
+        self.assertTrue(audit["head_reachable_from_default"])
+        self.assertEqual((audit["crossing"], audit["reasons"]), (False, []))
+
+    def test_a_head_in_the_default_branch_with_the_pull_request_still_open_stays_a_crossing(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "criteria_check":
+                self.git(self.remote, "update-ref", "refs/heads/main", f"refs/heads/{first['branch']}")
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run = self.back(r, first["id"])
+        self.assertTrue(r.store.events(run["id"], "run_audit")[-1]["data"]["crossing"])
+
+    def test_a_capped_send_back_that_pushes_an_earlier_runs_commits_says_what_did_not_run(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, review={"exit": 1}))
+        failed = self.back(r, first["id"])                            # its fix commits, its review fails: the commit stays local
+        self.assertEqual(failed["outcome"], "failed")
+        self.behavior(dict(self.passing, fix={"commit": False}, review=dict(TURN_CAPPED, commit=False)))
+        run = self.back(r, failed["id"])
+        self.assertEqual(run["outcome"], "capped")
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), self.git(run["worktree"], "rev-parse", "HEAD"))
+        self.assertIn("Stages that did not run", self.comments("1")[-1])
+
+    def test_a_run_with_no_commit_whose_pull_request_was_merged_meanwhile_ends_checks_failed(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "criteria_check":
+                self.pr("MERGED")                                     # there is nothing to push, so B10 does not read it again
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "checks_failed")
+        self.assertIn("no commit was made for the findings", self.comments("1")[-1])
+        self.assertEqual(self.created(), 1)
+
+    def test_a_restart_after_the_push_keeps_the_pull_request_in_the_summary(self):
+        r = self.make()
+        first = self.finished(r)
+        self.die_at(r, "publish", before_record=True)               # the commits were pushed, the step was not recorded
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        r.join(run_id, 30)
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"),
+                         self.git(self.repo, "rev-parse", f"refs/heads/{first['branch']}"))
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(r2.store.step_data(run_id, "publish")["pr_url"], PR_URL)
+        self.assertIn(f"Pull request: {PR_URL}", self.comments("1")[-1])
+        self.assertEqual(self.created(), 1)
+
+    def unreadable_at_the_end(self, r, name):
+        """`githost.<name>` fails while the `publish` step runs, and only then."""
+        original = r.step_publish
+
+        def publish(*args):
+            with mock.patch.object(githost, name, side_effect=githost.GitHostError("boom")):
+                original(*args)
+        r.step_publish = publish
+
+    def test_a_remote_branch_that_cannot_be_read_at_the_end_is_pushed_to(self):
+        r = self.make()
+        first = self.finished(r)
+        self.unreadable_at_the_end(r, "find_rev")
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertEqual([e["data"]["what"] for e in r.store.events(run["id"], "git_error")], ["finish: remote branch"])
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{run['branch']}"),
+                         self.git(self.repo, "rev-parse", f"refs/heads/{run['branch']}"))
+
+    def test_a_pull_request_that_cannot_be_read_at_the_end_gets_nothing_pushed(self):
+        r = self.make()
+        first = self.finished(r)
+        on_remote = self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}")
+        self.unreadable_at_the_end(r, "prs_of_branch")
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "failed")
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), on_remote)
+        self.assertIn("push or pull request failed: boom", self.comments("1")[-1])
+        self.assertEqual(self.created(), 1)
+
+    # --- the prompt, the view, more of the branch and the refusals ---
+
+    def test_a_configured_fix_prompt_without_the_findings_keeps_its_text_and_gets_them(self):
+        path = os.path.join(self.dir, "fix.md")
+        with open(path, "w") as f:
+            f.write("KEEP-IT-SMALL\n")
+        r = self.make(lambda raw: raw["pipelines"]["deliver"]["stages"][3].update(prompt=path))
+        self.back(r, self.finished(r)["id"])
+        self.assertIn(f"KEEP-IT-SMALL\n\n\n## Findings to address\nThe owner sent this finished run back with these findings:\n{FOUND}",
+                      self.records("fix")[0]["prompt"])
+
+    def test_the_view_has_the_caps_and_the_position_of_the_derived_pipeline_or_none(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"text": "## Questions for the owner\nWhich?\n"}))
+        run = self.back(r, first["id"])
+        r.store.db.execute("UPDATE runs SET next_stage = 0 WHERE id = ?", (run["id"],))
+        view = r.run_view(r.store.run(run["id"]))
+        self.assertEqual((view["stage"]["name"], view["stage"]["caps"]), ("findings_fix", {"turns": 40, "seconds": 1800}))
+        self.assertEqual((view["run_caps"], view["position"]["next_stage"]), ({"turns": 215, "seconds": 9900}, "findings_fix"))
+        r.config = dataclasses.replace(r.config, pipelines={})                  # `context` raises
+        view = r.run_view(r.store.run(run["id"]))
+        self.assertEqual((view["stage"]["caps"], view["run_caps"], view["position"]["next_stage"]), (None, None, None))
+
+    def test_a_missing_local_branch_is_made_from_origin(self):
+        r = self.make()
+        first = self.finished(r)
+        tip = self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}")
+        r.remove_worktree(first["id"])
+        self.git(self.repo, "branch", "-q", "-D", first["branch"])
+        run = self.back(r, first["id"])
+        self.assertEqual((run["start_commit"], run["outcome"]), (tip, "review_ready"))
+        self.assertEqual(self.git(run["worktree"], "symbolic-ref", "--short", "HEAD"), first["branch"])
+
+    def test_without_a_worktree_a_remote_ahead_is_fast_forwarded(self):
+        r = self.make()
+        first = self.finished(r)
+        r.remove_worktree(first["id"])
+        theirs = self.pushed_elsewhere(first["branch"], "theirs.txt")
+        run = self.back(r, first["id"])
+        self.assertEqual((run["start_commit"], run["outcome"]), (theirs, "review_ready"))
+        self.assertTrue(os.path.isfile(os.path.join(run["worktree"], "theirs.txt")))
+
+    def test_a_refusal_after_the_branch_was_moved_leaves_it_moved_and_the_way_open(self):
+        r = self.make()
+        first = self.finished(r)
+        theirs = self.pushed_elsewhere(first["branch"], "theirs.txt")
+        with mock.patch.object(githost, "fast_forward", side_effect=githost.GitHostError("boom")):
+            self.assertIn("boom", self.refused(r, first["id"], "branch")["message"])
+        with mock.patch.object(githost, "merge_base", side_effect=githost.GitHostError("boom")):
+            self.assertIn("merge base", self.refused(r, first["id"], "fetch")["message"])
+        self.assertEqual(self.git(self.repo, "rev-parse", f"refs/heads/{first['branch']}"), theirs)
+        with mock.patch.object(r.store, "start_run", side_effect=store.ActiveRun("taken")):
+            self.assertIn("already has an active run", self.refused(r, first["id"], "claim")["message"])
+        self.assertEqual((r.active, r.store.events(first["id"], "owner_action")), ({}, []))
+        self.assertEqual(self.back(r, first["id"])["start_commit"], theirs)
+
+    def test_a_project_that_is_gone_or_a_task_that_cannot_be_read_is_refused(self):
+        r = self.make()
+        first = self.finished(r)
+        projects, r.projects = r.projects, {}
+        self.refused(r, first["id"], "project")
+        r.projects = projects
+        with mock.patch.object(tracker, "fetch_task", side_effect=tracker.TrackerError("down")):
+            self.assertIn("down", self.refused(r, first["id"], "is_ready")["message"])
+
+    # --- at the same moment ---
+
+    def free(self, lock):
+        """Whether another thread can take `lock` now."""
+        got = []
+
+        def take():
+            if lock.acquire(timeout=1):
+                lock.release()
+                got.append(True)
+        thread = threading.Thread(target=take)
+        thread.start()
+        thread.join()
+        return bool(got)
+
+    def test_of_two_send_backs_at_once_one_starts_and_the_other_never_touches_the_branch(self):
+        r = self.make()
+        first = self.finished(r)
+        original, one, both = r.gate_send_back, threading.Lock(), threading.Barrier(2, timeout=30)
+
+        def gated(run, text):
+            with one:                            # one fetch at a time
+                passed = original(run, text)
+            both.wait()                          # both are past the gates that change nothing
+            return passed
+        r.gate_send_back = gated
+        out = []
+        threads = [threading.Thread(target=lambda: out.append(r.send_back(first["id"], FOUND))) for _ in range(2)]
+        with mock.patch.object(r, "gate_branch", wraps=r.gate_branch) as branch:
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+        self.assertEqual(sorted(o.get("refused", "started") for o in out), ["newest", "started"], out)
+        self.assertEqual(branch.call_count, 1)
+        r.join(next(o["run_id"] for o in out if "run_id" in o), 30)
+
+    def test_what_changed_while_git_worked_on_the_branch_is_seen_at_the_claim(self):
+        r = self.make()
+        first = self.finished(r)
+        original = r.gate_branch
+
+        def meanwhile(change):
+            def branch(*args):
+                found = original(*args)
+                change()
+                return found
+            r.gate_branch = branch
+
+        meanwhile(lambda: setattr(r, "restarting", True))
+        self.refused(r, first["id"], "restarting")
+        r.restarting = False
+
+        def another_run():
+            r.store.start_run("later", "ex", first["task_ref"], json.loads(first["task_snapshot"]), first["author"], "/nowhere", "b", "c")
+            r.store.end_run("later", "failed")
+        meanwhile(another_run)
+        self.assertEqual(r.send_back(first["id"], FOUND)["refused"], "newest")
+        self.assertEqual((r.active, r.store.events(first["id"], "owner_action")), ({}, []))
+
+    def test_while_a_send_back_works_with_git_the_runner_is_not_locked_and_a_removal_waits(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior({"fix": {"sleep": 30}})
+        inside, go, original = threading.Event(), threading.Event(), githost.worktrees
+
+        def worktrees(repo):
+            inside.set()
+            go.wait(30)
+            return original(repo)
+        sent, removed = [], []
+        with mock.patch.object(githost, "worktrees", worktrees):
+            sending = threading.Thread(target=lambda: sent.append(r.send_back(first["id"], FOUND)))
+            sending.start()
+            self.assertTrue(inside.wait(30))
+            self.assertTrue(self.free(r.lock))
+            removing = threading.Thread(target=lambda: removed.append(r.remove_worktree(first["id"])))
+            removing.start()
+            removing.join(0.5)
+            self.assertTrue(removing.is_alive(), removed)
+            go.set()
+            sending.join(30)
+            removing.join(30)
+        self.assertIn("active run", removed[0]["error"])
+        self.assertTrue(os.path.isdir(first["worktree"]))
+        r.stop(sent[0]["run_id"])
+        r.join(sent[0]["run_id"], 20)
+
+    def test_a_worktree_is_removed_without_holding_the_runners_lock(self):
+        r = self.make()
+        first = self.finished(r)
+        original, seen = githost.remove_worktree, []
+
+        def remove(repo, path):
+            seen.append(self.free(r.lock))
+            original(repo, path)
+        with mock.patch.object(githost, "remove_worktree", remove):
+            self.assertIn("removed", r.remove_worktree(first["id"]))
+        self.assertEqual(seen, [True])
+
+    # --- the route (AC7) ---
+
+    def test_the_route_takes_20000_characters_and_no_more_and_only_the_page(self):
+        r = self.make()
+        first = self.finished(r)
+        port = self.serve(r)
+        path = f"/api/runs/{first['id']}/send_back"
+        self.assertEqual(self.post(port, path, {"text": FOUND}, token=None)[0], 401)
+        self.assertEqual(self.post(port, path, {"text": FOUND}, origin="http://evil.test")[0], 403)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("POST", path, body=json.dumps({"text": FOUND}), headers={web.TOKEN_HEADER: self.TOKEN, "X-Switchyard-Origin": "mcp"})
+        self.assertEqual(conn.getresponse().status, 403)
+        conn.close()
+        self.assertEqual(self.post(port, "/api/runs/nope/send_back", {"text": FOUND})[0], 404)
+        for body in ({}, {"text": 5}, {"text": " "}, {"text": "x" * 20001}, {"text": FOUND, "keep_changes": "yes"}):
+            with self.subTest(body=str(body)[:40]):
+                self.assertEqual(self.post(port, path, body)[0], 400)
+        with open(os.path.join(first["worktree"], "notes.txt"), "w") as f:
+            f.write("left\n")
+        status, out = self.post(port, path, {"text": FOUND})
+        self.assertEqual((status, out["refused"], out["changes"]), (409, "uncommitted", ["notes.txt"]))
+        os.unlink(os.path.join(first["worktree"], "notes.txt"))
+        text = "\U0001F600" * 20000                  # twelve bytes each in JSON: the most a character can take
+        status, out = self.post(port, path, {"text": text})
+        self.assertEqual(status, 200, out)
+        r.join(out["run_id"], 30)
+        self.assertEqual(r.store.events(first["id"], "owner_action")[-1]["data"]["text"], text)
 
 
 class Units(unittest.TestCase):

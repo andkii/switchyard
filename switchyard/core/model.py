@@ -18,6 +18,7 @@ StateCategory = Literal["backlog", "unstarted", "started", "completed", "cancell
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")    # design workflow.md section 5B.1
 OPEN_CATEGORIES = ("backlog", "unstarted", "started")
 CLOSED_CATEGORIES = ("completed", "cancelled")
+FINDINGS_FIX = "findings_fix"       # the stage a sent-back run adds (docs/designs/send-back.md B2); no configured stage may have this name
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,11 @@ class Pipeline:                    # one per task kind, from [pipelines.<kind>]
     run_caps: Caps
     stages: tuple[StageSpec, ...]
     proposals_from: str | None = None  # the stage whose output may end with `## Follow-ups` (workflow.md 5F.2); None: the first stage
+
+    @property
+    def opens_pr(self):
+        """A run of it ends with a pull request, so `gh` must be able to read the project's repository."""
+        return self.output in ("pr", "design")
 
 
 @dataclass(frozen=True)
