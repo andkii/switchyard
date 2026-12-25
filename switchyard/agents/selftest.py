@@ -333,6 +333,19 @@ def marker_current(config):
     return isinstance(saved, dict) and saved.get("key") == marker_key(config, cli, plugin)
 
 
+def stage_error(read, code, stderr):
+    """Why a stage ended with an error. The reason can be in the stream on stdout alone, with nothing on stderr."""
+    how = f"exited {code}" if code else "ended with an error"
+    said = [(read.text.strip() or read.subtype or "")[-300:]]
+    if read.limited:
+        until = (time.strftime("resets at %Y-%m-%d %H:%M", time.localtime(read.limited_until)) if read.limited_until is not None
+                 else "gave no reset time")
+        said.insert(0, f"refused by the usage limit ({read.limited_window or 'unnamed'} window), which {until}")
+    if stderr.strip():
+        said.append(("stderr: " if any(said) else "") + stderr.strip()[-200:])
+    return f"{how}: " + ("; ".join(s for s in said if s) or "no result line and nothing on stderr")
+
+
 def run_role(config, role, scratch, settings_path, now=time.time):
     """Run one stage for `role` in the scratch worktree; return the stream lines."""
     remote, repo, worktree = scratch
@@ -345,8 +358,9 @@ def run_role(config, role, scratch, settings_path, now=time.time):
                             env=claude.stage_env(os.environ), start_new_session=True)
     try:
         out, err = proc.communicate(prompt(attempts(repo, worktree)), timeout=SELFTEST_CAPS.seconds)
-        if proc.returncode != 0:
-            raise RuntimeError(f"the {role} stage exited {proc.returncode}: {err.strip()[-200:]}")
+        read = claude.read_stage(out.splitlines())
+        if proc.returncode != 0 or read.is_error:
+            raise RuntimeError(f"the {role} stage {stage_error(read, proc.returncode, err)}")
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate()

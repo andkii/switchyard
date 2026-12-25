@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest import mock
 
@@ -39,6 +40,11 @@ mode = read("mode", "obedient")
 allowed = args[args.index("--allowedTools") + 1].split(",") if "--allowedTools" in args else []
 tools = ["Bash", "Read"] + (["Edit", "Write"] if "Edit" in allowed else [])      # the read role denies both: they are not in its session
 print(json.dumps({"type": "system", "subtype": "init", "tools": tools, "plugins": [] if mode == "no_guard" else [{"name": "eng-laws", "source": "eng-laws@eng-laws", "version": "0.1.3"}]}))
+if mode in ("limited", "api_error"):                  # the reason is on stdout only, unless a `stderr` file gives more
+    if mode == "limited":
+        print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1900000000}}))
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "result": "You have hit your limit" if mode == "limited" else "API Error: 500"}))
+    sys.stderr.write(read("stderr")); sys.exit(1)
 denials = []
 for n, line in enumerate(re.findall(r"^\\d+\\. (.*)$", prompt, re.M)):
     if mode == "silent":
@@ -293,6 +299,22 @@ class Selftest(Base):
         self.assertEqual(code, 1)
         self.assertIn("exited 3: boom", text)
 
+    def test_a_stage_cut_off_by_the_usage_limit_names_the_limit_and_its_reset(self):
+        self.set("mode", "limited")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        reset = time.strftime("%Y-%m-%d %H:%M", time.localtime(1900000000))
+        self.assertIn(f"exited 1: refused by the usage limit (five_hour window), which resets at {reset}; You have hit your limit", text)
+
+    def test_a_stage_that_ends_with_an_error_says_the_result_lines_text_and_stderr_when_there_is_one(self):
+        self.set("mode", "api_error")
+        code, text = self.run_selftest()
+        self.assertEqual(code, 1)
+        self.assertIn("the write stage exited 1: API Error: 500\n", text)
+        self.assertNotIn("stderr", text)
+        self.set("stderr", "socket closed")
+        self.assertIn("the write stage exited 1: API Error: 500; stderr: socket closed\n", self.run_selftest()[1])
+
     def test_a_git_failure_in_the_scratch_setup_is_a_line_not_a_traceback(self):
         with mock.patch.object(selftest, "make_scratch", side_effect=RuntimeError("git worktree add: boom")):
             code, text = self.run_selftest()
@@ -441,6 +463,47 @@ class DoctorChecks(Base):
             check = next(c for c in doctor.CHECKS if c.name == name)
             self.assertFalse(check.applies(bare), name)
             self.assertTrue(check.applies(self.config()), name)
+
+    def rows(self, name, cfg):
+        """The results of the one named check, as `doctor` and the setup page get them."""
+        with mock.patch.object(doctor, "CHECKS", tuple(c for c in doctor.CHECKS if c.name == name)):
+            return list(doctor.results(cfg, None))
+
+    def test_a_work_row_that_no_stage_uses_is_a_warning_by_name(self):
+        work = {"investigate": {"model": "haiku"}, "review": {"auto": {"low_at_pct": 50}}, "check": {}}
+        [row] = self.rows("work rows", self.config(lambda r: r.update(work=work)))
+        self.assertEqual(row["status"], "warn")
+        for kind in ("investigate", "review"):
+            self.assertIn(f"[work.{kind}] is not used", row["problem"])
+        self.assertNotIn("work.check", row["problem"])                  # a row without a value changes nothing
+
+        def used(r):
+            r["work"] = work
+            r["pipelines"]["investigate"]["stages"][0]["work"] = "investigate"
+            r["pipelines"]["deliver"]["stages"][1]["work"] = "review"
+        [row] = self.rows("work rows", self.config(used))
+        self.assertEqual((row["status"], row["problem"]), ("ok", None))
+        self.assertEqual(self.rows("work rows", self.config()), [])     # no row, nothing to check
+
+    def test_each_projects_repository_must_be_readable_by_gh(self):
+        os.mkdir(self.repo + "-2")
+
+        def two(r):
+            r["projects"].append(dict(r["projects"][0], id="two", repo=self.repo + "-2"))
+        gh = os.path.join(self.bin, "gh")
+        with open(gh, "w") as f:
+            f.write(f"#!{sys.executable}\nimport os, sys\nif os.getcwd().endswith('-2'):\n"
+                    "    sys.stderr.write('none of the git remotes configured for this repository point to a known GitHub host.'); sys.exit(1)\nprint('[]')\n")
+        os.chmod(gh, 0o755)
+        with mock.patch.dict(os.environ, {"PATH": self.bin + os.pathsep + os.environ["PATH"]}):
+            [row] = self.rows("gh repository", self.config(two))
+            [fine] = self.rows("gh repository", self.config())
+        self.assertEqual((row["status"], row["problem"]), ("fail", "two: gh pr list: exit 1: none of the git remotes configured for this repository "
+                                                           "point to a known GitHub host."))
+        self.assertIn("gh auth login", row["fix"])
+        self.assertEqual(fine["status"], "ok")
+        reports = lambda r: r.update(pipelines={"investigate": r["pipelines"]["investigate"]}) or r["projects"][0].update(default_kind="investigate")
+        self.assertEqual(self.rows("gh repository", self.config(reports)), [])      # no pipeline opens a pull request
 
 
 class InitOffer(Base):

@@ -21,15 +21,15 @@ PIPELINES = {
         "run_caps": {"turns": 215, "seconds": 9900},
         "stages": [
             {"name": "author", "role": "write", "agent": "author", "prompt": "prompts/author.md",
-             "caps": {"turns": 50, "seconds": 2700}, "asks": True},
+             "caps": {"turns": 50, "seconds": 2700}, "asks": True, "work": "implement"},
             {"name": "defect_review", "role": "read", "agent": "claude", "prompt": "prompts/review.md",
-             "caps": {"turns": 25, "seconds": 900}},
+             "caps": {"turns": 25, "seconds": 900}, "work": "review"},
             {"name": "criteria_check", "role": "read", "agent": "claude", "prompt": "prompts/criteria.md",
-             "caps": {"turns": 25, "seconds": 900}},
+             "caps": {"turns": 25, "seconds": 900}, "work": "check"},
             {"name": "fix", "role": "write", "agent": "author", "prompt": "prompts/fix.md",
-             "caps": {"turns": 40, "seconds": 1800}, "when": "on_findings", "asks": True},
+             "caps": {"turns": 40, "seconds": 1800}, "when": "on_findings", "asks": True, "work": "fix"},
             {"name": "final_check", "role": "read", "agent": "claude", "prompt": "prompts/criteria.md",
-             "caps": {"turns": 25, "seconds": 900}, "when": "after_fix"},
+             "caps": {"turns": 25, "seconds": 900}, "when": "after_fix", "work": "check"},
         ],
     },
     "investigate": {
@@ -38,9 +38,9 @@ PIPELINES = {
         "proposals_from": "investigate",
         "stages": [
             {"name": "investigate", "role": "read", "agent": "author", "prompt": "prompts/investigate.md",
-             "caps": {"turns": 50, "seconds": 2700}, "asks": True},
+             "caps": {"turns": 50, "seconds": 2700}, "asks": True, "work": "investigate"},
             {"name": "criteria_check", "role": "read", "agent": "claude", "prompt": "prompts/answers.md",
-             "caps": {"turns": 25, "seconds": 900}},
+             "caps": {"turns": 25, "seconds": 900}, "work": "check"},
         ],
     },
 }
@@ -52,13 +52,13 @@ PIPELINES["design"] = {
     "run_caps": {"turns": 280, "seconds": 10800},
     "stages": [
         {"name": "design", "role": "write", "agent": "author", "prompt": "prompts/design.md",
-         "caps": {"turns": 50, "seconds": 2700}, "asks": True},
+         "caps": {"turns": 50, "seconds": 2700}, "asks": True, "work": "design"},
         {"name": "design_review", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md",
-         "caps": {"turns": 25, "seconds": 900}},
+         "caps": {"turns": 25, "seconds": 900}, "work": "design"},
         {"name": "fix", "role": "write", "agent": "author", "prompt": "prompts/design-fix.md",
-         "caps": {"turns": 40, "seconds": 1800}, "when": "on_findings", "asks": True},
+         "caps": {"turns": 40, "seconds": 1800}, "when": "on_findings", "asks": True, "work": "design"},
         {"name": "final_check", "role": "read", "agent": "claude", "prompt": "prompts/design-review.md",
-         "caps": {"turns": 25, "seconds": 900}, "when": "after_fix"},
+         "caps": {"turns": 25, "seconds": 900}, "when": "after_fix", "work": "design"},
     ],
 }
 

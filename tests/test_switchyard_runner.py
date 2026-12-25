@@ -26,7 +26,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.runs import collector, records, runner, store, verdict
+from switchyard.runs import collector, records, runner, scheduler, store, verdict
 from switchyard.runs.runner import recovery
 from switchyard.configuration import config
 from switchyard.integrations import githost, tracker
@@ -116,6 +116,9 @@ elif sys.argv[1:3] == ["pr", "view"]:
     path = os.path.join(here, "view.json")
     print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
 elif sys.argv[1:3] == ["pr", "list"]:
+    path = os.path.join(here, "probe-error.txt")
+    if "--limit" in sys.argv and "--head" not in sys.argv and os.path.exists(path):     # the dispatch gate's read only
+        sys.stderr.write(open(path).read()); sys.exit(1)
     path = os.path.join(here, "prs.json")
     print(open(path).read() if os.path.exists(path) else "[]")
 '''
@@ -255,6 +258,40 @@ class Base(unittest.TestCase):
 
     def kinds(self, r, run_id=None):
         return [e["kind"] for e in r.store.events(run_id)]
+
+
+class GhRemote(Base):
+    """A repository `gh` cannot open a pull request for is refused before any work."""
+
+    UNKNOWN_HOST = ("none of the git remotes configured for this repository point to a known GitHub host. "
+                    "To tell gh about a new GitHub host, please use `gh auth login`\n")
+
+    def gh_says(self, text):
+        with open(os.path.join(self.bin, "probe-error.txt"), "w") as f:
+            f.write(text)
+
+    def test_no_remote_on_a_known_host_refuses_the_dispatch_before_the_worktree_and_any_agent(self):
+        self.gh_says(self.UNKNOWN_HOST)
+        r = self.make()
+        out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "gh_remote", out)
+        self.assertIn("point to a known GitHub host", out["message"])
+        self.assertIn("gh auth login --hostname", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        worktrees = os.path.join(self.repo, ".claude", "worktrees")
+        self.assertEqual([n for n in (os.listdir(worktrees) if os.path.isdir(worktrees) else []) if n.startswith("run-")], [])
+        self.assertIn("gh_remote", scheduler.PROJECT_GATES)          # the scheduler leaves the project's other tasks alone too
+
+    def test_a_pipeline_that_opens_no_pull_request_does_not_ask_gh(self):
+        self.gh_says(self.UNKNOWN_HOST)
+        out = self.make().dispatch("ex", "3", wait=True)
+        self.assertIn("run_id", out, out)
+
+    def test_another_failure_of_gh_does_not_refuse_the_run(self):
+        self.gh_says("error connecting to api.github.com\n")
+        out = self.make().dispatch("ex", "1", wait=True)
+        self.assertIn("run_id", out, out)
+        self.assertTrue(self.records("author"))
 
 
 class Gates(Base):

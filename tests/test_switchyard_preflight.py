@@ -343,6 +343,14 @@ class Plugins(unittest.TestCase):
             self.assertEqual(preflight.installed_plugins(make_config(d, make_repo(d), agent_command=exe)), ["a@m", "b@m"])
             self.assertEqual(preflight.installed_plugins(make_config(d, make_repo(d), agent_command="/nonexistent/claude")), [])
 
+    def test_a_plugin_installed_in_several_places_is_listed_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "claude")
+            with open(exe, "w") as f:
+                f.write(f"#!{sys.executable}\nimport json\nprint(json.dumps([{{'id':'a@m','scope':'user'}},{{'id':'a@m','scope':'local'}},{{'id':'a@m','scope':'project'}}]))\n")
+            os.chmod(exe, 0o755)
+            self.assertEqual(preflight.installed_plugins(make_config(d, make_repo(d), agent_command=exe)), ["a@m"])
+
 
 if __name__ == "__main__":
     unittest.main()
