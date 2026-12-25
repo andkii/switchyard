@@ -48,8 +48,12 @@ export const empty = text => el("div", {class: "empty"}, text);
 export function replaceKeepingFocus(box, nodes) {
   const focused = /** @type {HTMLElement | null} */ (document.activeElement);
   const held = focused && focused.dataset && focused.dataset.badges && box.contains(focused) ? focused.dataset.badges : null;
+  // Focusing the badges scrolls to their tooltip (runs.js), but a redraw is not the owner focusing them: every scroll position above the box stays.
+  const scrolled = [];
+  for (let n = held ? box : null; n; n = n.parentElement) scrolled.push([n, n.scrollTop]);
   box.replaceChildren(...nodes);
   if (held) /** @type {HTMLElement | null} */ (box.querySelector(`[data-badges="${held}"]`))?.focus({preventScroll: true});
+  for (const [n, top] of scrolled) n.scrollTop = top;
 }
 
 // A folded list that always shows its count. `key` names it across re-renders.

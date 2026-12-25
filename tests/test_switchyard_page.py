@@ -432,6 +432,71 @@ class RunningRowAndRunView(unittest.TestCase):
         self.assertIn(["EX-1", "https://tracker.example/EX-1"], out[0])
         self.assertEqual(out[1:], [["Add the file."], ["add a file", "test it"], [["ex", "1"]], 1, "/api/sessions/s-1/transcript"])
 
+    def test_the_tooltip_is_closed_until_the_badges_are_hovered_or_focused(self):
+        with open(os.path.join(JS, "..", "app.css"), encoding="utf-8") as f:
+            css = f.read()
+        self.assertIn(".tip { display: none;", css)
+        self.assertIn(".badges:hover .tip, .badges:focus .tip { display: block; }", css)
+
+    def test_focus_on_the_badges_scrolls_their_tooltip_into_view(self):
+        out = self.run_page("""
+            const holder = all(runRow(run), "span").find(s => s.className === "badges");
+            const scrolled = [];
+            const tip = {scrollIntoView: options => scrolled.push(options)};
+            holder.on.focus({currentTarget: {querySelector: selector => selector === ".tip" ? tip : null}});
+            console.log(JSON.stringify(scrolled));
+        """)
+        self.assertEqual(out, [{"block": "nearest"}])
+
+    def test_the_stale_no_messages_line_goes_when_the_first_messages_of_a_live_stage_arrive(self):
+        out = self.run_page(f'const {{openTranscript}} = await import("{os.path.abspath(os.path.join(JS, "transcript.js"))}");' + """
+            N.prototype.append = function (...c) { for (const n of c) if (typeof n !== "string") n.parent = this; this.children.push(...c); };
+            N.prototype.remove = function () { this.parent.children = this.parent.children.filter(c => c !== this); };
+            const timers = [];
+            Object.assign(globalThis, {innerWidth: 1280, innerHeight: 800, markdown: text => [text], setTimeout: f => timers.push(f)});
+            document.body = new N("body");
+            replies.push([200, {messages: [], next: 0, truncated: false}], [200, {messages: [{role: "assistant", text: "Hello"}], next: 5, truncated: false}]);
+            const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done)); };
+            openTranscript({session_id: "s-1", name: "EX-1 1. author"});
+            await settle();
+            const log = all(document.body, "div").find(d => d.className === "transcript");
+            const lines = () => log.children.map(c => c.textContent);
+            const before = lines();
+            timers.shift()();
+            await settle();
+            console.log(JSON.stringify([before, lines()]));
+        """)
+        self.assertEqual(out, [["No messages yet."], ["claudeHello"]])
+
+    def test_the_task_views_run_rows_have_no_text_but_their_own(self):
+        out = self.run_page(f'const {{openTaskView}} = await import("{os.path.abspath(os.path.join(JS, "taskview.js"))}");' + """
+            const boxes = {}, board = new N("main");
+            document.getElementById = id => boxes[id] ||= new N("div");
+            document.querySelector = () => board;
+            Object.assign(globalThis, {history: {pushState() {}}, location: {pathname: "/", search: ""}});
+            const ended = {...run, status: "ended", outcome: "review_ready", turns: 0, figures: null, stage: null};
+            replies.push([200, {task: {key: "EX-1", title: "Add it", url: null, state: "Todo", kind: null, brief: "", criteria: []},
+                                children: [], prs: [], sessions: [], runs: [ended, {...ended, id: "r2"}]}]);
+            openTaskView("ex", "1");
+            for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done));
+            console.log(JSON.stringify(all(boxes.taskview, "div").filter(d => d.className === "side").map(d => d.children.map(c => c.textContent))));
+        """)
+        self.assertEqual(out, [["ready for review"], ["ready for review"]])
+
+    def test_a_redraw_keeps_the_scroll_position_when_it_gives_the_focus_back(self):
+        out = self.run_page(f'const {{replaceKeepingFocus}} = await import("{os.path.abspath(os.path.join(JS, "dom.js"))}");' + """
+            const before = new N("span"), after = new N("span"), box = new N("div"), panel = {scrollTop: 40, parentElement: null};
+            before.dataset.badges = after.dataset.badges = "r1";
+            box.parentElement = panel;
+            after.focus = () => { panel.scrollTop = 90; };          // what the badges' focus handler does
+            box.contains = () => true;
+            box.querySelector = () => after;
+            document.activeElement = before;
+            replaceKeepingFocus(box, [after]);
+            console.log(JSON.stringify([panel.scrollTop]));
+        """)
+        self.assertEqual(out, [40])
+
     def test_a_redraw_gives_the_focus_back_to_the_badges_that_had_it(self):
         out = self.run_page(f'const {{replaceKeepingFocus}} = await import("{os.path.abspath(os.path.join(JS, "dom.js"))}");' + """
             const before = new N("span"), after = new N("span"), box = new N("div");

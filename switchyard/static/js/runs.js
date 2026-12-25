@@ -55,11 +55,13 @@ function badgeNodes(r, tip) {
           el("span", {class: "tip", role: "tooltip", id: tip}, all.map(line => el("div", null, line)))];
 }
 
-// The tooltip opens on hover and on focus (app.css), so the badges are a stop of the Tab key.
+// The tooltip opens on hover and on focus (app.css), so the badges are a stop of the Tab key. A panel scrolls and cuts what hangs below its last rows, so
+// focus also scrolls the tooltip into view.
 let tips = 0;
 function badges(r) {
   const tip = "tip-" + ++tips;
-  return el("span", {class: "badges", tabindex: "0", "data-badges": r.id, "data-tip": tip, "aria-describedby": tip}, badgeNodes(r, tip));
+  return el("span", {class: "badges", tabindex: "0", "data-badges": r.id, "data-tip": tip, "aria-describedby": tip,
+                     onfocus: e => e.currentTarget.querySelector(".tip").scrollIntoView({block: "nearest"})}, badgeNodes(r, tip));
 }
 
 // The clock of a running row: only what is inside is replaced, so the focus stays on the badges.

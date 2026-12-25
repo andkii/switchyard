@@ -456,6 +456,8 @@ class Transcript(unittest.TestCase):
         db.add_stage("r1", 1, "author", "claude", "succeeded", ended)
         db.add_stage("r1", 2, "review", "claude", "running", running)
         db.add_stage("r1", 3, "fix", "claude", "failed", unwritten)
+        queued = "53333333-2222-4333-8444-555555555555"
+        db.add_stage("r1", 4, "check", "claude", "queued", queued)
         shutil.copy(FIXTURE, os.path.join(os.path.dirname(self.path), ended + ".jsonl"))
         self.server.runner = SimpleNamespace(store=db)          # the route reads the store only
         try:
@@ -466,6 +468,7 @@ class Transcript(unittest.TestCase):
             shutil.copy(FIXTURE, os.path.join(os.path.dirname(self.path), running + ".jsonl"))
             self.assertEqual(len(self.get(f"/api/sessions/{running}/transcript?since=0")[1]["messages"]), 4)
             self.assertEqual(self.get(f"/api/sessions/{unwritten}/transcript")[0], 404)
+            self.assertEqual(self.get(f"/api/sessions/{queued}/transcript"), (200, {"id": queued, "messages": [], "next": 0, "truncated": False}))
             unknown = "43333333-2222-4333-8444-555555555555"
             shutil.copy(FIXTURE, os.path.join(os.path.dirname(self.path), unknown + ".jsonl"))       # a file alone is not enough
             self.assertEqual(self.get(f"/api/sessions/{unknown}/transcript")[0], 404)

@@ -30,7 +30,7 @@ export function rowBadges(r, at, time) {
           ...(stalled(r, at) ? [{text: "quiet " + mmss(silentFor(r, at)), warn: true}] : [])];
 }
 
-export const BAD_OUTCOME =new Set(["checks_failed", "capped", "failed", "design_change"]);
+export const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed", "design_change"]);
 
 // A run that ended `review_ready` waits for the owner to read it until Reviewed (workflow.md 5F.1).
 // A design run of a workflow is not one: the workflow is what waits for the owner, once, whatever its number of revisions (workflowRow).

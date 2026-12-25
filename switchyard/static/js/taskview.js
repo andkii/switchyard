@@ -89,7 +89,7 @@ function renderTaskView(project, v) {
           el("h3", null, "Acceptance criteria"),
           t.criteria.length ? el("ol", null, t.criteria.map(c => el("li", null, c))) : empty("No criteria."),
           ...children,
-          ...list("Runs", (v.runs || []).map(runRow), "No runs on this task."),
+          ...list("Runs", (v.runs || []).map(r => runRow(r)), "No runs on this task."),
           ...(v.prs_error ? [el("h3", null, "Pull requests"), el("div", {class: "bad"}, v.prs_error)]
                           : list("Pull requests", prs, "No open PRs.")),
           ...list("Sessions", v.sessions.map(sessionRow), "No sessions.")];
