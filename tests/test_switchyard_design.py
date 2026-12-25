@@ -656,6 +656,20 @@ class Children(DesignBase):
         self.assertEqual(self.r.store.scores_of(run["id"]), [])                     # the design rubric is not read for it
         self.assertEqual(self.state(wid)["state"], "implementing")                  # P2e-2 decides what a finished child means
 
+    def test_a_child_that_is_sent_back_stays_a_child_and_runs_the_implement_pipeline(self):
+        wid, _ = self.approved()
+        self.merged_design()
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": "OPEN", "url": "https://github.com/example/repo/pull/7"}], f)
+        again = self.r.send_back(out["run_id"], "Handle the empty file")
+        self.assertIn("run_id", again, again)
+        self.r.join(again["run_id"], 60)
+        run = self.r.store.run(again["run_id"])
+        self.assertEqual((run["workflow_id"], run["plan_id"], run["outcome"]), (wid, "S1", "review_ready"))
+        self.assertEqual([s["name"] for s in self.r.store.stages(run["id"])], ["findings_fix", "review"])
+
     def test_a_child_waits_for_its_dependencys_merged_pr(self):
         wid, _ = self.approved()
         self.merged_design()

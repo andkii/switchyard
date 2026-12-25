@@ -58,10 +58,11 @@ def kill_descendants(found):
 
 
 class Refused(Exception):
-    def __init__(self, gate, message, key=None):
+    def __init__(self, gate, message, key=None, changes=None):
         super().__init__(message)
         self.gate, self.message = gate, message
         self.key = key                     # the task's key, set by a gate that refuses after the tracker read (observability.md 4.2)
+        self.changes = changes             # the uncommitted paths that refused a send-back (docs/designs/send-back.md B7)
 
 
 class Active:

@@ -71,8 +71,10 @@ class RunViews(RunnerBase):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
         snap = json.loads(run["task_snapshot"])
-        project = self.projects.get(run["project"])
-        pipeline = self.config.pipelines.get(snap.get("kind") or (project.default_kind if project else None))
+        try:
+            pipeline = self.context(run)[2]
+        except (LookupError, TypeError, ValueError, StopIteration):      # the project or the pipeline is gone from the config: no caps to show
+            pipeline = None
         current = next((s for s in reversed(stages) if s["status"] in ("running", "queued")), stages[-1] if stages else None)
         spec = None
         if pipeline and current:

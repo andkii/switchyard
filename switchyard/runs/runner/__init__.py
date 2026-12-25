@@ -22,6 +22,7 @@ from ..proposals import Proposals
 from ..workflow import Workflows
 from ...agents.drivers import claude
 from ...core.model import Task
+from . import sent_back
 from .finish import Finishing
 from .gates import Gates
 from .owner import OwnerActions
@@ -228,7 +229,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         try:
             wf = self.store.workflow(run["workflow_id"]) if run["workflow_id"] and not run["plan_id"] else None      # the design run's, not a child's
             if not os.path.isdir(run["worktree"]):
-                githost.add_worktree(project.repo, run["worktree"], run["branch"], run["base_commit"], existing=bool(wf and wf["design_branch"]))
+                again = bool(run["sent_back_from"])      # a removed worktree is made again on the branch as it is (docs/designs/send-back.md B6)
+                listed = again and any(path == os.path.realpath(run["worktree"]) for path, _ in githost.worktrees(project.repo))
+                githost.add_worktree(project.repo, run["worktree"], run["branch"], run["base_commit"],
+                                     existing=again or bool(wf and wf["design_branch"]), force=listed)
             if wf and wf["design_branch"]:               # start from what the PR holds: a commit of an earlier run that was never pushed is dropped
                 githost.reset_hard(run["worktree"], run["base_commit"])
         except githost.GitHostError as err:
@@ -302,6 +306,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         path = spec.prompt if os.path.isabs(spec.prompt) else os.path.join(PACKAGE_DIR, spec.prompt)
         with open(path, encoding="utf-8") as f:
             template = f.read()
+        if spec.name == sent_back.FINDINGS_FIX and "{findings}" not in template:      # a configured prompt must not lose the owner's text
+            template += "\n\n## Findings to address\n{findings}\n"
         values = {"task.key": task.key, "task.title": task.title, "task.brief": task.brief, "task.criteria": criteria_text(task),
                   "worktree": run["worktree"], "branch": run["branch"], "default_branch": project.default_branch,
                   "kinds": ", ".join(sorted(self.config.pipelines))}
@@ -339,6 +345,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                     v = verdict.parse(r["output"] or "")
                     found += [f"{cid}: FAIL {ev}" for cid, _, ev in v.with_status("FAIL")] + list(v.findings)
             values["findings"] = "\n".join(found) or "(none listed)"
+            if spec.name == sent_back.FINDINGS_FIX:          # its findings are the owner's text, and the changes the owner handed over (B2, B7)
+                back = self.send_back_of(run)
+                values["findings"] = f"The owner sent this finished run back with these findings:\n{back['text']}"
+                if back["changes"]:
+                    values["findings"] += ("\n\nThe worktree had uncommitted changes when this run started. The owner hands them to you: commit or undo "
+                                           "each of them.\n" + "\n".join(f"- {p}" for p in back["changes"]))
         return self.laws_preamble(project) + render(template, values)
 
     def laws_preamble(self, project):
@@ -706,7 +718,21 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         config = config or self.config
         project = {p.id: p for p in config.projects}[run["project"]]
         task = Task(**json.loads(run["task_snapshot"]) | {"criteria": tuple(json.loads(run["task_snapshot"])["criteria"])})
-        return project, task, config.pipelines[self.pipeline_name(run, project, task, config)]
+        name = self.pipeline_name(run, project, task, config)
+        pipeline = config.pipelines[name]
+        if run["sent_back_from"]:                  # docs/designs/send-back.md section 3: the one place that gives such a run its task and pipeline
+            pipeline = sent_back.derive(pipeline)
+            if pipeline is None:
+                raise KeyError(f"the pipeline {name!r} can no longer run a send-back")
+            task = sent_back.with_findings(task, self.send_back_of(run)["text"])
+        return project, task, pipeline
+
+    def send_back_of(self, run):
+        """The data of the `owner_action` that made this sent-back run, which is written on the run it goes on from."""
+        for event in self.store.events(run["sent_back_from"], "owner_action"):
+            if event["data"].get("action") == "send_back" and event["data"].get("run") == run["id"]:
+                return event["data"]
+        raise KeyError(f"no send_back event of run {run['sent_back_from']} names run {run['id']}")
 
     def pipeline_name(self, run, project, task, config):
         """The pipeline of a run: a workflow's design run names the design phase's, any other the task's kind (or the project's)."""

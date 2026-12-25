@@ -357,6 +357,9 @@ class PipelineConfig(unittest.TestCase):
         self.rejected("caps.seconds", lambda r: self.stage(r)["caps"].update(seconds=-5))
         self.rejected("caps.turns", lambda r: self.stage(r)["caps"].update(turns=True))
 
+    def test_the_stage_of_a_send_back_is_not_a_name_for_a_configured_one(self):
+        self.rejected("findings_fix", lambda r: self.stage(r).update(name="findings_fix"))
+
     def test_a_branch_without_run8(self):
         self.rejected(r"\{run8\}", lambda r: r["projects"][0].update(branch="agent/{key}"))
         self.rejected(r"\{run8\}", lambda r: r["projects"][0].update(branch="agent/{key}-{run8}-{other}"))

@@ -48,13 +48,15 @@ class Finishing(RunnerBase):
         run_id = run["id"]
         pr_url, notes = None, []
         stages = self.store.stages(run_id)
-        head = run["base_commit"]
+        back = bool(run["sent_back_from"])         # docs/designs/send-back.md: it made commits when the head moved from where it started, not from the base
+        since = run["start_commit"] if back else run["base_commit"]
+        head = since
         try:
             if os.path.isdir(run["worktree"]):
                 head = githost.rev(run["worktree"], "HEAD")
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": "finish: head", "error": str(err)}, run_id)
-        commits = head != run["base_commit"]
+        commits = head != since
         try:
             dirty = os.path.isdir(run["worktree"]) and githost.is_dirty(run["worktree"])
         except githost.GitHostError as err:
@@ -81,17 +83,34 @@ class Finishing(RunnerBase):
             notes.append("the worktree has uncommitted changes: they are not in the pushed branch or the pull request")
             if outcome == "review_ready":
                 outcome = "checks_failed"
-        if pipeline.output == "pr" and outcome in PR_OUTCOMES and commits and not change:
+        if back and not commits and not change and outcome in ("review_ready", "checks_failed"):
+            notes.append("no commit was made for the findings")        # they are still open, or they were wrong: the owner decides which
+            outcome = "checks_failed"
+        push = commits
+        if back and outcome in PR_OUTCOMES:        # there is something to push when the remote branch lacks it: an earlier run's commits too
             try:
-                githost.push_branch(project.repo, run["branch"], project.default_branch)
-                pr_url = self.ensure_pr(project, run, lambda: self.pr_title(project, run, task), self.pr_body(run, project, task, pipeline, stages, outcome, capped),
-                                        draft=outcome == "capped")
+                remote = githost.find_rev(project.repo, f"refs/remotes/origin/{run['branch']}")
+                push = remote is None or not githost.is_ancestor(project.repo, head, remote)
+            except githost.GitHostError as err:
+                self.store.failure("git_error", {"what": "finish: remote branch", "error": str(err)}, run_id)
+                push = True
+        if pipeline.output == "pr" and outcome in PR_OUTCOMES and push and not change:
+            try:
+                if back and not self.pr_still_open(project, run):        # B10: the owner may have merged or closed it while the run worked
+                    notes.append("the pull request is no longer open: nothing was pushed and no pull request was made; the commits are on the local "
+                                 f"branch {run['branch']}")
+                    outcome = "failed"
+                    self.event("run_error", {"error": "the pull request is no longer open: nothing was pushed"}, run_id)
+                else:
+                    githost.push_branch(project.repo, run["branch"], project.default_branch)
+                    pr_url = self.ensure_pr(project, run, lambda: self.pr_title(project, run, task),
+                                            self.pr_body(run, project, task, pipeline, stages, outcome, capped), draft=outcome == "capped")
             except githost.GitHostError as err:
                 notes.append(f"push or pull request failed: {err}")
                 if outcome != "capped":        # the cap is what ended a capped run
                     outcome = "failed"
                 self.store.failure("git_error", {"what": "push or pr create", "error": str(err)}, run_id)
-        elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed"):
+        elif pipeline.output == "pr" and outcome in ("review_ready", "checks_failed") and not back:
             notes.append("the run made no commits: no branch pushed, no pull request")
         self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
 
@@ -137,6 +156,11 @@ class Finishing(RunnerBase):
         if not githost.is_conventional(subject):
             return f"{task.title} {suffix}"
         return subject if subject.endswith(suffix) else f"{subject} {suffix}"
+
+    def pr_still_open(self, project, run):
+        """Whether the pull request a sent-back run took at its start (its `pr_created`) is open now; a GitHostError when it cannot be read."""
+        url = self.store.events(run["id"], "pr_created")[-1]["data"]["url"]
+        return any(p.get("url") == url and p.get("state") == "OPEN" for p in githost.prs_of_branch(project.repo, run["branch"], self.gh))
 
     def ensure_pr(self, project, run, title, body, draft=False):
         """The pull request of the run's branch: the one this run already made (its `pr_created` event), an open one of the branch, or a new one;

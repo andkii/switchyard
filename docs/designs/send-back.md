@@ -107,4 +107,4 @@ When neither `findings_fix` nor `fix` made a commit, the run ends `checks_failed
 | B-2 | The end and what follows it (B8, B9, B11, B14): one wait per branch, the observer, the comment, draft and ready | Runner and scheduler tests with the fake `gh`: two send-backs count once; a run with no commit whose pull request is merged is seen as merged; a capped send-back names the reviews that did not run and makes the pull request a draft |
 | B-3 | The button, the text field, the choice of B7, the drawer line, the MCP tool `send_back_run` | Page tests, a test that the tool only proposes, and a check in a browser |
 
-Each piece is one ticket and one pull request, in this order. After B-1 a send-back works through the API; B-3 puts it on the page. None is built yet.
+Each piece is one ticket and one pull request, in this order. After B-1 a send-back works through the API; B-3 puts it on the page. **B-1 is built** (SWYD-71); B-2 and B-3 are not. Until B-3 the route refuses a request that comes over MCP, as no tool proposes it yet. A child of a design workflow already keeps `workflow_id` and `plan_id` (B14); the rest of B14 is B-2.
