@@ -8,6 +8,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -15,6 +17,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(__file__))
 
+from switchyard.agents import selftest
 from switchyard.core import logs
 from switchyard.integrations import githost, tracker
 from switchyard.runs import verdict, workflow
@@ -444,6 +447,63 @@ class Design(DesignBase):
             if t["to_state"] in owner_only:
                 self.assertEqual(t["actor"], "owner", t)
         self.assertNotIn("switchyard", [t["actor"] for t in self.r.store.transitions_of(wid) if t["to_state"] in ("revising", "approved")])
+
+    def waiting_at_the_gate(self):
+        """The id of a design run whose stage waits at the usage gate."""
+        caller = threading.current_thread()                    # the dispatch passes the gate, the stage waits at it
+        self.r.usage_gate = lambda agent: None if threading.current_thread() is caller else "over the ceiling"
+        run_id = self.flows.start("ex", "1")["run_id"]
+        deadline = time.monotonic() + 20
+        while not self.r.active[run_id].at_gate:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        return run_id
+
+    def stop_after(self, first):
+        """A waiting design run, whose workflow the owner stops while `first` happens between the workflow's own check and the stop of the run."""
+        run_id = self.waiting_at_the_gate()
+        wid = self.r.store.run(run_id)["workflow_id"]
+        original = self.r.stop
+
+        def stop(rid):
+            first()
+            return original(rid)
+        with mock.patch.object(self.r, "stop", side_effect=stop), self.assertRaises(workflow.WorkflowError):
+            self.flows.stop(wid)
+        self.assertEqual(self.state(wid)["state"], "designing")               # not stopped: its run goes on after the restart
+        self.r.shutdown()
+        self.r.join(run_id, 15)
+        self.assertIsNone(self.r.store.run(run_id)["ended_at"])
+
+    def test_a_workflow_is_not_stopped_when_a_restart_begins_before_its_run_is(self):
+        self.stop_after(lambda: self.assertTrue(self.r.begin_restart()))
+
+    def test_a_workflow_is_not_stopped_when_the_server_stops_before_its_run_is(self):
+        self.stop_after(self.r.shutdown)
+
+    def test_a_workflow_is_stopped_when_its_run_ended_before_it_could_be(self):
+        run_id = self.waiting_at_the_gate()
+        wid = self.r.store.run(run_id)["workflow_id"]
+        original = self.r.stop
+
+        def stop(rid):                                         # the run ends between the listing and the stop, which then finds none
+            original(rid)
+            self.r.join(rid, 15)
+            return original(rid)
+        with mock.patch.object(self.r, "stop", side_effect=stop):
+            self.flows.stop(wid)
+        self.assertEqual(self.state(wid)["state"], "stopped")
+
+    def test_a_design_run_that_waits_at_the_usage_gate_does_not_block_a_restart(self):
+        run_id = self.waiting_at_the_gate()
+        with mock.patch.object(selftest, "marker_current", return_value=True):
+            self.assertIsNone(self.r.stranded(self.r.store.run(run_id), self.r.config))       # its pipeline is its phase's: `feature` names a workflow, not a pipeline
+        self.assertTrue(self.r.begin_restart())
+        with self.assertRaisesRegex(workflow.WorkflowError, "restarting"):
+            self.flows.stop(self.r.store.run(run_id)["workflow_id"])
+        self.r.shutdown()
+        self.r.join(run_id, 15)
+        self.assertIsNone(self.r.store.run(run_id)["ended_at"])
 
 
 class Children(DesignBase):

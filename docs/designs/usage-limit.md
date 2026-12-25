@@ -1,6 +1,6 @@
 # A run that hits the usage limit or a cap (SWYD-64)
 
-A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; nothing is built. On 2026-12-24 the owner accepted the recommendation of every question in section 7.
+A run whose stage is refused by the plan's usage limit waits for the reset and goes on. A run that really reached a turn or time cap ends `capped`, as now, but its commits reach a draft pull request. This document is the design; of section 8, L1 is built. On 2026-12-24 the owner accepted the recommendation of every question in section 7.
 
 Read with: `docs/designs/switchyard.md` S§6.5 (stage status), S§7.2 (stages, the usage gate), S§7.4 (the end of a run), `docs/designs/durable-runs.md` R7 (a cut-off session is continued).
 
@@ -86,15 +86,20 @@ The turns of a cut-off stage count toward the run's caps, as those of every stag
 
 ## 5. A server that stops while a run waits
 
-The waiting stage has a row `queued` and no process. Today its text is gone (`run_stage` clears `pending_answer` in the transaction that makes the row) and `resume_point` refuses a run whose last row is an `answer:` stage that did not succeed, so the run would end `failed`. An owner's answer that waits at the gate has the same gap.
+The waiting stage has a row `queued` and no process. Before L1 its text was gone (`run_stage` cleared `pending_answer` in the transaction that makes the row) and `resume_point` refuses a run whose last row is an `answer:` stage that did not succeed, so the run ended `failed`. An owner's answer that waits at the gate had the same gap.
 
 | Where the server stops | What the next start does |
 |---|---|
 | Dies before the cut-off is stored | `finalise_from_log` reads the refusal from the log and `end_stage` decides as for a live stage. A reset that has passed meanwhile gives `until` = now + 60 s |
 | Dies after it, no row for the continuation yet | `pending_answer` is stored: the stage continues, and `limited` still refuses until then |
 | Dies while the continuation waits (`queued`) | The text is still stored, because it is cleared when the process has started and not before; the `queued` row is dropped and made again |
-| Stops in order (Ctrl-C, a restart from the page) | `Runner.shutdown` marks the runner as closing before it wakes the waiting threads. A thread woken at the gate by a closing runner leaves the row and the text as they are and ends without `finish`. Then as the line above |
+| Dies when the continuation's process has started and before its row says so (`queued`, no pid) | The text is still stored and was not given to that process: `run_stage` writes the prompt to its stdin only after the row says `running`. So the stage is made again as in the line above, and the session gets the text once. While that process is still in the worktree the run is not resumed: an answer is asked for again, and `Runner.answer` refuses while a process of the session runs there (`session_running`), so no second agent starts beside it; any other continuation fails the run |
+| Stops in order (Ctrl-C, a restart from the page) | `Runner.shutdown` marks each active run the owner has not stopped as closed (`Active.closed`) before it wakes the waiting threads. A thread woken at the gate in a closed run leaves the row and the text as they are and ends without `finish`. Then as the line above |
 | The owner presses Stop | The run ends `stopped`, as now |
+
+**The restart from the page.** `Runner.begin_restart` checks that every active run waits at the gate (`Runner.busy`) and sets `restarting` under `start_lock`, the lock under which a stage passes the gate and starts, so none does between the two. From then on no stage leaves the gate and Stop is refused until the server is back. A run at the gate goes on by itself at the start, so the restart is refused, with the reason, when the saved config would make that start fail it: its project or pipeline is gone, its stages changed, or the config needs a new selftest; and when its worktree is gone or a process (the owner's shell, for one) is open in it (`Runner.stranded`). A check that fails partway restarts nothing and lets the stages go on. Stopping a workflow is refused, and the workflow left as it is, when its run cannot be stopped because the server is stopping or restarting.
+
+**An answer that cannot be used at the start** (a stale selftest marker, a worktree that is gone) puts the run back to waiting for the owner, as one whose stage had no row does (durable-runs D4). A stage that ends without a process (Stop, a prompt that cannot be made) takes its text with it.
 
 ## 6. How each part is checked
 
@@ -116,7 +121,7 @@ The waiting stage has a row `queued` and no process. Today its text is gone (`ru
 
 | Piece | What | Depends on |
 |---|---|---|
-| L1 | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last three rows) | nothing |
+| L1 (built, SWYD-67) | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last four rows) | nothing |
 | L2 | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5) | L1 |
 | L3 | The page line, the ticket comment and Try now (U4, U7) | L2 |
 | L4 | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |

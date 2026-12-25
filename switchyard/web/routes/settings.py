@@ -3,7 +3,6 @@
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
-import json
 import subprocess
 import threading
 from dataclasses import asdict
@@ -83,7 +82,7 @@ class SettingsRoutes(RouteBase):
                                     "selftest_needed": not selftest.marker_current(plan["config"])})
 
     def restart(self):
-        """POST /api/restart: re-exec the server with the saved overlay, when nothing is running (workflow.md 5C.2)."""
+        """POST /api/restart: re-exec the server with the saved overlay, when nothing is running but runs that wait at the usage gate (workflow.md 5C.2)."""
         server = self.server
         why = server.restart_blocker()
         if why:
@@ -92,28 +91,30 @@ class SettingsRoutes(RouteBase):
             return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
         with server.settings_lock:
             if server.runner is not None:
-                orphan = self.orphaned_runs()
+                try:
+                    orphan = self.orphaned_runs()
+                except Exception as err:                 # no restart comes: a flag left set would hold every stage at the gate and refuse Stop
+                    server.runner.restarting = False
+                    self.failure("background_error", {"where": "restart check", "error_type": type(err).__name__, "error": str(err)})
+                    return self.send_json(500, {"error": f"the check of the waiting runs failed, the server was not restarted: {type(err).__name__}: {err}"})
                 if orphan:
                     server.runner.restarting = False
                     return self.send_json(409, {"error": orphan})
             server.restarting = True
         server.restart_requested = True
-        self.send_json(200, {"restarting": True, "started": server.started})
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        try:
+            self.send_json(200, {"restarting": True, "started": server.started})
+        finally:                                             # a browser that went away does not cancel it: the flags above already hold every run
+            threading.Thread(target=server.shutdown, daemon=True).start()
 
     def orphaned_runs(self):
-        """Why a restart would strand a waiting run: its project or pipeline is gone from the saved config. None when all are there."""
+        """Why a restart would strand a waiting run (`Runner.stranded`): its project or pipeline is gone from the saved config, for one. None when
+        every one can go on."""
         try:
             saved = config_module.load(self.server.config_path)
         except config_module.ConfigError as err:
             return f"the saved config is not valid: {err}"
-        projects = {p.id: p for p in saved.projects}
-        for run in self.runner.store.runs(active_only=True):
-            project = projects.get(run["project"])
-            kind = (json.loads(run["task_snapshot"]).get("kind") or project.default_kind) if project else None
-            if project is None or kind not in saved.pipelines:
-                return f"run {run['id'][:8]} waits for an answer, but its project or pipeline is not in the saved config: answer or stop it first"
-        return None
+        return next((why for run in self.runner.store.runs(active_only=True) if (why := self.runner.stranded(run, saved))), None)
 
     def show_credentials(self):
         """GET /api/credentials: which of the declared credentials are set (never a value)."""
