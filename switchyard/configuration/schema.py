@@ -214,8 +214,8 @@ class TestCommand(Model):
 
 
 class ExtraAllow(Model):
-    write: list[ToolPattern] = Field([], title="Write role")
-    read: list[ReadToolPattern] = Field([], title="Read role")
+    write: list[ToolPattern] = Field([], title="Write role", description="Tools added for the stages that change files.")
+    read: list[ReadToolPattern] = Field([], title="Read role", description="Tools added for the review and check stages; a tool that writes is refused.")
 
 
 _PROJECT: dict[str, Any] = {f.name: f.default for f in dataclasses.fields(ProjectDefaults)}      # the dataclass in core/model.py holds the defaults
@@ -235,7 +235,7 @@ class Project(Model):
     tracker_project: str = Field(title="Tracker project", description="Passed through to the tracker adapter.")
     author: AgentName = Field(_PROJECT["author"], title="Author agent", description="One of the agents defined in [agents].", json_schema_extra=refers_to("agents"))
     state_in_progress: Filled | None = Field(None, title="State while a run works", description="The tracker's name for work started.")
-    state_in_review: Filled | None = Field(None, title="State while a pull request is open")
+    state_in_review: Filled | None = Field(None, title="State while a pull request is open", description="The tracker's name for work that waits for review.")
     state_done: Filled | None = Field(None, title="State after a merge", description="What Mark done sets; with no name there is no button.")
     worktree_setup: list[Annotated[list[NonEmpty], Field(min_length=1)]] = Field([], title="Worktree setup", description="Commands (argument lists) run in a new worktree, for example an install.")
     auto_dispatch: bool = Field(False, title="Auto dispatch", description="On: the scheduler starts ready, approved tasks without a click.")

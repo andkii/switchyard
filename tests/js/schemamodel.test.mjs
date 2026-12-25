@@ -1,7 +1,7 @@
 // The rules of schemamodel.js: what the server's schema says of a setting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
+import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
 
 const schema = {properties: {
   usage: {title: "Usage", properties: {
@@ -162,4 +162,18 @@ test("a name another setting holds inside a list of tables, such as a workflow's
   const rows = [[["pipelines", "docs", "output"], "design"], [["workflows", "flow", "phases"], [{name: "design", pipeline: "docs"}, {name: "implement", pipeline: "deliver"}]]];
   assert.deepEqual(referrers(schema, rows, "pipelines", "docs", []), [["workflows", "flow", "phases", "0", "pipeline"]]);
   assert.deepEqual(referrers(schema, rows, "pipelines", "nope", []), []);
+});
+
+test("the values of a project that nothing sets are offered at any depth, with the model's default", () => {
+  const schema = {properties: {projects: {type: "array", items: {properties: {
+    id: {type: "string"},
+    auto_dispatch: {type: "boolean", default: false},
+    state_done: {anyOf: [{type: "string"}, {type: "null"}], default: null},
+    worktree_setup: {type: "array", items: {type: "array", items: {type: "string"}}, default: []},
+    tests: {anyOf: [{properties: {kind: {type: "string", const: "process", default: "process"}, command: {type: "array", items: {type: "string"}},
+                                  timeout_s: {type: "integer", default: 600}}}, {type: "null"}], default: null}}}}}};
+  const rows = [[["projects", "a", "id"], "a"], [["projects", "b", "id"], "b"], [["projects", "b", "auto_dispatch"], true], [["projects", "b", "tests", "command"], ["t"]]];
+  assert.deepEqual(unsetProjectValues(rows, schema).map(([p, v]) => [p.join("."), v]), [
+    ["projects.a.auto_dispatch", false], ["projects.a.state_done", null], ["projects.a.worktree_setup", []], ["projects.a.tests.command", []], ["projects.a.tests.timeout_s", 600],
+    ["projects.b.state_done", null], ["projects.b.worktree_setup", []], ["projects.b.tests.timeout_s", 600]]);
 });
