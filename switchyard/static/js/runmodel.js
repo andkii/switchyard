@@ -14,7 +14,7 @@ export const waitText = (waits, time) => `${waits.text}, until ${time(waits.unti
 
 /**
  * The badges of a running run's row (SWYD-85): the stage, its time and turns against the caps, and a warning when it is quiet. A run that waits for a
- * usage limit has no clock: its stage and, in full, what it waits for (usage-limit.md U7).
+ * usage limit has no clock: its stage and, in full, what it waits for (usage-limit.md U7). A lost run has no clock either, and says it is lost.
  * @param {Run} r
  * @param {number} at the time now, in seconds
  * @param {(t: number) => string} time how a time is written
@@ -22,11 +22,14 @@ export const waitText = (waits, time) => `${waits.text}, until ${time(waits.unti
  */
 export function rowBadges(r, at, time) {
   const st = r.stage;
-  if (!st) return [{text: "starting"}];
+  const lost = r.status === "lost";
+  if (!st) return [lost ? {text: "lost", warn: true} : {text: "starting"}];
+  const c = st.caps;
+  const turns = {text: `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`};
+  if (lost) return [{text: st.name}, turns, {text: "lost", warn: true}];
   if (r.waits) return [{text: st.name}, {text: waitText(r.waits, time), warn: true}];
   const sec = st.started_at && r.status === "running" ? at - st.started_at : 0;
-  const c = st.caps;
-  return [{text: st.name}, {text: mmss(sec) + (c ? "/" + mmss(c.seconds) : "")}, {text: `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`},
+  return [{text: st.name}, {text: mmss(sec) + (c ? "/" + mmss(c.seconds) : "")}, turns,
           ...(stalled(r, at) ? [{text: "quiet " + mmss(silentFor(r, at)), warn: true}] : [])];
 }
 

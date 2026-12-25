@@ -172,6 +172,7 @@ class N {
   replaceChildren(...c) { this.children = c; }
   setAttribute(k, v) { this.attrs[k] = v; if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; }
   addEventListener(k, f) { this.on[k] = f; }
+  matches() { return false; }
   focus() {}
   get textContent() { return this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
   set textContent(t) { this.children = [String(t)]; }
@@ -442,11 +443,86 @@ class RunningRowAndRunView(unittest.TestCase):
         out = self.run_page("""
             const holder = all(runRow(run), "span").find(s => s.className === "badges");
             const scrolled = [];
-            const tip = {scrollIntoView: options => scrolled.push(options)};
-            holder.on.focus({currentTarget: {querySelector: selector => selector === ".tip" ? tip : null}});
+            const tip = {style: {}, offsetHeight: 100, scrollIntoView: options => scrolled.push(options)};
+            globalThis.innerHeight = 800;
+            holder.on.focus({currentTarget: {querySelector: selector => selector === ".tip" ? tip : null, closest: () => null,
+              getBoundingClientRect: () => ({top: 10, bottom: 30}), offsetTop: 20, offsetHeight: 20, offsetParent: {clientHeight: 44}}});
             console.log(JSON.stringify(scrolled));
         """)
         self.assertEqual(out, [{"block": "nearest"}])
+
+    def test_the_open_tooltip_is_against_the_badges_and_above_them_when_the_panel_has_no_room_below(self):
+        out = self.run_page("""
+            const holder = all(runRow(run), "span").find(s => s.className === "badges");
+            globalThis.innerHeight = 800;
+            const place = (top, panel) => {
+              const tip = {style: {}, offsetHeight: 100};
+              holder.on.pointerover({currentTarget: {querySelector: () => tip, closest: () => ({getBoundingClientRect: () => panel}),
+                getBoundingClientRect: () => ({top, bottom: top + 20}), offsetTop: 20, offsetHeight: 20, offsetParent: {clientHeight: 44}}});
+              return [tip.style.top, tip.style.bottom];
+            };
+            const panel = {top: 100, bottom: 500};
+            console.log(JSON.stringify([place(200, panel), place(450, panel), place(130, {top: 100, bottom: 180})]));
+        """)
+        self.assertEqual(out, [["39px", "auto"], ["auto", "23px"], ["39px", "auto"]])          # room below; only above; neither
+        with open(os.path.join(JS, "..", "app.css"), encoding="utf-8") as f:
+            self.assertIn(".row.live .badges { flex: 1 1 8rem; align-self: stretch;", f.read())
+
+    def test_a_redraw_places_an_open_tooltip_again(self):
+        out = self.run_page("""
+            const holder = all(runRow(run), "span").find(s => s.className === "badges");
+            const tip = {style: {}, offsetHeight: 100};
+            Object.assign(holder, {matches: () => true, querySelector: () => tip, closest: () => null,
+              getBoundingClientRect: () => ({top: 10, bottom: 30}), offsetTop: 20, offsetHeight: 20, offsetParent: {clientHeight: 44}});
+            globalThis.innerHeight = 800;
+            redrawBadges(holder, run);
+            console.log(JSON.stringify([tip.style.top]));
+        """)
+        self.assertEqual(out, ["39px"])
+
+    def test_a_lost_run_has_no_clock_and_says_it_is_lost(self):
+        out = self.run_page("""
+            const shown = r => { const node = runRow(r); return [badges(node).map(b => b.textContent),
+              all(node, "span").find(s => s.className === "tip").children[0].textContent]; };
+            console.log(JSON.stringify([shown({...run, status: "lost", figures: null}), shown({...run, status: "lost", figures: null, stage: null})]));
+        """)
+        self.assertEqual(out, [[["author", "12/50 turns", "lost"], "author 12/50 turns · lost"], [["lost"], "lost"]])
+
+    def test_the_transcript_window_of_an_answered_stage_is_named_for_every_stage_it_holds(self):
+        out = self.run_page(f'const {{openTranscript}} = await import("{os.path.abspath(os.path.join(JS, "transcript.js"))}");' + """
+            const boxes = {};
+            document.getElementById = id => boxes[id] ||= new N("div");
+            document.body = new N("body");
+            Object.assign(N.prototype, {remove() {}, classList: {add() {}, remove() {}}});
+            Object.assign(globalThis, {innerWidth: 1280, innerHeight: 800});
+            const stage = {seq: 1, name: "author", status: "succeeded", session_id: "s-1", turns: 1, exit_code: null, output: null};
+            const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done)); };
+            replies.push([200, {messages: [], next: 0, truncated: false}]);
+            openTranscript({session_id: "s-1", name: "EX-1 1. author"});          // opened before the answer
+            await settle();
+            replies.push([200, {...run, stage: null, turns: 1, seconds: 2, run_caps: null, stages: [stage, {...stage, seq: 2, name: "answer:author"}], events: [],
+              chain: [], sent_back_from: null, task: {url: null, brief: "", criteria: []}}]);
+            openRun("r1");
+            await settle();
+            all(boxes["drawer-body"], "button").filter(b => b.textContent === "Transcript")[1].on.click();
+            console.log(JSON.stringify(all(document.body, "h2").map(h => h.textContent)));
+        """)
+        self.assertEqual(out, ["EX-1 1. author, 2. answer:author"])
+
+    def test_the_task_view_button_of_the_view_already_shown_adds_no_history_entry(self):
+        out = self.run_page(f'const {{openTaskView}} = await import("{os.path.abspath(os.path.join(JS, "taskview.js"))}");' + """
+            const boxes = {}, board = new N("main"), pushed = [];
+            document.getElementById = id => boxes[id] ||= new N("div");
+            document.querySelector = () => board;
+            Object.assign(globalThis, {history: {pushState: (state, title, url) => pushed.push(url)}, location: {pathname: "/", search: ""}});
+            openTaskView("ex", "1");
+            boxes.drawer.hidden = false;
+            openTaskView("ex", "1");
+            const closed = boxes.drawer.hidden;
+            openTaskView("ex", "2");
+            console.log(JSON.stringify([pushed, closed]));
+        """)
+        self.assertEqual(out, [["/?task=ex/1", "/?task=ex/2"], True])
 
     def test_the_stale_no_messages_line_goes_when_the_first_messages_of_a_live_stage_arrive(self):
         out = self.run_page(f'const {{openTranscript}} = await import("{os.path.abspath(os.path.join(JS, "transcript.js"))}");' + """

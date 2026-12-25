@@ -18,6 +18,7 @@ export const runLabel = r => el("a", {href: "#", class: "title", onclick: e => {
 
 export function capsText(r) {
   const st = r.stage;
+  if (r.status === "lost") return st ? `${st.name} ${st.turns ?? 0}${st.caps ? "/" + st.caps.turns : ""} turns · lost` : "lost";          // no clock: nothing runs it
   if (!st) return "starting";
   if (r.waits) return `${st.name} · ${waitText(r.waits, when)}`;          // no clock and no caps: nothing runs
   const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
@@ -55,17 +56,33 @@ function badgeNodes(r, tip) {
           el("span", {class: "tip", role: "tooltip", id: tip}, all.map(line => el("div", null, line)))];
 }
 
-// The tooltip opens on hover and on focus (app.css), so the badges are a stop of the Tab key. A panel scrolls and cuts what hangs below its last rows, so
-// focus also scrolls the tooltip into view.
+// Puts the open tooltip against the badges, so that the pointer goes from them into it with no gap to cross: below them, or above when what the panel
+// shows has no room for it below and has above.
+/** @param {HTMLElement} holder the badges */
+function placeTip(holder) {
+  const tip = /** @type {HTMLElement} */ (holder.querySelector(".tip"));
+  const at = holder.getBoundingClientRect(), view = holder.closest(".panel, .taskview")?.getBoundingClientRect();
+  const up = tip.offsetHeight > Math.min(innerHeight, view ? view.bottom : innerHeight) - at.bottom && tip.offsetHeight <= at.top - Math.max(0, view ? view.top : 0);
+  // offsetTop is within the row (the positioned parent); the pixel of overlap covers its rounding
+  tip.style.top = up ? "auto" : `${holder.offsetTop + holder.offsetHeight - 1}px`;
+  tip.style.bottom = up ? `${holder.offsetParent.clientHeight - holder.offsetTop - 1}px` : "auto";
+}
+
+// The tooltip opens on hover and on focus (app.css), so the badges are a stop of the Tab key. A panel scrolls and cuts what hangs out of it, so focus also
+// scrolls the tooltip into view (a panel too short for it on either side).
 let tips = 0;
 function badges(r) {
   const tip = "tip-" + ++tips;
   return el("span", {class: "badges", tabindex: "0", "data-badges": r.id, "data-tip": tip, "aria-describedby": tip,
-                     onfocus: e => e.currentTarget.querySelector(".tip").scrollIntoView({block: "nearest"})}, badgeNodes(r, tip));
+                     onpointerover: e => placeTip(e.currentTarget),
+                     onfocus: e => { placeTip(e.currentTarget); e.currentTarget.querySelector(".tip").scrollIntoView({block: "nearest"}); }}, badgeNodes(r, tip));
 }
 
-// The clock of a running row: only what is inside is replaced, so the focus stays on the badges.
-export function redrawBadges(node, r) { node.replaceChildren(...badgeNodes(r, node.dataset.tip)); }
+// The clock of a running row: only what is inside is replaced, so the focus stays on the badges. An open tooltip is new too, and is placed again.
+export function redrawBadges(node, r) {
+  node.replaceChildren(...badgeNodes(r, node.dataset.tip));
+  if (node.matches(":hover, :focus")) placeTip(node);
+}
 
 export function runRow(r, earlier, action) {
   const live = r.status === "running" || r.status === "lost";
@@ -144,9 +161,11 @@ function taskNodes(d) {
           t.criteria.length ? el("ol", null, t.criteria.map(c => el("li", null, c))) : empty("No criteria.")];
 }
 
-// A stage's session, in the transcript window: it follows the file while the stage runs.
+// A stage's session, in the transcript window: it follows the file while the stage runs. An `answer:<stage>` row goes on in the session of the stage that
+// asked, so the window's title names every stage of the session.
 function transcriptButton(d, s) {
-  const name = `${d.key || d.id.slice(0, 8)} ${s.seq}. ${s.name}`;
+  const held = d.stages.filter(/** @param {any} x */ x => x.session_id === s.session_id);
+  const name = `${d.key || d.id.slice(0, 8)} ${held.map(/** @param {any} x */ x => `${x.seq}. ${x.name}`).join(", ")}`;
   return el("p", null, el("button", {type: "button", onclick: () => openTranscript({session_id: s.session_id, name, note: "Read-only: a stage of a run."})}, "Transcript"));
 }
 

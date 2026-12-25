@@ -35,6 +35,7 @@ function showTaskView(target) {
 
 export function openTaskView(project, ref) {
   closeDrawer();
+  if (taskView && taskView.project === project && taskView.ref === ref) return;   // already shown: a second entry would make Back do nothing
   history.pushState({tv: 1}, "", location.pathname + "?task=" + encodeURIComponent(project) + "/" + encodeURIComponent(ref));
   showTaskView({project, ref});
 }
