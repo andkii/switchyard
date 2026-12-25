@@ -76,7 +76,7 @@ An opening fix that makes no commit ends the run `checks_failed` with the note "
 ## 5. The page and the API
 
 - An ended run that can be sent back has **Send back** beside **Reviewed**: a text field and a button. A refusal is shown with its reason and keeps the text.
-- `POST /api/runs/<id>/send_back {"text": "..."}`: the page's only, as `answer` is; 403 for the MCP header or a cross Origin. At most 20,000 characters.
+- `POST /api/runs/<id>/send_back {"text": "..."}`: the page's only (`only=OWNER` in `web/router.py`), as `reviewed` is; 403 for the MCP header or a cross Origin. At most 20,000 characters.
 - The drawer of the new run says "sent back from run <id>" and shows the text.
 
 ## 6. What this does not do
@@ -89,7 +89,7 @@ An opening fix that makes no commit ends the run `checks_failed` with the note "
 
 1. **Review after a send-back: all reviews (B3), or only `final_check`?** Recommended: all. It costs about 20 to 45 turns more per send-back, by the turns of the last runs, and it is the review those hand-made fixes never had.
 2. **Where do the findings come from: the text field only, or also your comments on the pull request?** Recommended: the text field only, first. It is the smaller change, and what the agent is told is exactly what you see.
-3. **May a tool send back over the API as the page does, with your token?** Recommended: yes for the token, no for MCP, as for `answer`. An agent that Switchyard runs must not be able to start runs.
+3. **May a tool send back over the API as the page does, with your token?** Recommended: yes for the token, no for MCP, as for `reviewed` and Approve. An agent that Switchyard runs must not be able to start runs.
 
 ## 8. Pieces
 
