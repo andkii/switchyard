@@ -421,6 +421,8 @@ class StageRead:
     turns: int | None = None
     text: str = ""
     limited: bool = False                # a rate_limit_event refused the call (see rate_limited below)
+    limited_window: str | None = None    # rateLimitType of the refusal, known window or not
+    limited_until: int | None = None     # its resetsAt (unix s); None: no refusal, or no usable time
     readings: tuple = ()                 # UsageReading dicts from the newest rate_limit_event
     input_tokens: int | None = None      # the counts and the cost of the result line (SWYD-36); None when the line does not say
     output_tokens: int | None = None
@@ -454,6 +456,13 @@ def rate_limited(message):
     return isinstance(status, str) and status not in ("allowed", "allowed_warning")
 
 
+def refusal(info):
+    """(window, reset time) of a refusing `rate_limit_info` (its `rateLimitType` and `resetsAt`, R§7.1); either is None when the line does not say."""
+    window, until = info.get("rateLimitType"), info.get("resetsAt")
+    usable = isinstance(until, (int, float)) and not isinstance(until, bool) and 0 < until < float("inf")
+    return window if isinstance(window, str) else None, int(until) if usable else None
+
+
 def read_stage(lines, observed_at=None):
     """Everything a stage's stdout says that the runner needs; lines that are not JSON objects are skipped."""
     now = observed_at if observed_at is not None else time.time()
@@ -477,7 +486,9 @@ def read_stage(lines, observed_at=None):
             readings = usage_readings(message, now)
             if readings:
                 read.readings = tuple(readings)
-            read.limited = read.limited or rate_limited(message)
+            if rate_limited(message):                  # the newest refusal is the one that is waited for
+                read.limited = True
+                read.limited_window, read.limited_until = refusal(message["rate_limit_info"])
         elif kind == "result":
             read.saw_result = True
             read.subtype = subtype if isinstance(subtype, str) else None

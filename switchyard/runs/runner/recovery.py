@@ -17,6 +17,12 @@ from .base import RunnerBase
 INTERRUPTED = "interrupted by a restart of the server; its session was continued"          # the output of a stage row the server's death cut off
 CONTINUE_PROMPT = ("The server that runs this session restarted while you were working, and your last step may have been cut off. Before you repeat any step, "
                    "check whether it already took effect (the files, `git status`, `git log`), and go on from there. Do not repeat a step that did take effect.")
+LIMITED = "refused by the usage limit; its session is continued after the reset"          # the output of a stage row the usage limit cut off (docs/designs/usage-limit.md U1)
+CUT_OFF = (INTERRUPTED, LIMITED)        # the outputs of a row whose session a later row continues
+LIMITED_PROMPT = ("The plan's usage limit stopped this session while you were working, and your last step may have been cut off. Before you repeat any step, "
+                  "check whether it already took effect (the files, `git status`, `git log`), and go on from there. Do not repeat a step that did take effect.")
+LIMIT_MARGIN_S = 60                     # waited past the reset, or past the refusal when the reset has passed
+CUT_OFFS_MAX = 5                        # of one stage of a run: the one that would be this many is `capped`
 
 
 class Recovery(RunnerBase):
@@ -122,7 +128,7 @@ class Recovery(RunnerBase):
         if run["phase"] != "stages" or index is None or not 0 <= index <= len(pipeline.stages) or not stages:
             return None
         *done, last = stages
-        if any(s["status"] not in ("succeeded", "needs_input") and not (s["status"] == "failed" and s["output"] == INTERRUPTED) for s in done):      # a `needs_input` or interrupted row is the one an answer stage followed
+        if any(s["status"] not in ("succeeded", "needs_input") and not (s["status"] == "failed" and s["output"] in CUT_OFF) for s in done):      # a `needs_input` or cut-off row is the one an answer stage followed
             return None
         if last["name"].startswith("answer:") and last["status"] != "succeeded":
             return None           # the owner's answer was on its way to the asking stage's session: a fresh stage would lose it
@@ -136,7 +142,7 @@ class Recovery(RunnerBase):
         elif last["status"] != "succeeded" or last_index >= index:                   # the stored position must be after the stage that last succeeded
             return None
         names = iter(s.name for s in pipeline.stages[:index])                       # the stages that ran are, in order, stages the pipeline has before it:
-        ran = [s["name"].split(":", 1)[-1] for s in done if s["output"] != INTERRUPTED and s["status"] != "needs_input"]      # a pipeline the owner changed meanwhile is not resumed into
+        ran = [s["name"].split(":", 1)[-1] for s in done if s["output"] not in CUT_OFF and s["status"] != "needs_input"]      # a pipeline the owner changed meanwhile is not resumed into
                                                                                     # (a cut-off stage is the one its continuation, which follows, ran;
                                                                                     # so is a stage that asked: the answer's row is the one that ran it)
         if last["status"] == "succeeded":

@@ -6,6 +6,7 @@ A mixin of `Runner` (`runner/__init__.py`): its methods use the same `self` (sto
 
 import os
 import threading
+import time
 import uuid
 from dataclasses import asdict
 
@@ -66,9 +67,33 @@ class Gates(RunnerBase):
                 return new_model or model, new_effort or effort, reason
         return model, effort, "base"
 
+    def limited(self, agent):
+        """{window, until} of the usage-limit refusal `agent` still waits out, else None (docs/designs/usage-limit.md U2 to U4): the newest
+        `stage_limited` of the agent, until `until`, or until a newer reading of the refused window is under 100 %. Readings of any age count."""
+        event = next((e for e in reversed(self.store.events(kind="stage_limited", limit=200)) if e["data"].get("agent") == agent), None)
+        if event is None or event["data"]["until"] <= self.clock():
+            return None
+        window = event["data"]["window"]
+        reading = self.usage_readings(agent).get(window)
+        if reading is not None and reading["observed_at"] > event["at"] and reading["used_pct"] < 100:
+            return None
+        return {"window": window, "until": event["data"]["until"]}
+
+    def limit_refusal(self, agent):
+        """Why no session of `agent` may start while it is `limited`, else None: asked by a stage, a dispatch and the Ask box."""
+        limit = self.limited(agent)
+        if limit is None:
+            return None
+        until = time.strftime("%Y-%m-%d %H:%M", time.localtime(limit["until"]))
+        return f"{agent} was refused by the usage limit ({limit['window'] or 'unnamed'} window): no session until {until}"
+
     def usage_gate(self, agent):
-        """None when a stage of `agent` may start; else the reason. D11: at or over the ceiling refuses; with no reading, or only
-        old ones, at most one stage of the agent runs at a time (that stage's own rate_limit_event is the next reading)."""
+        """None when a stage of `agent` may start; else the reason. A usage-limit refusal still in force refuses first (usage-limit.md U3). D11:
+        at or over the ceiling refuses; with no reading, or only old ones, at most one stage of the agent runs at a time (that stage's own
+        rate_limit_event is the next reading)."""
+        refusal = self.limit_refusal(agent)
+        if refusal:
+            return refusal
         usage = self.config.usage
         fresh = self.fresh_readings(agent, usage)
         for window, r in fresh.items():

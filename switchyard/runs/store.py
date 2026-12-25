@@ -197,6 +197,7 @@ EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
     "orphan_killed": EventKind("warn", False, ("seq", "pid", "gone")),       # Switchyard killed a process by itself
     "stage_finalised_from_log": EventKind("info", False, ("name", "status")),
     "stage_interrupted": EventKind("warn", False, ("name",)),        # its process died with the server
+    "stage_limited": EventKind("warn", True, ("name", "agent", "window", "until")),      # the usage gate reads it (usage-limit.md U2, U3)
     "tests_ended": EventKind("info", False, ("status", "exit_code")),
     "tests_skipped": EventKind("info", False, ("reason",)),
     "git_error": EventKind("error", False, ("what", "error")),       # a failed `git` or `gh` call
@@ -433,9 +434,10 @@ class Store:
                 raise ActiveRun(f"{project}/{task_ref} already has an active run") from None
             raise
 
-    def set_position(self, run_id, phase, next_stage=None, pending=None):
+    def set_position(self, run_id, phase, next_stage=None, pending=None, answer=None):
         """Where the run is now: its phase and, in `stages`, the index into its pipeline of the stage to run next (`finishing` keeps the
         index it had). `pending` is (outcome, summary), stored when the run starts to end, so that a restart finishes it as it was going to end.
+        `answer` is the prompt the stage at `next_stage` continues its session with (`pending_answer`).
         Called inside the transaction of the fact that moves it, so a restart finds both or neither."""
         if phase not in RUN_PHASES:
             raise StoreError(f"phase must be one of {RUN_PHASES}, not {phase!r}")
@@ -446,6 +448,9 @@ class Store:
         if pending is not None:
             sets.append("pending_outcome = ?")
             values.append(json.dumps({"outcome": pending[0], "summary": pending[1]}, sort_keys=True, default=str))
+        if answer is not None:
+            sets.append("pending_answer = ?")
+            values.append(answer)
         cur = self.db.execute(f"UPDATE runs SET {', '.join(sets)} WHERE id = ? AND ended_at IS NULL", (*values, run_id))
         if cur.rowcount != 1:
             raise StoreError(f"run {run_id!r} does not exist or has ended")

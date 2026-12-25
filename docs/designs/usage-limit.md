@@ -67,7 +67,7 @@ def limited(self, agent) -> dict | None:       # {window, until} of the newest s
 
 ```
 end_stage (a live stage, and one finalised from its log: one decision for both)
-  read.limited and an error result, limited_until known, fewer than CUT_OFFS_MAX cut-offs of this stage?
+  read.limited and an error result, limited_until known, this cut-off of the stage not the CUT_OFFS_MAX-th?
     no  -> `capped`, as now
     yes -> one transaction: the row with all its figures, status failed, output LIMITED
                             the position back at this stage, pending_answer = LIMITED_PROMPT
@@ -122,7 +122,7 @@ The waiting stage has a row `queued` and no process. Before L1 its text was gone
 | Piece | What | Depends on |
 |---|---|---|
 | L1 (built, SWYD-67) | A waiting stage survives a stop of the server: the text is kept until the process has started, the orderly shutdown, the restart from the page (U8, section 5's last four rows) | nothing |
-| L2 | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5) | L1 |
+| L2 (built, SWYD-69) | The refusal is read and stored, the stage is cut off and continued, `limited` in the gate and in Ask (U1 to U3, U5). `limited` ends by the time and by a newer reading (U4's first half); `try_now` has no writer until L3, which adds both | L1 |
 | L3 | The page line, the ticket comment and Try now (U4, U7) | L2 |
 | L4 (built, SWYD-68) | The draft pull request of a capped run, its body, the scheduler, the observer and the children (U9 to U13) | nothing |
 
