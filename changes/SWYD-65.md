@@ -1,0 +1,1 @@
+- Each change now writes its changelog entry to its own file under `changes/` instead of adding a line under "Unreleased", so parallel branches no longer conflict in `CHANGELOG.md` (SWYD-65). `changes/README.md` states the file name, what a file holds and how the files are moved into `CHANGELOG.md` at a release, by hand.
