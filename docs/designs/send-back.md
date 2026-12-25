@@ -22,15 +22,19 @@ Read in the code on 2026-12-24.
 | # | Decision | Why |
 |---|---|---|
 | B1 | Send back starts a **new run** on the same branch. The ended run is not opened again and its outcome does not change. | The end of a run is recorded once, step by step. Reopening it would have to undo those records, its summary and its figures. |
-| B2 | The new run starts at the pipeline's first write stage whose `when` is `on_findings` (`fix` in `deliver`). The owner's text is its findings. | It is what that stage and its prompt are for. The author's stage would start the task over. |
-| B3 | After the fix, the pipeline's read stages with `when: always` run (`defect_review`, `criteria_check`), then the rest of the pipeline in its order. If they find something, `fix` and `final_check` run once more. | A fix of a finding is new code: in the five pull requests above, nobody reviewed it. |
-| B4 | Reviewers see the whole diff of the pull request, not only the new commits. | The criteria are about the whole change, and a fix can break what was right before. |
-| B5 | The gates are those of a dispatch, without the approval and the task's state. The click is the owner's approval. Added: the run has ended `review_ready`, `checks_failed` or `capped`; it is the newest run of its task; its pull request is open; the text is not empty. | A send-back to a merged branch would push commits that reach nobody. |
-| B6 | Uncommitted changes in the worktree refuse the send-back, with their paths. A branch on the remote that is ahead is fast-forwarded into the worktree; one that has diverged is refused. Nothing is reset or deleted. | The owner may have committed to the branch or left work in the worktree. A design revision resets hard; here that could destroy the owner's work. |
-| B7 | A sent-back run counts as reviewed: it leaves Needs you and `max_unreviewed`. The new run takes its place when it ends. | The owner has read it: that is what the text says. |
-| B8 | The new run does not change the title or the body of the pull request. It adds one comment: the findings it was given, its outcome, and the last verdict. A draft made by a `capped` run is marked ready when the new run ends `review_ready`. | The body may have been edited by the owner. A draft that is now complete must not look incomplete. |
-| B9 | No limit on the number of send-backs. | Each one is a click of the owner. Nothing sends back by itself: the laws forbid an unattended loop between agents. |
-| B10 | A child of a design workflow can be sent back in the same way; the new run keeps `workflow_id` and `plan_id`. A workflow that is already `ready` stays so. A design run is refused with the text "use Request changes". | The newest run of a child is what the workflow reads. A design has its own way back. |
+| B2 | The new run has a pipeline **derived** from the task's: the stage `findings_fix`, then the pipeline's other stages without its author stage (section 4). `findings_fix` is a copy of the first write stage whose `when` is `on_findings` (`fix` in `deliver`) with its own name and `when: always`; the owner's text is its findings. | A stage with its own name has its own place. An answer, a cut-off by the usage limit, a restart and the notes of a capped run all find a stage by its name and position, so they work with no case of their own. |
+| B3 | All reviews run after `findings_fix`; if they find something, `fix` and `final_check` run too. | A fix of a finding is new code: in the five pull requests above, nobody reviewed it. |
+| B4 | Reviewers see the whole diff of the pull request, not only the new commits. They also judge one more criterion, the last of the list: "Every finding the owner sent back is fixed", with the text. | The criteria are about the whole change, and a fix can break what was right before. Without the added criterion a run could end `review_ready` with two of three findings open and nothing saying so. |
+| B5 | A run can be sent back when it has ended, is the newest run of its task, has an open pull request, and either ended `review_ready`, `checks_failed` or `capped`, or is itself a sent-back run that ended `failed` or `stopped`. The text is not empty. The other gates are those of a dispatch, without the approval and the task's state. | A send-back to a merged branch would push commits that reach nobody. A sent-back run that failed must not close the way back. The click is the owner's approval. |
+| B6 | The new run uses the branch as it is, with local commits that were never pushed. A remote branch that is ahead is fast-forwarded into it; one that has diverged is refused. A worktree that was removed is made again on the existing branch. Nothing is reset or deleted. | The owner may have committed to the branch. A design revision resets hard; here that could destroy the owner's work. |
+| B7 | Uncommitted changes in the worktree refuse the send-back and are listed. The owner may then send back again with "hand these changes to the agent": the prompt of `findings_fix` names them and says to commit or undo each. | They are the owner's or were left by a stage that was cut off; Switchyard cannot tell which. A `capped` run often leaves some, so there must be a way on from the page. |
+| B8 | **One branch waits for the owner once**: for its newest run with a pull request. A run that was sent back leaves Needs you and `max_unreviewed`; the new run takes its place when it ends, whatever its outcome. | Two runs of one pull request are one thing to read. |
+| B9 | The new run writes `pr_created` with the known pull request when it starts, and the observer writes `pr_closed` on every ended run of the branch. | A run that pushes nothing still belongs to that pull request: its merge must be seen for Mark done and for a workflow's child. |
+| B10 | Just before the push the pull request is read again. If it is no longer open, nothing is pushed and no pull request is made: the run ends `failed` with a note that names the local branch. | The owner may merge while the run works. `ensure_pr` would open a second pull request, which after a squash merge shows the merged commits again. |
+| B11 | The title and the body of the pull request do not change. The run adds one comment, which says that it replaces the body's record of the reviews: the findings, the outcome, the last verdict, and the notes of a capped run. After a push the pull request is a draft when the run ended `capped`, and ready when it ended `review_ready`; otherwise it stays as it is. A host that refuses the change to a draft (`gh pr ready --undo` depends on the plan) gives a note, and the comment still says what was not reviewed. | The body may have been edited by the owner. A pull request with commits that nobody reviewed must not look ready (`usage-limit.md` U9), and one that is complete must not look like a draft. |
+| B12 | `remove_worktree` is refused while an active run has the same path. | Both runs use one worktree; removing it through the old run would delete the work of the new one. |
+| B13 | No limit on the number of send-backs. | Each one is a click of the owner. Nothing sends back by itself: the laws forbid an unattended loop between agents. |
+| B14 | A child of a design workflow can be sent back in the same way; the new run keeps `workflow_id` and `plan_id`. A workflow that is already `ready` stays so. A child that ended `design_change` and a design run are refused, with the name of their own way back. | The newest run of a child is what the workflow reads. |
 
 ## 3. Data model
 
@@ -39,44 +43,47 @@ ALTER TABLE runs ADD COLUMN sent_back_from TEXT;   -- the id of the run this one
 ALTER TABLE runs ADD COLUMN start_commit   TEXT;   -- the branch's tip when the run started; NULL for a run made before this column
 ```
 
-`base_commit` keeps its meaning, what the diff is taken against. For a sent-back run it is the merge base of `origin/<default_branch>` and the tip of the branch, so a default branch merged in by the owner is not in the diff. "The run made commits" compares the head with `start_commit`, not with `base_commit`, which would be true before the run had done anything.
+`base_commit` keeps its meaning, what the diff is taken against. For a sent-back run it is the merge base of `origin/<default_branch>` and the tip of the branch, so a default branch merged in by the owner is not in the diff. "This run made commits" compares the head with `start_commit`, not with `base_commit`, which would be true before the run had done anything. "There is something to push" compares the head with the remote branch, so commits of an earlier run that never got there are pushed too.
 
 | Event | Level | Data |
 |---|---|---|
-| `owner_action`, on the ended run | info, kept | `{action: "send_back", run: <the new run's id>, text: <the findings>}` |
+| `owner_action`, on the ended run | info, kept | `{action: "send_back", run: <the new run's id>, text: <the findings>, changes: [<uncommitted paths handed over>]}` |
 | `run_started` | as now | `trigger: "send_back"` |
 
-The text is stored once, in that event. The event and the row of the new run are written in one transaction, so a server that dies between them leaves both or neither. `reviewed_runs` counts `send_back` as it counts `reviewed`.
+The text is stored once, in that event. The event, the row of the new run and its `pr_created` are written in one transaction, so a server that dies between them leaves all or none.
 
 ```python
-# runs/store.py
-def findings_given(self, run) -> str | None: ...     # the text of the send_back event of run["sent_back_from"], for this run
+# runs/runner/sent_back.py
+FINDINGS_FIX = "findings_fix"
+def derive(pipeline: Pipeline) -> Pipeline | None: ...        # section 4; None when the pipeline has no `on_findings` write stage
+def with_findings(task: Task, text: str) -> Task: ...         # the task with the criterion of B4 added last; not stored in the snapshot
 
 # runs/runner/gates.py
-def send_back(self, run_id: str, text: str) -> dict: ...     # {"run_id"} or {"refused", "message"}, as dispatch
+def send_back(self, run_id: str, text: str, keep_changes: bool = False) -> dict: ...     # {"run_id"} or {"refused", "message", "changes"?}
 ```
+
+`Runner.context(run)` is the one place that gives a run its task and pipeline; for a run with `sent_back_from` it applies both functions. `run_view` finds its pipeline by itself today and uses `context` instead. A stage named `findings_fix` in the config is refused by `config.py`.
 
 ## 4. The stages of a sent-back run
 
-The order comes from the pipeline and is computed, not configured. For `deliver`:
+For `deliver`:
 
-| Position | Stage | Runs |
+| Index | Stage | `when` |
 |---|---|---|
-| 1 | `fix`, with the owner's text as the findings | always |
-| 2 | `defect_review`, `criteria_check` | always |
-| 3 | `fix` | when 2 has findings or the tests fail |
-| 4 | `final_check` | after 3 |
+| 0 | `findings_fix`, with the owner's text | `always` |
+| 1, 2 | `defect_review`, `criteria_check` | `always` |
+| 3 | `fix` | `on_findings`: 1 or 2 has findings, or the tests fail |
+| 4 | `final_check` | `after_fix`: 3 ran |
 
-The tests run after each write stage, as now. `on_findings` and `after_fix` are judged on the rows after the opening fix, else the opening fix alone would make `final_check` run. The turn and time caps of the run are the pipeline's.
+In general: `findings_fix`, then every stage of the pipeline in its order except the write stages whose `when` is `always`. The tests run after each write stage, as now. The turn and time caps of the run are the pipeline's. A pipeline with no `on_findings` write stage, or whose output is not `pr`, cannot be sent back, and the page says so.
 
-A position (`next_stage`) is an index into the pipeline, and `fix` is there twice, so the opening fix has its own phase, `sent_back`, before `stages`. `RUN_PHASES` gains it, and `resume_point`, which checks that the stages that ran are the ones before the position, takes the opening fix as the first of them; a restart then goes on as for any other stage. A pipeline with no `on_findings` write stage cannot be sent back, and the page says so.
-
-An opening fix that makes no commit ends the run `checks_failed` with the note "the fix stage made no commit for the findings". It is not a pass: the findings are still open.
+When neither `findings_fix` nor `fix` made a commit, the run ends `checks_failed` with the note "no commit was made for the findings", also when the reviews pass: either the findings are still open or they were wrong, and the owner decides which.
 
 ## 5. The page and the API
 
-- An ended run that can be sent back has **Send back** beside **Reviewed**: a text field and a button. A refusal is shown with its reason and keeps the text.
-- `POST /api/runs/<id>/send_back {"text": "..."}`, at most 20,000 characters. The page, and any request with the server's token, sends back at once; a cross Origin is refused.
+- An ended run that can be sent back has **Send back** beside **Reviewed**: a text field and a button. A refusal is shown with its reason and keeps the text; one for uncommitted changes lists them and offers the choice of B7.
+- `POST /api/runs/<id>/send_back {"text": "...", "keep_changes": false}`, at most 20,000 characters. The page, and any request with the server's token, sends back at once; a cross Origin is refused.
+- `MAX_BODY` in `web/__init__.py` is 16,384 bytes, less than 20,000 characters can need. It becomes 262,144: twelve bytes for each character, the most that JSON's escapes take, and room for the rest. Request changes of a design has the same limit of 20,000 and the same fault.
 - Over MCP it is an action like `start_run`: the tool `send_back_run` proposes it, and nothing happens until the owner confirms it on the page, where the text is shown in full. The gates are checked again at the confirmation.
 - The drawer of the new run says "sent back from run <id>" and shows the text.
 
@@ -96,8 +103,8 @@ An opening fix that makes no commit ends the run `checks_failed` with the note "
 
 | Piece | Content | Checked by |
 |---|---|---|
-| B-1 | The columns, `send_back` with its gates and its route, the opening fix and the stage order | Runner tests: every refusal of B5 and B6; the order of section 4; a server that dies in the opening fix goes on; no commit gives `checks_failed`. Route tests: a cross Origin, an unknown run, a refusal |
-| B-2 | The end: `start_commit`, the pull request comment, the draft marked ready, the child of a workflow | Runner tests with the fake `gh` |
-| B-3 | The button, the text field, the drawer line, the MCP tool `send_back_run` | Page tests, a test that the tool only proposes, and a check in a browser |
+| B-1 | The columns, `derive` and `with_findings`, `send_back` with its gates and its route, the worktree (B1 to B7, B12), `pr_created` at the start, the pull request read again before the push (B10), `MAX_BODY` | Runner tests: every refusal of B5 and B6; the stage order; an answer, a usage-limit cut-off and a restart in `findings_fix`, and a restart before `criteria_check`, each with both reviews run after it; a removed worktree; a capped run with uncommitted changes; a merge during the run pushes nothing. Route tests: a cross Origin, an unknown run, a text of 20,000 characters |
+| B-2 | The end and what follows it (B8, B9, B11, B14): one wait per branch, the observer, the comment, draft and ready | Runner and scheduler tests with the fake `gh`: two send-backs count once; a run with no commit whose pull request is merged is seen as merged; a capped send-back names the reviews that did not run and makes the pull request a draft |
+| B-3 | The button, the text field, the choice of B7, the drawer line, the MCP tool `send_back_run` | Page tests, a test that the tool only proposes, and a check in a browser |
 
-Each piece is one ticket and one pull request. After B-1 and B-2 a send-back works through the API; B-3 puts it on the page. None is built yet.
+Each piece is one ticket and one pull request, in this order. After B-1 a send-back works through the API; B-3 puts it on the page. None is built yet.
