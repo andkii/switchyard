@@ -120,7 +120,7 @@ class Finishing(RunnerBase):
             notes.append("the run made no commits: no branch pushed, no pull request")
         elif back and not push and outcome in PR_OUTCOMES and not change:      # nothing to push, also when this step repeats after its own push: the run still belongs to its pull request
             pr_url = self.store.events(run_id, "pr_created")[-1]["data"]["url"]
-            pushed = commits or self.store.step_begun(run_id, "push")
+            pushed = self.store.step_begun(run_id, "push")        # a head that only moved (reset, pushed by the owner) is not this run's push
         if pushed and outcome in DRAFT_AFTER_PUSH:
             notes += self.set_pr_draft(project, run, DRAFT_AFTER_PUSH[outcome])
         self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change, "capped": capped})
@@ -163,9 +163,11 @@ class Finishing(RunnerBase):
     def send_back_comment(self, run, project, pipeline, done):
         lines = [f"run {run['id'][:8]}, which the owner's findings started, ended {done['outcome']}. "
                  "This comment replaces the record of the reviews in the description of this pull request."]
+        head = None
         try:
             remote = githost.find_rev(project.repo, f"refs/remotes/origin/{run['branch']}")
-            missing = remote is None or not githost.is_ancestor(project.repo, githost.rev(project.repo, f"refs/heads/{run['branch']}"), remote)
+            head = githost.rev(project.repo, f"refs/heads/{run['branch']}")
+            missing = remote is None or not githost.is_ancestor(project.repo, head, remote)
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": "send-back comment: remote branch", "error": str(err)}, run["id"])
             missing = True
@@ -173,14 +175,19 @@ class Finishing(RunnerBase):
             lines.append("Commits of the local branch may be missing from this pull request: what follows may be about commits it does not have.")
         lines += ["", "Findings sent back:", self.send_back_of(run)["text"], ""]
         capped = done.get("capped") or []
-        last = self.last_verdict(pipeline, self.store.stages(run["id"]))
-        if last:
+        found = self.verdict_row(pipeline, self.store.stages(run["id"]))
+        if found:
+            row, last = found
             lines.append("Last verdict: " + "; ".join(f"{c} {s}" for c, s, _ in last.lines))
             deferred = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings)
             lines.append("Deferred or open: " + ("; ".join(deferred) if deferred else "none"))
+            seen = next((e["data"].get("head") for e in self.store.events(run["id"], "stage_ended") if e["data"]["seq"] == row["seq"]), None)
+            if not capped and seen and head and seen != head:        # the notes of a capped run say it themselves
+                lines.append("That verdict is older than the last commits, and so not about them.")
         elif not capped:                    # the notes of a capped run say it themselves
             lines.append("No review gave a verdict.")
-        return "\n".join([*lines, *capped])
+        # why the run ended as it did; a failed push is left out (git's own words, and the missing commits are said above)
+        return "\n".join([*lines, *(n for n in done["notes"] if not n.startswith("push or pull request failed"))])
 
     def capped_notes(self, run, project, pipeline, stages, summary, head):
         """What a capped run did not do (docs/designs/usage-limit.md U10), for its pull request and its ticket comment: the cap, the stages that did

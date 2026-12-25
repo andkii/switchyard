@@ -3823,6 +3823,40 @@ class SendBack(Dying):
         self.assertEqual((third["outcome"], self.pr_calls("ready")), ("capped", []))
         self.assertIn("Stages that did not run", self.pr_calls("comment")[-1][2])
 
+    def test_a_head_that_moved_without_a_push_of_the_run_leaves_the_pull_request_as_it_is(self):
+        r = self.make()
+        first = self.finished(r)
+        self.is_draft(True)
+        original = r.step_publish
+
+        def owner_pushes_first(run, *args):        # the commit reaches the remote before the run's end looks
+            self.git(run["worktree"], "push", "-q", "origin", f"HEAD:{run['branch']}")
+            return original(run, *args)
+        r.step_publish = owner_pushes_first
+        second = self.back(r, first["id"])
+        self.assertEqual((second["outcome"], self.pr_calls("ready")), ("review_ready", []))
+
+    def test_the_comment_says_why_the_checks_failed(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"commit": False}))
+        self.assertEqual(self.back(r, first["id"])["outcome"], "checks_failed")
+        self.assertIn("no commit was made for the findings", self.pr_calls("comment")[-1][2])
+
+    def test_the_comment_says_when_the_verdict_is_older_than_the_last_commits(self):
+        r = self.make()
+        first = self.finished(r)
+        original, seen = r.send_back_comment, []
+
+        def keep(*args):
+            seen.append(args)
+            return original(*args)
+        r.send_back_comment = keep
+        second = self.back(r, first["id"])
+        self.assertNotIn("older than the last commits", self.pr_calls("comment")[-1][2])
+        self.commit(second["worktree"], "later.txt")
+        self.assertIn("older than the last commits", original(*seen[-1]))
+
     def test_a_host_that_refuses_the_draft_is_a_note(self):
         r = self.make()
         first = self.finished(r)
@@ -3912,6 +3946,8 @@ class SendBack(Dying):
         self.assertEqual(r.store.events(kind="pr_closed"), [])
         watcher.observe_prs(now + scheduler.OBSERVE_EVERY_S)
         self.assertEqual(sorted(e["run_id"] for e in r.store.events(kind="pr_closed")), sorted([first["id"], second["id"]]))
+        waits = [r.pilot(r.store.run(i), r.store.events(i))["review_seconds"] for i in (first["id"], second["id"])]
+        self.assertEqual((waits[0], waits[1] is None), (None, False))
 
     # --- the route (AC7) ---
 

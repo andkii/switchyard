@@ -152,7 +152,7 @@ class RunViews(RunnerBase):
         """The pilot measures of one run (workflow.md 5D.5): how it started, what the owner had to do, and how long review took."""
         closed = next((e["data"] for e in events if e["kind"] == "pr_closed"), None)
         review = None
-        if closed and run["ended_at"]:
+        if closed and run["ended_at"] and run["id"] not in self.store.superseded_runs():        # one wait for the merge, counted on the newest run
             at = next((e["at"] for e in events if e["kind"] == "pr_closed"), None)       # when the observer saw it
             try:                          # the PR's own merge or close time, when it was written: the observer may have been down or slow
                 at = int(datetime.datetime.fromisoformat(closed["at"].replace("Z", "+00:00")).timestamp())
