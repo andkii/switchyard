@@ -73,7 +73,9 @@ class Collector:
     def record_in(self, store):
         """Keep the failures in `store`. The sources it has as failing are taken as failing here too, so that the first good
         read after a restart is a recovery, and the same error met again is not a new event. What the store holds for a source
-        that is no longer configured is forgotten: added again later, its error is news."""
+        that is no longer configured is forgotten: added again later, its error is news.
+        If the store cannot say which were failing, every source is assumed to be: its first good read forgets its error,
+        and logs no recovery."""
         self.report = lambda kind, data: (store.source_failed(data["source"], data["error"]) if kind == "source_error"
                                           else store.failure(kind, data, throttle=True))
         self.recovered = store.source_recovered
@@ -93,6 +95,7 @@ class Collector:
     def note(self, key, error):
         """The result of one read of `key`: its error message, or None. Reported by transition, not by round (observability.md 4.6):
         a `source_error` when the message is new or has changed, an INFO line and no event when the key succeeds again.
+        No line is logged for a key that was only assumed to be failing, because the store could not be read at start.
         A message that was not stored (the throttle held it back, or the write failed) is reported again at the next round.
         A recovery that was not stored is written before any later error of the key is reported.
         Not to be called while holding `cond`: the report writes the store, whose writes call `poke`."""
