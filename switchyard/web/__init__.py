@@ -338,9 +338,11 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
             return refusal
         usage = self.server.collector.config.usage
         _, state = self.server.collector.snapshot()
-        for r in state["usage"]:
-            if (r["agent"] == "claude" and time.time() - r["observed_at"] <= usage.max_age_s
-                    and r["used_pct"] >= usage.ceiling_pct[r["window"]]):
+        fresh = [r for r in state["usage"] if r["agent"] == "claude" and time.time() - r["observed_at"] <= usage.max_age_s]
+        if runner is not None:
+            fresh = runner.without_set_aside("claude", fresh)
+        for r in fresh:
+            if r["used_pct"] >= usage.ceiling_pct[r["window"]]:
                 return f"claude {r['window']} usage {r['used_pct']:g}% is at or over the ceiling {usage.ceiling_pct[r['window']]:g}%"
         return None
 

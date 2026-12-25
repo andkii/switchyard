@@ -2791,6 +2791,94 @@ class UsageLimit(Dying):
         self.assertEqual([e["data"] for e in r.store.events(run_id, "owner_action")], [{"action": "try_now", "agent": "claude"}])
         self.assertEqual(post(run_id), 409)                  # it waits no more
 
+    def test_a_restart_or_a_stop_does_not_come_between_the_wait_comment_and_its_mark(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
+        posting, release, post = threading.Event(), threading.Event(), tracker.comment
+        self.addCleanup(release.set)
+
+        def slow(command, project, ref, body):
+            post(command, project, ref, body)                # the tracker has accepted it; the mark is not written yet
+            if "waits for the" in body:
+                posting.set()
+                release.wait(20)
+        with mock.patch.object(tracker, "comment", slow):
+            r = self.make(clock=self.clock)
+            run_id = self.waiting(r)
+            self.assertTrue(posting.wait(20))
+            self.assertTrue(r.busy())
+            self.assertFalse(r.begin_restart())
+            stopping = threading.Thread(target=r.shutdown, daemon=True)
+            stopping.start()
+            stopping.join(0.3)
+            self.assertTrue(stopping.is_alive())             # it lets the comment be marked before the process goes
+            self.assertEqual(r.store.events(run_id, "limit_wait"), [])
+            release.set()
+            stopping.join(20)
+            self.assertFalse(stopping.is_alive())
+        self.assertEqual(len(r.store.events(run_id, "limit_wait")), 1)
+        r.join(run_id, 10)
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.waits(r2, run_id)
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+        self.assertEqual(len(self.waits_told()), 1)
+
+    def test_a_refused_wait_comment_is_not_marked_and_the_next_start_tries_again(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
+        tried, post = [], tracker.comment
+
+        def refuse(command, project, ref, body):
+            if "waits for the" in body:
+                tried.append(body)
+                raise tracker.TrackerError("down")
+            post(command, project, ref, body)
+        with mock.patch.object(tracker, "comment", refuse):
+            r = self.make(clock=self.clock)
+            run_id = self.waiting(r)
+            deadline = time.monotonic() + 20
+            while not r.store.events(run_id, "tracker_error"):
+                self.assertLess(time.monotonic(), deadline, r.store.events(run_id))
+                time.sleep(0.02)
+            time.sleep(0.3)                                  # several checks of the gate
+            self.assertEqual(len(tried), 1)
+            self.assertEqual(r.store.events(run_id, "limit_wait"), [])
+            self.assertIsNone(r.store.run(run_id)["ended_at"])
+            self.assertTrue(r.active[run_id].at_gate)
+            r.shutdown()
+            r.join(run_id, 10)
+        r2 = self.reopen(r, run_id, wait=0, clock=self.clock)
+        self.told(r2, run_id)
+        self.assertEqual(len(self.waits_told()), 1)
+        self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
+
+    def test_after_try_now_only_news_of_a_full_window_or_a_new_refusal_holds_again(self):
+        start = int(time.time())
+        r = self.make(clock=lambda: start)
+        r.store.clock = lambda: start
+        reset = start + 9000
+
+        def reading(printed):
+            r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": reset,
+                                    "source": "claude_rate_limit_event", "observed_at": printed, "printed_at": printed})
+
+        def limited():
+            r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": reset, "until": reset + 60})
+
+        reading(start)
+        limited()
+        r.store.event("owner_action", {"action": "try_now", "agent": "claude"})
+        self.assertEqual((r.limited("claude"), r.fresh_readings("claude"), r.usage_gate("claude")), (None, {}, None))
+        for resets_at, held in ((reset, False), (reset + 18000, True)):          # a status line: only a new window is news
+            with self.subTest(resets_at=resets_at):
+                line = {"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": resets_at, "source": "claude_statusline",
+                        "observed_at": start + 5}
+                r.collector = mock.Mock(snapshot=lambda line=line: (1, {"usage": [line]}))
+                self.assertEqual(r.usage_gate("claude") is not None, held)
+        r.collector = None
+        reading(start + 10)                                                      # printed after the press
+        self.assertIn("at or over the ceiling", r.usage_gate("claude"))
+        limited()                                                                # the stage was refused again
+        self.assertEqual(r.limited("claude"), {"window": "five_hour", "until": reset + 60})
+
 
 class Units(unittest.TestCase):
     def test_render_fills_placeholders_once_and_leaves_task_text_alone(self):

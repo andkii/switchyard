@@ -368,13 +368,14 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 self.event("dispatch_refused", {"gate": "usage", "stage": spec.name, "message": reason}, run_id)
                 refused_once = True
             if not told and not self.restarting:
-                told = self.tell_limit_wait(run)
+                told = self.tell_limit_wait(run, active)
             active.stop.wait(self.usage_wait_s)
 
-    def tell_limit_wait(self, run):
+    def tell_limit_wait(self, run, active):
         """One ticket comment for each wait at a usage limit (docs/designs/usage-limit.md U7): True when this wait needs no more telling. A wait is
         that of one stage row's `seq`, which the row keeps when a restart drops and remakes it; the event `limit_wait` says it was told. A comment
-        the tracker refused is not marked: the next start tries again."""
+        the tracker refused is not marked: the next start tries again. `active.telling` is held from before the comment until it is marked, so
+        neither a restart nor the server's orderly stop comes between the two and posts it twice."""
         run_id = run["id"]
         rows = self.store.stages(run_id)
         wait = self.limit_wait(run_id, rows[-1] if rows else None)
@@ -388,9 +389,16 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             LOG.warn(f"the ticket was not told of the wait: {run['project']!r} is not a project of the config", run=run_id)
             return True
         until = time.strftime("%Y-%m-%d %H:%M", time.localtime(wait["until"]))
-        if self.tracker_step(project, run_id, "comment usage limit wait", tracker.comment, run["task_ref"],
-                             f"Switchyard: run {run_id[:8]} {wait['text']}, until {until}."):
-            self.event("limit_wait", {"seq": seq, "agent": wait["agent"], "window": wait["window"], "until": wait["until"]}, run_id)
+        with self.start_lock:           # `begin_restart` and `shutdown` take it too: they see `telling` held, or this sees that they came first
+            if active.stop.is_set() or self.restarting:
+                return False
+            active.telling.acquire()
+        try:
+            if self.tracker_step(project, run_id, "comment usage limit wait", tracker.comment, run["task_ref"],
+                                 f"Switchyard: run {run_id[:8]} {wait['text']}, until {until}."):
+                self.event("limit_wait", {"seq": seq, "agent": wait["agent"], "window": wait["window"], "until": wait["until"]}, run_id)
+        finally:
+            active.telling.release()
         return True
 
     def open_private(self, path):
