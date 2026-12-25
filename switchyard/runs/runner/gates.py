@@ -368,6 +368,9 @@ class Gates(RunnerBase):
         if run["workflow_id"] and not run["plan_id"]:
             raise Refused("pipeline", "a design run is not sent back this way: use Request changes on the design page")
         if run["outcome"] == "design_change":
+            if run["workflow_id"] and self.store.require_workflow(run["workflow_id"])["state"] == "ready":        # it has no `rework` to send back from
+                raise Refused("outcome", "that run found that the design is wrong; its workflow is ready and stays so: the change it names is on "
+                                         "the ticket and the design pull request")
             raise Refused("outcome", "that run found that the design is wrong: use Send back to design on the design page")
         if not (run["outcome"] in PR_OUTCOMES or run["sent_back_from"] and run["outcome"] in ("failed", "stopped")):
             raise Refused("outcome", f"a run that ended {run['outcome']} cannot be sent back")
@@ -403,9 +406,11 @@ class Gates(RunnerBase):
 
     def gate_send_back_start(self, run, project, task, url, text, keep_changes):
         """Under `worktree_lock`: a slot, the branch as the new run takes it, then, under `lock` too, the run's row, the owner's action and
-        `pr_created` in one transaction. `lock` is not held while git works on the branch. For a child, the workflows' lock is held over
-        `gate_child` and the claim (B14); it is taken first, as a revision's dispatch takes it before `worktree_lock`."""
-        with self.workflows.lock if run["plan_id"] else contextlib.nullcontext(), self.worktree_lock:
+        `pr_created` in one transaction. `lock` is not held while git works on the branch. For a child, the workflows' two locks are held over
+        `gate_child` and the claim (B14): the owner's actions take `lock`, the move to `rework` at a sibling's end takes `rework_lock`. They are
+        taken first, as a revision's dispatch takes `lock` before `worktree_lock`."""
+        flows = [self.workflows.lock, self.workflows.rework_lock] if run["plan_id"] else [contextlib.nullcontext()] * 2
+        with flows[0], flows[1], self.worktree_lock:
             self.gate_newest(run)                       # a second send-back of the run stops here, before it touches the branch
             self.gate_child(run)
             with self.lock:

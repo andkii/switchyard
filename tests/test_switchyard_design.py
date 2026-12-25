@@ -733,13 +733,46 @@ class Children(DesignBase):
         original, held = self.r.store.start_run, []
 
         def start_run(*args, **kw):
-            held.append(self.flows.lock.locked())
+            held.append((self.flows.lock.locked(), self.flows.rework_lock.locked()))
             return original(*args, **kw)
         self.r.store.start_run = start_run
         out = self.r.send_back(first, "Again")
         self.r.join(out["run_id"], 60)
-        self.assertEqual(held, [True])
-        self.assertFalse(self.flows.lock.locked())
+        self.assertEqual(held, [(True, True)])
+        self.assertFalse(self.flows.lock.locked() or self.flows.rework_lock.locked())
+
+    def test_a_siblings_design_change_waits_until_the_child_is_claimed(self):
+        wid, first = self.ran_child()
+        sibling = dict(self.r.store.run(first), plan_id="S2")
+        ending = threading.Thread(target=self.flows.on_child_end, args=(sibling, "design_change", "the table is gone"))
+        original, seen = self.r.store.start_run, []
+
+        def start_run(*args, **kw):
+            ending.start()                  # the sibling ends between the check of the workflow and the claim
+            ending.join(0.5)
+            seen.append((ending.is_alive(), self.state(wid)["state"]))
+            return original(*args, **kw)
+        self.r.store.start_run = start_run
+        out = self.r.send_back(first, "Again")
+        ending.join(30)
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(seen, [(True, "implementing")])
+        self.assertEqual(self.state(wid)["state"], "rework")
+
+    def test_a_sent_back_child_of_a_ready_workflow_that_finds_the_design_wrong_says_so(self):
+        wid, first = self.ran_child()
+        self.r.store.transition(wid, "ready", "switchyard", "forced", expect="implementing")
+        self.behavior({"fix": {"text": CHANGE}, "review": {"text": PASS}})
+        again = self.r.send_back(first, "Again")["run_id"]
+        self.r.join(again, 60)
+        self.assertEqual((self.r.store.run(again)["outcome"], self.state(wid)["state"]), ("design_change", "ready"))
+        calls = [c["argv"] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
+        self.assertTrue(any("needs a design change (the workflow was already ready)" in c[-1] for c in calls))
+        self.assertTrue(any("may be missing" in c[-1] for c in calls))        # the commit of a design change is not pushed
+        self.assertTrue(any("needs a design change" in body for body in self.comments("1")))        # the design's ticket
+        refused = self.r.send_back(again, "Once more")
+        self.assertEqual((refused.get("refused"), "stays so" in refused["message"], "Send back to design" in refused["message"]),
+                         ("outcome", True, False))
 
     def test_a_child_whose_sent_back_run_failed_counts_as_merged(self):
         wid, first = self.ran_child()
@@ -750,7 +783,8 @@ class Children(DesignBase):
         self.assertEqual(self.r.store.run(again)["outcome"], "failed")
         self.child_pr("MERGED")
         scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh).observe_prs(time.time())
-        self.assertEqual(sorted(e["run_id"] for e in self.r.store.events(kind="pr_closed")), sorted([first, again]))
+        closed = [e["run_id"] for e in self.r.store.events(kind="pr_closed") if self.r.store.run(e["run_id"])["plan_id"] == "S1"]
+        self.assertEqual(sorted(closed), sorted([first, again]))        # the fake `gh` says MERGED of every branch, the design's too
         self.behavior({"author": {"touch": ["second.txt"]}, "review": {"text": PASS + SCORES}})
         second = self.flows.run_child(wid, "S2")
         self.r.join(second["run_id"], 60)

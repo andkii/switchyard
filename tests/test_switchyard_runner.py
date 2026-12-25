@@ -115,6 +115,10 @@ elif sys.argv[1:3] == ["api", "user"]:
 elif sys.argv[1:3] == ["pr", "view"]:
     path = os.path.join(here, "view.json")
     print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
+elif sys.argv[1:3] == ["pr", "comment"]:
+    path = os.path.join(here, "comment-error.txt")
+    if os.path.exists(path):
+        sys.stderr.write(open(path).read()); sys.exit(1)
 elif sys.argv[1:3] == ["pr", "ready"]:
     path = os.path.join(here, "ready-error.txt")
     if os.path.exists(path):
@@ -3810,9 +3814,9 @@ class SendBack(Dying):
         r = self.make()
         first = self.finished(r)
         self.is_draft(True)
-        self.behavior(dict(self.passing, review={"text": FAIL}))
+        self.behavior(dict(self.passing, review={"text": FAIL}, criteria={"text": FAIL}))        # the final check reads with the criteria prompt
         second = self.back(r, first["id"])
-        self.assertEqual(second["outcome"], "checks_failed")
+        self.assertEqual((second["outcome"], self.pr_calls("ready")), ("checks_failed", []))
         self.is_draft(False)
         self.behavior(dict(self.passing, fix={"commit": False}, review=TURN_CAPPED))
         third = self.back(r, second["id"])                                  # capped with nothing to push
@@ -3831,6 +3835,83 @@ class SendBack(Dying):
         self.assertIn("drafts are not supported", self.comments("1")[-1])
         self.assertIn("Stages that did not run", self.pr_calls("comment")[-1][2])
         self.assertEqual([e["data"]["what"] for e in r.store.events(run["id"], "git_error")], ["pull request draft"])
+
+    def test_a_comment_the_host_refuses_is_a_note_of_the_ticket(self):
+        r = self.make()
+        first = self.finished(r)
+        with open(os.path.join(self.bin, "comment-error.txt"), "w") as f:
+            f.write("comments are locked\n")
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "review_ready")
+        for words in ("could not be posted on the pull request", "comments are locked"):
+            self.assertIn(words, self.comments("1")[-1])
+        self.assertEqual([e["data"]["what"] for e in r.store.events(run["id"], "git_error")], ["send-back comment"])
+
+    def test_a_restart_after_the_push_still_makes_the_pull_request_a_draft(self):
+        r = self.make()
+        first = self.finished(r)
+        self.commit(first["worktree"], "owner.txt")        # not on the remote, and not made by the sent-back run
+        self.is_draft(False)
+        self.behavior(dict(self.passing, fix={"commit": False}, review=TURN_CAPPED))
+        self.die_at(r, "publish", before_record=True)      # pushed, the step not recorded: the repeat finds nothing left to push
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        r.join(run_id, 30)
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), r.store.run(run_id)["start_commit"])
+        os.unlink(os.path.join(self.bin, "gh.jsonl"))
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "capped")
+        self.assertEqual(self.pr_calls("ready"), [["7", "--undo"]])
+
+    def test_a_restart_between_the_comment_and_its_record_posts_it_again_and_says_so(self):
+        r = self.make()
+        first = self.finished(r)
+        self.die_at(r, "pr_comment", before_record=True)
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        r.join(run_id, 30)
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        once, again = (call[2] for call in self.pr_calls("comment"))
+        self.assertNotIn("Repeated after a restart", once)
+        self.assertIn("Repeated after a restart", again)
+
+    def test_the_comment_says_when_commits_may_be_missing_from_the_pull_request(self):
+        r = self.make()
+        first = self.finished(r)
+        original = r.send_back_comment
+
+        def unreadable(*args):
+            with mock.patch.object(githost, "find_rev", side_effect=githost.GitHostError("unreadable")):
+                return original(*args)
+        r.send_back_comment = unreadable
+        second = self.back(r, first["id"])
+        self.assertIn("may be missing", self.pr_calls("comment")[-1][2])
+        r.send_back_comment = original
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        third = self.back(r, second["id"])
+        self.assertEqual(third["outcome"], "failed")
+        self.assertIn("may be missing", self.pr_calls("comment")[-1][2])
+
+    def test_a_merge_is_recorded_on_every_run_of_the_branch_or_on_none(self):
+        r = self.make()
+        first = self.finished(r)
+        second = self.back(r, first["id"])
+        self.pr("MERGED")
+        original, written = r.store.event, []
+
+        def event(kind, *args, **kw):
+            if kind == "pr_closed":
+                if written:
+                    raise store.StoreError("disk full")
+                written.append(kind)
+            return original(kind, *args, **kw)
+        watcher, now = scheduler.Scheduler(r.config, r, None, gh=r.gh), time.time()
+        with mock.patch.object(r.store, "event", event):
+            with self.assertRaisesRegex(store.StoreError, "disk full"):
+                watcher.observe_prs(now)
+        self.assertEqual(r.store.events(kind="pr_closed"), [])
+        watcher.observe_prs(now + scheduler.OBSERVE_EVERY_S)
+        self.assertEqual(sorted(e["run_id"] for e in r.store.events(kind="pr_closed")), sorted([first["id"], second["id"]]))
 
     # --- the route (AC7) ---
 

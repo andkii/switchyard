@@ -144,8 +144,8 @@ class Finishing(RunnerBase):
 
     def step_pr_comment(self, run, project, task, pipeline, outcome, summary):
         """A sent-back run's one comment on its pull request (docs/designs/send-back.md B11): the title and the body may hold the owner's edits and
-        stay. At-least-once, as the ticket's summary is."""
-        run_id = run["id"]
+        stay. At-least-once, as the ticket's summary is. A comment the host refuses is a note of that summary."""
+        run_id, notes = run["id"], []
         if run["sent_back_from"]:
             repeated = self.store.begin_step(run_id, "pr_comment")
             body = self.send_back_comment(run, project, pipeline, self.published(run_id))
@@ -156,7 +156,9 @@ class Finishing(RunnerBase):
                 githost.pr_comment(project.repo, number, body, command=self.gh)
             except githost.GitHostError as err:
                 self.store.failure("git_error", {"what": "send-back comment", "error": str(err)}, run_id)
-        self.store.done_step(run_id, "pr_comment")
+                notes.append("the comment about this run could not be posted on the pull request, whose description still holds the earlier record "
+                             f"of the reviews: {err}")
+        self.store.done_step(run_id, "pr_comment", {"notes": notes})
 
     def send_back_comment(self, run, project, pipeline, done):
         lines = [f"run {run['id'][:8]}, which the owner's findings started, ended {done['outcome']}. "
@@ -260,7 +262,8 @@ class Finishing(RunnerBase):
         """The summary as an event and a tracker comment: at-least-once. A repeat after a restart says so in the comment, since the first may have been posted."""
         run_id, done = run["id"], self.published(run["id"])
         repeated = self.store.begin_step(run_id, "summary")
-        body = self.summary_comment(run, project, task, pipeline, self.store.stages(run_id), done["outcome"], done["pr_url"], done["notes"], summary)
+        notes = done["notes"] + (self.store.step_data(run_id, "pr_comment") or {}).get("notes", [])        # none for a run whose end began before the step had data
+        body = self.summary_comment(run, project, task, pipeline, self.store.stages(run_id), done["outcome"], done["pr_url"], notes, summary)
         if repeated:
             body += "\n(Repeated after a restart of Switchyard: the first copy of this comment may also be there.)"
         self.event("run_summary", {"body": body}, run_id)
