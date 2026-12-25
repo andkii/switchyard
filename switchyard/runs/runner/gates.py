@@ -75,14 +75,20 @@ class Gates(RunnerBase):
         """{window, until} of the usage-limit refusal `agent` still waits out, else None (docs/designs/usage-limit.md U2 to U4). A `stage_limited`
         of the agent is in force until its `until`, or until a newer reading of its window is under 100 %; readings of any age count. Of several
         in force (runs refused side by side, in different windows) the latest `until` is the one waited for."""
+        def lifts(reading, event):
+            if reading is None or reading["used_pct"] >= 100:
+                return False
+            if "printed_at" in reading:
+                return reading["printed_at"] > event["at"]
+            # a status line stamps its file when it is drawn, over figures of the session's last answer: only a new window is news there
+            return reading["observed_at"] > event["at"] and reading["resets_at"] > (event["data"].get("resets_at") or 0)
         now = self.clock()
         ahead = [e for e in self.store.events(kind="stage_limited", limit=200) if e["data"].get("agent") == agent and e["data"]["until"] > now]
         if not ahead:
             return None
         readings, held = self.usage_readings(agent), []
         for event in ahead:
-            reading = readings.get(event["data"]["window"])
-            if reading is None or reading.get("printed_at", reading["observed_at"]) <= event["at"] or reading["used_pct"] >= 100:
+            if not lifts(readings.get(event["data"]["window"]), event):
                 held.append(event["data"])
         if not held:
             return None

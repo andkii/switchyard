@@ -2651,6 +2651,17 @@ class UsageLimit(Dying):
         reading(85, start - 200)                           # an older one stored last does not hide it
         self.assertIsNone(r.limited("claude"))
 
+    def test_a_status_line_figure_ends_the_wait_only_with_a_new_window(self):
+        start = int(time.time())
+        r = self.make(clock=lambda: start + 60)
+        r.store.clock = lambda: start
+        r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": start + 9940, "until": start + 10000})
+        for resets_at, held in ((start + 9940, True), (start + 9940 + 18000, False)):
+            with self.subTest(resets_at=resets_at):
+                usage = [{"agent": "claude", "window": "five_hour", "used_pct": 99.0, "resets_at": resets_at, "source": "claude_statusline", "observed_at": start + 30}]
+                r.collector = mock.Mock(snapshot=lambda usage=usage: (1, {"usage": usage}))
+                self.assertEqual(r.limited("claude") is not None, held)
+
     def test_a_refusal_the_same_stage_recovered_from_is_no_refusal(self):
         def event(status, window, **windows):
             return json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": window, "resetsAt": 2_000_000_000,
