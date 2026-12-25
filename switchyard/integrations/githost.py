@@ -292,6 +292,17 @@ def prs_of_branch(repo, branch, command="gh"):
     return data
 
 
+def set_draft(repo, number, draft, command="gh"):
+    """`gh pr ready <number>`, with `--undo` to make the PR a draft (docs/designs/send-back.md B11); a GitHostError when the host refuses."""
+    try:
+        proc = subprocess.run([command, "pr", "ready", str(int(number)), *(["--undo"] if draft else [])],
+                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh pr ready: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr ready: exit {proc.returncode}: {_said(proc.stderr, 200)}")
+
+
 SWITCHYARD_MARK = "<!-- switchyard -->"
 
 

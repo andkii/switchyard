@@ -115,6 +115,10 @@ elif sys.argv[1:3] == ["api", "user"]:
 elif sys.argv[1:3] == ["pr", "view"]:
     path = os.path.join(here, "view.json")
     print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
+elif sys.argv[1:3] == ["pr", "ready"]:
+    path = os.path.join(here, "ready-error.txt")
+    if os.path.exists(path):
+        sys.stderr.write(open(path).read()); sys.exit(1)
 elif sys.argv[1:3] == ["pr", "list"]:
     path = os.path.join(here, "probe-error.txt")
     if "--limit" in sys.argv and "--head" not in sys.argv and os.path.exists(path):     # the dispatch gate's read only
@@ -3703,6 +3707,130 @@ class SendBack(Dying):
         with mock.patch.object(githost, "remove_worktree", remove):
             self.assertIn("removed", r.remove_worktree(first["id"]))
         self.assertEqual(seen, [True])
+
+    # --- one wait per branch, the observer (B8, B9) ---
+
+    def awaiting(self, r):
+        return [run["id"] for run in scheduler.Scheduler(r.config, r, None, gh=r.gh).awaiting_runs(time.time())[1]]
+
+    def test_a_branch_sent_back_twice_waits_once_for_its_newest_run_however_it_ended(self):
+        r = self.make()
+        first = self.finished(r)
+        second = self.back(r, first["id"])
+        self.behavior(dict(self.passing, review={"exit": 1}))
+        third = self.back(r, second["id"])
+        self.assertEqual(third["outcome"], "failed")
+        self.assertEqual(self.awaiting(r), [third["id"]])
+        views = {v["id"]: (v["superseded"], v["sent_back_from"]) for v in r.runs_of_task("ex", "1")}
+        self.assertEqual(views, {first["id"]: (True, None), second["id"]: (True, first["id"]), third["id"]: (False, second["id"])})
+
+    def test_a_run_that_was_sent_back_waits_no_more_while_the_new_run_works(self):
+        r = self.make()
+        first = self.finished(r)
+        self.assertEqual(self.awaiting(r), [first["id"]])
+        self.behavior(dict(self.passing, fix={"sleep": 30}))
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        self.assertEqual(self.awaiting(r), [])
+        r.stop(run_id)
+        r.join(run_id, 20)
+        self.assertEqual((r.store.run(run_id)["outcome"], self.awaiting(r)), ("stopped", [run_id]))
+
+    def test_the_merge_is_recorded_on_every_ended_run_of_the_branch(self):
+        for how, behaviour, outcome in (("no commit", {"fix": {"commit": False}}, "checks_failed"), ("failed", {"review": {"exit": 1}}, "failed"),
+                                        ("stopped", {"fix": {"sleep": 30}}, "stopped")):
+            with self.subTest(how):
+                self.behavior(self.passing)
+                self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"])])
+                self.pr("CLOSED")                                     # no open pull request of an earlier subtest's branch is taken
+                r = self.make()
+                first = self.finished(r)
+                self.behavior(dict(self.passing, **behaviour))
+                run_id = r.send_back(first["id"], FOUND)["run_id"]
+                if how == "stopped":
+                    for _ in range(600):
+                        if any(s["status"] == "running" for s in r.store.stages(run_id)):
+                            break
+                        time.sleep(0.05)
+                    r.stop(run_id)
+                r.join(run_id, 30)
+                self.assertEqual(r.store.run(run_id)["outcome"], outcome)
+                self.assertEqual(r.merged_tasks(), {})
+                self.pr("MERGED")
+                scheduler.Scheduler(r.config, r, None, gh=r.gh).observe_prs(time.time())
+                self.assertEqual(sorted(e["run_id"] for e in r.store.events(kind="pr_closed")), sorted([first["id"], run_id]))
+                self.assertEqual(r.merged_tasks(), {"ex/1": True})
+
+    # --- the comment, draft and ready (B11) ---
+
+    def pr_calls(self, what):
+        return [c["argv"][2:] for c in self.gh_calls() if c["argv"][:2] == ["pr", what]]
+
+    def is_draft(self, draft):
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            json.dump({"state": "OPEN", "isDraft": draft}, f)
+
+    def test_the_run_adds_one_comment_and_leaves_the_title_and_the_body(self):
+        r = self.make()
+        first = self.finished(r)
+        self.assertEqual(self.pr_calls("comment"), [])
+        run = self.back(r, first["id"])
+        ((number, _, body),) = self.pr_calls("comment")
+        self.assertEqual(number, "7")
+        for words in ("<!-- switchyard -->", f"run {run['id'][:8]}", "ended review_ready", "replaces the record of the reviews", FOUND,
+                      "Last verdict: AC1 PASS; AC2 PASS", "Deferred or open: none"):
+            self.assertIn(words, body)
+        self.assertNotIn("Stages that did not run", body)
+        self.assertNotIn("may be missing", body)
+        self.assertEqual(self.pr_calls("edit"), [])
+
+    def test_a_capped_send_back_says_what_did_not_run_and_makes_the_pull_request_a_draft(self):
+        r = self.make()
+        first = self.finished(r)
+        self.is_draft(False)
+        self.behavior(dict(self.passing, review=TURN_CAPPED))
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "capped")
+        ((_, _, body),) = self.pr_calls("comment")
+        self.assertIn("ended capped", body)
+        self.assertIn("Cap reached: ", body)
+        self.assertIn("Stages that did not run: criteria_check, fix (runs only on findings), final_check (runs only after a fix)", body)
+        self.assertEqual(self.pr_calls("ready"), [["7", "--undo"]])
+
+    def test_a_review_ready_send_back_makes_a_draft_ready_and_leaves_a_ready_one(self):
+        r = self.make()
+        first = self.finished(r)
+        self.is_draft(False)
+        second = self.back(r, first["id"])
+        self.assertEqual((second["outcome"], self.pr_calls("ready")), ("review_ready", []))
+        self.is_draft(True)
+        self.assertEqual(self.back(r, second["id"])["outcome"], "review_ready")
+        self.assertEqual(self.pr_calls("ready"), [["7"]])
+
+    def test_another_outcome_or_no_push_leaves_the_pull_request_as_it_is(self):
+        r = self.make()
+        first = self.finished(r)
+        self.is_draft(True)
+        self.behavior(dict(self.passing, review={"text": FAIL}))
+        second = self.back(r, first["id"])
+        self.assertEqual(second["outcome"], "checks_failed")
+        self.is_draft(False)
+        self.behavior(dict(self.passing, fix={"commit": False}, review=TURN_CAPPED))
+        third = self.back(r, second["id"])                                  # capped with nothing to push
+        self.assertEqual((third["outcome"], self.pr_calls("ready")), ("capped", []))
+        self.assertIn("Stages that did not run", self.pr_calls("comment")[-1][2])
+
+    def test_a_host_that_refuses_the_draft_is_a_note(self):
+        r = self.make()
+        first = self.finished(r)
+        with open(os.path.join(self.bin, "ready-error.txt"), "w") as f:
+            f.write("drafts are not supported on this plan\n")
+        self.behavior(dict(self.passing, review=TURN_CAPPED))
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "capped")
+        self.assertIn("could not be made a draft", self.comments("1")[-1])
+        self.assertIn("drafts are not supported", self.comments("1")[-1])
+        self.assertIn("Stages that did not run", self.pr_calls("comment")[-1][2])
+        self.assertEqual([e["data"]["what"] for e in r.store.events(run["id"], "git_error")], ["pull request draft"])
 
     # --- the route (AC7) ---
 

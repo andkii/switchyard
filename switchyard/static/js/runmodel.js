@@ -57,12 +57,13 @@ function newestRuns(runs) {
   /** @param {Run} r */
   const below = r => (runs || []).filter(x => x.task_ref && taskKey(x) === taskKey(r) && x.started_at < r.started_at).sort((a, b) => b.started_at - a.started_at);
   return {superseded: r => !!r.task_ref && readable.has(taskKey(r)) && readable.get(taskKey(r)).started_at > r.started_at,
-          /** the runs the row of `r` stands for, newest first: those before it, when it is the run to read */
-          earlier: r => (r.outcome === "review_ready" && r.task_ref ? below(r) : [])};
+          /** the runs the row of `r` stands for, newest first: those before it when it is the run to read, else those of its branch it was sent back from */
+          earlier: r => (!r.task_ref ? [] : r.outcome === "review_ready" ? below(r) : r.sent_back_from ? below(r).filter(x => x.superseded && x.branch === r.branch) : [])};
 }
 
 // A run that ended badly waits until the owner marks it reviewed, or its task has a merged pull request (the observer saw it).
-const endedBadly = (r, st) => r.status === "ended" && BAD_OUTCOME.has(r.outcome) && !r.reviewed && !taskMerged(r, st);
+// A sent-back run that was stopped is one too: it is what its branch waits with (send-back.md B8).
+const endedBadly = (r, st) => r.status === "ended" && (BAD_OUTCOME.has(r.outcome) || (r.outcome === "stopped" && !!r.sent_back_from)) && !r.reviewed && !taskMerged(r, st);
 
 // The runs Needs you lists: the ones that wait for an answer or ended badly, and the finished ones not yet read; the newest run of each task only.
 /**
@@ -71,8 +72,8 @@ const endedBadly = (r, st) => r.status === "ended" && BAD_OUTCOME.has(r.outcome)
  */
 export function needsRuns(st, show) {
   const newest = newestRuns(st.runs);
-  return {newest, runs: (st.runs || []).filter(r => show(r.project) && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || endedBadly(r, st))),
-          finished: (st.runs || []).filter(r => isFinished(r, st) && show(r.project) && !newest.superseded(r))};
+  return {newest, runs: (st.runs || []).filter(r => show(r.project) && !r.superseded && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || endedBadly(r, st))),
+          finished: (st.runs || []).filter(r => isFinished(r, st) && !r.superseded && show(r.project) && !newest.superseded(r))};
 }
 
 /**

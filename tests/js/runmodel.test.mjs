@@ -74,6 +74,22 @@ test("a design run is not a row once its design left designing and revising", ()
   assert.deepEqual(ids(needsRuns(snap([settled, open]), all).finished), [open.id]);
 });
 
+test("a branch is listed once, for the newest run with its pull request, however a sent-back run ended", () => {
+  for (const outcome of ["review_ready", "checks_failed", "capped", "failed", "stopped", "design_change"]) {
+    const first = run({superseded: true, branch: "b"}), second = run({superseded: true, branch: "b", outcome: "checks_failed", sent_back_from: first.id});
+    const third = run({branch: "b", outcome, sent_back_from: second.id});
+    const out = needsRuns(snap([first, second, third]), all);
+    assert.deepEqual([...ids(out.runs), ...ids(out.finished)], [third.id], outcome);
+    assert.deepEqual(ids(out.newest.earlier(third)), [second.id, first.id], outcome);      // the runs it took the place of are still listed
+  }
+});
+
+test("a run that was sent back is not listed while the new run works, and a stopped ordinary run is not listed either", () => {
+  const first = run({superseded: true}), second = run({status: "running", outcome: null, sent_back_from: first.id}), stopped = run({task_ref: "t2", outcome: "stopped"});
+  const out = needsRuns(snap([first, second, stopped]), all);
+  assert.deepEqual([...out.runs, ...out.finished], []);
+});
+
 test("a run that failed or waits for an answer is listed; a running one is not", () => {
   const failed = run({outcome: "failed"}), waiting = run({task_ref: "t2", status: "waiting", outcome: null}), running = run({task_ref: "t3", status: "running", outcome: null});
   assert.deepEqual(ids(needsRuns(snap([failed, waiting, running]), all).runs), [failed.id, waiting.id]);

@@ -212,13 +212,15 @@ class Scheduler:
             self.write_state(unreported="")
 
     def awaiting_runs(self, now):
-        """Runs that wait for the owner: asking, or ended with a PR that has no `pr_closed` event, ended less than 30 days ago."""
+        """Runs that wait for the owner: asking, or ended with a PR that has no `pr_closed` event, ended less than 30 days ago. A branch waits once,
+        for its newest run with a PR; a sent-back run's counts however it ended (docs/designs/send-back.md B8)."""
         waiting = [r for r in self.store.runs(active_only=True) if r["id"] not in self.runner.active and self.runner.waiting_run(r["id"])]
         closed = {e["run_id"] for e in self.store.events(kind="pr_closed")}
         opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
+        superseded = self.store.superseded_runs()
         pr_runs = [r for r in self.store.recent_ended(10000)
-                   if r["outcome"] in PR_OUTCOMES and r["id"] in opened and r["id"] not in closed
-                   and now - r["ended_at"] < AWAIT_DAYS * DAY_S]
+                   if (r["outcome"] in PR_OUTCOMES or r["sent_back_from"]) and r["id"] in opened and r["id"] not in closed
+                   and r["id"] not in superseded and now - r["ended_at"] < AWAIT_DAYS * DAY_S]
         return waiting, pr_runs
 
     def observe_prs(self, now):
@@ -240,7 +242,12 @@ class Scheduler:
                 at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
                 bases = [p.get("baseRefName") for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
                 base = project.default_branch if project.default_branch in bases else next(iter(bases), None)
-                self.store.event("pr_closed", {"state": "MERGED" if merged else "CLOSED", "at": at, "base": base}, run["id"])
+                data = {"state": "MERGED" if merged else "CLOSED", "at": at, "base": base}
+                told = {e["run_id"] for e in self.store.events(kind="pr_closed")}
+                with self.store.transaction():          # every ended run of the branch, all or none: the one looked at is not looked at again (B9)
+                    for other in self.store.runs_of_branch(run["project"], run["branch"]):
+                        if other["ended_at"] and other["id"] not in told:
+                            self.store.event("pr_closed", data, other["id"])
         if not due:                 # nothing was looked at this tick: the last answer stands
             return
         self.observer_error = "; ".join(errors) or None

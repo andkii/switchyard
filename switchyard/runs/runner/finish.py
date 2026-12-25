@@ -18,7 +18,9 @@ NOT_ALWAYS = {"on_findings": " (runs only on findings)", "after_fix": " (runs on
 # The steps of the end of a run, in order (docs/designs/durable-runs.md R4). Each is recorded in `run_steps` when it is done and skipped when
 # it is recorded: a restart in the middle of the end goes on from the first step with no record. A step does what its name says and, for a
 # step that does not apply to the run's output, nothing; `step_<name>` is its method.
-END_STEPS = ("publish", "reviews", "proposals", "summary", "state_in_review", "audit", "end")
+END_STEPS = ("publish", "reviews", "pr_comment", "proposals", "summary", "state_in_review", "audit", "end")
+# docs/designs/send-back.md B11: what a sent-back run that pushed makes of its pull request, by its outcome (True: a draft); any other leaves it as it is
+DRAFT_AFTER_PUSH = {"capped": True, "review_ready": False}
 
 
 class Finishing(RunnerBase):
@@ -82,7 +84,8 @@ class Finishing(RunnerBase):
             except githost.GitHostError as err:
                 self.store.failure("git_error", {"what": "finish: remote branch", "error": str(err)}, run_id)
                 push = True
-        capped = self.capped_notes(run, project, pipeline, stages, summary, head) if outcome == "capped" and pipeline.output == "pr" and (commits or push or change) else []
+        capped = self.capped_notes(run, project, pipeline, stages, summary, head) if outcome == "capped" and pipeline.output == "pr" and (commits or push or change or back) else []
+        pushed = False        # of a sent-back run: whether its push is on the pull request (B11)
         notes += capped
         if pipeline.output == "design":
             outcome, pr_url, design, more = self.finish_design(run, project, task, pipeline, outcome, stages, dirty, commits)
@@ -102,7 +105,10 @@ class Finishing(RunnerBase):
                     outcome = "failed"
                     self.event("run_error", {"error": "the pull request is no longer open: nothing was pushed"}, run_id)
                 else:
+                    if back:
+                        self.store.begin_step(run_id, "push")        # a repeat of this step may find nothing left to push
                     githost.push_branch(project.repo, run["branch"], project.default_branch)
+                    pushed = back
                     pr_url = self.ensure_pr(project, run, lambda: self.pr_title(project, run, task),
                                             self.pr_body(run, project, task, pipeline, stages, outcome, capped), draft=outcome == "capped")
             except githost.GitHostError as err:
@@ -114,7 +120,65 @@ class Finishing(RunnerBase):
             notes.append("the run made no commits: no branch pushed, no pull request")
         elif back and not push and outcome in PR_OUTCOMES and not change:      # nothing to push, also when this step repeats after its own push: the run still belongs to its pull request
             pr_url = self.store.events(run_id, "pr_created")[-1]["data"]["url"]
-        self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change})
+            pushed = commits or self.store.step_begun(run_id, "push")
+        if pushed and outcome in DRAFT_AFTER_PUSH:
+            notes += self.set_pr_draft(project, run, DRAFT_AFTER_PUSH[outcome])
+        self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change, "capped": capped})
+
+    def pr_number(self, url):
+        match = re.search(r"/pull/(\d+)", url)
+        if not match:
+            raise githost.GitHostError(f"no pull request number in {url!r}")
+        return int(match.group(1))
+
+    def set_pr_draft(self, project, run, draft):
+        """Make the pull request of a sent-back run a draft, or ready, when it is not that already; the notes (a refusal of the host is one)."""
+        try:
+            number = self.pr_number(self.store.events(run["id"], "pr_created")[-1]["data"]["url"])
+            if bool(githost.pr_view(project.repo, number, command=self.gh).get("isDraft")) != draft:
+                githost.set_draft(project.repo, number, draft, command=self.gh)
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "pull request draft", "error": str(err)}, run["id"])
+            return [f"the pull request could not be made {'a draft' if draft else 'ready for review'}: {err}"]
+        return []
+
+    def step_pr_comment(self, run, project, task, pipeline, outcome, summary):
+        """A sent-back run's one comment on its pull request (docs/designs/send-back.md B11): the title and the body may hold the owner's edits and
+        stay. At-least-once, as the ticket's summary is."""
+        run_id = run["id"]
+        if run["sent_back_from"]:
+            repeated = self.store.begin_step(run_id, "pr_comment")
+            body = self.send_back_comment(run, project, pipeline, self.published(run_id))
+            if repeated:
+                body += "\n\n(Repeated after a restart of Switchyard: the first copy of this comment may also be there.)"
+            try:
+                number = self.pr_number(self.store.events(run_id, "pr_created")[-1]["data"]["url"])
+                githost.pr_comment(project.repo, number, body, command=self.gh)
+            except githost.GitHostError as err:
+                self.store.failure("git_error", {"what": "send-back comment", "error": str(err)}, run_id)
+        self.store.done_step(run_id, "pr_comment")
+
+    def send_back_comment(self, run, project, pipeline, done):
+        lines = [f"run {run['id'][:8]}, which the owner's findings started, ended {done['outcome']}. "
+                 "This comment replaces the record of the reviews in the description of this pull request."]
+        try:
+            remote = githost.find_rev(project.repo, f"refs/remotes/origin/{run['branch']}")
+            missing = remote is None or not githost.is_ancestor(project.repo, githost.rev(project.repo, f"refs/heads/{run['branch']}"), remote)
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "send-back comment: remote branch", "error": str(err)}, run["id"])
+            missing = True
+        if missing:
+            lines.append("Commits of the local branch may be missing from this pull request: what follows may be about commits it does not have.")
+        lines += ["", "Findings sent back:", self.send_back_of(run)["text"], ""]
+        capped = done.get("capped") or []
+        last = self.last_verdict(pipeline, self.store.stages(run["id"]))
+        if last:
+            lines.append("Last verdict: " + "; ".join(f"{c} {s}" for c, s, _ in last.lines))
+            deferred = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings)
+            lines.append("Deferred or open: " + ("; ".join(deferred) if deferred else "none"))
+        elif not capped:                    # the notes of a capped run say it themselves
+            lines.append("No review gave a verdict.")
+        return "\n".join([*lines, *capped])
 
     def capped_notes(self, run, project, pipeline, stages, summary, head):
         """What a capped run did not do (docs/designs/usage-limit.md U10), for its pull request and its ticket comment: the cap, the stages that did

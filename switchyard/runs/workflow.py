@@ -474,7 +474,8 @@ class Workflows:
         """`design_change` moves the workflow to `rework` (or adds to it) and says so on the ticket and the design PR; a `review_ready` may make
         every child ready. Anything else leaves the workflow in `implementing`: the child shows in Needs you and the owner re-runs it or stops."""
         row = self.store.workflow(run["workflow_id"])
-        if row is None or row["ended_at"]:
+        if row is None or row["ended_at"]:        # a sent-back child of a `ready` workflow ends here: the workflow stays as it is (send-back.md B14)
+            LOG.info(f"a child run ended ({outcome}) and its workflow has ended or is gone: nothing moves", run=run["id"], wf=run["workflow_id"])
             return
         child = next((c for c in self.store.children_of(row["id"]) if c["plan_id"] == run["plan_id"]), None)
         if child is not None and child["dropped_at"]:        # its entry is gone: what it found no longer concerns the design
