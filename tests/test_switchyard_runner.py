@@ -1553,9 +1553,11 @@ class OrphanStage(Base):
 
     def test_the_start_time_of_a_process_is_read_past_a_name_with_brackets(self):
         link = os.path.join(self.dir, "a b) c")
-        shutil.copy(shutil.which("sleep"), link)
-        proc = subprocess.Popen([link, "5"], start_new_session=True)
-        self.addCleanup(lambda: (proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL), proc.wait()))
+        # a copy of the shell, not of `sleep`: that is a multi-command binary on Ubuntu 26.04 (uutils), which exits at once under an unknown name
+        shutil.copy(shutil.which("sh"), link)
+        proc = subprocess.Popen([link, "-c", "read line"], stdin=subprocess.PIPE, start_new_session=True)        # `read` is a builtin: no other program runs
+        self.addCleanup(lambda: (proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL), proc.wait(), proc.stdin.close()))
+        self.assertIn("(a b) c)", self.proc_state(proc.pid))
         self.assertEqual(type(runner.process_start(proc.pid)), int, self.proc_state(proc.pid))
         self.assertEqual(runner.process_start(proc.pid), runner.process_start(proc.pid))
         os.killpg(proc.pid, signal.SIGKILL)
