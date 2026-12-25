@@ -119,14 +119,16 @@ function workflowRow(w) {
 const endedOrWaitingRow = newest => r => {
   const back = sendBack(r);          // nothing for a run that has not ended: the server offers none
   const actions = r.status === "ended" ? el("span", {class: "pending-act"}, reviewedButton(r), back.button) : null;
-  return el("div", null, runRow(r, undefined, actions), r.status === "waiting" ? answerForm(r) : null, back.form, earlierRuns(newest.earlier(r), r.id));
+  const main = runRow(r, undefined, actions);
+  if (back.button) main.className += " acts";          // three buttons do not fit beside the title
+  return el("div", null, main, r.status === "waiting" ? answerForm(r) : null, back.form, earlierRuns(newest.earlier(r), r.id));
 };
 
 function finishedRow(r, sendBackButton) {
   return row(lamp("green", "finished"), [projectPrefix(r.project), runLabel(r)],
              ["finished, ready for your review", r.pr_url ? link(r.pr_url, "pull request") : null,
               el("button", {type: "button", title: "Open the run's report", onclick: () => openRun(r.id)}, "Open"),
-              reviewedButton(r), sendBackButton]);
+              reviewedButton(r), sendBackButton], sendBackButton ? "acts" : "");
 }
 
 function reviewedButton(r) {

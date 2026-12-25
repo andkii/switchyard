@@ -32,6 +32,8 @@ class RunRoutes(RouteBase):
     def show_run(self, run_id):
         """GET /api/runs/<id>: a run in full."""
         detail = self.server.runner.run_detail(run_id) if self.server.runner is not None else None
+        if detail and detail.get("sent_back_text"):
+            detail["sent_back_text"] = unhidden(detail["sent_back_text"])
         return self.send_json(200, detail) if detail else self.send_json(404, {"error": f"no run {run_id!r}"})
 
     def design_body(self):
@@ -183,7 +185,7 @@ class RunRoutes(RouteBase):
         if action == "send_back":
             return f"Send back {label} with these findings, in full:\n" + unhidden(body["text"].strip())
         if action == "answer":
-            return f"Answer {label}, in full:\n" + self.plain(body["text"].strip(), keep_newlines=True)     # all of it: it is what the agent will read
+            return f"Answer {label}, in full:\n" + unhidden(body["text"].strip())     # all of it: it is what the agent will read
         return f"Stop {label}"
 
     def start_summary(self, body):
@@ -222,5 +224,5 @@ class RunRoutes(RouteBase):
         code, value = found["perform"](action.body)          # the action is spent either way; the audit says what came of it
         self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
         if action.tool == "send_back_run" and code != 200:       # the page puts the text into the run's field: the proposal that held it is spent
-            value = dict(value, proposed={"run": parts[0], "text": action.body["text"]})
+            value = dict(value, proposed={"run": parts[0], "text": unhidden(action.body["text"])})      # into a field: nothing in it may hide
         return self.send_json(code, dict(value, confirmed=action.id))

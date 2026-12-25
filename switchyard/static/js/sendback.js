@@ -44,9 +44,12 @@ export function sendBack(run) {
     }
     Object.assign(draft, {busy: true, refusal: "", changes: []});
     draft.paint();
+    const said = draft.text;
     try {
-      await api(`/api/runs/${encodeURIComponent(run.id)}/send_back`, "POST", {text: draft.text, keep_changes: keep});
-      Object.assign(draft, {open: false, text: ""});
+      await api(`/api/runs/${encodeURIComponent(run.id)}/send_back`, "POST", {text: said, keep_changes: keep});
+      // a refused proposal may have added its text while the request was out: that was not sent, and stays
+      const unsent = draft.text.slice(said.length).replace(/^\n+/, "");
+      Object.assign(draft, {open: !!unsent, text: unsent, refusal: unsent ? "This proposed text was not sent." : "", changes: []});
       notice("Sent back: a new run started.");
     } catch (err) {                  // the text stays: the owner corrects what was refused and sends it again
       Object.assign(draft, {refusal: err.message, changes: (err.body && err.body.changes) || []});

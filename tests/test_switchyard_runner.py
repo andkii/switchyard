@@ -4014,6 +4014,22 @@ class SendBack(Dying):
         self.assertEqual(done["proposed"], {"run": first["id"], "text": FOUND})          # the card is gone: the page keeps the text
         self.assertEqual([x["id"] for x in r.store.runs()], [first["id"]])
 
+    def test_hidden_characters_of_a_proposal_stay_visible_in_the_field_and_the_drawer(self):
+        r = self.make()
+        first = self.finished(r)
+        port = self.serve(r)
+        text = "Fix it\U000e0041\ufe0f"
+        _, out = self.propose(port, first["id"], text)
+        self.pr("MERGED")
+        _, done = self.confirm(port, out["pending"])
+        self.assertEqual(done["proposed"]["text"], "Fix it<U+E0041><U+FE0F>")
+        self.pr("OPEN")
+        again = self.back(r, first["id"], text)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("GET", f"/api/runs/{again['id']}", headers={web.TOKEN_HEADER: self.TOKEN})
+        self.assertEqual(json.loads(conn.getresponse().read())["sent_back_text"], "Fix it<U+E0041><U+FE0F>")
+        conn.close()
+
     def test_what_the_store_and_the_config_refuse_is_not_proposed(self):
         r = self.make()
         first = self.finished(r)

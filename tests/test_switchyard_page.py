@@ -257,6 +257,21 @@ class SendBackOnThePage(unittest.TestCase):
         """)
         self.assertEqual(out, [1, [True, True], [False, False]])
 
+    def test_text_that_arrives_while_a_send_is_out_stays_in_the_field(self):
+        out = self.run_page(f'const {{keepProposal}} = await import("{os.path.abspath(os.path.join(JS, "sendback.js"))}");' + """
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}});
+            button.on.click();
+            const area = all(form, "textarea")[0];
+            area.value = "Mine";
+            area.on.input();
+            replies.push([200, {run_id: "n"}]);
+            const pending = press(form, "Send back");
+            keepProposal("r1", "Proposed", "refused");
+            await pending;
+            console.log(JSON.stringify([sent[0][1].text, area.value, form.hidden]));
+        """)
+        self.assertEqual(out, ["Mine", "Proposed", False])
+
     def test_an_empty_field_sends_nothing_and_says_why(self):
         out = self.run_page("""
             const {button, form} = sendBack({id: "r1", send_back: {why_not: null}});
@@ -272,6 +287,17 @@ class SendBackOnThePage(unittest.TestCase):
 
     def run_panel(self, body):
         return self.run_page(FAKE_PANEL + f'const {{renderNeeds}} = await import("{os.path.abspath(os.path.join(JS, "needs.js"))}");' + body)
+
+    def test_a_row_with_send_back_has_its_actions_on_their_own_line(self):
+        out = self.run_panel("""
+            const rows = () => all(box, "div").filter(d => d.className.startsWith("row")).map(d => d.className);
+            renderNeeds(st);
+            const can = rows();
+            run.send_back = null;
+            renderNeeds(st);
+            console.log(JSON.stringify([can, rows()]));
+        """)
+        self.assertEqual(out, [["row acts"], ["row"]])
 
     def test_a_redraw_of_needs_you_keeps_the_open_form_the_text_and_the_focus(self):
         out = self.run_panel("""
