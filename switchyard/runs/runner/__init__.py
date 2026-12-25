@@ -368,7 +368,11 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 self.event("dispatch_refused", {"gate": "usage", "stage": spec.name, "message": reason}, run_id)
                 refused_once = True
             if not told and not self.restarting:
-                told = self.tell_limit_wait(run, active)
+                try:
+                    told = self.tell_limit_wait(run, active)
+                except Exception as err:         # the comment only informs: whatever stops it, the stage goes on waiting
+                    told = True
+                    self.store.failure("background_error", {"where": "runner.tell_limit_wait", "error_type": type(err).__name__, "error": str(err)}, run_id)
             active.stop.wait(self.usage_wait_s)
 
     def tell_limit_wait(self, run, active):
@@ -570,14 +574,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def cut_off(self, run_id, spec, seq, read, active):
         """The data of the `stage_limited` event when the `capped` stage `seq` is to be continued after the reset, else None and it stays `capped`
         (docs/designs/usage-limit.md U1, U2, U5): the usage limit ended it (not the wall-clock kill or the turn cap), its result is an error, the
-        refusal names a reset time, and it is not the CUT_OFFS_MAX-th cut-off of this stage in the run."""
+        refusal names a reset time, and it is not the CUT_OFFS_MAX-th cut-off of this stage in the run since the owner's last Try now: the bound is
+        there for a loop nobody foresaw, and a refusal the owner asked for is not one."""
         if active.killed_for == "wall_clock" or read.subtype == "error_max_turns" or not (read.limited and read.is_error) or read.limited_until is None:
             return None
         rows = self.store.stages(run_id)
-        before = sum(1 for r in rows if r["name"].removeprefix("answer:") == spec.name and r["output"] == LIMITED)
+        row = next(r for r in rows if r["seq"] == seq)
+        tried = self.store.tried_now(row["agent"])
+        before = sum(1 for e in self.store.events(run_id, "stage_limited")
+                     if e["data"]["name"].removeprefix("answer:") == spec.name and (tried is None or e["id"] > tried["id"]))
         if before + 1 >= CUT_OFFS_MAX:
             return None
-        row = next(r for r in rows if r["seq"] == seq)
         return {"seq": seq, "name": row["name"], "agent": row["agent"], "window": read.limited_window, "resets_at": read.limited_until,
                 "until": max(read.limited_until, int(self.clock())) + LIMIT_MARGIN_S}
 

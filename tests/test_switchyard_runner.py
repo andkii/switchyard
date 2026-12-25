@@ -2762,6 +2762,68 @@ class UsageLimit(Dying):
         self.assertEqual(self.goes_on(r2, run_id)["outcome"], "review_ready")
         self.assertEqual(len(self.waits_told()), 1)
 
+    def test_a_refusal_after_try_now_does_not_count_toward_the_bound_of_any_waiting_run(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": dict(REFUSED, resets_at=int(time.time()) + 3600)})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        for n in range(1, recovery.CUT_OFFS_MAX + 2):
+            self.assertEqual(r.try_now(run_id).get("agent"), "claude")
+            deadline = time.monotonic() + 20
+            while len(r.store.events(run_id, "stage_limited")) <= n or not r.limit_wait(run_id, r.store.stages(run_id)[-1]):
+                self.assertIsNone(r.store.run(run_id)["ended_at"], self.rows(r, run_id))
+                self.assertLess(time.monotonic(), deadline, self.rows(r, run_id))
+                time.sleep(0.02)
+        self.assertIsNone(r.store.run(run_id)["ended_at"])
+
+    def test_whatever_stops_the_wait_comment_the_stage_goes_on_waiting(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
+        post = tracker.comment
+
+        def broken(command, project, ref, body):
+            if "waits for the" in body:
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            post(command, project, ref, body)
+        with mock.patch.object(tracker, "comment", broken):
+            r = self.make(clock=self.clock)
+            run_id = self.waiting(r)
+            deadline = time.monotonic() + 20
+            while not r.store.events(run_id, "background_error"):
+                self.assertIsNone(r.store.run(run_id)["ended_at"], self.rows(r, run_id))
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            time.sleep(0.3)                                  # several checks of the gate
+            self.assertEqual(len(r.store.events(run_id, "background_error")), 1)
+            self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
+
+    def test_try_now_sets_a_full_reading_aside_when_the_refusal_named_no_window_we_read(self):
+        start = int(time.time())
+        for window in (None, "seven_day_opus"):
+            with self.subTest(window=window):
+                r = self.make(clock=lambda: start)
+                r.store.clock = lambda: start
+
+                def reading(printed):
+                    r.store.event("usage", {"agent": "claude", "window": "seven_day", "used_pct": 100.0, "resets_at": start + 9000,
+                                            "source": "claude_rate_limit_event", "observed_at": printed, "printed_at": printed})
+                reading(start)
+                r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": window, "resets_at": start + 9000, "until": start + 9060})
+                r.store.event("owner_action", {"action": "try_now", "agent": "claude"})
+                self.assertIsNone(r.usage_gate("claude"))
+                reading(start + 10)                          # printed after the press
+                self.assertIn("at or over the ceiling", r.usage_gate("claude"))
+
+    def test_the_output_of_a_stage_that_waited_is_not_older_than_its_start(self):
+        r = self.make()
+        folder = os.path.join(r.config.server.state_dir, "logs", "r")
+        os.makedirs(folder)
+        path = os.path.join(folder, "1.jsonl")
+        open(path, "w").close()
+        os.utime(path, (1000, 1000))                         # made before the wait
+        stage = {"seq": 1, "status": "running", "started_at": 5000}
+        self.assertEqual(r.last_output_at("r", stage), 5000)
+        os.utime(path, (6000, 6000))
+        self.assertEqual(r.last_output_at("r", stage), 6000)
+
     def test_try_now_over_http_is_the_pages_only_and_the_stage_starts(self):
         reset = int(time.time()) + 3600
         self.behavior({"review": dict(REFUSED, resets_at=reset), "answer": {"text": PASS}})

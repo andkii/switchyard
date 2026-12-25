@@ -52,7 +52,7 @@ export function runRow(r, earlier, action) {
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now"));
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
-  return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side);
+  return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side, r.waits ? "waits" : "");
 }
 
 // The history is one row per task (the newest run), with its earlier runs folded under it; a task with one run is one row.

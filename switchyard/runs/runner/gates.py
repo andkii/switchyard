@@ -11,6 +11,7 @@ import uuid
 from dataclasses import asdict
 from typing import Any
 
+from ...agents.drivers import claude
 from ...integrations import githost, tracker
 from ..store import ActiveRun
 from .types import Active, Refused
@@ -61,11 +62,14 @@ class Gates(RunnerBase):
         tried = self.store.tried_now(agent) if any(r["used_pct"] >= 100 for r in readings) else None
         if tried is None:
             return readings
-        refused = {}                                                 # window -> the latest reset of the refusals that Try now set aside
+        refused: dict[str | None, float] = {}                                               # window -> the latest reset of the refusals that Try now set aside
         for e in self.store.events(kind="stage_limited", limit=200):
             data = e["data"]
             if data.get("agent") == agent and e["id"] < tried["id"]:
                 refused[data["window"]] = max(refused.get(data["window"], 0), data.get("resets_at") or 0)
+        if any(window not in claude.WINDOWS for window in refused):      # a refusal that names no window we read may be of any full one; only a
+            for window in claude.WINDOWS:                                # figure printed after the press is news then (its reset cannot be compared)
+                refused.setdefault(window, float("inf"))
         return [r for r in readings if r["used_pct"] < 100 or r["window"] not in refused or news(r, tried["at"], refused[r["window"]])]
 
     def choose_model(self, spec, task, agent_name):

@@ -131,6 +131,7 @@ class UsageLimitWait(unittest.TestCase):
         self.assertIn("if (r.waits) return `${st.name} · ${waitText(r.waits, when)}`;", source)          # capsText: the row's text and the drawer's line
         self.assertIn('el("span", {"data-run-id": r.id}, capsText(r))', source)
         self.assertIn('"data-run-id": d.id}, capsText(d))', source)
+        self.assertIn('side, r.waits ? "waits" : "")', source)                      # the class that lets the text wrap (app.css)
         self.assertIn('act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now")', source)
 
 

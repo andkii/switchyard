@@ -30,11 +30,12 @@ class RunViews(RunnerBase):
 
     def last_output_at(self, run_id, stage):
         """When the running stage's agent last wrote a line: the modified time of the stage's log, which the reader writes as each line comes (None if
-        the stage is not running or has no log yet)."""
+        the stage is not running or has no log yet). Not before the stage's start: the log is made before the wait at the usage gate."""
         if stage["status"] != "running":
             return None
         try:
-            return int(os.stat(os.path.join(self.config.server.state_dir, "logs", run_id, f"{stage['seq']}.jsonl")).st_mtime)
+            written = int(os.stat(os.path.join(self.config.server.state_dir, "logs", run_id, f"{stage['seq']}.jsonl")).st_mtime)
+            return max(written, stage["started_at"] or 0)
         except OSError:
             return None
 
