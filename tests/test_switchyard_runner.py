@@ -2812,6 +2812,23 @@ class UsageLimit(Dying):
                 reading(start + 10)                          # printed after the press
                 self.assertIn("at or over the ceiling", r.usage_gate("claude"))
 
+    def test_a_clock_set_back_does_not_make_an_old_reading_news(self):
+        """Seen 2026-12-24: the clock of the machine was set back 2.9 s between the refusal and Try now, and the press did nothing."""
+        start, now = int(time.time()), [int(time.time())]
+        for printed in ({}, {"printed_at": start}):
+            for pct in (100.0, 20.0):
+                with self.subTest(printed=printed, pct=pct):
+                    now[0] = start
+                    r = self.make(clock=lambda: now[0])
+                    r.store.clock = lambda: now[0]
+                    r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": pct, "resets_at": start + 18000,
+                                            "source": "claude_rate_limit_event", "observed_at": start, **printed})
+                    now[0] = start - 3
+                    r.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": start + 9000, "until": start + 9060})
+                    self.assertIsNotNone(r.limited("claude"))              # a reading stored before the refusal does not lift it
+                    r.store.event("owner_action", {"action": "try_now", "agent": "claude"})
+                    self.assertIsNone(r.usage_gate("claude"))              # nor does one stored before the press hold the stage
+
     def test_the_output_of_a_stage_that_waited_is_not_older_than_its_start(self):
         r = self.make()
         folder = os.path.join(r.config.server.state_dir, "logs", "r")

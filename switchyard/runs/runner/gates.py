@@ -20,8 +20,11 @@ from .base import RunnerBase
 LIMIT_WINDOWS = {"five_hour": "five-hour", "seven_day": "weekly"}      # the windows as the page and the ticket name them; another is named as the CLI does
 
 
-def news(reading, at, resets_at):
-    """Whether `reading` says something that was not known at time `at` of a window then due to reset at `resets_at`."""
+def news(reading, event, resets_at):
+    """Whether `reading` says something that was not known when `event` was stored, of a window then due to reset at `resets_at`."""
+    if reading.get("event", event["id"]) < event["id"]:        # stored before it: not news, whatever the times say (a system clock can be set back)
+        return False
+    at = event["at"]
     if "printed_at" in reading:
         return reading["printed_at"] > at
     # a status line stamps its file when it is drawn, over figures of the session's last answer: only a new window is news there
@@ -33,13 +36,13 @@ class Gates(RunnerBase):
 
     def usage_readings(self, agent):
         """Newest reading per window for `agent`: our own rate_limit_events (newest `usage` event) and the collector's. Newest by when the figure
-        was printed, where that is known: a stage that ends later may bring an older one."""
+        was printed, where that is known: a stage that ends later may bring an older one. One of our own has the id of its `usage` event in `event`."""
         newest = {}
 
         def seen(r):
             return r.get("printed_at", r["observed_at"])
         for e in self.store.events(kind="usage", limit=200):
-            r = e["data"]
+            r = {**e["data"], "event": e["id"]}
             if r.get("agent") == agent and (r["window"] not in newest or seen(r) >= seen(newest[r["window"]])):
                 newest[r["window"]] = r
         if self.collector is not None:
@@ -70,7 +73,7 @@ class Gates(RunnerBase):
         if any(window not in claude.WINDOWS for window in refused):      # a refusal that names no window we read may be of any full one; only a
             for window in claude.WINDOWS:                                # figure printed after the press is news then (its reset cannot be compared)
                 refused.setdefault(window, float("inf"))
-        return [r for r in readings if r["used_pct"] < 100 or r["window"] not in refused or news(r, tried["at"], refused[r["window"]])]
+        return [r for r in readings if r["used_pct"] < 100 or r["window"] not in refused or news(r, tried, refused[r["window"]])]
 
     def choose_model(self, spec, task, agent_name):
         """(model, effort, reason) for a stage (workflow.md 5E): the stage's own value, else its kind of work's row, else None (the CLI's
@@ -108,7 +111,7 @@ class Gates(RunnerBase):
         def lifts(reading, event):
             if reading is None or reading["used_pct"] >= 100:
                 return False
-            return news(reading, event["at"], event["data"].get("resets_at"))
+            return news(reading, event, event["data"].get("resets_at"))
         now = self.clock()
         ahead = [e for e in self.store.events(kind="stage_limited", limit=200) if e["data"].get("agent") == agent and e["data"]["until"] > now]
         if not ahead:

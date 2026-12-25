@@ -51,6 +51,18 @@ def alive(pid):
         return False
 
 
+def proc_state(pid):
+    """What /proc says of a process that should be gone, for the message of the assertion that found it."""
+    said = []
+    for name in ("stat", "status", "wchan", "cmdline"):
+        try:
+            with open(f"/proc/{pid}/{name}", errors="replace") as f:
+                said.append(f"{name}: {f.read()[:600]!r}")
+        except OSError as err:
+            said.append(f"{name}: {err}")
+    return "\n".join(said)
+
+
 class TempDirTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -416,7 +428,7 @@ class CodexUsage(TempDirTest):
                 deadline = time.monotonic() + 3
                 while time.monotonic() < deadline and alive(pid):
                     time.sleep(0.05)
-                self.assertFalse(alive(pid))
+                self.assertFalse(alive(pid), proc_state(pid))          # failed once in CI (pull request 163), the cause is not known: SWYD-57
 
     def test_probe_missing_command(self):
         with self.assertRaises(codex.CodexError):
