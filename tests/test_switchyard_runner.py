@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.runs import collector, records, runner, scheduler, store, verdict
 from switchyard.runs.runner import recovery
+from switchyard.runs.runner import types as run_types
 from switchyard.configuration import config
 from switchyard.integrations import githost, tracker
 from switchyard.agents import selftest
@@ -1599,13 +1600,30 @@ class OrphanStage(Base):
     def test_killing_a_stage_also_kills_what_its_tools_started_in_their_own_session(self):
         proc, child = self.stage_with_a_tool_child()
         self.assertIsNotNone(runner.process_start(child))
-        runner.Active.kill_group(proc)
+        found, kills = [], []                                   # what kill_group saw and did, for the failure message (SWYD-78)
+        descendants, kill = run_types.descendants, os.kill
+
+        def seen_descendants(pid):
+            found.append(descendants(pid))
+            return found[-1]
+
+        def seen_kill(pid, sig):
+            try:
+                kill(pid, sig)
+            except BaseException as err:
+                kills.append((pid, int(sig), f"raised {err!r}"))
+                raise
+            kills.append((pid, int(sig), "did not raise"))
+
+        with mock.patch.object(run_types, "descendants", seen_descendants), mock.patch.object(os, "kill", seen_kill):
+            runner.Active.kill_group(proc)
         proc.wait(5)
         for _ in range(100):
             if runner.process_start(child) is None:
                 break
             time.sleep(0.05)
-        self.assertIsNone(runner.process_start(child), self.proc_state(child))           # it is not in the stage's group: only the tree finds it
+        self.assertIsNone(runner.process_start(child),                                   # it is not in the stage's group: only the tree finds it
+                          f"{self.proc_state(child)}\ndescendants() returned (pid, start time): {found}\nos.kill calls (pid, signal, outcome): {kills}")
 
     def test_the_orphan_kill_at_start_up_also_reaches_the_tool_child(self):
         r = self.make()

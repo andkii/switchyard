@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -57,7 +58,10 @@ def proc_state(pid):
     for name in ("stat", "status", "wchan", "cmdline"):
         try:
             with open(f"/proc/{pid}/{name}", errors="replace") as f:
-                said.append(f"{name}: {f.read()[:600]!r}")
+                text = f.read()
+            said.append(f"{name}: {text[:600]!r}")
+            if name == "status":      # these may stand past the cut above (SWYD-78)
+                said += [line for line in text.splitlines() if line.startswith(("State:", "PPid:", "SigPnd:", "ShdPnd:"))]
         except OSError as err:
             said.append(f"{name}: {err}")
     return "\n".join(said)
@@ -403,32 +407,50 @@ class CodexUsage(TempDirTest):
 
     def test_probe_kills_the_launched_child(self):
         # code review P1: `codex` is a launcher that spawns the real binary; that child kept the pipe open
-        child_pid = os.path.join(self.dir, "child.pid")
+        launcher_pid = os.path.join(self.dir, "launcher-child.pid")      # one per case: a case must not read what another wrote
+        stubborn_pid = os.path.join(self.dir, "stubborn-child.pid")
         real = self.fake("ok")
+
+        def after(pid_file):        # answers only once its launcher has written the pid: the probe kills the group as soon as it has the answer
+            return write_exe(self.dir, "codex-after-" + os.path.basename(pid_file), f"""
+                import os, sys, time
+                while not (os.path.exists({pid_file!r}) and os.path.getsize({pid_file!r})):
+                    time.sleep(0.01)
+                os.execv({real!r}, [{real!r}, *sys.argv[1:]])
+                """)
         launcher = write_exe(self.dir, "codex-launcher", f"""
             import subprocess, sys
-            child = subprocess.Popen([{real!r}, *sys.argv[1:]])
-            open({child_pid!r}, "w").write(str(child.pid))
+            child = subprocess.Popen([{after(launcher_pid)!r}, *sys.argv[1:]])
+            open({launcher_pid!r}, "w").write(str(child.pid))
             child.wait()
             """)
         stubborn = write_exe(self.dir, "codex-stubborn", f"""
             import os, signal, subprocess, sys, time
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            child = subprocess.Popen([{real!r}, *sys.argv[1:]])
-            open({child_pid!r}, "w").write(str(child.pid))
+            child = subprocess.Popen([{after(stubborn_pid)!r}, *sys.argv[1:]])
+            open({stubborn_pid!r}, "w").write(str(child.pid))
             child.wait()
             time.sleep(60)
             """)
-        for exe in (launcher, stubborn):
+        killpg = os.killpg
+        for exe, child_pid in ((launcher, launcher_pid), (stubborn, stubborn_pid)):
             with self.subTest(exe=os.path.basename(exe)):
+                groups = []                                             # what os.killpg was given, for the failure message (SWYD-78)
+
+                def seen_killpg(group, sig):
+                    groups.append(group)
+                    killpg(group, sig)
+
                 start = time.monotonic()
-                self.assertEqual(len(codex.probe_usage(exe)), 2)
+                with mock.patch.object(os, "killpg", seen_killpg):
+                    self.assertEqual(len(codex.probe_usage(exe)), 2)
                 self.assertLess(time.monotonic() - start, 4)
+                self.assertTrue(os.path.exists(child_pid) and read(child_pid), f"no child pid in {child_pid}")
                 pid = int(read(child_pid))
                 deadline = time.monotonic() + 3
                 while time.monotonic() < deadline and alive(pid):
                     time.sleep(0.05)
-                self.assertFalse(alive(pid), proc_state(pid))          # failed once in CI (pull request 163), the cause is not known: SWYD-57
+                self.assertFalse(alive(pid), f"os.killpg was given process group(s) {groups}\n{proc_state(pid)}")          # failed once in CI (pull request 163), the cause is not known: SWYD-57
 
     def test_probe_missing_command(self):
         with self.assertRaises(codex.CodexError):
