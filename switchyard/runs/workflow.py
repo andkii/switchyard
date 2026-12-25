@@ -81,6 +81,9 @@ class Workflows:
     def __init__(self, runner):
         self.runner = runner
         self.lock = threading.Lock()          # owner actions on workflows, one at a time
+        # held over a sent-back child's check and claim, and by the move to `rework` that a sibling's end makes (send-back.md B14). Not `lock`:
+        # `stop` holds that one while it joins a child's thread, which ends here. Taken after `lock`, never before it
+        self.rework_lock = threading.Lock()
         self.owner_login = None
 
     @property
@@ -474,7 +477,9 @@ class Workflows:
         """`design_change` moves the workflow to `rework` (or adds to it) and says so on the ticket and the design PR; a `review_ready` may make
         every child ready. Anything else leaves the workflow in `implementing`: the child shows in Needs you and the owner re-runs it or stops."""
         row = self.store.workflow(run["workflow_id"])
-        if row is None or row["ended_at"]:
+        # a sent-back child of a `ready` workflow ends here: the workflow stays as it is (send-back.md B14), and a design change is still said below
+        if row is None or row["ended_at"] and not (row["state"] == "ready" and outcome == "design_change"):
+            LOG.info(f"a child run ended ({outcome}) and its workflow has ended or is gone: nothing moves", run=run["id"], wf=run["workflow_id"])
             return
         child = next((c for c in self.store.children_of(row["id"]) if c["plan_id"] == run["plan_id"]), None)
         if child is not None and child["dropped_at"]:        # its entry is gone: what it found no longer concerns the design
@@ -482,7 +487,8 @@ class Workflows:
         key = child["task_key"] if child else run["plan_id"]
         if outcome == "design_change":
             try:
-                self.store.transition(row["id"], "rework", "switchyard", f"{key}: {change}", run["id"], expect=("implementing", "rework"))
+                with self.rework_lock:
+                    self.store.transition(row["id"], "rework", "switchyard", f"{key}: {change}", run["id"], expect=("implementing", "rework"))
             except StoreError:           # the workflow has moved on (sent back, stopped): the change is still said, where the owner reads it
                 self.record(self.get(row["id"]), f"{key} needs a design change (the workflow was already {self.get(row['id'])['state']}):\n{change}", run["id"])
                 return

@@ -504,6 +504,9 @@ class Store:
             cur = self.db.execute("INSERT OR IGNORE INTO run_steps (run_id, step, begun_at) VALUES (?, ?, ?)", (run_id, step, self.now()))
         return cur.rowcount == 0
 
+    def step_begun(self, run_id, step):
+        return self.db.execute("SELECT 1 FROM run_steps WHERE run_id = ? AND step = ?", (run_id, step)).fetchone() is not None
+
     def done_step(self, run_id, step, data=None):
         """Record that a step is done, with what a later step needs of it (JSON)."""
         with self.transaction():
@@ -551,6 +554,20 @@ class Store:
     def runs(self, active_only=False):
         where = " WHERE ended_at IS NULL" if active_only else ""
         return [dict(r) for r in self.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at, id")]
+
+    def runs_of_branch(self, project, branch):
+        return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE project = ? AND branch = ? ORDER BY rowid", (project, branch))]
+
+    def superseded_runs(self):
+        """The ids of the runs whose branch has a newer run with a pull request: they wait for the owner no more (docs/designs/send-back.md B8).
+        Newer by the order the rows were written, as in `newest_run`."""
+        newest, superseded = {}, set()
+        for row in self.db.execute("SELECT id, project, branch FROM runs WHERE id IN (SELECT run_id FROM events WHERE kind = 'pr_created') ORDER BY rowid"):
+            key = (row["project"], row["branch"])
+            if key in newest:
+                superseded.add(newest[key])
+            newest[key] = row["id"]
+        return superseded
 
     def runs_of_workflow(self, workflow_id):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE workflow_id = ? ORDER BY started_at, id", (workflow_id,))]

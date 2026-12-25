@@ -67,7 +67,7 @@ class RunViews(RunnerBase):
         """`figures_of` over every stage of the given run rows: what a task or a design has cost over all its runs (SWYD-35, SWYD-54)."""
         return self.figures_of([s for r in runs for s in self.store.stages(r["id"])])
 
-    def run_view(self, run, reviewed=None):
+    def run_view(self, run, reviewed=None, superseded=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
         snap = json.loads(run["task_snapshot"])
@@ -82,6 +82,7 @@ class RunViews(RunnerBase):
             spec = next((sp for sp in pipeline.stages if sp.name == base), None)
         status = self.run_status(run)
         reviewed = reviewed if reviewed is not None else self.store.reviewed_runs()
+        superseded = superseded if superseded is not None else self.store.superseded_runs()
         flow = self.store.workflow(run["workflow_id"]) if run["workflow_id"] else None
         pr = next((e["data"]["url"] for e in reversed(self.store.events(run_id, "pr_created"))), None)
         questions = verdict.questions(stages[-1]["output"] or "") if status == "waiting" and stages else None
@@ -97,6 +98,7 @@ class RunViews(RunnerBase):
                 "seconds": sum((s["ended_at"] or run["ended_at"] or int(self.clock())) - s["started_at"] for s in stages if s["started_at"]),
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
                 "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed, "waits": self.limit_wait(run_id, current),
+                "sent_back_from": run["sent_back_from"], "superseded": run_id in superseded,      # superseded: not in Needs you (send-back.md B8)
                 "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
                              and run["next_stage"] < len(pipeline.stages) else None}}
 
@@ -109,15 +111,15 @@ class RunViews(RunnerBase):
             return kept[2]
         changes = self.store.changes
         rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
-        reviewed = self.store.reviewed_runs()
-        views = [self.run_view(r, reviewed) for r in rows]
+        reviewed, superseded = self.store.reviewed_runs(), self.store.superseded_runs()
+        views = [self.run_view(r, reviewed, superseded) for r in rows]
         with self.lock:
             self.runs_cache = (changes, self.clock(), views)
         return views
 
     def runs_of_task(self, project_id, task_ref):
-        reviewed = self.store.reviewed_runs()
-        return [self.run_view(r, reviewed) for r in self.store.runs_of(project_id, task_ref)]
+        reviewed, superseded = self.store.reviewed_runs(), self.store.superseded_runs()
+        return [self.run_view(r, reviewed, superseded) for r in self.store.runs_of(project_id, task_ref)]
 
     def chain_of(self, run):
         """The runs of this run's task (of the same piece, for a design's piece), oldest first, each with how it started: for the run drawer's chain.
@@ -150,7 +152,7 @@ class RunViews(RunnerBase):
         """The pilot measures of one run (workflow.md 5D.5): how it started, what the owner had to do, and how long review took."""
         closed = next((e["data"] for e in events if e["kind"] == "pr_closed"), None)
         review = None
-        if closed and run["ended_at"]:
+        if closed and run["ended_at"] and run["id"] not in self.store.superseded_runs():        # one wait for the merge, counted on the newest run
             at = next((e["at"] for e in events if e["kind"] == "pr_closed"), None)       # when the observer saw it
             try:                          # the PR's own merge or close time, when it was written: the observer may have been down or slow
                 at = int(datetime.datetime.fromisoformat(closed["at"].replace("Z", "+00:00")).timestamp())

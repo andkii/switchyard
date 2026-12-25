@@ -677,6 +677,119 @@ class Children(DesignBase):
         self.assertEqual(refused.get("refused"), "pipeline", refused)
         self.assertIn("no implement phase", refused["message"])
 
+    def ran_child(self):
+        """A workflow whose S1 run ended and has an open pull request: (workflow id, the run's id)."""
+        wid, _ = self.approved()
+        self.merged_design()
+        out = self.flows.run_child(wid, "S1")
+        self.r.join(out["run_id"], 60)
+        self.child_pr("OPEN")
+        return wid, out["run_id"]
+
+    def child_pr(self, state):
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": state, "baseRefName": "main", "url": "https://github.com/example/repo/pull/7"}], f)
+
+    def test_a_sent_back_child_of_a_ready_workflow_keeps_it_ready(self):
+        wid, first = self.ran_child()
+        self.r.store.transition(wid, "ready", "switchyard", "forced", expect="implementing")
+        again = self.r.send_back(first, "Handle the empty file")
+        self.assertIn("run_id", again, again)
+        self.r.join(again["run_id"], 60)
+        run = self.r.store.run(again["run_id"])
+        self.assertEqual((run["workflow_id"], run["plan_id"], self.state(wid)["state"]), (wid, "S1", "ready"))
+
+    def test_a_child_is_not_sent_back_while_revised_after_a_stop_or_once_dropped(self):
+        wid, first = self.ran_child()
+
+        def refused(words):
+            before = len(self.r.store.runs())
+            out = self.r.send_back(first, "Again")
+            self.assertEqual(out.get("refused"), "workflow", out)
+            self.assertIn(words, out["message"])
+            self.assertEqual(len(self.r.store.runs()), before)
+
+        self.r.store.set_child(wid, "S1", dropped_at=1)
+        refused("was dropped")
+        self.r.store.set_child(wid, "S1", dropped_at=None)
+        self.r.store.transition(wid, "rework", "switchyard", "x", expect="implementing")
+        self.r.store.transition(wid, "revising", "owner", "x", expect="rework")
+        refused("is revising")
+        self.flows.stop(wid)
+        refused("is stopped")
+
+    def test_the_check_of_the_workflow_and_the_claim_are_made_under_its_lock(self):
+        wid, first = self.ran_child()
+        passed = self.r.gate_send_back
+
+        def moved_on(run, text):
+            found = passed(run, text)
+            self.r.store.transition(wid, "rework", "switchyard", "x", expect="implementing")        # after the gates that change nothing
+            return found
+        with mock.patch.object(self.r, "gate_send_back", moved_on), mock.patch.object(self.r, "gate_branch") as branch:
+            self.assertEqual(self.r.send_back(first, "Again").get("refused"), "workflow")
+        branch.assert_not_called()
+        self.r.store.transition(wid, "implementing", "owner", "back", expect="rework")
+        original, held = self.r.store.start_run, []
+
+        def start_run(*args, **kw):
+            held.append((self.flows.lock.locked(), self.flows.rework_lock.locked()))
+            return original(*args, **kw)
+        self.r.store.start_run = start_run
+        out = self.r.send_back(first, "Again")
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(held, [(True, True)])
+        self.assertFalse(self.flows.lock.locked() or self.flows.rework_lock.locked())
+
+    def test_a_siblings_design_change_waits_until_the_child_is_claimed(self):
+        wid, first = self.ran_child()
+        sibling = dict(self.r.store.run(first), plan_id="S2")
+        ending = threading.Thread(target=self.flows.on_child_end, args=(sibling, "design_change", "the table is gone"))
+        original, seen = self.r.store.start_run, []
+
+        def start_run(*args, **kw):
+            ending.start()                  # the sibling ends between the check of the workflow and the claim
+            ending.join(0.5)
+            seen.append((ending.is_alive(), self.state(wid)["state"]))
+            return original(*args, **kw)
+        self.r.store.start_run = start_run
+        out = self.r.send_back(first, "Again")
+        ending.join(30)
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(seen, [(True, "implementing")])
+        self.assertEqual(self.state(wid)["state"], "rework")
+
+    def test_a_sent_back_child_of_a_ready_workflow_that_finds_the_design_wrong_says_so(self):
+        wid, first = self.ran_child()
+        self.r.store.transition(wid, "ready", "switchyard", "forced", expect="implementing")
+        self.behavior({"fix": {"text": CHANGE}, "review": {"text": PASS}})
+        again = self.r.send_back(first, "Again")["run_id"]
+        self.r.join(again, 60)
+        self.assertEqual((self.r.store.run(again)["outcome"], self.state(wid)["state"]), ("design_change", "ready"))
+        calls = [c["argv"] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "comment"]]
+        self.assertTrue(any("needs a design change (the workflow was already ready)" in c[-1] for c in calls))
+        self.assertTrue(any("may be missing" in c[-1] for c in calls))        # the commit of a design change is not pushed
+        self.assertTrue(any("needs a design change" in body for body in self.comments("1")))        # the design's ticket
+        refused = self.r.send_back(again, "Once more")
+        self.assertEqual((refused.get("refused"), "stays so" in refused["message"], "Send back to design" in refused["message"]),
+                         ("outcome", True, False))
+
+    def test_a_child_whose_sent_back_run_failed_counts_as_merged(self):
+        wid, first = self.ran_child()
+        self.r.store.db.execute("UPDATE runs SET outcome = 'checks_failed' WHERE id = ?", (first,))
+        self.behavior({"review": {"exit": 1}})
+        again = self.r.send_back(first, "Again")["run_id"]
+        self.r.join(again, 60)
+        self.assertEqual(self.r.store.run(again)["outcome"], "failed")
+        self.child_pr("MERGED")
+        scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh).observe_prs(time.time())
+        closed = [e["run_id"] for e in self.r.store.events(kind="pr_closed") if self.r.store.run(e["run_id"])["plan_id"] == "S1"]
+        self.assertEqual(sorted(closed), sorted([first, again]))        # the fake `gh` says MERGED of every branch, the design's too
+        self.behavior({"author": {"touch": ["second.txt"]}, "review": {"text": PASS + SCORES}})
+        second = self.flows.run_child(wid, "S2")
+        self.r.join(second["run_id"], 60)
+        self.assertEqual(self.state(wid)["state"], "ready")
+
     def test_the_view_of_a_design_run_has_the_caps_of_the_design_pipeline(self):
         view = self.r.run_view(self.r.store.run(self.start()["run_id"]))
         self.assertEqual((view["stage"]["caps"], view["run_caps"]), ({"turns": 20, "seconds": 600}, {"turns": 200, "seconds": 6000}))

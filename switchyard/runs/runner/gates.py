@@ -347,6 +347,17 @@ class Gates(RunnerBase):
         if newest is None or newest["id"] != run["id"]:
             raise Refused("newest", "a newer run of this task exists: only the newest run can be sent back")
 
+    def gate_child(self, run):
+        """B14: a child is sent back only while its design workflow is implementing or ready and its plan entry stands."""
+        if not run["plan_id"]:
+            return
+        state = self.store.require_workflow(run["workflow_id"])["state"]
+        if state not in ("implementing", "ready"):
+            raise Refused("workflow", f"the design workflow of this child is {state}: a child is sent back only while it is implementing or ready")
+        child = next((c for c in self.store.children_of(run["workflow_id"]) if c["plan_id"] == run["plan_id"]), None)
+        if child is None or child["dropped_at"]:
+            raise Refused("workflow", f"{run['plan_id']} was dropped from the design: its run cannot be sent back")
+
     def gate_send_back(self, run, text):
         """The gates that change nothing: (project, task, the open pull request's URL)."""
         if not isinstance(text, str) or not text.strip():
@@ -357,9 +368,13 @@ class Gates(RunnerBase):
         if run["workflow_id"] and not run["plan_id"]:
             raise Refused("pipeline", "a design run is not sent back this way: use Request changes on the design page")
         if run["outcome"] == "design_change":
+            if run["workflow_id"] and self.store.require_workflow(run["workflow_id"])["state"] == "ready":        # it has no `rework` to send back from
+                raise Refused("outcome", "that run found that the design is wrong; its workflow is ready and stays so: the change it names is on "
+                                         "the ticket and the design pull request")
             raise Refused("outcome", "that run found that the design is wrong: use Send back to design on the design page")
         if not (run["outcome"] in PR_OUTCOMES or run["sent_back_from"] and run["outcome"] in ("failed", "stopped")):
             raise Refused("outcome", f"a run that ended {run['outcome']} cannot be sent back")
+        self.gate_child(run)
         project = self.projects.get(run["project"])
         if project is None:
             raise Refused("project", f"{run['project']!r} is not a project of the config")
@@ -391,9 +406,13 @@ class Gates(RunnerBase):
 
     def gate_send_back_start(self, run, project, task, url, text, keep_changes):
         """Under `worktree_lock`: a slot, the branch as the new run takes it, then, under `lock` too, the run's row, the owner's action and
-        `pr_created` in one transaction. `lock` is not held while git works on the branch."""
-        with self.worktree_lock:
+        `pr_created` in one transaction. `lock` is not held while git works on the branch. For a child, the workflows' two locks are held over
+        `gate_child` and the claim (B14): the owner's actions take `lock`, the move to `rework` at a sibling's end takes `rework_lock`. They are
+        taken first, as a revision's dispatch takes `lock` before `worktree_lock`."""
+        flows = [self.workflows.lock, self.workflows.rework_lock] if run["plan_id"] else [contextlib.nullcontext()] * 2
+        with flows[0], flows[1], self.worktree_lock:
             self.gate_newest(run)                       # a second send-back of the run stops here, before it touches the branch
+            self.gate_child(run)
             with self.lock:
                 self.gate_slot(project.author)          # a refusal for a slot leaves the branch as it is
             tip, changes = self.gate_branch(project, run, keep_changes)
