@@ -290,15 +290,19 @@ Collector.failing = {}         # key -> the last error message stored as an even
                                # key is a source name, or "<source>:<project id>" for tasks and prs
 Collector.report = None        # set by `record_in` (below): `store.source_failed` for a source_error, else store.failure(kind, data, throttle=True); None when there is no store
 Collector.recovered = None     # set by `record_in` to store.source_recovered
-Collector.record_in(store)     # called by serve before the sources start; the sources the store has as failing are put in `failing` (value None)
+Collector.assumed = set()      # keys in `failing` only because the store could not say which failed; a key leaves it with an error
+                               # of its own or with its recorded recovery
+Collector.record_in(store)     # called by serve before the sources start; the sources the store has as failing are put in `failing` (value None).
+                               # When the store cannot say, every configured source is put in `failing` (value None) and in `assumed`
 Collector.note(key, error)     # error: str | None
 # error is a message that differs from failing.get(key): report("source_error", {"source": key, "error": error}), and failing[key] = error
 #   only when report returns True (the event was written). The failure() throttle, keyed by the `source` in the data, allows at most one
 #   per 300 s per key. A message it held back, or whose write failed, is reported again at every round until it is written, so the latest
 #   event catches up with what the page's header shows; `suppressed` counts those rounds too, and each writes a log line.
-# error is None and key in failing: del failing[key] and an INFO line "source recovered"; no event. When the store cannot record the
-#   recovery, the key stays and the next good round tries again; an error that comes first has the recovery written before it is reported,
-#   and is not reported until it is.
+# error is not None: key leaves `assumed` (it has failed now, so its recovery is one).
+# error is None and key in failing: del failing[key] and, unless key is in `assumed`, an INFO line "source recovered"; key leaves
+#   `assumed`; no event. When the store cannot record the recovery, the key stays (in `assumed` too, if it was) and the next good round
+#   tries again; an error that comes first has the recovery written before it is reported, and is not reported until it is.
 # A message that stops before it is written (another message or a recovery takes its place within the 300 s) has only its log lines.
 ```
 
