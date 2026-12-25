@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import unittest
+import uuid
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -17,7 +18,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.core import logs
 from switchyard.integrations import githost, tracker
-from switchyard.runs import verdict, workflow
+from switchyard.runs import scheduler, verdict, workflow
 from switchyard import web  # noqa: E402
 from switchyard.runs.store import StoreError  # noqa: E402
 from test_switchyard_runner import Api, Base, FAIL, NAMES, PASS, TURN_CAPPED, pipelines, task  # noqa: E402
@@ -668,6 +669,40 @@ class Children(DesignBase):
         out = self.flows.run_child(wid, "S2")
         self.r.join(out["run_id"], 60)
         self.assertEqual(self.r.store.run(out["run_id"])["plan_id"], "S2")
+
+    def test_a_workflow_is_ready_once_the_pull_request_of_its_capped_or_checks_failed_child_is_seen_merged(self):
+        for outcome in ("capped", "checks_failed"):
+            for merged_first in (True, False):
+                with self.subTest(outcome=outcome, merged_first=merged_first):
+                    wid, first, second = self.two_ended_children(outcome)
+                    sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+                    if merged_first:
+                        self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, first)
+                        sched.ready_workflows(0)
+                        self.assertEqual(self.r.store.workflow(wid)["state"], "implementing")        # S2 has not ended yet
+                    self.r.store.end_run(second, "review_ready")
+                    for base in ("elsewhere", None):
+                        self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": base}, first)
+                    self.r.store.event("pr_closed", {"state": "CLOSED", "at": "x", "base": None}, first)
+                    sched.ready_workflows(0)
+                    self.assertEqual(self.r.store.workflow(wid)["state"], "ready" if merged_first else "implementing")
+                    self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, first)
+                    sched.ready_workflows(0)
+                    self.assertEqual(self.r.store.workflow(wid)["state"], "ready")
+
+    def two_ended_children(self, outcome):
+        """A workflow whose S1 run ended with `outcome` and whose S2 run is active, rows only: (workflow id, S1's run id, S2's)."""
+        self.r.store.db.execute("UPDATE workflows SET ended_at = 1, state = 'stopped' WHERE ended_at IS NULL")
+        self.write_tracker([task("1", "Todo", plan_approved=True, kind="feature", criteria=["a design"], brief="Design it.", updated_at="2026-01-01")])                                       # the last subtest's design run moved the task on
+        wid, _ = self.approved()
+        kids = {c["plan_id"]: c for c in self.r.store.children_of(wid)}
+        ids = []
+        for plan_id in ("S1", "S2"):
+            ids.append(str(uuid.uuid4()))
+            self.r.store.start_run(ids[-1], "ex", kids[plan_id]["task_ref"], {}, "claude", "/w", "agent/" + ids[-1], "base", workflow_id=wid, plan_id=plan_id)
+            if plan_id == "S1":
+                self.r.store.end_run(ids[-1], outcome)
+        return wid, *ids
 
     def test_a_design_pr_merged_into_another_branch_does_not_count(self):
         wid, _ = self.approved()

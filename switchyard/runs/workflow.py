@@ -491,23 +491,33 @@ class Workflows:
             self.check_ready(row, run["id"])
 
     def check_ready(self, row, run_id=None):
-        """`implementing` to `ready` when every child that is not dropped has a newest run that ended `review_ready` (6.3)."""
+        """`implementing` to `ready` when every child that is not dropped is done (6.3): its newest run ended `review_ready`, or its newest run has
+        ended and the pull request of one of its runs was seen merged into the default branch (a `checks_failed` or `capped` run the owner merged:
+        `run_child` refuses to run that child again). Asked at the end of a child run and at every scheduler tick, from the store only."""
         if self.get(row["id"])["state"] != "implementing":
             return
         children = [c for c in self.store.children_of(row["id"]) if not c["dropped_at"]]
+        project = self.runner.projects.get(row["project"])
         for child in children:
-            latest = next((r for r in self.store.runs_of(row["project"], child["task_ref"] or "")
-                           if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"]), None)
-            if latest is None or latest["outcome"] != "review_ready":
+            runs = [r for r in self.store.runs_of(row["project"], child["task_ref"] or "")
+                    if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"]]
+            if not runs or not runs[0]["ended_at"]:
+                return
+            if runs[0]["outcome"] != "review_ready" and not (project and any(self.seen_merged(r["id"], project) for r in runs)):
                 return
         if not children:
             return
         try:
-            self.store.transition(row["id"], "ready", "switchyard", f"all {len(children)} children are ready for review", run_id, expect="implementing")
+            self.store.transition(row["id"], "ready", "switchyard", f"all {len(children)} children are ready for review or merged", run_id, expect="implementing")
         except StoreError as err:
             self.not_moved("ready", err, wf=row["id"])
             return
-        self.record(self.get(row["id"]), f"every child is ready for review ({', '.join(c['task_key'] for c in children)})", run_id)
+        self.record(self.get(row["id"]), f"every child is ready for review or merged ({', '.join(c['task_key'] for c in children)})", run_id)
+
+    def seen_merged(self, run_id, project):
+        """Whether the observer saw the run's pull request merged into the default branch (`pr_closed`; one written before it had `base` does not
+        say so)."""
+        return any(e["data"].get("state") == "MERGED" and e["data"].get("base") == project.default_branch for e in self.store.events(run_id, "pr_closed"))
 
     def design_changes(self, row):
         """The texts of the `design_change` outcomes since the workflow entered `rework`, oldest first."""

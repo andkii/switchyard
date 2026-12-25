@@ -319,7 +319,7 @@ Owner decision 2026-12-17: P3 is built before P2d and P2e (after P2g to P2j and 
 - The runner exposes `slots_used()`: the runs in `Runner.active`, the set `gate_start` counts (a run waiting for an answer holds none).
 - Config: `[limits]` gains `max_unreviewed` and `max_auto_runs_per_day` (5D.5). A project with `auto_dispatch = true` must name `state_in_progress` and `state_in_review`: without them an unattended run is invisible in the tracker, and the config is refused at start.
 - `githost.prs_of_branch` asks for `number,state,mergedAt,closedAt` (`gh pr list --json closedAt` exists). Fake `gh` in the tests returns them.
-- New event kind `pr_closed {state, at}`; `owner_action` also records `pause auto-dispatch`, `resume auto-dispatch` (no `run_id`); `run_started` carries `trigger`. S§6.4's list and `store.EVENT_KINDS` are updated with the code.
+- New event kind `pr_closed {state, at, base}` (`base`: the branch it was merged into, or null); `owner_action` also records `pause auto-dispatch`, `resume auto-dispatch` (no `run_id`); `run_started` carries `trigger`. S§6.4's list and `store.EVENT_KINDS` are updated with the code.
 
 ### 5D.2 The scheduler
 
@@ -561,7 +561,7 @@ class Score:
 | `rework` | `rework` | switchyard | another child run ended `design_change`; its text is added |
 | `rework` | `revising` | owner | Send back to design, with the text of every `design_change` since entering `rework` as the first comments; `revisions` < `max_revisions` |
 | `rework` | `implementing` | owner | Dismiss, with a reason |
-| `implementing` | `ready` | switchyard | every child not dropped has a latest run that ended `review_ready` |
+| `implementing` | `ready` | switchyard | every child not dropped has a latest run that ended `review_ready`, or has no active run and a pull request of its runs that the observer saw merged into the default branch (`pr_closed.base`); looked at when a child run ends and at every scheduler tick |
 | `designing`, `awaiting_owner`, `revising`, `approved`, `implementing`, `rework` | `stopped` | owner | Stop; a design run in progress is stopped first, and children already created stay in the tracker |
 
 Notes:
@@ -895,7 +895,7 @@ Each slice is one PR with its own review. P3 is section 5D (its criteria are bel
 - AC2 A child is refused, with `dispatch_refused` naming the cause, while the design PR is not merged or while one of its dependencies' PRs is not merged. A dispatched child runs the `implement` pipeline whatever its kind.
 - AC2b A child run is a `deliver` run of the same project, so it gets the project's test step and the stages read its result like any run's (SWYD-51, `docs/designs/test-step.md` T6).
 - AC3 A child run ending `design_change` moves the workflow to `rework` and posts the text to the ticket and the design PR. Send back starts a revision with that text.
-- AC4 The workflow reaches `ready` when every child not dropped has a latest run that is `review_ready`. A re-approval that removes an entry marks its child `dropped_at`; one that changes an entry whose child has a run is refused.
+- AC4 The workflow reaches `ready` when every child not dropped has a latest run that is `review_ready`, or a pull request seen merged into the default branch. A re-approval that removes an entry marks its child `dropped_at`; one that changes an entry whose child has a run is refused.
 *P2e-1 decisions made while building it (children, AC1 and AC2).* Approve makes the children in the same call, under the workflow lock: the `children` row first, then the tracker's item (found by its marker `switchyard-child <workflow id>/<plan id>` before one is made), then `task_ref`. The brief of a child is the entry's brief plus a line naming the design file and PR and the entries it depends on; it has the entry's criteria, the project's default kind (the kind is not read when it runs) and no ready label. A failure leaves the workflow `approved` and Approve's answer carries `children_error`; Retry from `approved` makes only the missing ones. Children are run by the owner's click (`POST /api/workflows/<id>/run_child {plan_id}`, page-only), not by the scheduler, and only while the workflow is `implementing`; a refusal for the design PR or a dependency is recorded as `dispatch_refused` with gate `workflow`. A dependency counts as merged when the newest run of its child that ended `review_ready` has a merged PR into the default branch (`gh pr list --head`). The dependency rule above was widened in review: a `review_ready`, `checks_failed` or (SWYD-68) `capped` run of the child with a PR merged into the default branch counts, and a child must be in a backlog or unstarted state to run. `design_change`, `rework`, `ready` and the changes on re-approval are P2e-2; the flow view is P2e-3.
 
 *Flow view (P2e-3).* `workflow.graph()` turns the runs, scored reviews and children into nodes (`id`, `label`, `state`, `col`, `row`, `run_id`) and edges; `detail` returns it as `graph`, and the page draws it in SVG. It shows design runs with their reviews, one gate node, and the children by depth in `depends_on`. The PR nodes of 6.7 are not drawn: the child's run drawer has its pull request, and the detail carries no PR state. Manual AC5 of 6.7 is checked in a browser only against a scratch workflow (docs/unverified.md).

@@ -491,6 +491,17 @@ class Observer(Base):
         closed = self.store.events(kind="pr_closed")
         self.assertEqual([(e["data"]["state"], e["data"]["at"]) for e in closed], [("MERGED", "2026-01-02T00:00:00Z")])
 
+    def test_the_branch_a_pr_was_merged_into_is_recorded(self):
+        for bases, want in ((["main"], "main"), (["elsewhere"], "elsewhere"), (["elsewhere", "main"], "main")):
+            with self.subTest(bases=bases):
+                self.sched.observed = {}
+                self.store.db.execute("DELETE FROM events")
+                self.store.db.execute("DELETE FROM runs")
+                self.ended_with_pr()
+                with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": n, "state": "MERGED", "mergedAt": "x", "baseRefName": b} for n, b in enumerate(bases)]):
+                    self.sched.observe_prs(self.store.run("r")["ended_at"])
+                self.assertEqual([e["data"]["base"] for e in self.store.events(kind="pr_closed")], [want])
+
     def test_an_open_pr_writes_nothing_and_a_failing_gh_is_one_event(self):
         self.ended_with_pr()
         with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": 1, "state": "OPEN", "mergedAt": None, "closedAt": None}]):
