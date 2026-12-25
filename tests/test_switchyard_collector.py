@@ -394,6 +394,35 @@ class Failures(unittest.TestCase):
             self.assertEqual(self.stored(), ["A"])         # still the same standing error
             c.run_source("hand_sessions")
         self.assertEqual(self.store.failing_sources(), [])
+        self.assertEqual(out.getvalue().count("source recovered: hand_sessions"), 1, out.getvalue())   # it failed here: a recovery
+
+    def test_a_source_that_never_failed_logs_no_recovery_when_the_failing_ones_could_not_be_read(self):
+        c = self.collector_of(mock.Mock(side_effect=[[], RuntimeError("A"), []]), None)
+        with mock.patch.object(self.store, "failing_sources", return_value=None):
+            c.record_in(self.store)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            c.run_source("hand_sessions")
+        self.assertNotIn("source recovered", out.getvalue())
+        self.assertEqual(c.failing, {})
+        with contextlib.redirect_stderr(out):
+            c.run_source("hand_sessions")
+            c.run_source("hand_sessions")
+        self.assertEqual(out.getvalue().count("source recovered: hand_sessions"), 1, out.getvalue())   # one that did fail
+
+    def test_an_unwritten_first_recovery_of_an_assumed_source_still_logs_none_when_written(self):
+        c = self.collector_of(mock.Mock(side_effect=[[], []]), None)
+        with mock.patch.object(self.store, "failing_sources", return_value=None):
+            c.record_in(self.store)
+        c.recovered = mock.Mock(return_value=False)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            c.run_source("hand_sessions")            # good, not written
+            self.assertIn("hand_sessions", c.failing)
+            c.recovered = self.store.source_recovered
+            c.run_source("hand_sessions")            # good, written
+        self.assertEqual(c.failing, {})
+        self.assertNotIn("source recovered", out.getvalue())
 
     def test_a_held_back_source_error_does_not_wait_for_the_database(self):
         out = io.StringIO()

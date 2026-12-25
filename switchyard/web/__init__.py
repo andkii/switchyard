@@ -386,6 +386,16 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
 
 class Server(ThreadingHTTPServer):
     block_on_close = False         # event streams never end on their own; handler threads are daemon threads
+    stop_requested = False         # set by SIGTERM, acted on by the serve loop
+
+    def request_stop(self, *_signal):
+        """The SIGTERM handler. It only sets a flag: a handler runs between any two bytecodes of the main thread, also inside
+        a finalizer or a weakref callback, where Python ignores an exception and the stop would be lost."""
+        self.stop_requested = True
+
+    def service_actions(self):
+        if self.stop_requested:
+            raise KeyboardInterrupt
 
     def record(self, kind, data):
         """An event for the audit trail when there is a store (runs are configured), else nothing."""
@@ -583,7 +593,7 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
     if scheduler is not None:
         scheduler.start()
     try:
-        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))   # systemd stops a service with SIGTERM
+        signal.signal(signal.SIGTERM, server.request_stop)   # systemd stops a service with SIGTERM
     except ValueError:
         pass                                                     # not the main thread (tests)
     try:
@@ -597,7 +607,10 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
                     signal.signal(sig, signal.SIG_DFL)
                 except ValueError:
                     pass
-            server.exec_self()
+            if not server.stop_requested:        # looked at after the reset: a SIGTERM from here on ends the process itself
+                server.exec_self()
+            else:
+                LOG.info("stopped: a SIGTERM arrived during the restart")
         if scheduler is not None:
             scheduler.stop()
         if server.runner:

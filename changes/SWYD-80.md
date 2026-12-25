@@ -1,0 +1,1 @@
+- When the standing source errors cannot be read at start, a source that then reads well no longer logs "source recovered". When `gh` cannot read a project's repository, unattended dispatch still starts that project's report tasks in the same tick.

@@ -264,6 +264,16 @@ class Dispatch(Base):
         self.tick()
         self.assertEqual([c[1] for c in self.runner.calls], ["1"])
 
+    def test_a_gh_refusal_holds_the_projects_pr_tasks_and_not_its_report_tasks(self):
+        self.make(limits={"max_parallel": 5})
+        self.resume()
+        self.runner.answers["1"] = {"refused": "gh_remote", "message": "no known host"}
+        self.ready("1", "2", "3", "4")
+        for task, kind in zip(self.collector.tasks["ex"], (None, "deliver", "investigate", None)):
+            task["kind"] = kind                              # None: the project's default kind, deliver
+        self.tick()
+        self.assertEqual([c[1] for c in self.runner.calls], ["1", "3"])
+
     def test_a_refusal_for_an_unknown_gate_ends_the_tick(self):
         self.make(limits={"max_parallel": 5})
         self.resume()

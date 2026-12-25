@@ -1,0 +1,1 @@
+- A `SIGTERM` that arrived while Python was in a finalizer or a weakref callback was lost and the server kept running; the stop is now acted on by the serve loop. [SWYD-81]
