@@ -155,8 +155,10 @@ class RunViews(RunnerBase):
                 findings = self.send_back_of(run)["text"]
             except KeyError as err:          # the drawer still shows the run; only the text is missing
                 LOG.warn(f"run {run_id[:8]}: {err}")
-        return dict(self.run_view(run), sent_back_text=findings, resumed=len(self.store.events(run_id, "run_resumed")), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
-                    stages=[{k: s[k] for k in ("seq", "name", "agent", "status", "started_at", "ended_at", "turns", "exit_code", "output",
+        snap = json.loads(run["task_snapshot"])          # the task as the run was given it, not as the tracker has it now
+        task = {"url": snap.get("url"), "brief": snap.get("brief") or "", "criteria": snap.get("criteria") or []}
+        return dict(self.run_view(run), task=task, sent_back_text=findings, resumed=len(self.store.events(run_id, "run_resumed")), worktree=run["worktree"], base_commit=run["base_commit"], summary=summary,
+                    stages=[{k: s[k] for k in ("seq", "name", "agent", "session_id", "status", "started_at", "ended_at", "turns", "exit_code", "output",
                                                   "model", "effort", "model_seen", "model_reason", "plugins", *STAGE_FIGURE_COLUMNS)}
                             for s in self.store.stages(run_id)],
                     tests=[{k: t[k] for k in ("after_seq", "command", "status", "started_at", "ended_at", "exit_code", "sandbox", "output", "output_bytes", "detail")}

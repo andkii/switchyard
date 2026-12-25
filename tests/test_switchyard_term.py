@@ -16,10 +16,11 @@ import textwrap
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.runs import collector
+from switchyard.runs import collector, store
 from switchyard.configuration import config
 from switchyard.agents import term
 from switchyard import web  # noqa: E402
@@ -445,6 +446,34 @@ class Transcript(unittest.TestCase):
         self.assertEqual(self.get("/api/sessions/22222222-2222-4333-8444-555555555555/transcript")[0], 404)
         self.assertEqual(self.get(f"/api/sessions/{FIXTURE_SESSION}/transcript?since=-1")[0], 400)
         self.assertEqual(self.get(f"/api/sessions/{FIXTURE_SESSION}/transcript?since=%C2%B2")[0], 400)   # "²"
+
+    def test_the_session_of_a_stage_of_a_stored_run(self):
+        """A stage's session is served though no list has it; any other unknown id stays 404 (SWYD-85)."""
+        ended, running, unwritten = (f"{n}3333333-2222-4333-8444-555555555555" for n in "123")
+        db = store.Store(os.path.join(self.tmp.name, "runs.sqlite3"))
+        self.addCleanup(db.close)
+        db.start_run("r1", "ex", "1", {"key": "EX-1"}, "claude", self.tmp.name, "agent/x", "abc")
+        db.add_stage("r1", 1, "author", "claude", "succeeded", ended)
+        db.add_stage("r1", 2, "review", "claude", "running", running)
+        db.add_stage("r1", 3, "fix", "claude", "failed", unwritten)
+        queued = "53333333-2222-4333-8444-555555555555"
+        db.add_stage("r1", 4, "check", "claude", "queued", queued)
+        shutil.copy(FIXTURE, os.path.join(os.path.dirname(self.path), ended + ".jsonl"))
+        self.server.runner = SimpleNamespace(store=db)          # the route reads the store only
+        try:
+            status, t = self.get(f"/api/sessions/{ended}/transcript")
+            self.assertEqual((status, t["id"], len(t["messages"])), (200, ended, 4))
+            # it runs and has written no file yet: empty, so that the window asks again, and then its messages
+            self.assertEqual(self.get(f"/api/sessions/{running}/transcript"), (200, {"id": running, "messages": [], "next": 0, "truncated": False}))
+            shutil.copy(FIXTURE, os.path.join(os.path.dirname(self.path), running + ".jsonl"))
+            self.assertEqual(len(self.get(f"/api/sessions/{running}/transcript?since=0")[1]["messages"]), 4)
+            self.assertEqual(self.get(f"/api/sessions/{unwritten}/transcript")[0], 404)
+            self.assertEqual(self.get(f"/api/sessions/{queued}/transcript"), (200, {"id": queued, "messages": [], "next": 0, "truncated": False}))
+            unknown = "43333333-2222-4333-8444-555555555555"
+            shutil.copy(FIXTURE, os.path.join(os.path.dirname(self.path), unknown + ".jsonl"))       # a file alone is not enough
+            self.assertEqual(self.get(f"/api/sessions/{unknown}/transcript")[0], 404)
+        finally:
+            self.server.runner = None
 
     def test_blocks(self):
         record = {"type": "assistant", "message": {"content": [

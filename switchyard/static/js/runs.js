@@ -1,11 +1,16 @@
 // The Running panel and its history, one run's row, and the run drawer (stages, summary, events).
 import {api} from "./api.js";
-import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
+import {el, empty, fold, lamp, link, mmss, placeTip, replaceKeepingFocus, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
-import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
+import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, rowBadges, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
 import {sentBackNodes} from "./sendback.js";
 import {now, projectPrefix, show, state} from "./state.js";
+import {openTranscript} from "./transcript.js";
+
+// The task view shows runs, so it imports this module: it says here how to open it, and no module imports its caller.
+let openTask = null;
+export const onOpenTask = fn => { openTask = fn; };
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
 
@@ -13,6 +18,7 @@ export const runLabel = r => el("a", {href: "#", class: "title", onclick: e => {
 
 export function capsText(r) {
   const st = r.stage;
+  if (r.status === "lost") return st ? `${st.name} ${st.turns ?? 0}${st.caps ? "/" + st.caps.turns : ""} turns · lost` : "lost";          // no clock: nothing runs it
   if (!st) return "starting";
   if (r.waits) return `${st.name} · ${waitText(r.waits, when)}`;          // no clock and no caps: nothing runs
   const sec = st.started_at && r.status === "running" ? now() - st.started_at : 0;
@@ -43,17 +49,41 @@ export function earlierRuns(runs, key) {
          r.pr_url ? link(r.pr_url, "pull request") : null])));
 }
 
+// What a running row's badges hold: the badges, and the tooltip with the whole status line and what the run has cost.
+function badgeNodes(r, tip) {
+  const all = [capsText(r), ...(r.figures ? [costText(r.figures, r.status), totalText(r.figures)] : [])].filter(Boolean);
+  return [...rowBadges(r, now(), when).map(b => el("span", {class: b.warn ? "badge warn" : "badge"}, b.text)),
+          el("span", {class: "tip", role: "tooltip", id: tip}, all.map(line => el("div", null, line)))];
+}
+
+// The tooltip opens on hover and on focus (app.css), so the badges are a stop of the Tab key. A panel scrolls and cuts what hangs out of it, so focus also
+// scrolls the tooltip into view (a panel too short for it on either side).
+let tips = 0;
+function badges(r) {
+  const tip = "tip-" + ++tips;
+  return el("span", {class: "badges", tabindex: "0", "data-badges": r.id, "data-tip": tip, "aria-describedby": tip,
+                     onpointerover: e => placeTip(e.currentTarget),
+                     onfocus: e => { placeTip(e.currentTarget); e.currentTarget.querySelector(".tip").scrollIntoView({block: "nearest"}); }}, badgeNodes(r, tip));
+}
+
+// The clock of a running row: only what is inside is replaced, so the focus stays on the badges. An open tooltip is new too, and is placed again.
+export function redrawBadges(node, r) {
+  node.replaceChildren(...badgeNodes(r, node.dataset.tip));
+  if (node.matches(":hover, :focus, .open")) placeTip(node);
+}
+
 export function runRow(r, earlier, action) {
+  const live = r.status === "running" || r.status === "lost";
   const lampKind = r.status === "running" ? (stalled(r, now()) ? "amber" : "green") : r.status === "waiting" || BAD_OUTCOME.has(r.outcome) ? "red" : r.status === "lost" ? "stale" : "";
   const side = [r.status === "ended" ? [OUTCOME_LABEL[r.outcome] || r.outcome, r.turns ? ` · ${r.turns} turns, ${mmss(r.seconds)}` : ""].join("") : r.status === "waiting" ? "waiting for your answer" :
-                el("span", {"data-run-id": r.id}, capsText(r)),
-                earlier ? el("span", {class: "muted"}, earlier) : null, r.figures ? el("span", {class: "muted", title: totalText(r.figures)}, costText(r.figures, r.status)) : null,
+                badges(r),
+                earlier ? el("span", {class: "muted"}, earlier) : null, !live && r.figures ? el("span", {class: "muted", title: totalText(r.figures)}, costText(r.figures, r.status)) : null,
                 r.pr_url ? link(r.pr_url, "pull request") : null, action || null];
   if (r.waits)
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now"));
   if (r.status === "running" || r.status === "waiting")
     side.push(el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(r.id)}/stop`, undefined, "Stopping.")}, "Stop"));
-  return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side, r.waits ? "waits" : "");
+  return row(lamp(lampKind, r.status), [projectPrefix(r.project), runLabel(r)], side, live ? "live" : "");
 }
 
 // The history is one row per task (the newest run), with its earlier runs folded under it; a task with one run is one row.
@@ -81,9 +111,9 @@ export function renderRuns(st) {
   const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, listed.has(r.id), stalled(r, now()), r.waits]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
-  document.getElementById("runs").replaceChildren(
+  replaceKeepingFocus(document.getElementById("runs"), [
     ...(active.length ? active.map(r => runRow(r)) : [empty("No run in progress.")]),
-    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", historyRows(rest))] : []));
+    ...(rest.length ? [fold("recent-runs", rest.length + " recent runs", historyRows(rest))] : [])]);
 }
 
 export function answerForm(run) {
@@ -108,6 +138,25 @@ function stageModelNote(s) {
   return el("div", {class: "muted"}, parts.join(" · "));
 }
 
+// The task a run works on, as its snapshot holds it: the link to the tracker, the task view, the brief and the criteria.
+function taskNodes(d) {
+  const t = d.task;
+  return [el("h3", null, "Task"),
+          el("p", null, link(t.url, d.key || d.task_ref, "key"), " ", d.title, " ",
+             el("button", {type: "button", onclick: () => openTask(d.project, d.task_ref)}, "Task view")),
+          el("p", {class: "brief"}, t.brief || "No brief."),
+          el("h3", null, "Acceptance criteria"),
+          t.criteria.length ? el("ol", null, t.criteria.map(c => el("li", null, c))) : empty("No criteria.")];
+}
+
+// A stage's session, in the transcript window: it follows the file while the stage runs. An `answer:<stage>` row goes on in the session of the stage that
+// asked, so the window's title names every stage of the session.
+function transcriptButton(d, s) {
+  const held = d.stages.filter(/** @param {any} x */ x => x.session_id === s.session_id);
+  const name = `${d.key || d.id.slice(0, 8)} ${held.map(/** @param {any} x */ x => `${x.seq}. ${x.name}`).join(", ")}`;
+  return el("p", null, el("button", {type: "button", onclick: () => openTranscript({session_id: s.session_id, name, note: "Read-only: a stage of a run."})}, "Transcript"));
+}
+
 function runDetailNodes(d) {
   const meta = [d.project, d.key, d.branch, d.status === "ended" ? (OUTCOME_LABEL[d.outcome] || d.outcome) : d.status];
   const caps = (d.run_caps ? `${d.turns}/${d.run_caps.turns} turns, ${mmss(d.seconds)}/${mmss(d.run_caps.seconds)} in all` : `${d.turns} turns`) + (totalText(d.figures) ? " · " + totalText(d.figures) : "");
@@ -115,7 +164,7 @@ function runDetailNodes(d) {
   const stage = s => fold("stage:" + d.id + ":" + s.seq,
     [`${s.seq}. ${s.name}: ${s.status}`, el("span", {class: "muted"}, ` ${s.turns ?? 0} turns` + (s.started_at && s.ended_at ? `, ${mmss(s.ended_at - s.started_at)}` : "") +
        (s.exit_code != null && s.exit_code !== 0 ? `, exit ${s.exit_code}` : "") + (figureText(s) ? " · " + figureText(s) : ""))],
-    el("div", null, stageModelNote(s), s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)")));
+    el("div", null, stageModelNote(s), s.session_id ? transcriptButton(d, s) : null, s.output ? el("div", {class: "md"}, ...markdown(s.output)) : empty("(no output)")));
   /** @type {any[]} */
   const nodes = [el("div", {class: "meta"}, ...meta.filter(Boolean).map(m => el("span", null, m))),
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
@@ -131,6 +180,7 @@ function runDetailNodes(d) {
                ...d.chain.map((c, i) => el("div", {class: "event"}, c.id === d.id ? el("b", null, `${i + 1}. this run`) : el("a", {href: "#", onclick: e => { e.preventDefault(); openRun(c.id); }}, `${i + 1}. run ${c.id.slice(0, 8)}`),
                  ` ${OUTCOME_LABEL[c.outcome || ""] || c.outcome || c.status} `, el("span", {class: "muted"}, `${when(c.started_at)}, ${chainNote(d.chain, i)}`), c.pr_url ? [" ", link(c.pr_url, "pull request")] : null)));
   if (d.status === "waiting") nodes.push(answerForm(d));
+  nodes.push(...taskNodes(d));
   if (d.pilot) {
     const pilot = d.pilot;
     nodes.push(el("h3", null, "Pilot"), el("div", {class: "meta"}, ...[`started by ${pilot.trigger === "auto" ? "the scheduler" : "you"}`,

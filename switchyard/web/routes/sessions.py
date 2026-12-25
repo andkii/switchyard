@@ -91,14 +91,20 @@ class SessionRoutes(RouteBase):
 
     def show_transcript(self, session_id):
         """GET /api/sessions/<session id>/transcript[?since=<offset>]: messages of a session's transcript after a
-        byte offset, and the offset to ask for next (workflow.md section 4.1)."""
-        if self.session(lambda s: s.get("session_id") == session_id) is None:
+        byte offset, and the offset to ask for next (workflow.md section 4.1). The session is one in the current list, or one of
+        a stage of a stored run."""
+        runner = self.server.runner
+        stages = runner.store.stages_of_session(session_id) if runner is not None else []
+        if not stages and self.session(lambda s: s.get("session_id") == session_id) is None:
             return self.send_json(404, {"error": f"no session {session_id!r}"})
         since = self.query.get("since", [None])[0]
         if since is not None and not re.fullmatch(r"[0-9]+", since):     # str.isdigit accepts "²", int() does not
             return self.send_json(400, {"error": "since must be a byte offset"})
         path = claude.transcript_path(session_id)
         if path is None:
+            # a stage that has not written its file yet: an empty transcript, so that the window goes on asking
+            if any(s["status"] in ("queued", "running") for s in stages):
+                return self.send_json(200, {"id": session_id, "messages": [], "next": 0, "truncated": False})
             return self.send_json(404, {"error": f"no transcript for session {session_id!r}"})
         try:
             result = claude.read_transcript(path, None if since is None else int(since))

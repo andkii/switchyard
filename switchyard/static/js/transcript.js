@@ -98,15 +98,15 @@ function updateGroup(g) {
 }
 
 export function openTranscript(s) {
-  const note = s.id ? "Read-only: the session is not running." :
-    "Read-only. To drive a session from here, start it with claude --bg.";
+  const note = s.note || (s.id ? "Read-only: the session is not running." :
+    "Read-only. To drive a session from here, start it with claude --bg.");
   const w = openWindow(s.session_id, s.name || s.session_id.slice(0, 8), note, "Close");
   if (!w) return;
   const body = w.body;
   const log = el("div", {class: "transcript"});
   body.append(log);
   const calls = new Map();         // tool_use id -> call, for results that arrive later
-  let since = null, closed = false, timer = null;
+  let since = null, closed = false, timer = null, none = null;       // none: the "No messages yet." line, until there is one
   w.cleanup.push(() => { closed = true; clearTimeout(timer); });
   const show = m => {
     if (m.role === "tool") {
@@ -141,11 +141,12 @@ export function openTranscript(s) {
     if (closed) return;
     if (since === null && t.truncated) log.append(empty("Earlier messages are not shown."));
     const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+    if (none && t.messages.length) { none.remove(); none = null; }
     for (const m of t.messages) {
       const node = show(m);
       if (node) place(node);
     }
-    if (since === null && !t.messages.length) log.append(empty("No messages yet."));
+    if (since === null && !t.messages.length) log.append(none = empty("No messages yet."));
     since = t.next;
     if (atEnd) body.scrollTop = body.scrollHeight;
   };

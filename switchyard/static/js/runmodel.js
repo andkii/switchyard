@@ -1,4 +1,5 @@
 // What counts as waiting on the owner, and which runs fold into which: the rules over the runs the server sends, with no DOM.
+import {mmss} from "./dom.js";
 
 /** How long the running stage's agent has written nothing, in seconds; null when the run is not running a stage that has written. @param {Run} r @param {number} at the time now, in seconds */
 export const silentFor = (r, at) => (r.status === "running" && r.stage && r.stage.last_output_at) ? Math.max(0, at - r.stage.last_output_at) : null;
@@ -10,6 +11,27 @@ export const stalled = (r, at) => (silentFor(r, at) ?? 0) > ((r.stage && r.stage
 
 /** What a run that waits for a usage limit says (usage-limit.md U7). @param {{text: string, until: number}} waits `run_view.waits` @param {(t: number) => string} time how a time is written */
 export const waitText = (waits, time) => `${waits.text}, until ${time(waits.until)}`;
+
+/**
+ * The badges of a running run's row (SWYD-85): the stage, its time and turns against the caps, and a warning when it is quiet. A run that waits for a
+ * usage limit has no clock: its stage and, in full, what it waits for (usage-limit.md U7). A lost run has no clock either, and says it is lost.
+ * @param {Run} r
+ * @param {number} at the time now, in seconds
+ * @param {(t: number) => string} time how a time is written
+ * @returns {{text: string, warn?: boolean}[]}
+ */
+export function rowBadges(r, at, time) {
+  const st = r.stage;
+  const lost = r.status === "lost";
+  if (!st) return [lost ? {text: "lost", warn: true} : {text: "starting"}];
+  const c = st.caps;
+  const turns = {text: `${st.turns ?? 0}${c ? "/" + c.turns : ""} turns`};
+  if (lost) return [{text: st.name}, turns, {text: "lost", warn: true}];
+  if (r.waits) return [{text: st.name}, {text: waitText(r.waits, time), warn: true}];
+  const sec = st.started_at && r.status === "running" ? at - st.started_at : 0;
+  return [{text: st.name}, {text: mmss(sec) + (c ? "/" + mmss(c.seconds) : "")}, turns,
+          ...(stalled(r, at) ? [{text: "quiet " + mmss(silentFor(r, at)), warn: true}] : [])];
+}
 
 export const BAD_OUTCOME = new Set(["checks_failed", "capped", "failed", "design_change"]);
 

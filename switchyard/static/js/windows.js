@@ -53,15 +53,23 @@ function setBox(node, left, top, width, height) {
   Object.assign(node.style, {left: left + "px", top: top + "px", width: width + "px", height: height + "px"});
 }
 
+// What a window holds can grow while it is open (a run's session goes on into another stage), so bringing it back names it again.
+function retitle(w, title) {
+  w.heading.textContent = w.tab.textContent = title;
+  w.tab.title = "Restore " + title;
+  w.node.setAttribute("aria-label", title);
+}
+
 // A new window, or null after bringing back the one already open for `key`.
 export function openWindow(key, title, note, closeLabel) {
   const existing = windows.get(key);
-  if (existing) { restore(existing); return null; }
+  if (existing) { retitle(existing, title); restore(existing); return null; }
   const w = {key, cleanup: []};
   w.note = el("span", {class: "win-note", title: note}, note);
   w.actions = el("span", {class: "win-actions"});
   w.body = el("div", {class: "win-body"});
-  const head = el("div", {class: "win-head"}, el("h2", null, title), w.note, w.actions,
+  w.heading = el("h2", null, title);
+  const head = el("div", {class: "win-head"}, w.heading, w.note, w.actions,
                   el("button", {type: "button", onclick: () => minimize(w)}, "Minimize"),
                   el("button", {type: "button", onclick: () => closeWindow(w)}, closeLabel));
   const grip = el("div", {class: "win-grip", title: "Resize"});

@@ -1,9 +1,9 @@
 // The task view: one task with its children, open PRs and sessions, in the place of the panels, at an address of its own.
 import {api} from "./api.js";
-import {el, empty, lamp, link, row} from "./dom.js";
+import {el, empty, lamp, link, replaceKeepingFocus, row} from "./dom.js";
 import {closeDrawer} from "./drawer.js";
 import {CHECK_LAMP, REVIEW} from "./prs.js";
-import {runRow} from "./runs.js";
+import {onOpenTask, runRow} from "./runs.js";
 import {sessionRow} from "./sessions.js";
 
 // It takes the place of the panels. Its address is ?task=<project>/<ref>, a query because the fragment carries the
@@ -35,9 +35,12 @@ function showTaskView(target) {
 
 export function openTaskView(project, ref) {
   closeDrawer();
+  if (taskView && taskView.project === project && taskView.ref === ref) return;   // already shown: a second entry would make Back do nothing
   history.pushState({tv: 1}, "", location.pathname + "?task=" + encodeURIComponent(project) + "/" + encodeURIComponent(ref));
   showTaskView({project, ref});
 }
+
+onOpenTask(openTaskView);
 
 function closeTaskView() {
   if (history.state && history.state.tv) { history.back(); return; }   // opened in this page: step back (popstate follows)
@@ -59,7 +62,7 @@ export async function refreshTaskView() {
   }
   if (seq !== taskViewSeq || taskView !== target) return;
   const box = document.getElementById("taskview"), top = box.scrollTop;
-  box.replaceChildren(...nodes);
+  replaceKeepingFocus(box, nodes);
   box.scrollTop = top;               // a refresh on a state event must not jump the page to the top
 }
 
@@ -87,7 +90,7 @@ function renderTaskView(project, v) {
           el("h3", null, "Acceptance criteria"),
           t.criteria.length ? el("ol", null, t.criteria.map(c => el("li", null, c))) : empty("No criteria."),
           ...children,
-          ...list("Runs", (v.runs || []).map(runRow), "No runs on this task."),
+          ...list("Runs", (v.runs || []).map(r => runRow(r)), "No runs on this task."),
           ...(v.prs_error ? [el("h3", null, "Pull requests"), el("div", {class: "bad"}, v.prs_error)]
                           : list("Pull requests", prs, "No open PRs.")),
           ...list("Sessions", v.sessions.map(sessionRow), "No sessions.")];
