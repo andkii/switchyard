@@ -609,6 +609,8 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
                     pass
             if not server.stop_requested:        # looked at after the reset: a SIGTERM from here on ends the process itself
                 server.exec_self()
+            else:
+                LOG.info("stopped: a SIGTERM arrived during the restart")
         if scheduler is not None:
             scheduler.stop()
         if server.runner:
