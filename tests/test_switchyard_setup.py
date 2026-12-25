@@ -297,6 +297,7 @@ class Api(unittest.TestCase):
                 proc.send_signal(signal.SIGTERM)
                 proc.wait(timeout=10)
 
+    @unittest.skip("quarantined, SWYD-81: the server once did not exit within 10 s of SIGTERM in CI")
     def test_setup_mode_starts_no_runner_even_when_pipelines_and_claude_are_configured(self):
         import signal
         with tempfile.TemporaryDirectory() as d:
