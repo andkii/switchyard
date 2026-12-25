@@ -102,8 +102,10 @@ class SettingsRoutes(RouteBase):
                     return self.send_json(409, {"error": orphan})
             server.restarting = True
         server.restart_requested = True
-        self.send_json(200, {"restarting": True, "started": server.started})
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        try:
+            self.send_json(200, {"restarting": True, "started": server.started})
+        finally:                                             # a browser that went away does not cancel it: the flags above already hold every run
+            threading.Thread(target=server.shutdown, daemon=True).start()
 
     def orphaned_runs(self):
         """Why a restart would strand a waiting run (`Runner.stranded`): its project or pipeline is gone from the saved config, for one. None when

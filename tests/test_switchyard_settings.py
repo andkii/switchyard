@@ -824,6 +824,23 @@ class RestartWhileWaiting(Fixture):
         self.assertEqual(after.store.run(run_id)["outcome"], "review_ready")
         self.assertEqual(len(self.records("author")), 1)
 
+    def test_a_browser_that_goes_away_does_not_cancel_the_restart(self):
+        self.serve_with_a_gate()
+        run_id = self.waiting()
+        handler = self.server.RequestHandlerClass
+        send = handler.send_json
+
+        def gone(this, status, data, *args, **kwargs):
+            if isinstance(data, dict) and data.get("restarting"):
+                raise BrokenPipeError
+            return send(this, status, data, *args, **kwargs)
+        with mock.patch.object(handler, "send_json", gone), self.assertRaises((http.client.HTTPException, OSError)):
+            self.call("POST", "/api/restart")
+        self.thread.join(10)
+        self.assertFalse(self.thread.is_alive())
+        self.assertTrue(self.server.restart_requested)
+        self.leave(run_id)
+
     def test_a_restart_is_refused_while_one_run_waits_and_another_does_not(self):
         self.behavior({"author": {"sleep": 60}})
         self.serve_with_a_gate()

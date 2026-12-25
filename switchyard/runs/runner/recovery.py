@@ -136,8 +136,9 @@ class Recovery(RunnerBase):
         elif last["status"] != "succeeded" or last_index >= index:                   # the stored position must be after the stage that last succeeded
             return None
         names = iter(s.name for s in pipeline.stages[:index])                       # the stages that ran are, in order, stages the pipeline has before it:
-        ran = [s["name"].split(":", 1)[-1] for s in done if s["output"] != INTERRUPTED]      # a pipeline the owner changed meanwhile is not resumed into
-                                                                                    # (a cut-off stage is the one its continuation, which follows, ran)
+        ran = [s["name"].split(":", 1)[-1] for s in done if s["output"] != INTERRUPTED and s["status"] != "needs_input"]      # a pipeline the owner changed meanwhile is not resumed into
+                                                                                    # (a cut-off stage is the one its continuation, which follows, ran;
+                                                                                    # so is a stage that asked: the answer's row is the one that ran it)
         if last["status"] == "succeeded":
             ran.append(last["name"].split(":", 1)[-1])
         if not all(any(n == want for n in names) for want in ran):

@@ -1887,6 +1887,28 @@ class AtTheGate(Dying):
         self.assertNotIn(run_id, r.active)
         self.goes_on_with_the_answer(r, run_id)
 
+    def test_a_run_that_asked_and_was_answered_goes_on_when_the_server_stops_at_a_later_stage(self):
+        r, run_id = self.asked()
+        r.usage_gate = lambda agent: "over the ceiling" if r.store.stages(run_id)[-1]["name"] == "review" else None
+        r.answer(run_id, "take the second one")
+        self.wait_for_row(r, run_id, ("review", "queued"))
+        self.held(r, run_id)
+        with mock.patch.object(selftest, "marker_current", return_value=True):
+            self.assertIsNone(r.stranded(r.store.run(run_id), r.config))              # the page's restart is possible too
+        r.shutdown()
+        r.join(run_id, 15)
+        self.assertIsNone(r.store.run(run_id)["ended_at"])
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r2, run_id), [("author", "needs_input"), ("answer:author", "succeeded"), ("review", "succeeded")])
+        self.assertEqual((len(self.records("author")), len(self.records("answer"))), (1, 1))
+
+    def wait_for_row(self, r, run_id, row):
+        deadline = time.monotonic() + 20
+        while self.rows(r, run_id)[-1] != row:
+            self.assertLess(time.monotonic(), deadline, self.rows(r, run_id))
+            time.sleep(0.02)
+
     def test_an_orderly_stop_while_an_ordinary_stage_waits_ends_no_run(self):
         r = self.make()
         self.refuse(r)
