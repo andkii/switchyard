@@ -65,20 +65,53 @@ class Collector:
         self.failing: dict[str, str | None] = {}
         # (kind, data) -> whether the failure was stored as an event; set by `serve`, None without a store
         self.report: Callable[[str, dict], bool] | None = None
+        # key -> whether its recovery was recorded; set by `record_in`, None without a store
+        self.recovered: Callable[[str], bool] | None = None
+        self.unrecorded: set[str] = set()     # keys whose last recovery could not be written: the store still holds their old error
+
+    def record_in(self, store):
+        """Keep the failures in `store`. The sources it has as failing are taken as failing here too, so that the first good
+        read after a restart is a recovery, and the same error met again is not a new event. What the store holds for a source
+        that is no longer configured is forgotten: added again later, its error is news."""
+        self.report = lambda kind, data: (store.source_failed(data["source"], data["error"]) if kind == "source_error"
+                                          else store.failure(kind, data, throttle=True))
+        self.recovered = store.source_recovered
+        keys = set(self.sources) | {f"{name}:{p.id}" for name in ("tasks", "prs") if name in self.sources for p in self.config.projects}
+        stored = store.failing_sources()
+        if stored is None:          # not known (the store logged why): each may be failing, so its first good read forgets its error
+            self.failing.update({key: None for key in keys})
+            return
+        for key in stored:
+            if key in keys:
+                self.failing[key] = None
+            else:
+                LOG.info(f"source no longer configured, its error is forgotten: {key}")
+                store.source_recovered(key)          # one that cannot be written is logged there and tried at the next start
 
     def note(self, key, error):
         """The result of one read of `key`: its error message, or None. Reported by transition, not by round (observability.md 4.6):
         a `source_error` when the message is new or has changed, an INFO line and no event when the key succeeds again.
         A message that was not stored (the throttle held it back, or the write failed) is reported again at the next round.
+        A recovery that was not stored is written before any later error of the key is reported.
         Not to be called while holding `cond`: the report writes the store, whose writes call `poke`."""
         if error is not None:
+            if key in self.unrecorded and self.recovered is not None:       # the recovery before this error is written first
+                if not self.recovered(key):
+                    self.failing[key] = None          # the old error would pass for this one: tried again at the next round
+                    return
+                self.unrecorded.discard(key)
             stored = self.failing.get(key)
             if error != stored and (self.report is None or self.report("source_error", {"source": key, "error": error})):
                 stored = error
             self.failing[key] = stored
         elif key in self.failing:
-            del self.failing[key]
-            LOG.info(f"source recovered: {key}")
+            if self.recovered is None or self.recovered(key):
+                del self.failing[key]
+                self.unrecorded.discard(key)
+                LOG.info(f"source recovered: {key}")
+            else:
+                self.failing[key] = None          # not written: tried again at the next round, good or not
+                self.unrecorded.add(key)
 
     def background_error(self, where, err):
         """An exception that no source's error holds, as an event."""

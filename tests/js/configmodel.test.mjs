@@ -1,7 +1,7 @@
 // The rules of configmodel.js: what is guarded, how the config is walked and edited, names, sections and the count of unsaved changes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {changeCount, deleteIn, withEntry, withTableEntry, withoutEntry, withoutTableEntry, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText} from "../../switchyard/static/js/configmodel.js";
+import {changeCount, deleteIn, editSetting, withEntry, withTableEntry, withoutEntry, withoutTableEntry, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText} from "../../switchyard/static/js/configmodel.js";
 
 const config = {usage: {ceiling_pct: {five_hour: 80, seven_day: 85}, max_age_s: 900},
                 work: {design: {model: "opus", effort: null}},
@@ -24,6 +24,17 @@ test("setIn makes the path and deleteIn takes it back, dropping what is left emp
   deleteIn(draft, ["projects", "a", "auto_dispatch"]);
   deleteIn(draft, ["usage", "ceiling_pct", "five_hour"]);
   assert.deepEqual(draft, {});
+});
+
+test("typing what the file has, or clearing a value that had none, takes a setting out of the overlay", () => {
+  const path = ["projects", "a", "state_done"], set = {projects: [{id: "a", state_done: "Shipped"}]};
+  const edit = (value, of) => { const draft = JSON.parse(JSON.stringify(set)); editSetting(draft, path, value, of); return draft; };
+  assert.deepEqual(edit("", {fileValue: null, nullable: true}), {});
+  assert.deepEqual(edit("Done", {fileValue: "Done", nullable: true}), {});
+  assert.deepEqual(edit("", {fileValue: "Done", nullable: true}), {projects: [{id: "a", state_done: null}]});
+  assert.deepEqual(edit("Closed", {fileValue: null, nullable: true}), {projects: [{id: "a", state_done: "Closed"}]});
+  assert.deepEqual(edit("", {fileValue: null, nullable: true, added: true}), {projects: [{id: "a", state_done: null}]});
+  assert.deepEqual(edit("", {fileValue: "x"}), {projects: [{id: "a", state_done: ""}]});
 });
 
 test("what the server asks to confirm is marked", () => {

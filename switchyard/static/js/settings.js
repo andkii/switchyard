@@ -2,8 +2,8 @@
 import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
-import {WORK_KINDS, changeCount, deleteIn, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
-import {entryOf, entryReady, fieldAt, newEntryFields, orderOf, referrers, violation, widgetFor} from "./schemamodel.js";
+import {WORK_KINDS, changeCount, deleteIn, editSetting, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
+import {entryOf, entryReady, fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
 import {tableList} from "./tablelist.js";
 import {sizeOf, treeOf} from "./settingstree.js";
@@ -138,14 +138,10 @@ function configNodes(data) {
     const note = mark ? el("span", {class: "src stored", title: "Set in the overlay saved beside the state"}, mark) : null;
     const guard = isGuarded(path) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
     const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue, found && found.field, namesIn)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
-    // what the setting is without the overlay; a [retention] one the file does not set is the model's default, so typing the saved value again keeps it
-    const unset = path[0] === "retention" && found ? found.field.default : original;
-    const fileValue = data.file_leaves.has(path.join("\u0000")) ? data.file_leaves.get(path.join("\u0000")) : unset;
+    const fileValue = fileValueOf(path, original, found ? found.field : undefined, data.file_leaves);
     const setValue = value => {
       current = value;
-      if (sameJson(value, fileValue) && !inAddedEntry(path)) deleteIn(draft, path);          // back to the file's value; an entry added in this edit has none
-      else if (value === "" && ((found && found.field.nullable) || path[0] === "work")) setIn(draft, path, null);          // a cleared model or effort takes the value away (null), it is not an empty one
-      else setIn(draft, path, value);
+      editSetting(draft, path, value, {fileValue, nullable: found ? found.field.nullable : false, added: inAddedEntry(path)});
       say("Not saved yet.");
       refreshCount();
       back.hidden = false;
@@ -285,7 +281,7 @@ function configNodes(data) {
     const all = leaves(merged).filter(([path]) => path[0] !== "server");
     for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
       if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
-    all.push(...unsetRetention(all, data.schema));
+    all.push(...unsetRetention(all, data.schema), ...unsetProjectValues(all, data.schema));
     parts.replaceChildren(...sectionsOf(all, path => orderOf(data.schema, path)).map(section => {
       const root = treeOf(section.settings, data.schema);          // a project, an agent, a tracker and the groups in it are folds; what has no model yet stays flat
       const listKey = keyOfList([section.id]);                       // the projects: a new one is added under them
@@ -365,7 +361,8 @@ function configNodes(data) {
   return [actions,                       // the bar stays in view while the list scrolls (app.css .settings-bar)
           el("h3", null, "Configuration"),
           el("div", {class: "muted"}, "Values come from your switchyard.toml unless marked overlay. Edits are saved to an overlay beside the state; your file is never changed. " +
-                                     "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Projects and stages are added and removed here; agents, trackers and pipelines are added in the file."),
+                                     "A value of a project that nothing sets is shown with its default and can be set here. " +
+                                     "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Projects, stages, agents, trackers, pipelines, rubrics and workflows are added and removed here; the first entry of a table that has none is written in the file."),
           data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
           data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
           parts,

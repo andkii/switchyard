@@ -579,7 +579,7 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
     scheduler = make_scheduler(config, server.runner, collector, server)
     store = server.runner.store if server.runner is not None else None
     if store is not None:
-        collector.report = lambda kind, data: store.failure(kind, data, throttle=True)
+        collector.record_in(store)
     logs.install_hooks(store)
     note_destination(config.server.state_dir, store)      # after the port is ours: a second serve leaves the first one's file
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)

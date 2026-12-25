@@ -5,7 +5,7 @@
  * @typedef {{title?: string, description?: string, type?: string, enum?: string[], minimum?: number, maximum?: number, exclusiveMinimum?: number,
  *            exclusiveMaximum?: number, properties?: Record<string, Field>, additionalProperties?: Field | boolean, items?: Field, anyOf?: Field[],
  *            refers_to?: string, also?: string[], here?: boolean, identity?: boolean, nullable?: boolean, required?: string[], minItems?: number,
- *            propertyNames?: {enum?: string[], minLength?: number}, default?: any}} Field
+ *            propertyNames?: {enum?: string[], minLength?: number}, default?: any, const?: any}} Field
  */
 
 /**
@@ -77,6 +77,52 @@ export function widgetFor(field) {
   if (f.type === "array" && f.items && f.items.properties)           // a list of tables the overlay replaces whole (a workflow's phases): one card each
     return {kind: "tables", fields: Object.entries(f.items.properties).map(([key, field]) => /** @type {[string, Field]} */ ([key, plain(field)]))};
   return null;
+}
+
+/**
+ * What the drawer shows for a setting nothing sets: the model's default (copied), else the empty value of its type.
+ * @param {Field} field
+ * @returns {any}
+ */
+function unsetValue(field) {
+  if (field.default !== undefined) return JSON.parse(JSON.stringify(field.default));
+  return field.type === "array" ? [] : field.type === "boolean" ? false : null;
+}
+
+/**
+ * What a setting is without the overlay: the file's value. One of [retention] or of a project that the file does not set is the model's default, so
+ * that typing the default takes it out of the overlay; any other is what the drawer shows.
+ * @param {string[]} path
+ * @param {any} shown the value the drawer shows
+ * @param {Field | undefined} field
+ * @param {Map<string, any>} fileLeaves the file's values, by path joined with NUL
+ */
+export function fileValueOf(path, shown, field, fileLeaves) {
+  const key = path.join("\u0000");
+  if (fileLeaves.has(key)) return fileLeaves.get(key);
+  return (path[0] === "retention" || path[0] === "projects") && field ? unsetValue(field) : shown;
+}
+
+/**
+ * The values of each project that neither the file nor the overlay sets, at any depth (`tests.command`, `extra_allow.write`), so that the page offers
+ * them to be set. A setting with only one possible value is not offered.
+ * @param {[string[], any][]} all the settings there are
+ * @param {Field | undefined} schema the schema the server sends
+ * @returns {[string[], any][]}
+ */
+export function unsetProjectValues(all, schema) {
+  const item = plain(plain(schema?.properties?.projects)?.items);
+  /** @type {[string[], any][]} */
+  const out = [];
+  const walk = (/** @type {Field} */ group, /** @type {string[]} */ path) => {
+    for (const [key, raw] of Object.entries(group.properties || {})) {
+      const field = /** @type {Field} */ (plain(raw)), here = [...path, key];
+      if (field.properties) walk(field, here);
+      else if (field.const === undefined && !all.some(([p]) => here.every((k, i) => p[i] === k))) out.push([here, unsetValue(field)]);
+    }
+  };
+  if (item) for (const id of new Set(all.filter(([p]) => p[0] === "projects").map(([p]) => p[1]))) walk(item, ["projects", id]);
+  return out;
 }
 
 /**

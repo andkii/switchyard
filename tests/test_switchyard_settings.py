@@ -960,6 +960,37 @@ class RestartWhileWaiting(Fixture):
         self.assertEqual(self.runner.store.run(run_id)["pending_answer"], "take the second one")
 
 
+class UnsetProjectValues(Fixture):
+    """The values a project does not have, set from the page: the overlay holds them, guarded ones are confirmed, and a config that refuses them saves nothing."""
+
+    def setUp(self):
+        super().setUp()
+        for key in ("state_in_progress", "state_in_review", "worktree_setup", "auto_dispatch"):
+            self.raw["projects"][0].pop(key, None)
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+
+    def test_unattended_dispatch_without_the_two_states_is_refused_with_the_configs_message(self):
+        self.serve()
+        status, out = self.save({"projects": [{"id": "ex", "auto_dispatch": True}]})
+        self.assertEqual(status, 400, out)
+        self.assertIn("auto_dispatch needs state_in_progress and state_in_review", out["error"])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+    def test_they_are_confirmed_as_guarded_and_stored_in_the_overlay(self):
+        self.serve()
+        overlay = {"projects": [{"id": "ex", "auto_dispatch": True, "state_in_progress": "Doing", "state_in_review": "Review",
+                                 "worktree_setup": [["true"]], "tests": {"command": ["make", "test"]}}]}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        guarded = {".".join(c["path"]) for c in out["guarded"]}
+        self.assertEqual(guarded, {"projects.ex.auto_dispatch", "projects.ex.worktree_setup", "projects.ex.tests.command"})
+        self.assertEqual(self.save(overlay, out["digest"])[0], 200)
+        self.assertEqual(self.overlay_on_disk(), overlay)
+        project = config.load(self.path).projects[0]
+        self.assertEqual((project.auto_dispatch, project.tests.command), (True, ("make", "test")))
+
+
 class Guards(Fixture):
     ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None))
 

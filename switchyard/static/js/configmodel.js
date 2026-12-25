@@ -78,6 +78,20 @@ export function deleteIn(root, path) {
 }
 
 /**
+ * A value typed into the drawer, put into the overlay. The file's value again, or a value cleared that had none, takes the setting out of the overlay;
+ * an entry added in this edit has no file value, so it keeps what is typed.
+ * @param {any} draft
+ * @param {string[]} path
+ * @param {any} value
+ * @param {{fileValue: any, nullable?: boolean, added?: boolean}} of
+ */
+export function editSetting(draft, path, value, {fileValue, nullable, added}) {
+  if (!added && (sameJson(value, fileValue) || (value === "" && fileValue === null))) deleteIn(draft, path);
+  else if (value === "" && (nullable || path[0] === "work")) setIn(draft, path, null);          // a cleared model or effort takes the value away (null), it is not an empty one
+  else setIn(draft, path, value);
+}
+
+/**
  * The sections of the drawer, in the order of how often the owner changes them (usage ceilings and the models first, what is set once last), with the
  * ones shown open. A top-level key not listed here gets a section of its own after these.
  */
