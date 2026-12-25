@@ -393,7 +393,9 @@ class WebLines(Reset):
         for line in lines:
             self.assertRegex(line, LINE)
         place = r"at test_switchyard_logs\.py:\d+"
-        self.assertEqual(len([x for x in lines if re.search(rf" ERROR web request error: RuntimeError {place}$", x)]), 1, lines)
+        errors = [x for x in lines if " ERROR " in x]
+        self.assertEqual(len(errors), 1, lines)                  # the event's own line, and no second one from the handler
+        self.assertRegex(errors[0], rf" ERROR store background_error: where=request error_type=RuntimeError error={place}$")
         events = self.store.events(kind="background_error")
         self.assertEqual([(e["data"]["where"], e["data"]["error_type"]) for e in events], [("request", "RuntimeError")])
         self.assertRegex(events[0]["data"]["error"], rf"^{place}$")

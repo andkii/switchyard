@@ -8,6 +8,7 @@ from .core import endpoint
 from .configuration import init, settings, setup
 from .agents import mcp, selftest
 from .runs.collector import Collector
+from .runs.store import EVENT_KINDS, OUTCOMES
 from .web import serve
 
 
@@ -32,10 +33,10 @@ def main(argv=None):
         listing.add_argument("--limit", type=history.limit, default=limit, metavar="N", help=f"at most N, 1 or more (default {limit}, at most 500)")
         listing.add_argument("--json", action="store_true", help="one JSON object per line")
     events_parser.add_argument("--run", type=history.run_id, metavar="ID", help="only this run: its id or the first 4 or more digits of it")
-    events_parser.add_argument("--kind", action="append", metavar="KIND", help="only this kind of event; may be repeated")
+    events_parser.add_argument("--kind", action="append", choices=sorted(EVENT_KINDS), metavar="KIND", help="only this kind of event; may be repeated")
     events_parser.add_argument("--errors", action="store_true", help="only events of level error")
     runs_parser.add_argument("--project", metavar="ID", help="only this project")
-    runs_parser.add_argument("--outcome", metavar="NAME", help="only this outcome, or running or waiting")
+    runs_parser.add_argument("--outcome", choices=[*OUTCOMES, "running", "waiting"], metavar="NAME", help="only this outcome, or running or waiting")
     service_parser = commands.add_parser("service", help="write a systemd user service (action: install)")
     service_parser.add_argument("action", choices=["install"])
     service_parser.add_argument("--config", default=config_module.DEFAULT_PATH, help=config_help)

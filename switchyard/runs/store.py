@@ -173,7 +173,7 @@ EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
     "stage_ended": EventKind("info", False, ("name", "status", "error")),
     "usage": EventKind("info", False, ("agent", "window", "used_pct")),
     "tracker_call": EventKind("info", False, ("what",)),
-    "tracker_error": EventKind("error", False, ("what", "error")),
+    "tracker_error": EventKind("error", False, ("what", "project", "error")),
     "owner_action": EventKind("info", True, ("action",)),            # the seen marks and `reviewed_runs` read it
     "settings_changed": EventKind("info", True, ("what", "name", "paths")),
     "pr_created": EventKind("info", True, ("url",)),                 # the backlog gate reads it
@@ -185,7 +185,7 @@ EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
     "guard_missing": EventKind("error", True, ("guard_plugin",)),    # a safety signal
     "run_audit": EventKind("info", True, ("reasons",)),              # warn by a rule of level_of; the pilot totals read it
     "run_ended": EventKind("info", True, ("outcome",)),              # warn by a rule of level_of
-    "run_error": EventKind("error", False, ("error",)),
+    "run_error": EventKind("error", False, ("what", "error")),
     "proposals_created": EventKind("info", False),
     "proposals_invalid": EventKind("warn", False),
     "proposal_approved": EventKind("info", True),

@@ -252,7 +252,7 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
 
     def owner_body(self):
         """The runner and the JSON object body of one of the owner's own decisions (workflow.md 5F.1): page only, no MCP tool maps to
-        them, and a model never gets to approve work. Or None, with the refusal already sent."""
+        them, and no agent that Switchyard runs gets to approve work. Or None, with the refusal already sent."""
         runner = self.server.runner
         if runner is None:
             self.send_json(*self.no_runner())
@@ -376,10 +376,11 @@ class Server(ThreadingHTTPServer):
         where = traceback.extract_tb(tb)[-1] if tb else None      # file and line only, never the source text or the message
         name = kind.__name__ if kind else "unknown"
         place = f"at {os.path.basename(where.filename)}:{where.lineno}" if where else "at an unknown place"
-        LOG.error(f"request error: {name} {place}")
         # A client that went away is no failure of Switchyard: the line only (observability.md A85).
         if self.runner is not None and not (kind and issubclass(kind, ConnectionError)):
-            self.runner.store.failure("background_error", {"where": "request", "error_type": name, "error": place}, throttle=True)
+            self.runner.store.failure("background_error", {"where": "request", "error_type": name, "error": place}, throttle=True)      # writes the ERROR line itself
+        else:
+            LOG.error(f"request error: {name} {place}")
 
     def restart_blocker(self):
         """Why the server cannot restart itself now, or None."""

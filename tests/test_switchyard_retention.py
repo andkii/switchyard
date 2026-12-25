@@ -294,6 +294,14 @@ class Duty(Base):
                 duty.retention(now)
         self.assertEqual([c.args[3] for c in sweep.call_args_list], [NOW, NOW + 3600])
 
+    def test_the_duty_sweeps_after_the_clock_is_set_back_and_then_hourly_again(self):
+        duty = self.scheduler()
+        back = NOW - 10 * DAY
+        with mock.patch.object(scheduler, "sweep") as sweep:
+            for now in (NOW, back, back + 60, back + 3600):
+                duty.retention(now)
+        self.assertEqual([c.args[3] for c in sweep.call_args_list], [NOW, back, back + 3600])
+
     def test_a_sweep_that_raises_in_a_tick_is_a_background_error(self):
         duty = self.scheduler()
         with mock.patch.object(scheduler, "sweep", side_effect=OSError("disk")), mock.patch.object(duty, "check_crossings"), \

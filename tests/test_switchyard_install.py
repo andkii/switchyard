@@ -436,6 +436,10 @@ class DoctorLogs(Temp):
         status, text = self.check()
         self.assertEqual(status, "warn")
         self.assertIn("unseen error events: 2", text)
+        out = io.StringIO()
+        with mock.patch.object(doctor, "CHECKS", tuple(c for c in doctor.CHECKS if c.name == "logs")):
+            doctor.run(self.config, out=out)
+        self.assertRegex(out.getvalue(), r"warn  logs: .*\n      fix: .*`switchyard events --errors`")
         database.event("owner_action", {"action": "seen", "events": [e["id"] for e in database.events(kind="run_error")]})
         status, text = self.check()
         self.assertEqual(status, "ok")

@@ -350,6 +350,54 @@ class Gates(Base):
         self.assertEqual(self.make().dispatch("nope", "1")["refused"], "project")
 
 
+class CommitList(Base):
+    """`githost.commits_text` in a clean worktree on its own branch (the main checkout of the fixture is dirty on purpose)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = os.path.join(self.dir, "commit-list")
+        githost.add_worktree(self.repo, self.tree, "work", "HEAD")
+        githost.git(self.tree, "config", "user.name", "a")
+        githost.git(self.tree, "config", "user.email", "a@example.test")
+        self.base = githost.rev(self.tree, "HEAD")
+
+    def commit(self, message, **files):
+        for name, text in files.items():
+            self.write(name, text)
+        githost.git(self.tree, "add", ".")
+        subprocess.run(["git", "-C", self.tree, "commit", "-q", "--allow-empty", "-F", "-"], input=message, check=True)
+
+    def write(self, name, text):
+        with open(os.path.join(self.tree, name), "w") as f:
+            f.write(text)
+
+    def listed(self):
+        return re.sub(r"(?m)^- [0-9a-f]{7,} ", "- ", githost.commits_text(self.tree, self.base)).split("\n")
+
+    def test_no_commits(self):
+        self.assertEqual(self.listed(), ["(no commits)"])
+
+    def test_a_file_edited_again_after_its_commit_is_listed_as_not_committed_too(self):
+        self.commit(b"fix: one", a="1")
+        self.write("a", "2")
+        self.assertEqual(self.listed(), ["- fix: one", "  A\ta", "- (not committed)", "  M\ta"])
+
+    def test_a_file_changed_only_in_a_merge_is_listed_under_the_merge(self):
+        githost.git(self.tree, "checkout", "-q", "-b", "side")
+        self.commit(b"feat: side", side="1")
+        githost.git(self.tree, "checkout", "-q", "work")
+        self.commit(b"feat: own", own="1")
+        githost.git(self.tree, "merge", "-q", "--no-ff", "--no-commit", "side")
+        self.commit(b"merge side", only_here="1")
+        listed = self.listed()
+        self.assertEqual(listed[listed.index("- merge side") + 1:], ["  A\tonly_here", "  A\tside"])
+
+    def test_a_subject_that_is_not_utf8_is_listed_with_the_byte_replaced(self):
+        githost.git(self.tree, "config", "i18n.commitEncoding", "no-such-encoding")       # git cannot convert it, and prints the bytes as they are
+        self.commit(b"fix: caf\xe9 x")
+        self.assertEqual(self.listed(), ["- fix: caf\ufffd x"])
+
+
 class Runs(Base):
     def test_a_deliver_task_reaches_review_ready_with_a_pr_pushed_from_the_main_checkout(self):
         self.behavior({"review": {"text": PASS}})
@@ -524,6 +572,24 @@ class Runs(Base):
         review = self.records("review")[0]["prompt"]
         self.assertIn("author-0.txt", review)
         self.assertIn("AC1: add a file", review)
+
+    def test_the_review_and_criteria_prompts_list_each_commit_with_its_files(self):
+        self.behavior({"author": {"message": "feat(x): caf\u00e9", "touch": ["a.txt", "docs/b.md"], "loose": ["loose.txt"]}, "review": {"text": FAIL},
+                       "fix": {"message": "docs: later", "touch": ["a.txt", "c.txt"]}, "criteria": {"text": PASS}})
+        subprocess.run(["git", "-C", self.repo, "config", "i18n.logOutputEncoding", "ISO-8859-1"], check=True)      # the list is UTF-8 all the same
+        self.run_to_end(self.make())
+
+        def listed(kind):
+            section = self.records(kind)[0]["prompt"].split("\n## Commits\n")[1].split("\n\n## Test run\n")[0]
+            return re.sub(r"(?m)^- [0-9a-f]{7,} ", "- ", section).split("\n")[1:]                    # without the sentence above the list and the hashes
+        first = ["- feat(x): caf\u00e9", "  A\ta.txt", "  A\tdocs/b.md"]
+        self.assertEqual(listed("review"), [*first, "- (not committed)", "  A\tloose.txt"])
+        self.assertIn("loose.txt", self.records("review")[0]["prompt"])
+        self.assertEqual(listed("criteria"), [*first, "- docs: later", "  M\ta.txt", "  A\tc.txt", "  A\tloose.txt"])
+
+    def test_a_base_that_is_not_there_is_an_error(self):
+        with self.assertRaises(githost.GitHostError):
+            githost.commits_text(self.repo, "no-such-commit")
 
     def test_stages_follow_when_conditions(self):
         self.behavior({"review": {"texts": [FAIL]}, "criteria": {"text": PASS}})
