@@ -165,6 +165,104 @@ class UsageLimitWait(unittest.TestCase):
         self.assertIn('act(`/api/runs/${encodeURIComponent(r.id)}/try_now`, {}, "Trying now.")}, "Try now")', source)
 
 
+# Just enough of a browser for sendback.js: the elements `el` builds, the storage state.js reads at import, and a `fetch` that answers from a list.
+FAKE_DOM = r"""
+class N {
+  constructor(tag) { Object.assign(this, {tag, children: [], dataset: {}, on: {}, value: "", hidden: false, disabled: false, className: ""}); }
+  append(...c) { this.children.push(...c); }
+  replaceChildren(...c) { this.children = c; }
+  setAttribute(k, v) { if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; }
+  addEventListener(k, f) { this.on[k] = f; }
+  focus() {}
+  get textContent() { return this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
+  set textContent(t) { this.children = [String(t)]; }
+}
+const noticeLine = new N("div"), sent = [], replies = [];
+const fakes = {Node: N, document: {createElement: t => new N(t), getElementById: () => noticeLine},
+  sessionStorage: {getItem: () => null}, localStorage: {getItem: () => null, removeItem() {}}, setTimeout: () => 0,
+  fetch: async (path, options) => { sent.push([path, JSON.parse(options.body)]); const [status, body] = replies.shift(); return {ok: status < 400, status, json: async () => body}; }};
+for (const [name, value] of Object.entries(fakes)) Object.defineProperty(globalThis, name, {value, configurable: true, writable: true});
+const all = (node, tag) => node.children.filter(c => typeof c !== "string").flatMap(c => [...(c.tag === tag ? [c] : []), ...all(c, tag)]);
+const press = (node, text) => all(node, "button").find(b => b.textContent === text).on.click();
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class SendBackOnThePage(unittest.TestCase):
+    """The Send back field of an ended run and the drawer lines of a sent-back one (send-back.md section 5), run in node."""
+
+    def run_page(self, body):
+        script = FAKE_DOM + f'const {{sendBack, sentBackNodes}} = await import("{os.path.abspath(os.path.join(JS, "sendback.js"))}");' + body
+        done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_run_that_can_be_sent_back_has_the_button_and_the_field_and_others_do_not(self):
+        out = self.run_page("""
+            const can = sendBack({id: "r1", send_back: {why_not: null}});
+            const closed = can.form.hidden;
+            can.button.on.click();
+            const not = sendBack({id: "r2", send_back: null});
+            const why = sendBack({id: "r3", send_back: {why_not: "no such stage"}});
+            console.log(JSON.stringify([can.button.textContent, closed, can.form.hidden, all(can.form, "textarea").length,
+              all(can.form, "button").map(b => b.textContent), not.button, not.form, why.button.textContent, why.form]));
+        """)
+        self.assertEqual(out, ["Send back", True, False, 1, ["Send back"], None, None, "cannot be sent back: no such stage", None])
+
+    def test_a_refusal_shows_its_reason_and_keeps_the_text_also_after_a_redraw(self):
+        out = self.run_page("""
+            const run = {id: "r 1", send_back: {why_not: null}};
+            const first = sendBack(run);
+            first.button.on.click();
+            const area = all(first.form, "textarea")[0];
+            area.value = "Handle the empty file";
+            area.on.input();
+            replies.push([409, {refused: "usage", message: "over the ceiling"}]);
+            const pending = press(first.form, "Send back");
+            const again = sendBack(run);                 // the panel is drawn again while the request is out
+            await pending;
+            console.log(JSON.stringify([sent, all(again.form, "textarea")[0].value, again.form.hidden, again.form.textContent]));
+        """)
+        self.assertEqual(out[0], [["/api/runs/r%201/send_back", {"text": "Handle the empty file", "keep_changes": False}]])
+        self.assertEqual(out[1:3], ["Handle the empty file", False])
+        self.assertIn("refused at the usage gate: over the ceiling", out[3])
+
+    def test_uncommitted_changes_are_listed_and_can_be_handed_to_the_agent(self):
+        out = self.run_page("""
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}});
+            button.on.click();
+            const area = all(form, "textarea")[0];
+            area.value = "Again";
+            area.on.input();
+            replies.push([409, {refused: "uncommitted", message: "the worktree has uncommitted changes", changes: ["a.txt", "b.txt"]}], [200, {run_id: "n"}]);
+            await press(form, "Send back");
+            const listed = all(form, "li").map(li => li.textContent);
+            await press(form, "Send back and hand these changes to the agent");
+            console.log(JSON.stringify([listed, sent.map(s => s[1]), area.value, form.hidden, all(form, "li").length, noticeLine.textContent]));
+        """)
+        self.assertEqual(out, [["a.txt", "b.txt"], [{"text": "Again", "keep_changes": False}, {"text": "Again", "keep_changes": True}],
+                               "", True, 0, "Sent back: a new run started."])
+
+    def test_the_drawer_of_a_sent_back_run_names_the_run_and_shows_the_text(self):
+        out = self.run_page("""
+            const opened = [];
+            const box = new N("div");
+            box.append(...sentBackNodes({sent_back_from: "0123456789abcdef", sent_back_text: "Fix <b>this</b>\\nand that"}, id => opened.push(id)));
+            all(box, "a")[0].on.click({preventDefault() {}});
+            console.log(JSON.stringify([box.children.map(c => c.textContent), opened, sentBackNodes({sent_back_from: null}, () => {})]));
+        """)
+        self.assertEqual(out, [["sent back from run 01234567", "Fix <b>this</b>\nand that"], ["0123456789abcdef"], []])
+
+    def test_needs_you_puts_it_beside_reviewed_and_the_drawer_has_the_lines(self):
+        needs = modules()["needs"]
+        self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run
+        self.assertIn("reviewedButton(r), back.button)", needs)                         # one that ended badly
+        self.assertIn("...runs.map(endedOrWaitingRow(newest)),", needs)
+        self.assertIn("finishedRow(r, back.button), back.form,", needs)
+        self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back])", needs)        # drawn again when the offer changes
+        self.assertIn("nodes.push(...sentBackNodes(d, openRun));", modules()["runs"])
+
+
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
     LEAVES = [("server", "port"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),

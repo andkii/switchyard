@@ -5,6 +5,7 @@ A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (reque
 
 import urllib.parse
 
+from ...runs.runner.types import Refused
 from ...runs.workflow import WorkflowError
 from .base import RouteBase
 
@@ -131,9 +132,45 @@ class RunRoutes(RouteBase):
             return 409, "that run has ended"
         return None, None
 
+    def check_send_back(self, run_id, body, proposing=True):
+        runner = self.server.runner
+        if runner is None:
+            return self.no_runner()[0], self.no_runner()[1]["error"]
+        if self.server.restarting:
+            return 409, "the server is restarting to apply settings"
+        if not isinstance(body, dict):
+            return 400, "body must be a JSON object"
+        text, keep = body.get("text"), body.get("keep_changes", False)
+        if not isinstance(text, str) or not text.strip() or len(text) > self.MAX_FINDINGS:
+            return 400, f"text is the findings, 1 to {self.MAX_FINDINGS} characters"
+        if not isinstance(keep, bool):
+            return 400, "keep_changes must be true or false"
+        run = runner.store.run(run_id)
+        if run is None:
+            return 404, f"no run {run_id!r}"
+        if proposing:                                    # refused early for what the store knows; `send_back` checks every gate at the confirmation
+            if keep:
+                return 400, "handing uncommitted changes to the agent is the owner's choice on the page"
+            try:
+                runner.gate_send_back_run(run)
+            except Refused as refused:
+                return 409, refused.message
+        return None, None
+
+    def send_back_run(self, run_id, body):
+        """POST /api/runs/<id>/send_back {text, keep_changes}: a new run on the same branch with the owner's findings (docs/designs/send-back.md)."""
+        code, message = self.check_send_back(run_id, body, proposing=False)
+        if code:
+            return code, {"error": message}
+        out = self.runner.send_back(run_id, body["text"], body.get("keep_changes", False))
+        self.log_message("run %s send back: %s", run_id[:8], out.get("run_id") or f"refused at {out['refused']}")
+        return (409 if "refused" in out else 200), out
+
     def run_summary(self, run_id, action, body):
-        run = self.runner.store.run(run_id) or {}                    # the run is there: `check_run_action` found it
+        run = self.runner.store.run(run_id) or {}                    # the run is there: `check_run_action` or `check_send_back` found it
         label = f"run {run_id[:8]} ({run.get('project')}/{run.get('task_ref')})"
+        if action == "send_back":
+            return f"Send back {label} with these findings, in full:\n" + self.plain(body["text"].strip(), keep_newlines=True)
         if action == "answer":
             return f"Answer {label}, in full:\n" + self.plain(body["text"].strip(), keep_newlines=True)     # all of it: it is what the agent will read
         return f"Stop {label}"

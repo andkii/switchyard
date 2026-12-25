@@ -157,7 +157,11 @@ TOOLS = (
     McpTool("answer_run", "Propose an answer to a run that is waiting for one (its `questions` in get_run). Nothing happens until the "
             "owner confirms it on the page. Give only an answer the owner has told you, never one you made up.",
             schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"]), "POST", "/api/runs/{id}/answer", True, "P2"),
-    McpTool("stop_session", "Propose stopping a hand-started background session (id from list_sessions). Nothing happens until the owner "
+    McpTool("send_back_run", "Propose sending a finished run back with findings: a new run on the same branch fixes them, is reviewed again and "
+            "pushes to the same pull request (`send_back` in get_run is set when it can be). Nothing happens until the owner confirms it on the "
+            "page, where the whole text is shown. Give only findings the owner has told you or agreed to, never ones you made up.",
+            schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"]), "POST", "/api/runs/{id}/send_back", True, "P2"),
+    McpTool("stop_session","Propose stopping a hand-started background session (id from list_sessions). Nothing happens until the owner "
             "confirms it on the page.", schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/sessions/{id}/stop", True, "P2"),
 )
 

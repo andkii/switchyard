@@ -143,8 +143,9 @@ class McpProtocol(unittest.TestCase):
         listed = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
         self.assertEqual([t["name"] for t in listed], [t.name for t in mcp.TOOLS if t.phase in mcp.SHIPPED_PHASES])
         self.assertTrue(P16_TOOLS <= {t["name"] for t in listed})
-        self.assertEqual({t["name"] for t in listed} - P16_TOOLS, {"get_run", "start_run", "stop_run", "answer_run", "stop_session"})
-        self.assertEqual({t["name"] for t in listed if not t["annotations"]["readOnlyHint"]}, {"start_run", "stop_run", "answer_run", "stop_session"})
+        actions = {"start_run", "stop_run", "answer_run", "send_back_run", "stop_session"}
+        self.assertEqual({t["name"] for t in listed} - P16_TOOLS, {"get_run"} | actions)
+        self.assertEqual({t["name"] for t in listed if not t["annotations"]["readOnlyHint"]}, actions)
 
     def test_malformed_params_do_not_end_the_server(self):
         # code review P1.6: a list as arguments raised AttributeError and ended the stdio loop

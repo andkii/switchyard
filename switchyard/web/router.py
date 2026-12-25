@@ -34,7 +34,6 @@ DESIGN = "starting, approving and stopping a design are for the page only"
 PENDING = "a pending action is confirmed on the page only"
 SEEN = "marking events seen is for the page only"
 TRY_NOW = "ending a wait for a usage limit is for the page only"
-SEND_BACK = "sending a run back is for the page only"      # until a tool proposes it (docs/designs/send-back.md B-3): MCP must not start one at once
 DESIGN_ACTIONS = "request_changes|approve|stop|retry|run_child|send_back|dismiss"
 
 ROUTES = [
@@ -68,7 +67,6 @@ ROUTES = [
     route("POST", "/api/tasks/{}/{}/(approve|withdraw|done)", "task_decision", only=OWNER),
     route("POST", "/api/runs/{}/reviewed", "run_reviewed", only=OWNER),
     route("POST", "/api/runs/{}/try_now", "run_try_now", only=TRY_NOW),
-    route("POST", "/api/runs/{}/send_back", "run_send_back", only=SEND_BACK),
     route("POST", "/api/proposals/{}/(approve|dismiss)", "proposal_decision", only=OWNER),
     route("POST", "/api/eventlog/seen", "mark_seen", only=SEEN),
     route("POST", "/api/ask", "ask", origin=True),

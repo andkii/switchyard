@@ -1,0 +1,68 @@
+// Send back (docs/designs/send-back.md section 5): the field that sends an ended run back with findings, and what the drawer of a sent-back run says.
+import {api} from "./api.js";
+import {el} from "./dom.js";
+import {notice} from "./notice.js";
+
+// What the owner has typed and what the server answered, per run: kept here and not in the DOM, so that a redraw of the panel loses nothing.
+const drafts = new Map();
+
+/** @param {string} id */
+function draftOf(id) {
+  if (!drafts.has(id)) drafts.set(id, {open: false, text: "", refusal: "", changes: [], busy: false, paint: () => {}});
+  return drafts.get(id);
+}
+
+/**
+ * The parts of an ended run's row: `button` goes beside Reviewed, `form` under the row. A pipeline that cannot run a send-back has the reason in place
+ * of the button and no form; a run that is not one to send back has neither.
+ * @param {Run} run
+ */
+export function sendBack(run) {
+  if (!run.send_back) return {button: null, form: null};
+  if (run.send_back.why_not) return {button: el("span", {class: "muted"}, `cannot be sent back: ${run.send_back.why_not}`), form: null};
+  const draft = draftOf(run.id);
+  const submit = async keep => {
+    if (draft.busy || !draft.text.trim()) return;
+    Object.assign(draft, {busy: true, refusal: "", changes: []});
+    draft.paint();
+    try {
+      await api(`/api/runs/${encodeURIComponent(run.id)}/send_back`, "POST", {text: draft.text, keep_changes: keep});
+      Object.assign(draft, {open: false, text: ""});
+      notice("Sent back: a new run started.");
+    } catch (err) {                  // the text stays: the owner corrects what was refused and sends it again
+      Object.assign(draft, {refusal: err.message, changes: (err.body && err.body.changes) || []});
+    }
+    draft.busy = false;
+    draft.paint();                   // the newest form of this run: the panel may have been drawn again meanwhile
+  };
+  const area = el("textarea", {rows: "4", maxlength: "20000", "aria-label": "Findings", placeholder: "What is wrong: the findings for the new run", "data-run": run.id,
+                               oninput: () => { draft.text = area.value; }});
+  const send = el("button", {type: "button", onclick: () => submit(false)}, "Send back");
+  const said = el("div");
+  const form = el("div", {class: "answer"}, area, send, said);
+  draft.paint = () => {
+    form.hidden = !draft.open;
+    area.value = draft.text;
+    send.disabled = draft.busy;
+    said.replaceChildren(...(draft.refusal ? [el("div", {class: "bad"}, draft.refusal)] : []),
+      ...(draft.changes.length ? [el("ul", null, ...draft.changes.map(path => el("li", null, path))),
+                                  el("button", {type: "button", title: "The new run is told these paths and commits or undoes each", onclick: () => submit(true)},
+                                     "Send back and hand these changes to the agent")] : []));
+  };
+  draft.paint();
+  const button = el("button", {type: "button", title: "Start a new run on the same branch with your findings",
+                               onclick: () => { draft.open = !draft.open; draft.paint(); if (draft.open) area.focus(); }}, "Send back");
+  return {button, form};
+}
+
+/**
+ * The drawer lines of a sent-back run: the run it was sent back from, as a link, and the findings. Empty for an ordinary run.
+ * @param {{sent_back_from: string | null, sent_back_text?: string | null}} d
+ * @param {(id: string) => void} open opens a run in the drawer
+ */
+export function sentBackNodes(d, open) {
+  const from = d.sent_back_from;
+  if (!from) return [];
+  return [el("p", {class: "muted"}, "sent back from run ", el("a", {href: "#", onclick: e => { e.preventDefault(); open(from); }}, from.slice(0, 8))),
+          ...(d.sent_back_text ? [el("div", {class: "pending-text"}, d.sent_back_text)] : [])];
+}

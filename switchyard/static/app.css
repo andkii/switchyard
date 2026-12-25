@@ -313,6 +313,7 @@ body.dragging iframe { pointer-events: none; }
 .proposal textarea, .proposal input.wide { width: 100%; box-sizing: border-box; font: inherit; }
 .pending-act { display: flex; gap: .5rem; align-items: center; margin-top: .3rem; flex-wrap: wrap; }
 .pending-act button, .row .side button, .answer button { cursor: pointer; }
+.row .side .pending-act { margin-top: 0; flex-wrap: nowrap; }
 .answer { margin: .2rem 0 .6rem 1.4rem; }
 .answer textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: .3rem .4rem; margin: .3rem 0; }
 .event { font-size: .85em; }

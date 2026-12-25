@@ -4,6 +4,7 @@ import {el, empty, fold, lamp, link, mmss, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
 import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
+import {sentBackNodes} from "./sendback.js";
 import {now, projectPrefix, show, state} from "./state.js";
 
 const OUTCOME_LABEL = {review_ready: "ready for review", checks_failed: "checks failed", capped: "hit a cap", failed: "failed", stopped: "stopped", design_change: "needs a design change"};
@@ -120,6 +121,7 @@ function runDetailNodes(d) {
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
                     d.status === "running" || d.status === "waiting"
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
+  nodes.push(...sentBackNodes(d, openRun));
   const where = positionText(d.position, d.resumed);
   if (where) nodes.push(el("p", {class: "muted"}, where));
   if (task) nodes.push(task);

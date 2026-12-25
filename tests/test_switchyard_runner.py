@@ -30,7 +30,7 @@ from switchyard.runs import collector, records, runner, scheduler, store, verdic
 from switchyard.runs.runner import recovery
 from switchyard.configuration import config
 from switchyard.integrations import githost, tracker
-from switchyard.agents import selftest
+from switchyard.agents import mcp, selftest
 from switchyard import web  # noqa: E402
 from switchyard.agents.drivers import claude  # noqa: E402
 from test_switchyard_runs import STATES, raw_config, task  # noqa: E402
@@ -3951,17 +3951,13 @@ class SendBack(Dying):
 
     # --- the route (AC7) ---
 
-    def test_the_route_takes_20000_characters_and_no_more_and_only_the_page(self):
+    def test_the_route_takes_20000_characters_and_no_more_and_no_foreign_origin(self):
         r = self.make()
         first = self.finished(r)
         port = self.serve(r)
         path = f"/api/runs/{first['id']}/send_back"
         self.assertEqual(self.post(port, path, {"text": FOUND}, token=None)[0], 401)
         self.assertEqual(self.post(port, path, {"text": FOUND}, origin="http://evil.test")[0], 403)
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
-        conn.request("POST", path, body=json.dumps({"text": FOUND}), headers={web.TOKEN_HEADER: self.TOKEN, "X-Switchyard-Origin": "mcp"})
-        self.assertEqual(conn.getresponse().status, 403)
-        conn.close()
         self.assertEqual(self.post(port, "/api/runs/nope/send_back", {"text": FOUND})[0], 404)
         for body in ({}, {"text": 5}, {"text": " "}, {"text": "x" * 20001}, {"text": FOUND, "keep_changes": "yes"}):
             with self.subTest(body=str(body)[:40]):
@@ -3976,6 +3972,77 @@ class SendBack(Dying):
         self.assertEqual(status, 200, out)
         r.join(out["run_id"], 30)
         self.assertEqual(r.store.events(first["id"], "owner_action")[-1]["data"]["text"], text)
+
+    # --- the page and MCP (B-3) ---
+
+    def propose(self, port, run_id, text=FOUND):
+        """The MCP tool itself against the server: (is it an error, its answer)."""
+        with mock.patch.dict(os.environ, {"SWITCHYARD_URL": f"http://127.0.0.1:{port}", "SWITCHYARD_TOKEN": self.TOKEN}):
+            out = mcp.call_tool(next(t for t in mcp.TOOLS if t.name == "send_back_run"), {"id": run_id, "text": text})
+        said = out["content"][0]["text"]
+        return out["isError"], said if out["isError"] else json.loads(said)
+
+    def confirm(self, port, pending_id):
+        return self.post(port, f"/api/pending/{pending_id}/confirm", raw="")
+
+    def test_the_mcp_tool_only_proposes_and_the_owners_confirmation_starts_the_run(self):
+        r = self.make()
+        first = self.finished(r)
+        port = self.serve(r)
+        text = "Handle the empty file\n" + "x" * 5000 + "\nand say so\u202e"
+        error, out = self.propose(port, first["id"], text)
+        self.assertFalse(error, out)
+        self.assertEqual(out["summary"], f"Send back run {first['id'][:8]} (ex/1) with these findings, in full:\n"      # all of it, nothing hidden
+                                         "Handle the empty file\n" + "x" * 5000 + "\nand say so ")
+        self.assertEqual([x["id"] for x in r.store.runs()], [first["id"]])                    # no run yet
+        self.assertEqual(r.store.events(first["id"], "owner_action"), [])
+        status, done = self.confirm(port, out["pending"])
+        self.assertEqual(status, 200, done)
+        r.join(done["run_id"], 30)
+        self.assertEqual(r.store.run(done["run_id"])["sent_back_from"], first["id"])
+        self.assertEqual(r.store.events(first["id"], "owner_action")[-1]["data"]["text"], text)
+
+    def test_the_gates_of_a_proposed_send_back_are_checked_again_at_the_confirmation(self):
+        r = self.make()
+        first = self.finished(r)
+        port = self.serve(r)
+        error, out = self.propose(port, first["id"])
+        self.assertFalse(error, out)
+        self.pr("MERGED")                                                 # the owner merged while the proposal waited
+        status, done = self.confirm(port, out["pending"])
+        self.assertEqual((status, done["refused"]), (409, "pr"), done)
+        self.assertEqual([x["id"] for x in r.store.runs()], [first["id"]])
+
+    def test_a_send_back_that_cannot_be_is_not_proposed_and_keeping_changes_is_the_owners_choice(self):
+        r = self.make()
+        first = self.finished(r)
+        port = self.serve(r)
+        error, said = self.propose(port, "nope")
+        self.assertTrue(error and "404" in said, said)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("POST", f"/api/runs/{first['id']}/send_back", body=json.dumps({"text": FOUND, "keep_changes": True}),
+                     headers={web.TOKEN_HEADER: self.TOKEN, "X-Switchyard-Origin": "mcp"})
+        self.assertEqual(conn.getresponse().status, 400)
+        conn.close()
+        self.back(r, first["id"])
+        error, said = self.propose(port, first["id"])                     # no longer the newest run of its task
+        self.assertTrue(error and "409" in said, said)
+
+    def test_the_page_is_told_which_run_can_be_sent_back_and_the_drawer_gets_the_text(self):
+        r = self.make()
+        first = self.finished(r)
+        offer = lambda run_id: r.run_view(r.store.run(run_id))["send_back"]
+        self.assertEqual(offer(first["id"]), {"why_not": None})
+        with mock.patch.object(runner.sent_back, "derive", return_value=None):
+            self.assertIn("no write stage that runs on findings", offer(first["id"])["why_not"])
+        again = self.back(r, first["id"])
+        self.assertIsNone(offer(first["id"]))                             # not the newest run any more
+        self.assertEqual(offer(again["id"]), {"why_not": None})
+        detail = r.run_detail(again["id"])
+        self.assertEqual((detail["sent_back_from"], detail["sent_back_text"]), (first["id"], FOUND))
+        self.assertIsNone(r.run_detail(first["id"])["sent_back_text"])
+        r.store.event("pr_closed", {"state": "MERGED", "at": 1}, again["id"])
+        self.assertIsNone(offer(again["id"]))
 
 
 class Units(unittest.TestCase):

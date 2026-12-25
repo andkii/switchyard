@@ -358,10 +358,8 @@ class Gates(RunnerBase):
         if child is None or child["dropped_at"]:
             raise Refused("workflow", f"{run['plan_id']} was dropped from the design: its run cannot be sent back")
 
-    def gate_send_back(self, run, text):
-        """The gates that change nothing: (project, task, the open pull request's URL)."""
-        if not isinstance(text, str) or not text.strip():
-            raise Refused("text", "sending a run back needs the findings as text")
+    def gate_send_back_run(self, run):
+        """The gates of a send-back that read the store only: what the page asks before it offers Send back, and a proposal before it waits."""
         if not run["ended_at"]:
             raise Refused("run", "that run has not ended")
         self.gate_newest(run)
@@ -375,6 +373,12 @@ class Gates(RunnerBase):
         if not (run["outcome"] in PR_OUTCOMES or run["sent_back_from"] and run["outcome"] in ("failed", "stopped")):
             raise Refused("outcome", f"a run that ended {run['outcome']} cannot be sent back")
         self.gate_child(run)
+
+    def gate_send_back(self, run, text):
+        """The gates that change nothing: (project, task, the open pull request's URL)."""
+        if not isinstance(text, str) or not text.strip():
+            raise Refused("text", "sending a run back needs the findings as text")
+        self.gate_send_back_run(run)
         project = self.projects.get(run["project"])
         if project is None:
             raise Refused("project", f"{run['project']!r} is not a project of the config")
