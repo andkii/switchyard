@@ -212,10 +212,25 @@ function runDetailNodes(d) {
   return nodes;
 }
 
+// `runDetailNodes` registers the drawer's send-back form with the run's draft, so it is called only for a fetch that is still current: the form of a
+// stale one, which is never shown, would take the place of the visible one.
 export function openRun(id) {
-  openDrawer("Run " + id.slice(0, 8), async () => runDetailNodes(await api("/api/runs/" + encodeURIComponent(id))));
+  openDrawer("Run " + id.slice(0, 8), async () => {
+    const seq = state.drawerSeq;
+    const d = await api("/api/runs/" + encodeURIComponent(id));
+    return seq === state.drawerSeq ? runDetailNodes(d) : [];          // the drawer drops a stale load anyway
+  });
   state.runDetail = {id};
 }
+
+/**
+ * What an open run drawer is fetched again for: the run's entry in the state, and the failing checks of the pull requests. The state lists only the
+ * active runs and the newest ended ones, so the drawer of an older run learns of a change of its checks from the pull requests.
+ * @param {Snapshot} st
+ * @param {string} id the run
+ */
+export const runDetailSig = (st, id) => JSON.stringify([(st.runs || []).find(r => r.id === id) || null,
+  Object.values(st.prs || {}).flatMap(list => Array.isArray(list) ? list.filter(p => p.failing.length).map(p => [p.url, p.failing]) : [])]);
 
 // While a run is open in the drawer the page keeps it current: it is fetched again after every change of the state.
 export async function refreshRunDetail() {
@@ -223,8 +238,9 @@ export async function refreshRunDetail() {
   if (!open) return;
   const seq = state.drawerSeq;
   try {
-    const nodes = runDetailNodes(await api("/api/runs/" + encodeURIComponent(open.id)));
+    const d = await api("/api/runs/" + encodeURIComponent(open.id));
     if (state.runDetail === open && seq === state.drawerSeq) {
+      const nodes = runDetailNodes(d);
       const body = document.getElementById("drawer-body");
       const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
       const typed = answer ? answer.value : "";

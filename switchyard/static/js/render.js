@@ -4,7 +4,7 @@ import {el} from "./dom.js";
 import {renderAuto, renderEventCount, renderFilter, renderTrack, renderUsage} from "./header.js";
 import {renderNeeds} from "./needs.js";
 import {renderPrs} from "./prs.js";
-import {refreshRunDetail, renderRuns} from "./runs.js";
+import {refreshRunDetail, renderRuns, runDetailSig} from "./runs.js";
 import {renderSessions} from "./sessions.js";
 import {openSetup} from "./setup.js";
 import {state} from "./state.js";
@@ -24,7 +24,7 @@ export function render() {
     if (sig !== state.flowOpen.sig) { state.flowOpen.sig = sig; refreshWorkflow(); }
   }
   if (state.runDetail && !document.getElementById("drawer").hidden) {
-    const sig = JSON.stringify((st.runs || []).find(r => r.id === state.runDetail.id) || null);
-    if (sig !== state.runDetail.sig) { state.runDetail.sig = sig; refreshRunDetail(); }       // only when this run changed, not on every tick of the state
+    const sig = runDetailSig(st, state.runDetail.id);
+    if (sig !== state.runDetail.sig) { state.runDetail.sig = sig; refreshRunDetail(); }       // only when this run or the failing checks changed, not on every tick of the state
   }
 }
