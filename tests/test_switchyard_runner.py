@@ -3914,6 +3914,53 @@ class SendBack(Dying):
         sched.observe_prs(now + 2 * scheduler.OBSERVE_EVERY_S)
         self.assertEqual(told(), sorted([first["id"], run["id"]]))
 
+    def test_a_merge_does_not_cover_a_send_back_whose_commit_could_not_be_read_at_publish(self):
+        r = self.make()
+        first = self.finished(r)
+        pushed = self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}")
+        publish, rev = r.step_publish, githost.rev
+
+        def unread(repo, ref):
+            if ref == "HEAD":
+                raise githost.GitHostError("boom")
+            return rev(repo, ref)
+
+        def publish_unread(*args):
+            with mock.patch.object(githost, "rev", unread):
+                publish(*args)
+        r.step_publish = publish_unread
+        run = self.back(r, first["id"])
+        self.assertIsNone(r.store.step_data(run["id"], "publish")["head"])
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), pushed)        # its commit was not pushed
+        self.pr("MERGED")
+        self.pr_head(pushed)
+        scheduler.Scheduler(r.config, r, None, gh=r.gh).observe_prs(time.time())
+        self.assertEqual([e["run_id"] for e in r.store.events(kind="pr_closed")], [first["id"]])
+        self.assertEqual(self.awaiting(r), [run["id"]])
+
+    def test_a_merge_whose_commits_cannot_be_checked_is_written_on_no_run_and_is_seen_later(self):
+        r = self.make()
+        first = self.finished(r)
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        run = self.back(r, first["id"])
+        self.pr("MERGED")
+        self.pr_head("0" * 40)                  # not in the repository, so it is fetched
+        sched, now = scheduler.Scheduler(r.config, r, None, gh=r.gh), time.time()
+        errors = lambda: [e["data"]["what"] for e in r.store.events(kind="git_error") if e["data"]["what"] == "pr observer"]
+        for step, fails in enumerate(("pr_view", "fetch_origin")):
+            with self.subTest(fails), mock.patch.object(githost, fails, side_effect=githost.GitHostError(f"{fails} down")) as down:
+                sched.observe_prs(now + step * scheduler.OBSERVE_EVERY_S)
+                self.assertTrue(down.called)
+                self.assertEqual(r.store.events(kind="pr_closed"), [])
+                self.assertIn(f"{fails} down", sched.observer_error)
+                self.assertEqual(errors(), ["pr observer"])
+        self.pr_head(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"))
+        sched.observe_prs(now + 2 * scheduler.OBSERVE_EVERY_S)
+        self.assertIsNone(sched.observer_error)
+        self.assertEqual([e["run_id"] for e in r.store.events(kind="pr_closed")], [first["id"]])
+        self.assertEqual(self.awaiting(r), [run["id"]])
+
     # --- the comment, draft and ready (B11) ---
 
     def pr_calls(self, what):

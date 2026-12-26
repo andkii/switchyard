@@ -283,11 +283,11 @@ class Scheduler:
 
     def left_out(self, project, runs, merged_prs):
         """The ids of the runs of a branch whose commits are not in any of its merged pull requests (workflow.md 5D.4). A run that Switchyard
-        pushed is in it. When the merge holds no run's commits (the owner rewrote them), nothing tells which are missing: none is left out."""
+        pushed is in it, unless its `publish` step could not read where it ended. When the merge holds no run's commits (the owner rewrote them), nothing tells which are missing: none is left out."""
         heads, out = None, set()
         for run in runs:
             done = self.store.step_data(run["id"], "publish") or {}
-            if done.get("pr_url"):
+            if done.get("pr_url") and done.get("head", "") is not None:       # a record from before `head` was stored has no key
                 continue
             # the commit the run ended at; a run that ended before `publish` stored it has the one of its last stage
             tip = done.get("head") or next((e["data"]["head"] for e in reversed(self.store.events(run["id"], "stage_ended"))

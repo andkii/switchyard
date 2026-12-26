@@ -90,7 +90,7 @@ const endedBadly = r => r.status === "ended" && (BAD_OUTCOME.has(r.outcome) || (
 export function needsRuns(st, show) {
   const newest = newestRuns(st.runs);
   return {newest, runs: (st.runs || []).filter(r => show(r.project) && !r.superseded && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || endedBadly(r))),
-          finished: (st.runs || []).filter(r => isFinished(r) &&!r.superseded && show(r.project) && !newest.superseded(r))};
+          finished: (st.runs || []).filter(r => isFinished(r) && !r.superseded && show(r.project) && !newest.superseded(r))};
 }
 
 /**

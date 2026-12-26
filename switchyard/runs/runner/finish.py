@@ -52,10 +52,10 @@ class Finishing(RunnerBase):
         stages = self.store.stages(run_id)
         back = bool(run["sent_back_from"])         # docs/designs/send-back.md: it made commits when the head moved from where it started, not from the base
         since = run["start_commit"] if back else run["base_commit"]
-        head = since
+        head, read = since, None          # `read`: the commit the run ended at, stored for the observer; None when it could not be read
         try:
             if os.path.isdir(run["worktree"]):
-                head = githost.rev(run["worktree"], "HEAD")
+                head = read = githost.rev(run["worktree"], "HEAD")
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": "finish: head", "error": str(err)}, run_id)
         commits = head != since
@@ -123,7 +123,7 @@ class Finishing(RunnerBase):
             pushed = self.store.step_begun(run_id, "push")        # a head that only moved (reset, pushed by the owner) is not this run's push
         if pushed and outcome in DRAFT_AFTER_PUSH:
             notes += self.set_pr_draft(project, run, DRAFT_AFTER_PUSH[outcome])
-        self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change, "capped": capped, "head": head})
+        self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change, "capped": capped, "head": read})
 
     def pr_number(self, url):
         match = re.search(r"/pull/(\d+)", url)
