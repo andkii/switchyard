@@ -652,6 +652,48 @@ class Runs(Base):
         self.assertIn("author-0.txt", review)
         self.assertIn("AC1: add a file", review)
 
+    def tools_said(self, kind):
+        return self.records(kind)[-1]["prompt"].split("## Your tools\n")[1].split("\n\n---\n\n")[0]
+
+    def test_a_write_and_a_read_stage_are_told_their_own_tools_and_that_the_rest_is_refused(self):
+        self.behavior({"review": {"text": PASS}})
+        self.run_to_end(self.make())
+        write, read = self.tools_said("author"), self.tools_said("review")
+        self.assertIn("\n- Tools: `Read`, `Edit`\n", write)
+        self.assertIn("\n- Shell commands: `git status *`, `git commit *`, `npm test`\n", write)      # the project's extra entry too
+        self.assertNotIn("Denied", write)
+        self.assertIn("Change files with `Edit`, not with a shell command", write)
+        self.assertIn("\n- Tools: `Read`, `Grep`\n- Shell commands: none\n- Denied, whatever else says: `Edit`, `Write`\n", read)
+        self.assertNotIn("git commit", read)
+        self.assertNotIn("Change files with", read)
+        for said in (write, read):
+            self.assertIn("it is refused unless Claude Code needs no approval for it or a Claude Code settings file allows it", said)
+            self.assertIn("Inside the working directory, no approval is needed to read files, to use `Grep`, or for the read-only commands", said)
+        self.assertNotIn(os.path.join(self.dir, "state"), write + read)          # the path rules of section 10 are not listed
+
+    def test_the_tools_a_stage_is_told_follow_the_config(self):
+        def edit(raw):
+            roles = raw["agents"]["claude"]["roles"]
+            roles["write"] = {"allow": ["Read", "Write", "Bash(git add:*)"], "deny": ["Bash(git add -A)"]}
+            roles["read"]["allow"].append("Bash(git log:*)")
+        self.behavior({"review": {"text": PASS}})
+        self.run_to_end(self.make(edit))
+        write, read = self.tools_said("author"), self.tools_said("review")
+        self.assertIn("\n- Tools: `Read`, `Write`\n- Shell commands: `git add *`, `npm test`\n", write)
+        self.assertNotIn("git status", write)
+        self.assertIn("\n- Denied, whatever else says: `git add -A`\n", write)
+        self.assertIn("Change files with `Write`, not", write)
+        self.assertIn("\n- Shell commands: `git log *`\n", read)
+
+    def test_a_stage_with_a_path_scoped_edit_entry_is_told_to_change_files_with_it(self):
+        def edit(raw):
+            raw["agents"]["claude"]["roles"]["write"] = {"allow": ["Read", "Edit(src/**)"], "deny": ["Edit(src/vendor/**)"]}
+        self.behavior({"review": {"text": PASS}})
+        self.run_to_end(self.make(edit))
+        write = self.tools_said("author")
+        self.assertIn("\n- Tools: `Read`, `Edit(src/**)`\n", write)
+        self.assertIn("Change files with `Edit`, not with a shell command", write)
+
     def test_the_review_and_criteria_prompts_list_each_commit_with_its_files(self):
         self.behavior({"author": {"message": "feat(x): caf\u00e9", "touch": ["a.txt", "docs/b.md"], "loose": ["loose.txt"]}, "review": {"text": FAIL},
                        "fix": {"message": "docs: later", "touch": ["a.txt", "c.txt"]}, "criteria": {"text": PASS}})

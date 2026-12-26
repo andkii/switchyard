@@ -63,6 +63,39 @@ def render(template, values):
     return "".join(out)
 
 
+def tool_name(entry):
+    """A tool list entry as a stage prompt shows it: a shell rule as the command it matches (`:*` is Claude Code's other way to write a trailing ` *`)."""
+    match = enforce.BASH.match(entry.strip())
+    if not match or match.group(1) is None:
+        return f"`{entry}`"
+    command = match.group(1)
+    return f"`{command[:-2] + ' *' if command.endswith(':*') else command}`"
+
+
+def tools_text(allow, deny):
+    """What a stage may run and what is refused, said from the lists its process gets, so that it does not spend turns on calls that are denied.
+    File reads, `Grep` and the read-only commands need no allow rule inside the working directory, and the allow lists of Claude Code's settings files add to
+    `--allowedTools` (code.claude.com/docs/en/permissions, "Read-only commands"; code.claude.com/docs/en/settings), so the text does not call those refused."""
+    allow, deny = list(dict.fromkeys(allow)), list(dict.fromkeys(deny))
+    commands = [e for e in allow if e.startswith("Bash")]
+    lines = ["## Your tools", "This is the tool list this stage runs with. Nobody can approve a permission prompt: a call that would need one is refused.",
+             f"- Tools: {', '.join(tool_name(e) for e in allow if e not in commands) or 'none'}",
+             f"- Shell commands: {', '.join(map(tool_name, commands)) or 'none'}"]
+    if commands:
+        lines.append("  In a command, `*` stands for any text; a command without one runs only as written.")
+    if deny:
+        lines.append(f"- Denied, whatever else says: {', '.join(map(tool_name, deny))}")
+    lines.append("Do not count on any other tool or shell command: it is refused unless Claude Code needs no approval for it or a Claude Code settings file "
+                 "allows it. Inside the working directory, no approval is needed to read files, to use `Grep`, or for the read-only commands (`ls`, `cat`, "
+                 "`echo`, `pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd` and read-only `git`). "
+                 "This stage is given no general shell and no interpreter (`python3`, `node`, `sh`): do not try to run code another way.")
+    names = {e.strip().split("(")[0] for e in allow}          # `Edit(src/**)` is `Edit` too
+    edit = [f"`{t}`" for t in ("Edit", "Write") if t in names and t not in deny]
+    if edit:
+        lines.append(f"Change files with {' and '.join(edit)}, not with a shell command (`cat >`, `sed`).")
+    return "\n".join(lines) + "\n\n---\n\n"
+
+
 def criteria_text(task):
     return "\n".join(f"AC{i}: {c}" for i, c in enumerate(task.criteria, 1)) or "(none)"
 
@@ -304,10 +337,14 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return f"run time cap {pipeline.run_caps.seconds} s reached ({seconds} s)"
         return None
 
-    def role_lists(self, run, project, agent, role):
+    def configured_lists(self, project, agent, role):
+        """The allow and deny lists the config gives a stage: the agent's role, and the project's extra entries."""
         tools = self.config.agents[agent].roles[role]
-        allow = [*tools.allow, *project.extra_allow.get(role, ())]
-        deny = [*tools.deny, *enforce.deny_rules(project.repo, run["worktree"], githost.hooks_path(project.repo) or "", self.config.server.state_dir)]
+        return [*tools.allow, *project.extra_allow.get(role, ())], list(tools.deny)
+
+    def role_lists(self, run, project, agent, role):
+        allow, deny = self.configured_lists(project, agent, role)
+        deny += enforce.deny_rules(project.repo, run["worktree"], githost.hooks_path(project.repo) or "", self.config.server.state_dir)
         return allow, deny
 
     def stage_prompt(self, run, project, task, pipeline, spec):
@@ -359,7 +396,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 if back["changes"]:
                     values["findings"] += ("\n\nThe worktree had uncommitted changes when this run started. The owner hands them to you: commit or undo "
                                            "each of them.\n" + "\n".join(f"- {p}" for p in back["changes"]))
-        return self.laws_preamble(project) + render(template, values)
+        agent = project.author if spec.agent == "author" else spec.agent
+        return self.laws_preamble(project) + tools_text(*self.configured_lists(project, agent, spec.role)) + render(template, values)
 
     def laws_preamble(self, project):
         if self.laws is None:
