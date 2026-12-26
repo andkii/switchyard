@@ -292,12 +292,16 @@ def create_pr(repo, branch, base, title, body, command="gh", draft=False):
     return lines[-1].strip() if lines else ""
 
 
+BRANCH_PRS_LIMIT = 1000      # `--head` also matches forks' pull requests of the same branch name, so the list holds more than the run's own
+
+
 def prs_of_branch(repo, branch, command="gh"):
     """[{number, state, mergedAt, closedAt, url}] of every PR, open or not, whose head is `branch` of this repository: `--head` matches the
-    branch's name only, so a fork's pull request of the same name is left out."""
+    branch's name only, so a fork's pull request of the same name is left out. One from another repository that `gh`'s own account wrote stays:
+    Switchyard's is such a one when `origin` is a fork and it was opened on the parent. A full list is a GitHostError, since one may be cut off."""
     try:
-        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json",
-                               "number,state,mergedAt,closedAt,baseRefName,url,isCrossRepository"],
+        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--limit", str(BRANCH_PRS_LIMIT), "--json",
+                               "number,state,mergedAt,closedAt,baseRefName,url,isCrossRepository,author"],
                               cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise GitHostError(f"gh pr list: exit {proc.returncode}: {_said(proc.stderr, 200)}")
@@ -306,7 +310,12 @@ def prs_of_branch(repo, branch, command="gh"):
         raise GitHostError(f"gh pr list: {err}") from None
     if not isinstance(data, list):
         raise GitHostError("gh pr list: not a list")
-    return [p for p in data if not p.get("isCrossRepository")]
+    if len(data) >= BRANCH_PRS_LIMIT:
+        raise GitHostError(f"gh pr list: {BRANCH_PRS_LIMIT} or more pull requests have the head branch {branch!r}")
+    if not any(p.get("isCrossRepository") for p in data):
+        return data
+    login = gh_login(repo, command)
+    return [p for p in data if not p.get("isCrossRepository") or (p.get("author") or {}).get("login") == login]
 
 
 def any_open(prs):
