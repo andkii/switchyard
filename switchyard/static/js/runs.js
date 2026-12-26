@@ -49,7 +49,7 @@ export function earlierRuns(runs, key) {
          r.pr_url ? link(r.pr_url, "pull request") : null])));
 }
 
-/** The warning of a run whose open pull request has failing checks, by name; null when none fails. @param {Run} r */
+/** The warning of a run whose open pull request has failing checks, by name; null when none fails. @param {{failing_checks?: string[]}} r a run, or a design's row */
 export const failingChecks = r => r.failing_checks && r.failing_checks.length
   ? el("div", {class: "bad checks"}, `CI fails on the pull request: ${r.failing_checks.map(shownName).join(", ")}`) : null;
 
