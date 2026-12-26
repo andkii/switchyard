@@ -200,6 +200,7 @@ class PullRequest:                 # one entry of `gh pr list`
     review: str                    # gh reviewDecision, "" when none
     checks: Checks
     updated_at: str
+    failing: tuple[str, ...] = ()  # the names of the failing checks
 
 
 # --- the task workflow (docs/designs/workflow.md section 6.2) -----------------------------------------------------------

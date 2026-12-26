@@ -82,7 +82,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         self.marking = set()                  # (project, task) being marked done, so a double click writes once
         self.hold = None                      # a callable giving a reason to start nothing now (a selftest running), or None
         self.restarting = False               # set once the server is about to re-exec itself: no run may start
-        self.runs_cache = None                # (store.changes, time, views) of runs_state
+        self.runs_cache = None                # (store.changes, time, views, the pull request lists they show) of runs_state
         self.approvals = Approvals(config, store, clock)
         self.workflows = Workflows(self)
         self.proposals = Proposals(config, store, self.approvals, dispatch=lambda project, ref: self.dispatch(project, ref))

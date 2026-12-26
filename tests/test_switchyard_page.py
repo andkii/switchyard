@@ -356,13 +356,38 @@ class SendBackOnThePage(unittest.TestCase):
         """)
         self.assertEqual(out, [["sent back from run 01234567", "Fix <b>this</b>\nand that"], ["0123456789abcdef"], []])
 
+    def test_needs_you_names_the_failing_checks_and_send_back_holds_them_until_the_owner_presses_it(self):
+        out = self.run_panel("""
+            const warned = () => all(box, "div").filter(d => d.className === "bad checks").map(d => d.textContent);
+            run.failing_checks = [];
+            renderNeeds(st);
+            const none = [warned(), all(box, "textarea")[0].value];
+            run.failing_checks = ["unit", "lint"];
+            renderNeeds(st);                                   // the old field was empty: its text is not put back over the new one
+            press(box, "Send back");
+            const area = all(box, "textarea")[0], filled = area.value, before = sent.length, shown = warned();
+            replies.push([200, {run_id: "n"}]);
+            area.value = filled + "\\nAlso the docs";
+            area.on.input();
+            run.failing_checks = ["unit"];
+            renderNeeds(st);                                   // what the owner edited stays
+            const kept = all(box, "textarea")[0].value;
+            const send = () => all(all(box, "div").find(d => d.className === "answer"), "button")[0].on.click();          // the field's own button
+            await send();
+            await send();                                      // the field is empty now: the names are not filled in a second time
+            console.log(JSON.stringify([none, shown, filled, before, kept, sent.map(s => s[1].text)]));
+        """)
+        filled = "CI fails on the pull request. Fix these failing checks:\n- unit\n- lint"
+        self.assertEqual(out, [[[], ""], ["CI fails on the pull request: unit, lint"], filled, 0, filled + "\nAlso the docs", [filled + "\nAlso the docs"]])
+
     def test_needs_you_puts_it_beside_reviewed_and_the_drawer_has_the_lines(self):
         needs = modules()["needs"]
         self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run
         self.assertIn("reviewedButton(r), back.button)", needs)                         # one that ended badly
         self.assertIn("...runs.map(endedOrWaitingRow(newest)),", needs)
-        self.assertIn("finishedRow(r, back.button), back.form,", needs)
-        self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back])", needs)        # drawn again when the offer changes
+        self.assertIn("finishedRow(r, back.button), failingChecks(r), back.form,", needs)
+        self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks])", needs)        # drawn again when the offer or the checks change
+        self.assertIn("const checks = failingChecks(d);\n  if (checks) nodes.push(checks);", modules()["runs"])          # the run view (the drawer)
         self.assertIn("nodes.push(...sentBackNodes(d, openRun));", modules()["runs"])
 
 

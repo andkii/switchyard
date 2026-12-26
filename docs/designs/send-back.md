@@ -88,6 +88,7 @@ When neither `findings_fix` nor `fix` made a commit, the run ends `checks_failed
 - `MAX_BODY` in `web/__init__.py` is 16,384 bytes, less than 20,000 characters can need. It becomes 262,144: twelve bytes for each character, the most that JSON's escapes take, and room for the rest. Request changes of a design has the same limit of 20,000 and the same fault.
 - Over MCP it is an action like `start_run`: the tool `send_back_run` proposes it, and nothing happens until the owner confirms it on the page, where the text is shown in full: a character that would not show is written there as `<U+XXXX>`, and the agent gets the text as it was proposed. The gates are checked again at the confirmation.
 - The drawer of the new run says "sent back from run <id>" and shows the text.
+- **Failing checks** (SWYD-91). An ended run whose open pull request has failing checks says so, with their names, in its row in Needs you and in its drawer (`failing_checks` in a run's view, from the pull requests the collector last read, so it can be up to a read old). Pending and passing checks say nothing. The Send back field of such a run starts with the names filled in; the owner edits or empties it, and nothing is sent without a click (B13). Text the owner has changed is not filled in again. A run marked Reviewed does not come back to Needs you when its checks fail later; its drawer says it.
 
 ## 6. What this does not do
 

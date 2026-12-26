@@ -49,6 +49,10 @@ export function earlierRuns(runs, key) {
          r.pr_url ? link(r.pr_url, "pull request") : null])));
 }
 
+/** The warning of a run whose open pull request has failing checks, by name; null when none fails. @param {Run} r */
+export const failingChecks = r => r.failing_checks && r.failing_checks.length
+  ? el("div", {class: "bad checks"}, `CI fails on the pull request: ${r.failing_checks.join(", ")}`) : null;
+
 // What a running row's badges hold: the badges, and the tooltip with the whole status line and what the run has cost.
 function badgeNodes(r, tip) {
   const all = [capsText(r), ...(r.figures ? [costText(r.figures, r.status), totalText(r.figures)] : [])].filter(Boolean);
@@ -170,6 +174,8 @@ function runDetailNodes(d) {
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
                     d.status === "running" || d.status === "waiting"
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
+  const checks = failingChecks(d);
+  if (checks) nodes.push(checks);
   nodes.push(...sentBackNodes(d, openRun));
   const where = positionText(d.position, d.resumed);
   if (where) nodes.push(el("p", {class: "muted"}, where));

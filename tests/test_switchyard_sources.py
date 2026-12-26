@@ -106,6 +106,13 @@ class ChecksSummary(unittest.TestCase):
             with self.subTest(rollup=rollup):
                 self.assertEqual(githost.checks_summary(rollup), expected)
 
+    def test_the_failing_checks_by_name(self):
+        rollup = [dict(check_run("COMPLETED", "FAILURE"), name="unit"), dict(check_run("COMPLETED", "SUCCESS"), name="lint"),
+                  dict(check_run("IN_PROGRESS"), name="types"), dict(status_context("ERROR"), context="deploy"),
+                  dict(status_context("PENDING"), context="preview"), dict(check_run("COMPLETED", "TIMED_OUT"), name="unit")]
+        self.assertEqual(githost.failing_checks(rollup), ("unit", "deploy"))
+        self.assertEqual(githost.failing_checks(None), ())
+
 
 class OpenPrs(TempDirTest):
     def test_fixture_through_fake_gh(self):

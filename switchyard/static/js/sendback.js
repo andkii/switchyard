@@ -8,9 +8,12 @@ const drafts = new Map();
 
 /** @param {string} id */
 function draftOf(id) {
-  if (!drafts.has(id)) drafts.set(id, {open: false, text: "", refusal: "", changes: [], busy: false, paint: () => {}});
+  if (!drafts.has(id)) drafts.set(id, {open: false, text: "", filled: "", refusal: "", changes: [], busy: false, paint: () => {}});
   return drafts.get(id);
 }
+
+/** What the field holds before the owner writes in it: the failing checks of the pull request, by name; empty when none fails. @param {string[]} [failing] */
+const suggested = failing => failing && failing.length ? `CI fails on the pull request. Fix these failing checks:\n${failing.map(name => "- " + name).join("\n")}` : "";
 
 /**
  * A proposed send-back that was refused at its confirmation: its text goes into the run's field, after what the owner has typed there, with the refusal.
@@ -21,7 +24,7 @@ function draftOf(id) {
  */
 export function keepProposal(id, text, refusal, changes) {
   const draft = draftOf(id);
-  const kept = draft.text.trim() && draft.text !== text ? `${draft.text}\n\n${text}` : text;
+  const kept = draft.text.trim() && draft.text !== text && draft.text !== draft.filled ? `${draft.text}\n\n${text}` : text;      // the filled-in text is not the owner's
   Object.assign(draft, {open: true, text: kept, refusal, changes: changes || []});
   draft.paint();
 }
@@ -35,6 +38,8 @@ export function sendBack(run) {
   if (!run.send_back) return {button: null, form: null};
   if (run.send_back.why_not) return {button: el("span", {class: "muted"}, `cannot be sent back: ${run.send_back.why_not}`), form: null};
   const draft = draftOf(run.id);
+  // the names follow the checks as long as the owner has not changed the text: what they wrote, or emptied, stays
+  if (draft.text === draft.filled) draft.text = draft.filled = suggested(run.failing_checks);
   const submit = async keep => {
     if (draft.busy) return;
     if (!draft.text.trim()) {
@@ -58,6 +63,7 @@ export function sendBack(run) {
     draft.paint();                   // the newest form of this run: the panel may have been drawn again meanwhile
   };
   const area = el("textarea", {rows: "4", maxlength: "20000", "aria-label": "Findings", placeholder: "What is wrong: the findings for the new run", "data-run": run.id,
+                               "data-draft": "",          // `paint` gives it its text: a redraw of Needs you does not put the old field's back
                                oninput: () => { draft.text = area.value; }});
   const send = el("button", {type: "button", onclick: () => submit(false)}, "Send back");
   const said = el("div");

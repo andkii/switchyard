@@ -213,6 +213,12 @@ class Collector:
             self.version += 1
             self.cond.notify_all()
 
+    def pr_lists(self):
+        """The last read of the open pull requests, {project id: list, or {"error"}}, or None before the first. A new object at every read.
+        It reads no store, so a store's caller may ask."""
+        with self.cond:
+            return self.values.get("prs")
+
     def snapshot(self):
         """The state of the sources only, without the runs and pending actions: for the callers that need sessions, PRs or usage.
         The tasks in it carry the approvals, which are read from the store, so do not call it from inside a store transaction."""
