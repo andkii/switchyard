@@ -116,6 +116,40 @@ class Config(unittest.TestCase):
                 with self.assertRaisesRegex(config.ConfigError, message):
                     config.parse(self.changed(edit))
 
+    def shell_raw(self, role="write", agent="author", author="claude"):
+        caps = {"turns": 5, "seconds": 5}
+        raw = copy.deepcopy(self.raw)
+        roles = {"write": {"allow": ["Read"]}, "read": {"allow": ["Read"]}}
+        raw["agents"] = {"claude": {"command": "claude", "roles": roles}, "codex": {"command": "codex", "roles": roles}}
+        raw["projects"][0]["author"] = author
+        stages = [{"name": "s", "role": role, "agent": agent, "prompt": "p", "caps": caps, "shell": True},
+                  {"name": "a", "role": "write", "agent": "author", "prompt": "p", "caps": caps}]
+        raw["pipelines"] = {"deliver": {"output": "pr", "run_caps": caps, "stages": stages}}
+        return raw
+
+    def test_a_write_stage_of_a_claude_agent_may_have_a_shell(self):
+        for agent in ("author", "claude"):
+            with self.subTest(agent=agent):
+                stages = config.parse(self.shell_raw(agent=agent)).pipelines["deliver"].stages
+                self.assertEqual([s.shell for s in stages], [True, False])
+
+    def test_a_shell_on_a_read_stage_or_another_driver_is_refused_at_load(self):
+        cases = {r"stages 's'\.shell: only a write stage": self.shell_raw(role="read"),
+                 r"stages 's'\.shell: only the claude driver .* not 'codex'": self.shell_raw(agent="codex"),
+                 r"for project 'ex': shell: only the claude driver .* not 'codex'": self.shell_raw(author="codex")}
+        for message, raw in cases.items():
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(config.ConfigError, message):
+                    config.parse(raw)
+
+    def test_a_loaded_config_knows_its_file(self):
+        path = os.path.join(self.repo, "c.toml")
+        with open(path, "w") as f:
+            f.write(f'[server]\nstate_dir = "{self.repo}/state"\n[usage]\nceiling_pct = {{ five_hour = 80, seven_day = 85 }}\nmax_age_s = 900\n'
+                    f'[agents.claude]\ncommand = "claude"\n[trackers.plane]\ncommand = ["true"]\n'
+                    f'[[projects]]\nid = "ex"\nrepo = "{self.repo}"\ndefault_branch = "main"\ntracker = "plane"\ntracker_project = "P"\n')
+        self.assertEqual(config.load(path).path, path)
+
     def test_load_errors(self):
         bad = os.path.join(self.repo, "bad.toml")
         with open(bad, "w") as f:

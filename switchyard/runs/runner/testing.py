@@ -87,7 +87,7 @@ class Testing(RunnerBase):
         rows = self.store.tests(run_id)
         return rows[-1] if rows else None
 
-    def test_text(self, run_id, project, pipeline, writes=True):
+    def test_text(self, run_id, project, pipeline, writes=True, shell=False):
         """What `{test_output}` says (design section 4.4): always a sentence that is true, never the empty string."""
         if not project.tests or pipeline.output != "pr":
             return "No test command is configured for this project, so Switchyard ran no tests. Do not report that tests passed."
@@ -96,7 +96,8 @@ class Testing(RunnerBase):
         if row is None and not writes:
             return f"Switchyard has not run the project's tests (`{command}`) yet and does not run them after this stage."
         if row is None:
-            return f"Switchyard will run the tests (`{command}`) after this stage ends, outside your session. You cannot run them yourself."
+            yours = "What you run in your shell does not replace that run." if shell else "You cannot run them yourself."
+            return f"Switchyard will run the tests (`{command}`) after this stage ends, outside your session. {yours}"
         stage = next((s["name"] for s in self.store.stages(run_id) if s["seq"] == row["after_seq"]), "an earlier stage")
         seconds = max(0, (row["ended_at"] or 0) - (row["started_at"] or 0))      # a system clock set back while the commands ran
         head = {"passed": f"Switchyard ran the tests (`{command}`) after stage `{stage}`: exit 0 in {seconds} s.",
