@@ -127,6 +127,17 @@ def units(here=HERE):
     return sorted(costs, key=lambda unit: (-costs[unit], unit))
 
 
+def shard(names, spec):
+    """The units of one shard of several: `spec` is TEST_SHARD, "2/2" being the second of two; empty is all of them. Every n-th of the
+    cost order, so the shards get about the same work. A spec that names no shard is an error, never a run of nothing that passes."""
+    if not spec:
+        return names
+    part, of = (int(x) for x in spec.split("/"))
+    if not 1 <= part <= of:
+        raise ValueError(f"TEST_SHARD {spec!r}: the shard is not one of 1 to {of}")
+    return names[part - 1::of]
+
+
 def main():
     started = time.monotonic()
     times, output, failed = {}, [], {}
@@ -137,7 +148,7 @@ def main():
             proc = subprocess.run(prefix + [os.path.abspath(__file__), "--only", name, times_file], capture_output=True, text=True)
             return name, proc.returncode, proc.stdout, proc.stderr, times_file
         with concurrent.futures.ThreadPoolExecutor(workers()) as pool:
-            for name, code, stdout, stderr, times_file in pool.map(one, units()):
+            for name, code, stdout, stderr, times_file in pool.map(one, shard(units(), os.environ.get("TEST_SHARD"))):
                 output.append(f"===== {name} {'ok' if code == 0 else 'FAILED'}\n{stdout + stderr}")
                 if code != 0:
                     failed[name] = failure_blocks(stdout, stderr)

@@ -242,5 +242,17 @@ class Fixtures(FakeFiles):
                          ["load_tests", "setUpClass", "setUpModule", "tearDownClass", "tearDownModule"])
 
 
+class Shards(unittest.TestCase):
+    def test_the_shards_together_run_every_unit_once(self):
+        names = [f"m.C{i}" for i in range(7)]
+        parts = [timing_run.shard(names, f"{i}/3") for i in (1, 2, 3)]
+        self.assertEqual(sorted(n for part in parts for n in part), sorted(names))
+        self.assertEqual(timing_run.shard(names, None), names)
+
+    def test_a_shard_that_does_not_exist_is_an_error(self):
+        for spec in ("0/2", "3/2", "2", "a/b"):
+            with self.assertRaises(ValueError, msg=spec):
+                timing_run.shard(["m.C"], spec)
+
 if __name__ == "__main__":
     unittest.main()
