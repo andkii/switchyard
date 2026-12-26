@@ -1,0 +1,3 @@
+- A carriage return inside a line no longer splits it in the diff a reviewer is given: it is written as `\r`.
+- A design file that is not UTF-8 can be viewed and approved: the bytes that cannot be read are replaced.
+- A changed or uncommitted file whose name is not valid text no longer stops the end of a run: the name is written with escapes. A design file with such a name fails the run.

@@ -476,6 +476,13 @@ class CommitList(Base):
         self.commit(b"fix: caf\xe9 x")
         self.assertEqual(self.listed(), ["- fix: caf\ufffd x"])
 
+    def test_a_lone_carriage_return_does_not_break_a_line_of_the_diff(self):
+        self.write("a", "x = 1\r-y = 2\ndos\r\n")
+        lines = githost.diff_text(self.tree, self.base).split("\n")
+        self.assertIn("+x = 1\\r-y = 2", lines)
+        self.assertNotIn("-y = 2", lines)                    # it would read as a removed line
+        self.assertIn("+dos", lines)                         # CRLF stays an ordinary line end
+
 
 class Runs(Base):
     def test_a_deliver_task_reaches_review_ready_with_a_pr_pushed_from_the_main_checkout(self):
@@ -785,6 +792,22 @@ class Runs(Base):
         self.assertIn("WARNING: the diff touches the hooks directory or .claude/", summary)
         self.assertIn(".githooks/pre-commit", summary)
         self.assertIn(".claude/x.json", summary)
+
+    def test_a_changed_file_whose_name_is_not_text_is_named_with_escapes_in_the_summary(self):
+        subprocess.run(["git", "-C", self.repo, "config", "core.quotePath", "false"], check=True)      # git then prints the name's bytes as they are
+        self.behavior({"author": {"touch": [".claude/odd-\udcff.json"]}, "review": {"text": PASS}})        # the byte 0xff, as os.fsdecode reads it
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertIn(".claude/odd-\\udcff.json", self.comments("1")[-1])
+
+    def test_an_uncommitted_file_whose_name_is_not_text_does_not_stop_the_end_of_the_run(self):
+        subprocess.run(["git", "-C", self.repo, "config", "core.quotePath", "false"], check=True)
+        self.behavior({"author": {"loose": ["odd-\udcff.txt"]}, "review": {"text": PASS}})
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "checks_failed")
+        self.assertIn("uncommitted changes", self.comments("1")[-1])
 
 
 class Hardening(Base):

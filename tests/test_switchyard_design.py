@@ -458,6 +458,37 @@ class Design(DesignBase):
             self.flows.approve(out["workflow_id"], sha)
         self.assertEqual(self.state(out["workflow_id"])["state"], "awaiting_owner")
 
+    def latin1_design(self, wid):
+        """A commit on top of the design branch whose design file is not UTF-8; its sha."""
+        tree = os.path.join(self.dir, "latin1")
+        githost.git(self.repo, "worktree", "add", "-q", "--detach", tree, self.head(wid))
+        with open(os.path.join(tree, PATH), "wb") as f:
+            f.write(DOC.encode().replace(b"Text.", b"Caf\xe9."))
+        subprocess.run(["git", "-C", tree, "-c", "core.hooksPath=/dev/null", "-c", "user.name=a", "-c", "user.email=a@example.test",
+                        "commit", "-q", "-a", "-m", "latin-1"], check=True)
+        return githost.rev(tree, "HEAD")
+
+    def test_a_design_file_that_is_not_utf_8_is_shown_with_the_byte_replaced(self):
+        wid = self.start()["workflow_id"]
+        self.view(sha=self.latin1_design(wid))
+        doc = self.flows.detail(wid)["document"]
+        self.assertIn("Caf\ufffd.", doc["text"])
+        self.assertEqual([e["id"] for e in doc["plan"]], ["S1", "S2"])
+
+    def test_a_design_file_that_is_not_utf_8_can_be_approved(self):
+        wid = self.start()["workflow_id"]
+        sha = self.latin1_design(wid)
+        self.view(sha=sha)
+        self.assertEqual(self.flows.approve(wid, sha)["entries"], ["S1", "S2"])
+
+    def test_a_design_file_whose_name_is_not_text_fails_the_run_and_says_why(self):
+        subprocess.run(["git", "-C", self.repo, "config", "core.quotePath", "false"], check=True)      # git then prints the name's bytes as they are
+        self.behavior({"author": {"touch": ["docs/designs/odd-\udcff.md"]}, "review": {"text": PASS + SCORES}})
+        out = self.start()
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
+        self.assertEqual(self.state(out["workflow_id"])["state"], "failed")
+        self.assertIn("docs/designs/odd-\\udcff.md", self.comments("1")[-1])
+
     def test_stop_and_retry(self):
         self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS}})        # no scores: the run fails
         out = self.start()

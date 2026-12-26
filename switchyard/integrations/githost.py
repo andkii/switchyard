@@ -200,9 +200,11 @@ def mark_new_files(worktree):
 
 
 def diff_text(worktree, base_commit):
-    """What the run changed since `base_commit`, committed or not, new files included, as text."""
+    """What the run changed since `base_commit`, committed or not, new files included, as text. A carriage return that does not end a line is
+    written `\\r`: as it is, or as text mode's newline, what follows it would read as a line of the diff of its own."""
     mark_new_files(worktree)
-    return git(worktree, "diff", base_commit, errors="replace").stdout          # a changed file need not be text in this locale
+    out = os.fsencode(git(worktree, "diff", base_commit, names=True).stdout)        # the bytes as git printed them
+    return out.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\\r")          # a changed file need not be text
 
 
 def commits_text(worktree, base_commit):
@@ -223,20 +225,23 @@ def commits_text(worktree, base_commit):
     return "\n".join(lines) or "(no commits)"
 
 
+def printable(name):
+    """A file name as text that can be stored and sent: a byte of it that is not text (`os.fsdecode` reads it as a lone surrogate) is escaped."""
+    return name.encode(errors="backslashreplace").decode()
+
+
 def changed_paths(worktree, base_commit):
+    """The files changed against `base_commit`, new files included, each path as it is (`git`, `names`): `printable` before it is stored or sent."""
     mark_new_files(worktree)
-    return [p for p in git(worktree, "diff", "--name-only", base_commit).stdout.splitlines() if p]
+    return [p for p in git(worktree, "diff", "--name-only", "-z", base_commit, names=True).stdout.split("\0") if p]
 
 
 def changed_status(worktree, base_commit):
-    """[(status letter, path)] of what the worktree changed against `base_commit`, new files included: A added, M modified, D deleted."""
+    """[(status letter, path)] of what the worktree changed against `base_commit`, new files included: A added, M modified, D deleted. A path is
+    as it is (`git`, `names`): `printable` before it is stored or sent."""
     mark_new_files(worktree)
-    out = []
-    for line in git(worktree, "diff", "--name-status", "--no-renames", base_commit).stdout.splitlines():
-        status, _, path = line.partition("\t")
-        if path:
-            out.append((status[:1], path))
-    return out
+    fields = git(worktree, "diff", "--name-status", "--no-renames", "-z", base_commit, names=True).stdout.split("\0")
+    return [(status[:1], path) for status, path in zip(fields[::2], fields[1::2])]
 
 
 def reset_hard(worktree, commit):
@@ -245,7 +250,7 @@ def reset_hard(worktree, commit):
 
 def is_dirty(worktree):
     """Uncommitted changes (tracked or new) in the worktree: work the pushed branch does not contain."""
-    return bool(git(worktree, "status", "--porcelain").stdout.strip())
+    return bool(git(worktree, "status", "--porcelain", names=True).stdout.strip())      # a name need not be text
 
 
 def untracked_paths(worktree):
