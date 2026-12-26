@@ -500,7 +500,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return {"status": "failed", "output": message}
         try:
             prompt = resume[1] if resume else self.stage_prompt(run, project, task, pipeline, spec)
-            if resume and spec.continues and resume[1] in (CONTINUE_PROMPT, LIMITED_PROMPT):
+            if resume and resume[1] in (CONTINUE_PROMPT, LIMITED_PROMPT) and self.continued_row(run_id, spec):
                 # the session is older than this stage: a stage cut off before its prompt arrived would otherwise go on with the earlier stage's task
                 try:
                     prompt = f"{resume[1]}\n\nThe task of this step, in case it did not reach you:\n\n{self.stage_prompt(run, project, task, pipeline, spec)}"

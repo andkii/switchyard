@@ -4435,6 +4435,17 @@ class ContinuedSession(Dying):
         self.assertNotEqual(self.flag(record, "--session-id"), self.flag(self.records("author")[0], "--session-id"))
         self.assertEqual((self.flag(record, "--model"), self.flag(record, "--effort")), ("haiku", "low"))          # its own
 
+    def test_a_cut_off_stage_of_a_sent_back_run_has_its_own_session_and_is_not_told_the_task_again(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make(clock=self.clock)
+        first = self.finished(r)
+        self.behavior({"review": {"text": PASS}, "fix": REFUSED})
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        self.waits(r, run_id)
+        self.behavior({"review": {"text": PASS}})
+        self.goes_on(r, run_id)
+        self.assertEqual(self.records("answer")[0]["prompt"], recovery.LIMITED_PROMPT)          # no task in it, so the fake knows no stage
+
     def test_a_restart_in_the_stage_resumes_the_session_and_says_the_task_again(self):
         r = self.make()
         run_id = self.die_after_the_stage(r)
