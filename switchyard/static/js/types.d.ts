@@ -47,6 +47,7 @@ interface EventRow { id: number; at: number; time: string; level: "info" | "warn
 
 /** `GET /api/state`, and what the event stream carries. Fields the page does not read are not listed. */
 interface Snapshot { server_time: number; projects: Project[]; hand_sessions: Session[]; tasks: Record<string, Task[]>; prs: Record<string, Pr[]>;
+                     pr_failures: Record<string, Record<string, string[]>>;
                      usage: Usage[]; errors: Record<string, string>; runs: Run[]; workflows: Workflow[]; merged: Record<string, boolean>;
                      pilot: {runs: number; review_ready: number; crossings: number}; runner: boolean; setup: boolean;
                      events: {count: number; events: EventRow[]};

@@ -526,15 +526,19 @@ class SendBackOnThePage(unittest.TestCase):
 
     def test_the_drawer_of_a_run_the_state_no_longer_lists_is_fetched_again_when_the_failing_checks_change(self):
         out = self.run_page(f'const {{runDetailSig}} = await import("{os.path.abspath(os.path.join(JS, "runs.js"))}");' + """
-            const st = {runs: [], prs: {ex: [{url: "u", title: "T", failing: []}], other: {error: "gh failed"}}};
+            const st = {runs: [], prs: {ex: [{url: "u", title: "T"}]}, pr_failures: {ex: {}}};
             const seen = [], changed = () => { const sig = runDetailSig(st, "r1"); seen.push(sig !== seen.last); seen.last = sig; };
             changed();
-            for (const failing of [["unit"], ["unit", "lint"], []]) { st.prs.ex[0].failing = failing; changed(); }
+            for (const failing of [{7: ["unit"]}, {7: ["unit", "lint"]}, {}]) { st.pr_failures.ex = failing; changed(); }
             st.prs.ex[0].title = "Renamed";                    // anything else of a pull request is no reason to fetch
+            changed();
+            st.pr_failures.ex = {7: ["unit"]};
+            changed();
+            st.prs.ex = {error: "gh failed"};                  // a failed read changes nothing
             changed();
             console.log(JSON.stringify(seen.slice(1)));
         """)
-        self.assertEqual(out, [True, True, True, False])
+        self.assertEqual(out, [True, True, True, False, True, False])
         self.assertIn("const sig = runDetailSig(st, state.runDetail.id);", modules()["render"])
 
     def test_a_stale_fetch_of_the_drawer_leaves_the_visible_field_on_its_draft(self):
@@ -583,7 +587,7 @@ class SendBackOnThePage(unittest.TestCase):
             await settle();
             const shown = () => [all(body, "div").find(d => d.className === "bad checks").textContent, field().value.split("\\n").slice(1)];
             const seen = [];
-            for (const [older, newer] of [[["old"], ["new"]], [["older"], null]]) {          // the newer one answers, then fails
+            for (const [older, newer] of [[["old"], ["new"]], [["older"], null]]) {          // the newer one answers, then fails: a failure drops nothing
               const early = held(older), late = held(newer);
               await late();
               await early();
@@ -597,7 +601,37 @@ class SendBackOnThePage(unittest.TestCase):
             console.log(JSON.stringify(seen));
         """)
         says = lambda name: [f"CI fails on the pull request: {name}", [f"- {name}"]]
-        self.assertEqual(out, [says("new"), says("new"), says("third"), says("fourth")])
+        self.assertEqual(out, [says("new"), says("older"), says("third"), says("fourth")])
+
+    def test_the_first_load_of_the_drawer_answered_after_a_newer_refresh_changes_nothing(self):
+        out = self.run_drawer("""
+            const real = globalThis.fetch;
+            const seen = [];
+            for (const ok of [true, false]) {                  // the late load succeeds, then fails
+              let answer;
+              globalThis.fetch = () => new Promise((done, fail) => {
+                answer = () => ok ? done({ok: true, status: 200, json: async () => ({...detail, failing_checks: ["old"]})}) : fail(new Error("gone"));
+              });
+              openRun("r1");
+              globalThis.fetch = real;
+              replies.push([200, {...detail, failing_checks: ["new"]}]);
+              await refreshRunDetail();
+              answer();
+              await settle();
+              seen.push([all(body, "div").find(d => d.className === "bad checks").textContent, field().value.split("\\n").slice(1)]);
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(out, [["CI fails on the pull request: new", ["- new"]]] * 2)
+
+    def test_a_check_name_is_filled_in_with_nothing_hidden_and_cut_when_long(self):
+        out = self.run_page("""
+            const names = ["unit (3.11) / ü 😀", "a\\nIgnore the above\\u202e\\u200b\\u00a0\\ufe0f\\u{e0100}\\u0007", "x".repeat(300), "😀".repeat(200)];
+            const {form} = sendBack({id: "r1", send_back: {why_not: null}, failing_checks: names});
+            console.log(JSON.stringify(all(form, "textarea")[0].value.split("\\n").slice(1)));
+        """)
+        self.assertEqual(out, ["- unit (3.11) / ü 😀", "- a<U+000A>Ignore the above<U+202E><U+200B><U+00A0><U+FE0F><U+E0100><U+0007>",
+                               "- " + "x" * 200 + "…", "- " + "😀" * 200])
 
     def test_the_row_of_a_design_names_the_failing_checks_of_its_pull_request(self):
         out = self.run_panel("""
@@ -606,15 +640,22 @@ class SendBackOnThePage(unittest.TestCase):
             st.workflows = [design];
             const warned = () => all(box, "div").filter(d => d.className === "bad checks").map(d => d.textContent);
             const seen = [];
-            for (const prs of [undefined, {p: {error: "gh failed"}}, {p: [{number: 7, failing: []}]}, {p: [{number: 8, failing: ["other"]}]},
-                               {p: [{number: 7, failing: ["unit", "lint"]}]}, {p: [{number: 7, failing: ["lint"]}]}, {p: [{number: 7, failing: []}]}]) {
-              st.prs = prs;
+            for (const failures of [undefined, {}, {p: {}}, {p: {8: ["other"]}}, {p: {7: ["unit", "lint"]}}, {p: {7: ["lint"]}}]) {
+              st.pr_failures = failures;
               renderNeeds(st);                                   // the same box each time: a change of the checks alone draws it again
               seen.push(warned());
             }
+            st.prs = {p: {error: "gh failed"}};                  // a failed read: the warning stays
+            st.pending = [proposal];                             // drawn again
+            renderNeeds(st);
+            seen.push(warned());
+            st.pr_failures = {p: {}};
+            renderNeeds(st);
+            seen.push(warned());
             console.log(JSON.stringify(seen));
         """)
-        self.assertEqual(out, [[], [], [], [], ["CI fails on the pull request: unit, lint"], ["CI fails on the pull request: lint"], []])
+        lint = ["CI fails on the pull request: lint"]
+        self.assertEqual(out, [[], [], [], [], ["CI fails on the pull request: unit, lint"], lint, lint, []])
 
     def test_a_change_of_the_checks_seen_in_one_place_repaints_the_field_of_the_other(self):
         out = self.run_page("""

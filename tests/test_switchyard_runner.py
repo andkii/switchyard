@@ -4352,8 +4352,10 @@ class SendBack(Dying):
         for _ in range(2):                                                   # a failed read is not a passing one: the last good one stays
             r.collector.run_source("prs")
             self.assertEqual(shown(), ["unit"])
+            self.assertEqual(r.collector.snapshot()[1]["pr_failures"], {"ex": {7: ["unit"]}})      # what the page reads for a design's row
         read(check("unit"))                                                  # the next good read is shown again
         self.assertEqual(shown(), [])
+        self.assertEqual(r.collector.snapshot()[1]["pr_failures"], {"ex": {}})
 
 
 class ContinuedSession(Dying):

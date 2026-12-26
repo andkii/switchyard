@@ -243,6 +243,7 @@ class Collector:
         write holds the store's lock and calls `poke`, which takes `cond` (holding both here in the other order is a deadlock)."""
         with self.cond:
             values, errors, refreshed = dict(self.values), dict(self.errors), dict(self.refreshed_at)
+            good_prs = self.good_prs or {}
         usage = self.config.usage                  # read once: a save can swap the config between two reads
         return {
             "server_time": int(time.time()),
@@ -253,6 +254,8 @@ class Collector:
             "tasks": {pid: self.with_approvals(pid, v.get("tasks", v)) for pid, v in (values.get("tasks") or {}).items()},
             "task_states": {pid: v["states"] for pid, v in (values.get("tasks") or {}).items() if "states" in v},
             "prs": values.get("prs") or {},
+            # {project id: {PR number: names of its failing checks}}, from the last read that worked: `prs` holds {error} after a failed one
+            "pr_failures": {pid: {p["number"]: list(p["failing"]) for p in prs or [] if p.get("failing")} for pid, prs in good_prs.items()},
             "usage": (values.get("claude_usage") or []) + (values.get("codex_usage") or []),
             "usage_limits": {"ceiling_pct": usage.ceiling_pct, "max_age_s": usage.max_age_s},
             "errors": errors,

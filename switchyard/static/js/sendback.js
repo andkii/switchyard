@@ -16,8 +16,18 @@ function draftOf(id) {
   return drafts.get(id);
 }
 
+// A check's name is set by whatever reports the check, and the field's text becomes a prompt: a character that would not show is written as <U+XXXX>,
+// as on the card of a proposal (web/routes/runs.py `unhidden`), a line break too, and a long name is cut.
+const HIDDEN = /(?! )[\p{C}\p{Z}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}]/gu;
+const MAX_NAME = 200;          // characters of a check's name
+/** @param {string} name */
+const shownName = name => {
+  const chars = [...name];
+  return chars.slice(0, MAX_NAME).join("").replace(HIDDEN, c => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`) + (chars.length > MAX_NAME ? "…" : "");
+};
+
 /** What the field holds before the owner writes in it: the failing checks of the pull request, by name; empty when none fails. @param {string[]} [failing] */
-const suggested = failing => failing && failing.length ? `CI fails on the pull request. Fix these failing checks:\n${failing.map(name => "- " + name).join("\n")}` : "";
+const suggested = failing => failing && failing.length ? `CI fails on the pull request. Fix these failing checks:\n${failing.map(name => "- " + shownName(name)).join("\n")}` : "";
 
 /**
  * A proposed send-back that was refused at its confirmation: its text goes into the run's field, after what the owner has typed there, with the refusal.

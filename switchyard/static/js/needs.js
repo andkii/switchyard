@@ -108,11 +108,9 @@ function proposalForm(p) {
 }
 
 // The names of the failing checks of a design's pull request. The design's row stands for its runs (`ownedByDesign`), so it carries their warning; it is
-// read from the pull requests, because the state lists only the newest ended runs.
+// read from the pull requests, because the state lists only the newest ended runs. From `pr_failures`, which a failed read does not change.
 function designFailing(st, w) {
-  const open = st.prs && st.prs[w.project];          // a project whose pull requests could not be read has {error}, not a list
-  const pr = Array.isArray(open) && open.find(p => p.number === w.design_pr);
-  return pr ? pr.failing : [];
+  return ((st.pr_failures || {})[w.project] || {})[w.design_pr] || [];
 }
 
 function workflowRow(w) {

@@ -212,13 +212,23 @@ function runDetailNodes(d) {
   return nodes;
 }
 
+// The first load of a drawer and its refreshes can be out together, and the older one can be answered last: its nodes are not built, or `sendBack`
+// would put its old check names back into the run's draft. A newer one that failed changes nothing, so an older one answered after it is shown.
+let fetches = 0, answered = 0;          // the number of the last fetch asked for, and of the newest one that succeeded
+
 // `runDetailNodes` registers the drawer's send-back form with the run's draft, so it is called only for a fetch that is still current: the form of a
 // stale one, which is never shown, would take the place of the visible one.
 export function openRun(id) {
   openDrawer("Run " + id.slice(0, 8), async () => {
-    const seq = state.drawerSeq;
-    const d = await api("/api/runs/" + encodeURIComponent(id));
-    return seq === state.drawerSeq ? runDetailNodes(d) : [];          // the drawer drops a stale load anyway
+    const seq = state.drawerSeq, turn = ++fetches;
+    const d = await api("/api/runs/" + encodeURIComponent(id)).catch(err => {
+      if (turn > answered) throw err;
+      return null;
+    });
+    if (seq !== state.drawerSeq) return [];                          // the drawer drops a stale load anyway
+    if (turn < answered) return new Promise(() => {});               // a newer refresh is shown: the load never ends, so the drawer keeps it
+    answered = turn;
+    return runDetailNodes(d);
   });
   state.runDetail = {id};
 }
@@ -229,23 +239,17 @@ export function openRun(id) {
  * @param {Snapshot} st
  * @param {string} id the run
  */
-export const runDetailSig = (st, id) => JSON.stringify([(st.runs || []).find(r => r.id === id) || null,
-  Object.values(st.prs || {}).flatMap(list => Array.isArray(list) ? list.filter(p => p.failing.length).map(p => [p.url, p.failing]) : [])]);
-
-// Two refreshes of one run can be out together, and the older one can be answered last: its nodes are not built, or `sendBack` would put its old
-// check names back into the run's draft. A newer one that failed counts as answered too.
-let refreshes = 0, answered = 0;          // the number of the last refresh asked for, and of the newest one answered
+export const runDetailSig = (st, id) => JSON.stringify([(st.runs || []).find(r => r.id === id) || null, st.pr_failures || {}]);
 
 // While a run is open in the drawer the page keeps it current: it is fetched again after every change of the state.
 export async function refreshRunDetail() {
   const open = state.runDetail;
   if (!open) return;
-  const seq = state.drawerSeq, turn = ++refreshes;
+  const seq = state.drawerSeq, turn = ++fetches;
   try {
-    const d = await api("/api/runs/" + encodeURIComponent(open.id)).finally(() => {
-      if (turn > answered) answered = turn;
-    });
-    if (state.runDetail === open && seq === state.drawerSeq && turn === answered) {
+    const d = await api("/api/runs/" + encodeURIComponent(open.id));
+    if (state.runDetail === open && seq === state.drawerSeq && turn > answered) {
+      answered = turn;
       const nodes = runDetailNodes(d);
       const body = document.getElementById("drawer-body");
       const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
