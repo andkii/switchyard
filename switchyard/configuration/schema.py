@@ -273,6 +273,7 @@ class Stage(Model):
     model: ModelName | None = Field(None, title="Model", description="Unset means the CLI's default (or the kind of work's).")
     effort: Effort | None = Field(None, title="Effort", description="Unset means the CLI's default (or the kind of work's).")
     work: WorkKind | None = Field(None, title="Kind of work", description="Takes model and effort from [work.<kind>].")
+    shell: bool = Field(False, title="Sandboxed shell", description="A write stage of a claude agent only: the agent gets Bash inside Claude Code's sandbox, so it can run the project's code. It needs bubblewrap and socat, and a new selftest.")
     continues: str | None = Field(None, title="Continues the session of", description="Write stages only: an earlier write stage of the same agent. This stage resumes its session, with this stage's prompt and that stage's model, effort and plugins; a run that has no such stage (a send back) starts a new session. Unset: a new session.",
                                   json_schema_extra=refers_to("stages", here=True))
 

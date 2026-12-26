@@ -4,6 +4,7 @@ The owner's `switchyard.toml` is never written. The page writes `state_dir/setti
 config, which is merged over the file before `config.parse`. `merge` is the one place that defines how.
 """
 import copy
+import dataclasses
 import hashlib
 import json
 import os
@@ -166,7 +167,7 @@ def plan(config_path, new_overlay):
     file_raw, overlay, merged = config_module.load_layers(config_path)
     check(new_overlay)
     new_merged = effective(file_raw, new_overlay)
-    new_config = config_module.parse(new_merged)
+    new_config = dataclasses.replace(config_module.parse(new_merged), path=os.path.abspath(config_path))
     found = changes(merged, new_merged)
     guarded = [c for c in found if c["guarded"]]
     return {"file": file_raw, "overlay": overlay, "merged": merged, "new_merged": new_merged, "config": new_config,

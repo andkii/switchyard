@@ -35,7 +35,7 @@ def hooks_dir(state_dir, project_id):
 
 def clean_env():
     """The environment for git in a scratch repository: no GIT_* (a GIT_DIR from an IDE or a hook would aim it at another repository)."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_NO_REPLACE_OBJECTS="1")
 
 
 def git(*args, cwd=None):

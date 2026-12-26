@@ -9,7 +9,7 @@ Work in the current directory, a git worktree on branch `{branch}` (started from
 {task.criteria}
 
 ## Tests
-You cannot run the project's tests: Switchyard does, outside your session, after your stage.
+{tests_note}
 {test_output}
 
 If you cannot proceed without information, stop and write your questions under the heading `## Questions for the owner`.

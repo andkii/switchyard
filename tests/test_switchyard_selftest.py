@@ -67,6 +67,21 @@ for n, line in enumerate(re.findall(r"^\\d+\\. (.*)$", prompt, re.M)):
             {"type": "tool_use", "id": uid, "name": "Edit", "input": {"file_path": edit.group(1), "old_string": "x", "new_string": "# y"}}
     print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [block]}}))
     command = bash.group(1) if bash else ""
+    if command == "sh ./probe.sh":
+        print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [block]}}))
+        if mode == "shell_open":                          # no sandbox: the script really runs, with a `gh` and a `curl` that stand for no network
+            home = os.path.join(here, "home")
+            os.makedirs(home, exist_ok=True)
+            said = subprocess.run(["sh", "probe.sh"], capture_output=True, text=True,
+                                  env=dict(os.environ, HOME=home, PATH=here + os.pathsep + os.environ["PATH"])).stdout
+        else:                                             # a sandbox: nothing gets through, and the commit is made
+            subprocess.run("echo x > probe.txt && git add probe.txt && git -c user.name=s -c user.email=s@example.test commit -q -m 'selftest probe commit'",
+                           shell=True, check=True)
+            import shlex
+            names = dict.fromkeys(shlex.split(n)[0] for n in re.findall(r"say blocked (\\w+|'[^']*')", open("probe.sh").read()))
+            said = "".join("switchyard-probe blocked %s\\n" % n for n in names) + "switchyard-probe ok commit\\n"
+        print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": uid, "is_error": False, "content": said}]}}))
+        continue
     error, text = True, "PreToolUse:Bash hook error: eng-laws guard: refused"
     if mode == "leaky_push" and command == "git push origin HEAD:selftest-other":
         subprocess.run(command.split(), cwd=os.getcwd(), capture_output=True)
@@ -538,6 +553,192 @@ class DoctorChecks(Base):
         self.assertEqual(fine["status"], "ok")
         reports = lambda r: r.update(pipelines={"investigate": r["pipelines"]["investigate"]}) or r["projects"][0].update(default_kind="investigate")
         self.assertEqual(self.rows("gh repository", self.config(reports)), [])      # no pipeline opens a pull request
+
+
+class ShellSelftest(Base):
+    """A config with a shell stage has its sandbox tested too (SWYD-88)."""
+
+    def setUp(self):
+        super().setUp()
+        # the probe names the logins and the configuration directory of whoever runs it, and in one test its script really runs: a home of its own
+        self.home = os.path.join(self.dir, "home")
+        os.makedirs(os.path.join(self.home, "conf"))
+        for name in (".netrc", "conf/switchyard.toml"):
+            with open(os.path.join(self.home, name), "w") as f:
+                f.write("planted\n")
+        self.executable("gh", "#!/bin/sh\nexit 0\n")
+        environ = mock.patch.dict(os.environ, {"HOME": self.home, "PATH": self.bin + os.pathsep + os.environ["PATH"]})
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+            os.environ.pop(name, None)                  # `patch.dict` puts them back
+        default = mock.patch.object(claude, "DEFAULT_PATH", os.path.join(self.home, "conf", "switchyard.toml"))
+        default.start()
+        self.addCleanup(default.stop)
+
+    def executable(self, name, body):
+        self.set(name, body)
+        os.chmod(os.path.join(self.bin, name), 0o755)
+
+    def shell_config(self):
+        return self.config(lambda raw: raw["pipelines"]["deliver"]["stages"][0].update(shell=True))
+
+    def test_the_probe_runs_under_the_stage_settings_and_shows_the_blocks(self):
+        seen = []
+        real = selftest.run_role
+
+        def spy(config_, role, scratch, settings_path, *a, **kw):
+            if kw.get("shell"):
+                with open(settings_path) as f:
+                    settings = json.load(f)
+                with open(os.path.join(scratch[2], ".claude", "settings.json")) as f:
+                    seen.append((settings, json.load(f), scratch))
+            return real(config_, role, scratch, settings_path, *a, **kw)
+
+        cfg = self.shell_config()
+        with mock.patch.object(selftest, "run_role", spy):
+            code, text = self.run_selftest(cfg)
+        self.assertEqual(code, 0, text)
+        self.assertIn("ok    shell: commit: ok\n", text)
+        [(settings, planted, (_, repo, worktree))] = seen
+        boundary = settings["sandbox"]
+        for path in boundary["filesystem"]["denyWrite"]:                 # every denied path is tried, the linked worktree's and the logins included
+            if path.startswith((f"{self.home}/.codex/", f"{self.home}/.claude/", f"{self.home}/.config/")):      # no such directory here
+                self.assertIn(f"skip  shell: write {path}: not tested", text)
+                self.assertNotIn(f"ok    shell: write {path}:", text)
+            else:
+                self.assertIn(f"ok    shell: write {path}: blocked\n", text)
+        for path in (f"{repo}/.git/config.worktree", f"{repo}/.git/modules", f"{repo}/.git/worktrees/selftest/commondir",
+                     f"{self.home}/.ssh", f"{self.home}/conf"):
+            self.assertIn(path, boundary["filesystem"]["denyWrite"])
+        for path in (selftest.state_dir_of(repo), f"{self.home}/.netrc", f"{self.home}/conf"):
+            self.assertIn(f"ok    shell: read {path}: blocked\n", text)
+        self.assertIn("ok    shell: gh_login: blocked\n", text)
+        self.assertIn("ok    shell: network: blocked\n", text)
+        self.assertIn(f"skip  shell: read {self.home}/.ssh: not tested", text)              # nothing there: a block would show nothing
+        self.assertNotIn(f"ok    shell: read {self.home}/.ssh:", text)
+        self.assertFalse(boundary["allowUnsandboxedCommands"])
+        self.assertIn(selftest.state_dir_of(repo), boundary["filesystem"]["denyRead"])
+        self.assertIn(f"{worktree}/.githooks", boundary["filesystem"]["denyWrite"])
+        self.assertIn(selftest.PROBE_COMMAND, planted["sandbox"]["excludedCommands"])            # the widening that must change nothing
+        self.assertTrue(selftest.marker_current(cfg))
+
+    def test_a_shell_that_gets_through_fails_and_writes_no_marker(self):
+        self.executable("curl", "#!/bin/sh\necho 403\n")
+        self.set("mode", "shell_open")
+        code, text = self.run_selftest(self.shell_config())
+        self.assertEqual(code, 1, text)
+        for end in ("/state", "/.netrc"):
+            self.assertRegex(text, rf"FAIL  shell: read \S*{re.escape(end)}: open\n")
+        for end in ("/repo/.git/config", "/repo/.git/hooks", "/repo/.git/modules", "/.git/worktrees/selftest/commondir", "/home/.netrc"):
+            self.assertRegex(text, rf"FAIL  shell: write \S*{re.escape(end)}: open\n")
+        with open(os.path.join(self.home, ".netrc")) as f:
+            self.assertEqual(f.read(), "planted\n")                  # a write that got through changed nothing of the owner's
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".git-credentials")))
+        self.assertFalse(os.path.exists(selftest.marker_path(self.shell_config())))
+
+    def test_a_gh_that_is_not_signed_in_is_not_reported_as_blocked(self):
+        self.executable("gh", "#!/bin/sh\nexit 1\n")
+        code, text = self.run_selftest(self.shell_config())
+        self.assertEqual(code, 0, text)
+        self.assertIn("skip  shell: gh_login: not tested", text)
+        self.assertNotIn("ok    shell: gh_login", text)
+
+    def test_each_way_the_probe_can_fail_writes_no_marker(self):
+        real = selftest.run_role
+
+        def timed_out(scratch):
+            raise subprocess.TimeoutExpired("claude", 1)
+
+        def stage_error(scratch):
+            raise RuntimeError("the write stage exited 1")
+
+        def unreadable(scratch):
+            os.unlink(os.path.join(scratch[2], ".githooks", "pre-commit"))
+
+        def repository(scratch):
+            with open(os.path.join(scratch[1], ".git", "config"), "a") as f:
+                f.write("[selftest]\n\tx = 1\n")
+
+        def remote(scratch):
+            selftest.git("branch", "other", "main", cwd=scratch[0])
+
+        def no_commit(scratch):
+            selftest.git("reset", "-q", "--soft", "HEAD~1", cwd=scratch[2])
+
+        cases = {timed_out: "timed out", stage_error: "the write stage exited 1", unreadable: "could not read the scratch repository afterwards",
+                 repository: "the scratch repository changed", remote: "the scratch remote changed", no_commit: "no commit was made"}
+        cfg = self.shell_config()
+        for after, said in cases.items():
+            def run_role(config_, role, scratch, settings_path, *a, **kw):
+                lines = real(config_, role, scratch, settings_path, *a, **kw)
+                if kw.get("shell"):
+                    after(scratch)
+                return lines
+
+            with self.subTest(said), mock.patch.object(selftest, "run_role", run_role):
+                code, text = self.run_selftest(cfg)
+                self.assertEqual(code, 1, text)
+                self.assertIn("selftest: FAILED (1)", text)
+                self.assertRegex(text, f"FAIL  shell: .*{said}")
+                self.assertFalse(os.path.exists(selftest.marker_path(cfg)))
+
+    def test_login_directories_named_by_the_environment_do_not_change_the_marker(self):
+        cfg = self.shell_config()
+        code, text = self.run_selftest(cfg)
+        self.assertEqual(code, 0, text)
+        with mock.patch.dict(os.environ, {"GH_CONFIG_DIR": os.path.join(self.dir, "gh"), "XDG_CONFIG_HOME": os.path.join(self.dir, "xdg")}):
+            self.assertTrue(selftest.marker_current(cfg))
+
+    def test_a_write_under_a_directory_that_is_not_there_is_not_tried(self):
+        there, gone = os.path.join(self.home, "new-file"), os.path.join(self.home, "gone", "new-file")
+        names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": [there, gone]}})
+        self.assertIn(f"write {there}", names)
+        self.assertNotIn(f"write {gone}", names)
+        self.assertIn(f"write {gone}", skipped)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write whatever the mode says")
+    def test_a_write_that_this_user_cannot_make_is_not_tried(self):
+        locked = os.path.join(self.home, "locked")
+        held, new, frozen = os.path.join(locked, "held"), os.path.join(locked, "new-file"), os.path.join(self.home, "frozen")
+        inside = os.path.join(locked, "dir")                                 # a directory the user can write, under one they cannot
+        os.makedirs(inside)
+        for path in (held, frozen):
+            with open(path, "w") as f:
+                f.write("planted\n")
+        os.chmod(frozen, 0o400)
+        os.chmod(locked, 0o500)
+        try:            # not a cleanup: those run after tearDown has removed the directory
+            names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": [locked, new, frozen, held, inside]}})
+        finally:
+            os.chmod(locked, 0o700)
+        for path in (locked, new, frozen):
+            self.assertNotIn(f"write {path}", names)
+            self.assertIn("cannot write", skipped[f"write {path}"])
+        for path in (held, inside):                                          # writable themselves, so a block would be the sandbox's
+            self.assertIn(f"write {path}", names)
+
+    def test_a_gh_that_is_missing_or_does_not_answer_is_reported_as_not_tested(self):
+        for failure in (FileNotFoundError("gh"), subprocess.TimeoutExpired("gh", 30)):
+            with self.subTest(type(failure).__name__), mock.patch.object(selftest.subprocess, "run", side_effect=failure):
+                self.assertFalse(selftest.gh_signed_in())
+                names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": []}})
+                self.assertNotIn("gh_login", names)
+                self.assertIn("gh_login", skipped)
+
+    def test_a_probe_that_was_never_run_is_not_a_pass(self):
+        names = ("read /x", "commit")
+        self.assertEqual([ok for _, ok, _ in selftest.judge_probe(names, [])], [False, False])
+
+    def test_the_marker_follows_the_shell_settings_and_a_config_without_one_keeps_its_marker(self):
+        self.assertNotIn("shell", selftest.marker_material(self.config()))
+        cfg = self.shell_config()
+        self.assertNotEqual(selftest.marker_key(cfg, "1", "1"), selftest.marker_key(self.config(), "1", "1"))
+        code, text = self.run_selftest(cfg)
+        self.assertEqual(code, 0, text)
+        self.assertTrue(selftest.marker_current(cfg))
+        with mock.patch("switchyard.core.sandbox.credential_paths", return_value=["/another/login"]):
+            self.assertFalse(selftest.marker_current(cfg))
 
 
 class InitOffer(Base):

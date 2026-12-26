@@ -324,6 +324,146 @@ class GhRemote(Base):
                 self.assertIn("run_id", out, out)
 
 
+class ShellStage(Base):
+    """A write stage with `shell = true` (SWYD-88). The scratch remote is a directory under the temporary directory, which the shell could
+    write, so a run that should start is given no temporary directories."""
+
+    def shell(self, raw):
+        for stage in raw["pipelines"]["deliver"]["stages"]:
+            if stage["name"] in ("author", "fix"):
+                stage["shell"] = True
+        raw["projects"][0]["tests"] = {"command": ["true"], "sandbox": "none"}
+
+    def out_of_reach(self):
+        return mock.patch("switchyard.core.sandbox.temp_dirs", return_value=[])
+
+    @staticmethod
+    def denied(record):
+        return record["argv"][record["argv"].index("--disallowedTools") + 1].split(",")
+
+    def test_the_stage_gets_the_sandbox_and_a_stage_without_a_shell_is_as_before(self):
+        r = self.make(self.shell)
+        with self.out_of_reach():
+            run, _ = self.run_to_end(r)
+        author, review = self.records("author")[0], self.records("review")[0]
+        boundary = author["settings"]["sandbox"]
+        self.assertEqual((boundary["enabled"], boundary["failIfUnavailable"], boundary["allowUnsandboxedCommands"],
+                          boundary["autoAllowBashIfSandboxed"]), (True, True, False, True))
+        self.assertEqual(boundary["network"], {"allowedDomains": [], "strictAllowlist": True})
+        self.assertIn(r.config.server.state_dir, boundary["filesystem"]["denyRead"])
+        for path in (f"{self.repo}/.git/config", f"{self.repo}/.git/hooks", f"{self.repo}/.githooks", f"{run['worktree']}/.githooks",
+                     f"{self.repo}/.claude/settings.json", f"{run['worktree']}/.claude/settings.local.json", r.config.server.state_dir):
+            self.assertIn(path, boundary["filesystem"]["denyWrite"])
+        self.assertNotIn(f"Edit(/{self.repo}/.git/**)", self.denied(author))
+        self.assertNotIn("sandbox", review["settings"])
+        self.assertIn(f"Edit(/{self.repo}/.git/**)", self.denied(review))
+        self.assertNotIn("Bash", author["argv"][author["argv"].index("--allowedTools") + 1].split(","))
+
+    def test_the_prompt_of_a_shell_stage_does_not_say_it_cannot_run_anything(self):
+        with self.out_of_reach():
+            self.run_to_end(self.make(self.shell))
+        prompt = self.records("author")[0]["prompt"]
+        self.assertNotRegex(prompt, r"(?i)you cannot run")
+        self.assertIn("You have a shell", prompt)
+        self.assertIn("## Your shell", prompt)
+        self.assertIn("Switchyard will run the tests", prompt)
+
+    def test_the_prompt_of_a_stage_without_a_shell_still_says_so(self):
+        self.run_to_end(self.make())
+        prompt = self.records("author")[0]["prompt"]
+        self.assertIn(runner.NO_SHELL_TESTS, prompt)
+        self.assertNotIn("## Your shell", prompt)
+        self.assertNotIn("sandbox", self.records("author")[0]["settings"])
+
+    def test_a_remote_the_shell_could_write_refuses_the_run_and_a_send_back_before_any_agent(self):
+        r = self.make(self.shell)
+        out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn(self.remote, out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        with self.out_of_reach():
+            _, run_id = self.run_to_end(r)
+        out = r.send_back(run_id, "again")
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+
+    def test_any_remote_counts_not_only_origin(self):
+        other = os.path.join(self.repo, ".git", "other.git")
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "origin", "git@example.test:o/r.git"], check=True)
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "backup", other], check=True)
+        self.assertEqual(sorted(set(githost.remote_urls(self.repo))), sorted(["git@example.test:o/r.git", other]))
+        with self.out_of_reach(), mock.patch.object(githost, "fetch_origin"):
+            out = self.make(self.shell).dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn(other, out["message"])
+
+    def test_a_remote_that_cannot_be_read_refuses_the_dispatch_and_the_send_back(self):
+        r = self.make(self.shell)
+        broken = mock.patch.object(githost, "remote_urls", side_effect=githost.GitHostError("boom"))
+        with broken:
+            out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn("boom", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        with self.out_of_reach():
+            _, run_id = self.run_to_end(r)
+        with broken:
+            out = r.send_back(run_id, "again")
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn("boom", out["message"])
+
+    def test_a_config_that_cannot_be_read_refuses_the_dispatch_and_the_send_back(self):
+        r = self.make(self.shell)
+        broken = mock.patch.object(githost, "worktree_config", side_effect=githost.GitHostError("boom"))
+        with broken:
+            out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_worktree_config", out)
+        self.assertIn("boom", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        with self.out_of_reach():
+            _, run_id = self.run_to_end(r)
+        with broken:
+            out = r.send_back(run_id, "again")
+        self.assertEqual(out.get("refused"), "shell_worktree_config", out)
+        self.assertIn("boom", out["message"])
+
+    def test_a_repository_with_a_config_for_each_worktree_is_refused(self):
+        subprocess.run(["git", "-C", self.repo, "config", "extensions.worktreeConfig", "true"], check=True)
+        with self.out_of_reach():
+            out = self.make(self.shell).dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_worktree_config", out)
+
+    def test_a_repository_whose_git_directory_is_a_file_is_refused_with_the_reason(self):
+        elsewhere = self.repo + ".gitdir"
+        os.rename(os.path.join(self.repo, ".git"), elsewhere)          # as a submodule or `git init --separate-git-dir` leaves it
+        with open(os.path.join(self.repo, ".git"), "w") as f:
+            f.write(f"gitdir: {elsewhere}\n")
+        with self.out_of_reach():
+            r = self.make(self.shell)
+            out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_repo", out)
+        self.assertIn(".git is not a directory", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+
+    def test_an_answered_run_does_not_start_its_shell_stage_beside_a_remote_it_could_write(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make(self.shell)
+        with self.out_of_reach():
+            run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(r.store.stages(run_id)[-1]["status"], "needs_input")
+        r.answer(run_id, "files", wait=True)                  # the temporary directories, where the remote is, are writable again
+        last = r.store.stages(run_id)[-1]
+        self.assertEqual((last["name"], last["status"]), ("answer:author", "failed"))
+        self.assertIn(self.remote, last["output"])
+        self.assertEqual(self.records("answer"), [])
+
+    def test_a_push_url_counts_too_and_a_pipeline_without_a_shell_is_not_asked(self):
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "--push", "origin", os.path.join(self.repo, ".git", "r.git")], check=True)
+        with self.out_of_reach():
+            out = self.make(self.shell).dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn("run_id", self.make().dispatch("ex", "1", wait=True))
+
+
 class Gates(Base):
     def refused(self, r, ref="1"):
         out = r.dispatch("ex", ref, wait=True)

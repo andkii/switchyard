@@ -1,5 +1,7 @@
 """switchyard serve | mcp | init | doctor | selftest | url | events | runs | service install   (design section 9.6, 10)"""
 import argparse
+import dataclasses
+import os
 import sys
 
 from .configuration import config as config_module
@@ -56,7 +58,7 @@ def main(argv=None):
     try:
         merged = config_module.load_layers(args.config)[2]
         try:
-            config = config_module.parse(merged)
+            config = dataclasses.replace(config_module.parse(merged), path=os.path.abspath(args.config))
         except config_module.Incomplete:           # nothing is wrong, something is not set yet: the page sets it up (5C.3)
             if args.command == "serve":
                 state_dir = config_module.parse_server(merged.get("server", {})).state_dir
