@@ -362,8 +362,8 @@ class Gates(Base):
         self.assertEqual(self.refused(r)["refused"], "fetch")
         subprocess.run(["git", "-C", self.repo, "remote", "set-url", "origin", self.remote], check=True)
         # 7 usage
-        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,
-                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,   # ahead of the stages' own: a clock
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time()) + 60})             # that steps back (WSL2) is no newer reading
         out = self.refused(r)
         self.assertEqual(out["refused"], "usage")
         self.assertIn("at or over the ceiling", out["message"])
@@ -3297,8 +3297,8 @@ class SendBack(Dying):
         r.join(other, 20)
         r.config = good
         self.behavior(self.passing)
-        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,
-                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,   # ahead of the stages' own: a clock
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time()) + 60})             # that steps back (WSL2) is no newer reading
         self.refused(r, rid, "usage")
         r.store.db.execute("DELETE FROM events WHERE kind = 'usage'")
         self.assertIn("run_id", r.send_back(rid, FOUND))                 # not approved and in a completed state
