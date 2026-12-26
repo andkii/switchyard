@@ -1866,7 +1866,8 @@ class EndSteps(Dying):
     def test_a_finished_run_has_every_step_recorded_in_order(self):
         r = self.make()
         run, run_id = self.run_to_end(r)
-        done = [row["step"] for row in r.store.db.execute("SELECT step FROM run_steps WHERE run_id = ? AND done_at IS NOT NULL ORDER BY done_at, rowid", (run_id,))]
+        # by the order the rows were written, not by `done_at`: that is the wall clock in whole seconds, and a host can set it back during a run
+        done = [row["step"] for row in r.store.db.execute("SELECT step FROM run_steps WHERE run_id = ? AND done_at IS NOT NULL ORDER BY rowid", (run_id,))]
         self.assertEqual(done, [*runner.SETUP_STEPS, *runner.finish.END_STEPS])
         self.assertEqual(r.store.step_data(run_id, "publish")["outcome"], "review_ready")
         self.assertEqual((run["phase"], run["outcome"]), ("done", "review_ready"))
@@ -2530,6 +2531,14 @@ class MarkDone(Base):
         r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
         self.assertEqual(r.merged_tasks(), {"ex/1": True})
         self.assertEqual(r.mark_done("ex", "1"), {"done": "1", "pr": 7})
+
+    def test_a_newer_run_of_an_ordinary_task_does_not_bring_back_the_older_merged_one(self):
+        r = self.setup_run()
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", "agent/L-1-again", "base")
+        r.store.end_run("r2", "failed")
+        self.assertEqual({v["id"]: v["merged"] for v in r.runs_of_task("ex", "1")}, {"r1": True, "r2": False})
+        self.assertEqual(r.merged_tasks(), {})                  # the newer run hides Mark done
 
     def test_the_wait_for_a_merge_of_a_branch_without_pr_created_is_counted_on_one_run(self):
         r = self.setup_run(with_pr=False)

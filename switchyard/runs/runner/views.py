@@ -217,13 +217,12 @@ class RunViews(RunnerBase):
         return {f"{project}/{ref}": True for (project, ref), runs in self.runs_by_task().items() if self.merged_run(runs, merges)}
 
     def covered_run_ids(self):
-        """The runs a merge covers: the one whose merged pull request counts for its task (`merged_run`) and the task's runs before it. A run made
-        after it is not in what was merged, so Needs you still lists it."""
+        """The runs a merge covers: the newest of a task that was seen merged and the task's runs before it. A run made after it is not in what
+        was merged, so Needs you still lists it. Not `merged_run`: a newer run that hides Mark done does not bring the older ones back."""
         merges, covered = self.merges(), set()
         for runs in self.runs_by_task().values():
-            run = self.merged_run(runs, merges)
-            if run:
-                covered.update(r["id"] for r in runs[runs.index(run):])
+            newest_merged = next((i for i, run in enumerate(runs) if run["id"] in merges), len(runs))
+            covered.update(r["id"] for r in runs[newest_merged:])
         return covered
 
     def runs_by_task(self):
