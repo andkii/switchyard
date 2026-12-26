@@ -264,6 +264,9 @@ class Scheduler:
             if merged_prs and not still_open:
                 data = {"state": "MERGED", "at": max(p.get("mergedAt") or "" for p in merged_prs), "base": project.default_branch}
                 self.record_closed(project, run, data, merged_prs, told=set())       # a run that was told of an earlier, closed pull request is told of the merge too
+            elif merged_prs:
+                LOG.info(f"the merge of {run['branch']!r} is not recorded yet: pull request "
+                         f"{', '.join(str(p.get('number')) for p in prs if p.get('state') == 'OPEN')} of it is still open", run=run["id"])
         elif prs and not still_open:
             at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
             bases = [p.get("baseRefName") for p in merged_prs]

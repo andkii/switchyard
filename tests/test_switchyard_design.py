@@ -1008,8 +1008,9 @@ class Children(DesignBase):
         sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
         now, looked = time.time(), []
         still_open = {"number": 9, "state": "OPEN", "mergedAt": None, "baseRefName": "main"}
-        with self.prs_by_branch({branch: self.MERGED + [still_open]}, looked):
+        with self.prs_by_branch({branch: self.MERGED + [still_open]}, looked), mock.patch.object(scheduler.LOG, "info") as said:
             sched.observe_prs(now)
+        self.assertTrue([c for c in said.call_args_list if "pull request 9 of it is still open" in c.args[0]], said.call_args_list)
         self.assertEqual(self.r.store.events(ids[0], "pr_closed"), [])
         with self.prs_by_branch({branch: self.MERGED + [dict(still_open, state="CLOSED")]}, looked):
             sched.observe_prs(now + scheduler.OBSERVE_EVERY_S)
