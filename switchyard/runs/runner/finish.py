@@ -322,9 +322,9 @@ class Finishing(RunnerBase):
             ok = bool(changed) and set(paths) == {wf["design_path"]} and all(s == "M" for s, _ in changed) and regular
         else:                         # the first run adds one new Markdown file directly under design_dir
             ok = (len(changed) == 1 and changed[0][0] == "A" and paths[0].startswith(design_dir + "/") and paths[0].endswith(".md")
-                  and paths[0].count("/") == design_dir.count("/") + 1 and regular)
+                  and paths[0].count("/") == design_dir.count("/") + 1 and githost.printable(paths[0]) == paths[0] and regular)     # the path is stored
         if not ok:
-            return "failed", None, {}, [f"a design run writes exactly one Markdown file directly under {design_dir}/ (and a revision only that file); it changed: {', '.join(paths) or 'nothing'}"]
+            return "failed", None, {}, [f"a design run writes exactly one Markdown file directly under {design_dir}/ (and a revision only that file); it changed: {', '.join(map(githost.printable, paths)) or 'nothing'}"]
         path = wf["design_path"] or paths[0]
         known = {"path": path, "branch": run["branch"], "pr": wf["design_pr"]}      # what a failure below still records, so Retry finds the branch and the PR
         try:
@@ -426,7 +426,7 @@ class Finishing(RunnerBase):
             lines.append("WARNING: the check for changes to the hooks directory or .claude/ failed: look at the diff for them yourself.")
         flagged = [p for p in touched if p.startswith(".claude/") or (hooks and not os.path.isabs(hooks) and p.startswith(hooks.rstrip("/") + "/"))]
         if flagged:
-            lines.append("WARNING: the diff touches the hooks directory or .claude/: " + ", ".join(flagged[:10]))
+            lines.append("WARNING: the diff touches the hooks directory or .claude/: " + ", ".join(map(githost.printable, flagged[:10])))
         return "\n".join(lines)
 
     def usage_before_after(self, run):

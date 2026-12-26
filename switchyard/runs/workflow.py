@@ -318,8 +318,8 @@ class Workflows:
         """The plan of the design file at commit `sha` (6.3): WorkflowError when the file cannot be read or the plan does not parse."""
         try:
             githost.fetch_origin(project.repo)
-            shown = subprocess.run(["git", "-C", project.repo, "show", f"{sha}:{row['design_path']}"], capture_output=True, text=True,
-                                   timeout=60, stdin=subprocess.DEVNULL)
+            shown = subprocess.run(["git", "-C", project.repo, "show", f"{sha}:{row['design_path']}"], capture_output=True, encoding="utf-8",
+                                   errors="replace", timeout=60, stdin=subprocess.DEVNULL)      # the file need not be UTF-8
             if shown.returncode != 0:
                 self.git_failed(row["id"], "design file read", shown.stderr.strip()[-200:], throttle=True)
                 raise WorkflowError(f"the design file could not be read at {sha[:8]}: {shown.stderr.strip()[-200:]}", 502)
@@ -678,8 +678,8 @@ class Workflows:
             return out
 
         def show():
-            return subprocess.run(["git", "-C", project.repo, "show", f"{ref}:{row['design_path']}"], capture_output=True, text=True,
-                                  timeout=60, stdin=subprocess.DEVNULL)
+            return subprocess.run(["git", "-C", project.repo, "show", f"{ref}:{row['design_path']}"], capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=60, stdin=subprocess.DEVNULL)      # the file need not be UTF-8
         try:
             shown = show()
             if shown.returncode != 0 and out["head_sha"]:      # a commit the owner pushed on GitHub is not here until fetched
