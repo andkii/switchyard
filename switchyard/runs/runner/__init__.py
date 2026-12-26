@@ -244,13 +244,18 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         return None
 
     def setup_worktree_setup(self, run, project, task, active):
-        """The project's `worktree_setup` commands; run again on a repeat (they are installs and builds, which are repeatable)."""
+        """The project's `worktree_setup` commands. They must be repeatable: a send back, and a design revision or retry, run them again in the
+        worktree they reuse, and so does a restart in the middle of this step (`python3 -m venv --clear .venv`: without `--clear` a second run
+        can fail)."""
         for command in project.worktree_setup:
             problem = self.run_setup(command, run["worktree"], active)
             if active.stop.is_set():
                 return "stopped", {}
             if problem:
                 error = f"worktree_setup {' '.join(command)}: {problem}"
+                if self.store.step_begun(run["id"], "worktree_reused"):            # the directory was there when the run was claimed
+                    error += ("\nThis run reused the worktree of an earlier run, so every worktree_setup command must work a second time "
+                              "there (for a virtual environment: python3 -m venv --clear .venv).")
                 self.store.failure("run_error", {"error": error}, run["id"])
                 return "failed", {"error": error}
         return None

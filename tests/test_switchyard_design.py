@@ -294,6 +294,24 @@ class Design(DesignBase):
         self.assertEqual(len(creates), 1)                                               # one PR for the whole history
         self.assertEqual(self.r.store.run(again["run_id"])["branch"], branch)
 
+    def test_a_revision_whose_setup_fails_in_the_reused_worktree_says_it_must_work_a_second_time(self):
+        def edit(raw):
+            raw.update(pipelines=self.raw["pipelines"], rubrics=self.raw["rubrics"], workflows=self.raw["workflows"])
+            raw["projects"][0]["worktree_setup"] = [["mkdir", "once"]]           # works once per directory
+        self.r = self.make(edit)
+        self.flows = self.r.workflows
+        out = self.start()
+        wid = out["workflow_id"]
+        self.view(comments=["Please cut S2."])
+        again = self.flows.request_changes(wid, "Cut S2.")
+        self.r.join(again["run_id"], 60)
+        first, run = self.r.store.run(out["run_id"]), self.r.store.run(again["run_id"])
+        self.assertEqual((run["worktree"], run["outcome"]), (first["worktree"], "failed"))
+        said = self.r.store.events(run["id"], "run_error")[0]["data"]["error"]
+        self.assertIn("worktree_setup mkdir once: exit 1", said)
+        self.assertIn("reused the worktree of an earlier run", said)
+        self.assertIn("must work a second time", said)
+
     def test_a_strangers_comment_is_not_the_owners_instruction(self):
         out = self.start()
         wid = out["workflow_id"]
