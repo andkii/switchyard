@@ -183,7 +183,7 @@ class Base(unittest.TestCase):
         for name, body in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH)):
             path = os.path.join(bin_dir, name)
             with open(path, "w") as f:
-                f.write(f"#!{sys.executable}\n{body}")
+                f.write(f"#!{sys.executable} -S\n{body}")         # -S: no `site`, which is half of an interpreter's start; the fakes use the standard library only
             os.chmod(path, 0o755)
         self.tracker_file = os.path.join(self.dir, "tracker.json")
         self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["add a file", "test it"], brief="Add the file.",
@@ -193,7 +193,7 @@ class Base(unittest.TestCase):
                                  brief="Look.", updated_at="2026-01-03")])
         self.raw = raw_config(self.repo)
         self.raw["agents"]["claude"]["command"] = os.path.join(bin_dir, "claude")
-        self.raw["trackers"] = {"t": {"command": ["env", f"PYTHONPATH={ROOT}", sys.executable, "-m", "switchyard.adapters.local", self.tracker_file]}}
+        self.raw["trackers"] = {"t": {"command": ["env", f"PYTHONPATH={ROOT}", sys.executable, "-S", "-m", "switchyard.adapters.local", self.tracker_file]}}
         self.raw["server"] = {"state_dir": os.path.join(self.dir, "state")}
         self.raw["pipelines"] = pipelines()
         project = self.raw["projects"][0]

@@ -80,7 +80,7 @@ class Units(FakeFiles):
 class Run(FakeFiles):
     def run_script(self):
         script = shutil.copy(timing_run.__file__, self.dir)                     # it runs the files beside itself
-        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_STEP_SUMMARY", "TEST_COVERAGE")}
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_STEP_SUMMARY", "TEST_COVERAGE", "TEST_SHARD")}
         return subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, timeout=60)
 
     def test_the_end_of_the_output_holds_the_failing_unit_and_its_traceback(self):
@@ -241,6 +241,18 @@ class Fixtures(FakeFiles):
         self.assertEqual(sorted(found.split()[1] for found in fixtures(self.dir)),
                          ["load_tests", "setUpClass", "setUpModule", "tearDownClass", "tearDownModule"])
 
+
+class Shards(unittest.TestCase):
+    def test_the_shards_together_run_every_unit_once(self):
+        names = [f"m.C{i}" for i in range(7)]
+        parts = [timing_run.shard(names, f"{i}/3") for i in (1, 2, 3)]
+        self.assertEqual(sorted(n for part in parts for n in part), sorted(names))
+        self.assertEqual(timing_run.shard(names, None), names)
+
+    def test_a_shard_that_does_not_exist_is_an_error(self):
+        for spec in ("0/2", "3/2", "2", "a/b", "2/2"):      # 2/2 of one unit is nothing
+            with self.assertRaises(ValueError, msg=spec):
+                timing_run.shard(["m.C"], spec)
 
 if __name__ == "__main__":
     unittest.main()

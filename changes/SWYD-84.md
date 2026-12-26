@@ -1,0 +1,1 @@
+- CI runs each Python version's tests in two shards, and the runner tests' helper processes start without `site`, so the checks finish sooner. [SWYD-84]

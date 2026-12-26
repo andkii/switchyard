@@ -13,14 +13,17 @@ concurrency:
   cancel-in-progress: true      # a new push to a PR replaces its running checks
 
 jobs:
-  tests:
+  shards:
     runs-on: ubuntu-latest
     timeout-minutes: 10             # the suite takes about three minutes; a hung test must not hold a runner
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.x']     # the minimum in pyproject.toml, and the newest
-    name: Python ${{ matrix.python-version }}
+        shard: ['1/2', '2/2']               # the suite in two halves, each on a runner of its own (tests/timing_run.py)
+    name: Python ${{ matrix.python-version }} shard ${{ matrix.shard }}
+    env:
+      TEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -46,15 +49,31 @@ jobs:
           python -m pip install --quiet coverage
           TEST_COVERAGE=1 python tests/timing_run.py
           coverage combine --quiet
-          { echo '### Coverage (code run in the test processes; adapters and fake CLIs run as subprocesses of a test are not counted)'; echo; echo '```'; coverage report --skip-empty; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### Coverage of shard ${{ matrix.shard }} only (code run in the test processes; adapters and fake CLIs run as subprocesses of a test are not counted)'; echo; echo '```'; coverage report --skip-empty; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Types (Pyrefly)
-        if: matrix.python-version == '3.x'
+        if: matrix.python-version == '3.x' && startsWith(matrix.shard, '1/')
         run: |
           python -m pip install --quiet pyrefly==1.5.3
           pyrefly check
       - name: Page scripts parse
+        if: startsWith(matrix.shard, '1/')
         run: for f in switchyard/static/js/*.js switchyard/static/md.js switchyard/static/term.js; do node --check "$f"; done
       - name: Page scripts type-check
+        if: startsWith(matrix.shard, '1/')
         run: npx --yes --package typescript@6.0.3 tsc -p .
       - name: Page rules (node --test)
+        if: startsWith(matrix.shard, '1/')
         run: node --test "tests/js/*.test.mjs"
+
+  # one check per Python version under the names branch protection requires: it passes when every shard did, of both versions (a job cannot
+  # ask for the result of part of a matrix, so a failure on one version marks both)
+  tests:
+    needs: shards
+    if: always()
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.11', '3.x']
+    name: Python ${{ matrix.python-version }}
+    steps:
+      - run: test "${{ needs.shards.result }}" = success

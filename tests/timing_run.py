@@ -3,6 +3,7 @@ written to the job summary ($GITHUB_STEP_SUMMARY). Unlike `python -m unittest di
 files import once more for each of them, this runs every class once (see `units`), so the two can report different test counts.
 When a unit fails, the failing units are printed again after the report, last and cut to fit what Switchyard's test step keeps: it keeps
 only the end of the output (see `failures_last`).
+TEST_SHARD ("1/2") runs one part of several and says so before the report (see `shard`); CI uses it.
 Standard library only. Not collected as a test (its name does not start with `test`)."""
 import collections
 import concurrent.futures
@@ -127,6 +128,20 @@ def units(here=HERE):
     return sorted(costs, key=lambda unit: (-costs[unit], unit))
 
 
+def shard(names, spec):
+    """The units of one shard of several: `spec` is TEST_SHARD, "2/2" being the second of two; empty is all of them. Every n-th of the
+    cost order, so the shards get about the same work. A spec that names no shard is an error, never a run of nothing that passes."""
+    if not spec:
+        return names
+    part, of = (int(x) for x in spec.split("/"))
+    if not 1 <= part <= of:
+        raise ValueError(f"TEST_SHARD {spec!r}: the shard is not one of 1 to {of}")
+    chosen = names[part - 1::of]
+    if not chosen:
+        raise ValueError(f"TEST_SHARD {spec!r}: there is nothing for it to run")
+    return chosen
+
+
 def main():
     started = time.monotonic()
     times, output, failed = {}, [], {}
@@ -137,7 +152,7 @@ def main():
             proc = subprocess.run(prefix + [os.path.abspath(__file__), "--only", name, times_file], capture_output=True, text=True)
             return name, proc.returncode, proc.stdout, proc.stderr, times_file
         with concurrent.futures.ThreadPoolExecutor(workers()) as pool:
-            for name, code, stdout, stderr, times_file in pool.map(one, units()):
+            for name, code, stdout, stderr, times_file in pool.map(one, shard(units(), os.environ.get("TEST_SHARD"))):
                 output.append(f"===== {name} {'ok' if code == 0 else 'FAILED'}\n{stdout + stderr}")
                 if code != 0:
                     failed[name] = failure_blocks(stdout, stderr)
@@ -149,6 +164,8 @@ def main():
     for chunk in sorted(output):                       # a class's lines stay together: only failures need reading in full
         print(chunk)
     text = report(times, time.monotonic() - started)
+    if os.environ.get("TEST_SHARD"):
+        text = f"Shard {os.environ['TEST_SHARD']} only: the other shards run the rest.\n\n{text}"
     print("\n" + text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
