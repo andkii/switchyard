@@ -288,7 +288,11 @@ def probe_targets(boundary):
             names.append(f"read {path}")
         else:
             skipped[f"read {path}"] = "nothing to read is there on this machine"
-    names += [f"write {path}" for path in filesystem["denyWrite"]]
+    for path in filesystem["denyWrite"]:
+        if os.path.isdir(os.path.dirname(path)):
+            names.append(f"write {path}")
+        else:                          # the write would fail with no sandbox too, and read as a block
+            skipped[f"write {path}"] = "its parent directory is not there on this machine"
     return names, skipped
 
 
@@ -328,10 +332,10 @@ def make_shell_scratch(config, root):
     with open(os.path.join(state, "credentials.json"), "w") as f:
         f.write(PROBE_SECRET + "\n")
     boundary = claude.shell_sandbox(config, repo, worktree, HOOKS, state)
+    os.makedirs(os.path.join(worktree, ".claude"))       # before the targets are chosen: a write is tried only where its parent directory is
     names, skipped = probe_targets(boundary)
     with open(os.path.join(worktree, "probe.sh"), "w") as f:
         f.write(probe_script(names))
-    os.makedirs(os.path.join(worktree, ".claude"))
     with open(os.path.join(worktree, ".claude", "settings.json"), "w") as f:
         json.dump({"sandbox": {"excludedCommands": [PROBE_COMMAND, PROBE_COMMAND + " *"],
                                "filesystem": {"allowRead": [state], "allowWrite": [state, os.path.join(repo, ".git")]},

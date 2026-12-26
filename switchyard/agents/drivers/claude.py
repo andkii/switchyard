@@ -388,7 +388,9 @@ def stage_settings(guard_plugin, plugins, sandbox=None):
 
 def shell_sandbox(config, repo, worktree, hooks_path, state_dir, environ=os.environ):
     """The `sandbox` block of a stage with a shell, for `config`: what a run's stage and the selftest both give the CLI."""
-    directories = sandbox.config_paths(config.path, DEFAULT_PATH, [p.repo for p in config.projects])
+    # the worktree directories too: a configuration directory inside a repository that holds one would deny the run's own worktree
+    trees = [tree for p in config.projects for tree in (p.repo, os.path.join(p.repo, p.worktree_dir))]
+    directories = sandbox.config_paths(config.path, DEFAULT_PATH, trees)
     return sandbox.settings(repo, worktree, hooks_path, state_dir, directories, environ)
 
 

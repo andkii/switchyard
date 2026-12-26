@@ -319,6 +319,10 @@ class Gates(RunnerBase):
         it can write (docs/designs/author-loop.md 6.1 row 3). With `extensions.worktreeConfig` it could give the worktree of another run a config."""
         if not any(spec.shell for spec in pipeline.stages):
             return
+        if not os.path.isdir(os.path.join(project.repo, ".git")):
+            raise Refused("shell_repo", f"{project.repo} is a linked worktree or a submodule (its .git is not a directory), and the sandbox of a "
+                                        "stage with a shell is written for a main checkout: point the project at the main checkout, or run a "
+                                        "pipeline with no shell", key)
         try:
             urls = githost.remote_urls(project.repo)
         except githost.GitHostError as err:

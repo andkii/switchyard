@@ -7,10 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from switchyard.agents.drivers import claude  # noqa: E402
 from switchyard.core import enforce, sandbox  # noqa: E402
 from switchyard.integrations import githost  # noqa: E402
 
@@ -52,12 +54,51 @@ class Settings(unittest.TestCase):
         self.assertIn("/srv/hooks", writes)
         self.assertNotIn("/r/.githooks", writes)
 
-    def test_the_git_directory_of_each_linked_worktree_cannot_be_redirected(self):
+    def test_the_git_directory_of_the_runs_worktree_cannot_be_redirected_and_another_is_denied_whole(self):
         with tempfile.TemporaryDirectory() as repo:
-            os.makedirs(os.path.join(repo, ".git", "worktrees", "run-1"))
+            own, other = (os.path.join(repo, ".git", "worktrees", name) for name in ("run-1", "run-2"))
+            for path in (own, other, os.path.join(repo, "w")):
+                os.makedirs(path)
+            with open(os.path.join(repo, "w", ".git"), "w") as f:
+                f.write(f"gitdir: {own}\n")
             writes = sandbox.settings(repo, f"{repo}/w", ".githooks", "/state", [])["filesystem"]["denyWrite"]
             for name in ("commondir", "gitdir", "config.worktree", "modules"):
-                self.assertIn(os.path.join(repo, ".git", "worktrees", "run-1", name), writes)
+                self.assertIn(os.path.join(own, name), writes)
+            self.assertNotIn(own, writes)                                 # `git commit` writes its index there
+            self.assertIn(other, writes)
+            self.assertFalse([p for p in writes if p.startswith(other + os.sep)])
+
+    def test_what_a_commit_from_the_worktree_does_not_write_is_denied(self):
+        with tempfile.TemporaryDirectory() as repo:
+            os.makedirs(os.path.join(repo, ".git"))
+            with open(os.path.join(repo, ".git", "sharedindex.0123"), "w"):
+                pass
+            writes = sandbox.settings(repo, f"{repo}/w", ".githooks", "/state", [])["filesystem"]["denyWrite"]
+            for name in ("index", "sharedindex.0123", "HEAD", "info", "remotes", "branches", "objects/info/alternates"):
+                self.assertIn(os.path.join(repo, ".git", name), writes)
+            for name in ("objects", "refs", "logs", "worktrees"):
+                self.assertNotIn(os.path.join(repo, ".git", name), writes)
+        rules = enforce.deny_rules("/r", "/w", ".githooks", shell=True)
+        for name in ("index", "sharedindex.*", "HEAD", "info/**", "remotes/**", "branches/**", "objects/info/alternates"):
+            self.assertIn(f"Edit(//r/.git/{name})", rules)
+
+    def test_the_logins_of_the_agent_clis_are_denied(self):
+        got = sandbox.credential_paths({})
+        for path in (f"{HOME}/.claude/.credentials.json", f"{HOME}/.claude.json", f"{HOME}/.codex/auth.json"):
+            self.assertIn(path, got)
+        got = sandbox.credential_paths({"CLAUDE_CONFIG_DIR": "/cc", "CODEX_HOME": "/cx"})
+        for path in ("/cc/.credentials.json", "/cc/.claude.json", "/cx/auth.json"):
+            self.assertIn(path, got)
+
+    def test_a_config_directory_that_holds_the_worktree_directory_does_not_take_the_worktree_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(os.path.realpath(tmp), "r")
+            config = SimpleNamespace(path=os.path.join(repo, ".claude", "c.toml"),
+                                     projects=[SimpleNamespace(repo=repo, worktree_dir=".claude/worktrees")])
+            boundary = claude.shell_sandbox(config, repo, os.path.join(repo, ".claude", "worktrees", "run-1"), ".githooks", "/state", environ={})
+            writes = boundary["filesystem"]["denyWrite"]
+            self.assertIn(config.path, writes)
+            self.assertNotIn(os.path.dirname(config.path), writes)
 
     def test_linked_worktrees_that_cannot_be_listed_stop_the_stage(self):
         with mock.patch.object(sandbox.os, "listdir", side_effect=PermissionError("no")):
@@ -159,6 +200,23 @@ class OwnGit(unittest.TestCase):
         githost.diff_text(self.worktree, base)
         githost.commits_text(self.worktree, base)
         self.assertFalse(os.path.exists(marker))
+
+    def test_a_name_with_a_carriage_return_does_not_drop_new_files_from_the_diff(self):
+        self.add_worktree()
+        base = githost.rev(self.worktree, "HEAD")
+        for name in ("a\rb.txt", "new.txt"):
+            with open(os.path.join(self.worktree, name), "w") as f:
+                f.write("new\n")
+        self.assertEqual(githost.untracked_paths(self.worktree), {"a\rb.txt", "new.txt"})
+        githost.mark_new_files(self.worktree)
+        named = subprocess.run(["git", "-C", self.worktree, "diff", "--name-only", "-z", base], check=True, capture_output=True).stdout
+        self.assertEqual(named, b"a\rb.txt\0new.txt\0")              # bytes: text mode would translate the carriage return
+
+    def test_new_files_that_cannot_be_marked_are_an_error_not_a_shorter_diff(self):
+        self.add_worktree()
+        with mock.patch.object(githost, "untracked_paths", return_value={"not-there"}):
+            with self.assertRaises(githost.GitHostError):
+                githost.mark_new_files(self.worktree)
 
     def test_an_untracked_repository_is_not_made_a_submodule(self):
         self.add_worktree()

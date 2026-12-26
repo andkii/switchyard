@@ -98,16 +98,19 @@ def _common_dir(directory):
     return os.path.dirname(parent) if os.path.basename(parent) == "worktrees" else None
 
 
-def git(repo, *args, timeout=120, check=True, errors=None):
+def git(repo, *args, timeout=120, check=True, errors=None, names=False):
     """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails). `errors` is how output that
-    is not text in this locale is decoded (`subprocess.run`; None raises UnicodeError)."""
+    is not text in this locale is decoded (`subprocess.run`; None raises UnicodeError). With `names`, stdout is file names as they are: decoded as
+    the file system's (`os.fsdecode`), with no newline translation, which would change a name that holds a carriage return."""
     try:
         common = _common_dir(repo)
         env = {**os.environ, "GIT_COMMON_DIR": common} if common else None
-        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors=errors, timeout=timeout,
+        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=not names, errors=errors, timeout=timeout,
                               stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"git {args[0]}: {err}") from None
+    if names:
+        proc.stdout, proc.stderr = os.fsdecode(proc.stdout), proc.stderr.decode(errors="replace")
     if check and proc.returncode != 0:
         raise GitHostError(f"git {' '.join(args[:2])}: exit {proc.returncode}: {_said(proc.stderr or proc.stdout, 300)}")
     return proc
@@ -226,7 +229,8 @@ def mark_new_files(worktree):
     inside the worktree (named with a trailing slash) is left out, so it does not become one."""
     files = sorted(p for p in untracked_paths(worktree) if not p.endswith("/"))
     for start in range(0, len(files), 500):                                       # a command line has a length limit
-        git(worktree, "--literal-pathspecs", "add", "-N", "--", *files[start:start + 500], check=False)
+        # a failure raises: one bad name makes `git add` add none of the batch, and the diff would be read without those files
+        git(worktree, "--literal-pathspecs", "add", "-N", "--", *files[start:start + 500], errors="replace")
 
 
 def diff_text(worktree, base_commit):
@@ -280,7 +284,7 @@ def is_dirty(worktree):
 
 def untracked_paths(worktree):
     """The files in the worktree that git does not track and does not ignore, as paths relative to it (what `git status` and `git add -N .` see)."""
-    out = git(worktree, "ls-files", "--others", "--exclude-standard", "-z", errors="surrogateescape").stdout          # a name need not be text
+    out = git(worktree, "ls-files", "--others", "--exclude-standard", "-z", names=True).stdout                        # a name need not be text
     return {p for p in out.split("\0") if p}
 
 

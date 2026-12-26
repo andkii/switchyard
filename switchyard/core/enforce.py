@@ -109,7 +109,8 @@ def hook_dirs(repo, worktree, hooks_path):
 # What a shell stage is denied under `.git`. Claude Code applies `Edit` deny rules to sandboxed commands too (code.claude.com/docs/en/sandbox-reference),
 # so a rule on all of `.git/` would stop `git commit`: only the files by which git could be made to run something are denied.
 SHELL_GIT_DENIED = ("config", "config.worktree", "commondir", "hooks/**", "modules/**", "worktrees/*/commondir", "worktrees/*/gitdir",
-                    "worktrees/*/config.worktree", "worktrees/*/modules/**")
+                    "worktrees/*/config.worktree", "worktrees/*/modules/**", "index", "sharedindex.*", "HEAD", "info/**", "remotes/**",
+                    "branches/**", "objects/info/alternates")
 
 
 def deny_rules(repo, worktree, hooks_path, state_dir=None, shell=False):

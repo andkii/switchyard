@@ -417,6 +417,18 @@ class ShellStage(Base):
             out = self.make(self.shell).dispatch("ex", "1", wait=True)
         self.assertEqual(out.get("refused"), "shell_worktree_config", out)
 
+    def test_a_repository_whose_git_directory_is_a_file_is_refused_with_the_reason(self):
+        elsewhere = self.repo + ".gitdir"
+        os.rename(os.path.join(self.repo, ".git"), elsewhere)          # as a submodule or `git init --separate-git-dir` leaves it
+        with open(os.path.join(self.repo, ".git"), "w") as f:
+            f.write(f"gitdir: {elsewhere}\n")
+        with self.out_of_reach():
+            r = self.make(self.shell)
+            out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_repo", out)
+        self.assertIn(".git is not a directory", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+
     def test_an_answered_run_does_not_start_its_shell_stage_beside_a_remote_it_could_write(self):
         self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
         r = self.make(self.shell)

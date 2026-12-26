@@ -570,7 +570,7 @@ class ShellSelftest(Base):
         environ = mock.patch.dict(os.environ, {"HOME": self.home, "PATH": self.bin + os.pathsep + os.environ["PATH"]})
         environ.start()
         self.addCleanup(environ.stop)
-        for name in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR"):
+        for name in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
             os.environ.pop(name, None)                  # `patch.dict` puts them back
         default = mock.patch.object(claude, "DEFAULT_PATH", os.path.join(self.home, "conf", "switchyard.toml"))
         default.start()
@@ -603,7 +603,11 @@ class ShellSelftest(Base):
         [(settings, planted, (_, repo, worktree))] = seen
         boundary = settings["sandbox"]
         for path in boundary["filesystem"]["denyWrite"]:                 # every denied path is tried, the linked worktree's and the logins included
-            self.assertIn(f"ok    shell: write {path}: blocked\n", text)
+            if path.startswith((f"{self.home}/.codex/", f"{self.home}/.claude/", f"{self.home}/.config/")):      # no such directory here
+                self.assertIn(f"skip  shell: write {path}: not tested", text)
+                self.assertNotIn(f"ok    shell: write {path}:", text)
+            else:
+                self.assertIn(f"ok    shell: write {path}: blocked\n", text)
         for path in (f"{repo}/.git/config.worktree", f"{repo}/.git/modules", f"{repo}/.git/worktrees/selftest/commondir",
                      f"{self.home}/.ssh", f"{self.home}/conf"):
             self.assertIn(path, boundary["filesystem"]["denyWrite"])
@@ -685,6 +689,13 @@ class ShellSelftest(Base):
         self.assertEqual(code, 0, text)
         with mock.patch.dict(os.environ, {"GH_CONFIG_DIR": os.path.join(self.dir, "gh"), "XDG_CONFIG_HOME": os.path.join(self.dir, "xdg")}):
             self.assertTrue(selftest.marker_current(cfg))
+
+    def test_a_write_under_a_directory_that_is_not_there_is_not_tried(self):
+        there, gone = os.path.join(self.home, "new-file"), os.path.join(self.home, "gone", "new-file")
+        names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": [there, gone]}})
+        self.assertIn(f"write {there}", names)
+        self.assertNotIn(f"write {gone}", names)
+        self.assertIn(f"write {gone}", skipped)
 
     def test_a_probe_that_was_never_run_is_not_a_pass(self):
         names = ("read /x", "commit")
