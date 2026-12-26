@@ -82,12 +82,30 @@ def open_prs(repo, command="gh", timeout=60):
 
 # --- git and gh for runs (design S§7.1, S§7.4) -----------------------------------------------------------------------
 
+def _common_dir(directory):
+    """For a linked worktree, the repository's git directory, from what its `.git` file says; else None. git itself takes it from the
+    `commondir` file in the worktree's git directory, which the shell of another run's stage can write (the sandbox cannot name a worktree
+    that did not exist when it started), and would then read a config of that shell's choosing here, outside the sandbox. GIT_COMMON_DIR
+    stands in for that file (git(1)). The `.git` file is in the worktree, which only its own run's shell writes, and is denied to it."""
+    try:
+        with open(os.path.join(directory, ".git"), errors="replace") as f:
+            line = f.read(4096).strip()
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):          # a main checkout, or no repository: git finds it, or says so
+        return None
+    if not line.startswith("gitdir: "):
+        return None
+    parent = os.path.dirname(os.path.normpath(os.path.join(directory, line[len("gitdir: "):])))
+    return os.path.dirname(parent) if os.path.basename(parent) == "worktrees" else None
+
+
 def git(repo, *args, timeout=120, check=True, errors=None):
     """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails). `errors` is how output that
     is not text in this locale is decoded (`subprocess.run`; None raises UnicodeError)."""
     try:
+        common = _common_dir(repo)
+        env = {**os.environ, "GIT_COMMON_DIR": common} if common else None
         proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors=errors, timeout=timeout,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"git {args[0]}: {err}") from None
     if check and proc.returncode != 0:
@@ -99,9 +117,18 @@ def fetch_origin(repo):
     git(repo, "fetch", "origin")
 
 
-def remote_urls(repo, remote="origin"):
-    """Every URL of `remote` that git would fetch from or push to, `insteadOf` rewrites applied."""
-    return [url for which in ((), ("--push",)) for url in git(repo, "remote", "get-url", "--all", *which, remote).stdout.splitlines() if url]
+def remote_urls(repo):
+    """Every URL of every remote that git would fetch from or push to, `insteadOf` rewrites applied."""
+    return [url for remote in git(repo, "remote").stdout.splitlines() for which in ((), ("--push",))
+            for url in git(repo, "remote", "get-url", "--all", *which, remote).stdout.splitlines() if url]
+
+
+def worktree_config(repo):
+    """Whether git reads a `config.worktree` in each worktree's git directory (git-config(1), `extensions.worktreeConfig`)."""
+    proc = git(repo, "config", "--type=bool", "--get", "extensions.worktreeConfig", check=False)
+    if proc.returncode not in (0, 1):                                            # 1: it is not set
+        raise GitHostError(f"git config: exit {proc.returncode}: {_said(proc.stderr, 200)}")
+    return proc.stdout.strip() == "true"
 
 
 def rev(repo, ref):
@@ -177,9 +204,15 @@ def fast_forward(repo, worktree, branch, old, new):
         git(repo, "update-ref", f"refs/heads/{branch}", new, old)
 
 
+# For `status` and `diff` of a worktree: do not look into the work tree of a submodule. To look, git runs itself inside it, with its config, and a
+# stage's shell can make a repository in the worktree and add it as one, with a `core.fsmonitor` or a filter that would then run outside the sandbox.
+# A changed submodule commit is still reported (git-status(1), `--ignore-submodules=dirty`), and the option wins over `.gitmodules`.
+NO_NESTED_GIT = "--ignore-submodules=dirty"
+
+
 def uncommitted_paths(worktree):
     """The paths `git status` names in the worktree, new files one by one."""
-    out = git(worktree, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", errors="replace").stdout
+    out = git(worktree, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", NO_NESTED_GIT, errors="replace").stdout
     return [entry[3:] for entry in out.split("\0") if entry]
 
 
@@ -189,14 +222,17 @@ def remove_worktree(repo, path):
 
 def mark_new_files(worktree):
     """Intent-to-add every untracked file (it runs no hook), so a diff against the base shows files the author created and
-    did not `git add`."""
-    git(worktree, "add", "-N", ".", check=False)
+    did not `git add`. The files are named one by one: `git add .` would also look into each submodule (NO_NESTED_GIT), and an untracked repository
+    inside the worktree (named with a trailing slash) is left out, so it does not become one."""
+    files = sorted(p for p in untracked_paths(worktree) if not p.endswith("/"))
+    for start in range(0, len(files), 500):                                       # a command line has a length limit
+        git(worktree, "--literal-pathspecs", "add", "-N", "--", *files[start:start + 500], check=False)
 
 
 def diff_text(worktree, base_commit):
     """What the run changed since `base_commit`, committed or not, new files included, as text."""
     mark_new_files(worktree)
-    return git(worktree, "diff", base_commit).stdout
+    return git(worktree, "diff", NO_NESTED_GIT, "--submodule=short", base_commit).stdout
 
 
 def commits_text(worktree, base_commit):
@@ -211,7 +247,7 @@ def commits_text(worktree, base_commit):
     for entry in out.split("\0")[1:]:
         subject, *files = [line for line in entry.split("\n") if line]
         lines += [f"- {subject}", *(f"  {f}" for f in files)]
-    loose = git(worktree, "diff", "--name-status", "--no-renames", "HEAD", "--", errors="replace").stdout.splitlines()
+    loose = git(worktree, "diff", "--name-status", "--no-renames", NO_NESTED_GIT, "HEAD", "--", errors="replace").stdout.splitlines()
     if loose:
         lines += ["- (not committed)", *(f"  {f}" for f in loose)]
     return "\n".join(lines) or "(no commits)"
@@ -219,14 +255,14 @@ def commits_text(worktree, base_commit):
 
 def changed_paths(worktree, base_commit):
     mark_new_files(worktree)
-    return [p for p in git(worktree, "diff", "--name-only", base_commit).stdout.splitlines() if p]
+    return [p for p in git(worktree, "diff", "--name-only", NO_NESTED_GIT, base_commit).stdout.splitlines() if p]
 
 
 def changed_status(worktree, base_commit):
     """[(status letter, path)] of what the worktree changed against `base_commit`, new files included: A added, M modified, D deleted."""
     mark_new_files(worktree)
     out = []
-    for line in git(worktree, "diff", "--name-status", "--no-renames", base_commit).stdout.splitlines():
+    for line in git(worktree, "diff", "--name-status", "--no-renames", NO_NESTED_GIT, base_commit).stdout.splitlines():
         status, _, path = line.partition("\t")
         if path:
             out.append((status[:1], path))
@@ -239,12 +275,12 @@ def reset_hard(worktree, commit):
 
 def is_dirty(worktree):
     """Uncommitted changes (tracked or new) in the worktree: work the pushed branch does not contain."""
-    return bool(git(worktree, "status", "--porcelain").stdout.strip())
+    return bool(git(worktree, "status", "--porcelain", NO_NESTED_GIT).stdout.strip())
 
 
 def untracked_paths(worktree):
     """The files in the worktree that git does not track and does not ignore, as paths relative to it (what `git status` and `git add -N .` see)."""
-    out = git(worktree, "ls-files", "--others", "--exclude-standard", "-z").stdout
+    out = git(worktree, "ls-files", "--others", "--exclude-standard", "-z", errors="surrogateescape").stdout          # a name need not be text
     return {p for p in out.split("\0") if p}
 
 

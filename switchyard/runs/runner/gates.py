@@ -269,7 +269,7 @@ class Gates(RunnerBase):
             githost.fetch_origin(project.repo)
         except githost.GitHostError as err:
             raise Refused("fetch", str(err)) from None
-        self.gate_shell_remote(project, pipeline)
+        self.gate_shell(project, pipeline)
         if pipeline.opens_pr:                  # before the worktree and any agent: the push step would fail after all the work
             problem = githost.read_problem(project.repo, self.gh)
             if problem:
@@ -313,15 +313,23 @@ class Gates(RunnerBase):
             self.active[run_id] = Active(author, run_id)
         return self.store.require_run(run_id)
 
-    def gate_shell_remote(self, project, pipeline, key=None):
-        """A shell with no network and no login still pushes to a remote that is a directory it can write (docs/designs/author-loop.md 6.1
-        row 3), so a pipeline with a shell stage is refused for such a repository."""
+    def gate_shell(self, project, pipeline, key=None):
+        """What of the repository a pipeline with a shell stage is refused for; asked before a run is made and again as each shell stage starts,
+        since an answered or resumed run passes no other gate. A shell with no network and no login still pushes to a remote that is a directory
+        it can write (docs/designs/author-loop.md 6.1 row 3). With `extensions.worktreeConfig` it could give the worktree of another run a config."""
         if not any(spec.shell for spec in pipeline.stages):
             return
         try:
             urls = githost.remote_urls(project.repo)
         except githost.GitHostError as err:
             raise Refused("shell_remote", f"the remote could not be read: {err}", key) from None
+        try:
+            per_worktree = githost.worktree_config(project.repo)
+        except githost.GitHostError as err:
+            raise Refused("shell_worktree_config", f"the git config could not be read: {err}", key) from None
+        if per_worktree:
+            raise Refused("shell_worktree_config", f"{project.repo} has extensions.worktreeConfig set, and the sandboxed shell of a stage could write "
+                                                   "the config.worktree of a worktree made after it started: unset it, or run a pipeline with no shell", key)
         found = sandbox.writable_remote(urls, project.repo, sandbox.writable_roots(project.repo, project.worktree_dir))
         if found:
             raise Refused("shell_remote", f"the remote of {project.repo} is the local path {found[0]!r}, and the sandboxed shell of a stage can write "
@@ -425,7 +433,7 @@ class Gates(RunnerBase):
             githost.fetch_origin(project.repo)
         except githost.GitHostError as err:
             raise Refused("fetch", str(err), task.key) from None
-        self.gate_shell_remote(project, derived, task.key)
+        self.gate_shell(project, derived, task.key)
         try:
             prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
         except githost.GitHostError as err:

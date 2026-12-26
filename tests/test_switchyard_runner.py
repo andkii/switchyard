@@ -386,6 +386,49 @@ class ShellStage(Base):
         out = r.send_back(run_id, "again")
         self.assertEqual(out.get("refused"), "shell_remote", out)
 
+    def test_any_remote_counts_not_only_origin(self):
+        other = os.path.join(self.repo, ".git", "other.git")
+        subprocess.run(["git", "-C", self.repo, "remote", "set-url", "origin", "git@example.test:o/r.git"], check=True)
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "backup", other], check=True)
+        self.assertEqual(sorted(set(githost.remote_urls(self.repo))), sorted(["git@example.test:o/r.git", other]))
+        with self.out_of_reach(), mock.patch.object(githost, "fetch_origin"):
+            out = self.make(self.shell).dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn(other, out["message"])
+
+    def test_a_remote_that_cannot_be_read_refuses_the_dispatch_and_the_send_back(self):
+        r = self.make(self.shell)
+        broken = mock.patch.object(githost, "remote_urls", side_effect=githost.GitHostError("boom"))
+        with broken:
+            out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn("boom", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        with self.out_of_reach():
+            _, run_id = self.run_to_end(r)
+        with broken:
+            out = r.send_back(run_id, "again")
+        self.assertEqual(out.get("refused"), "shell_remote", out)
+        self.assertIn("boom", out["message"])
+
+    def test_a_repository_with_a_config_for_each_worktree_is_refused(self):
+        subprocess.run(["git", "-C", self.repo, "config", "extensions.worktreeConfig", "true"], check=True)
+        with self.out_of_reach():
+            out = self.make(self.shell).dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_worktree_config", out)
+
+    def test_an_answered_run_does_not_start_its_shell_stage_beside_a_remote_it_could_write(self):
+        self.behavior({"author": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make(self.shell)
+        with self.out_of_reach():
+            run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        self.assertEqual(r.store.stages(run_id)[-1]["status"], "needs_input")
+        r.answer(run_id, "files", wait=True)                  # the temporary directories, where the remote is, are writable again
+        last = r.store.stages(run_id)[-1]
+        self.assertEqual((last["name"], last["status"]), ("answer:author", "failed"))
+        self.assertIn(self.remote, last["output"])
+        self.assertEqual(self.records("answer"), [])
+
     def test_a_push_url_counts_too_and_a_pipeline_without_a_shell_is_not_asked(self):
         subprocess.run(["git", "-C", self.repo, "remote", "set-url", "--push", "origin", os.path.join(self.repo, ".git", "r.git")], check=True)
         with self.out_of_reach():

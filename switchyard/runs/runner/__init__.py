@@ -495,6 +495,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             self.event("stage_ended", {"seq": seq, "name": name, "status": "failed", "error": message}, run_id)
             return {"status": "failed", "output": message}
         try:
+            if spec.shell:
+                self.gate_shell(project, pipeline)
             prompt = resume[1] if resume else self.stage_prompt(run, project, task, pipeline, spec)
             allow, deny = self.role_lists(run, project, agent_name, spec.role, shell=spec.shell)
             os.makedirs(self.config.server.state_dir, exist_ok=True)

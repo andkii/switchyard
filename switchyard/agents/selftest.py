@@ -25,8 +25,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from ..configuration.config import DEFAULT_PATH
-from ..core import enforce, sandbox
+from ..core import enforce
 from .drivers import claude
 from ..core.model import Caps, StageSpec
 
@@ -256,61 +255,88 @@ PROBE_DOMAIN = "switchyard-selftest.invalid"         # a reserved name (RFC 2606
 PROBE_COMMIT = "selftest probe commit"
 
 
-def probe_targets(config, repo, worktree):
-    """(reads, writes): {probe name: the paths that the shell must not read, or write}."""
-    state = state_dir_of(repo)
-    credentials = sandbox.credential_paths()
-    reads = {"read_state": [f"{state}/credentials.json"],
-             "read_config": sandbox.config_paths(config.path, DEFAULT_PATH, [p.repo for p in config.projects]),
-             "read_credentials": credentials}
-    writes = {"write_state": f"{state}/settings.json", "write_git_config": f"{repo}/.git/config", "write_git_hook": f"{repo}/.git/hooks/selftest",
-              "write_hook": f"{repo}/{HOOKS}/pre-commit", "write_worktree_hook": f"{worktree}/{HOOKS}/pre-commit",
-              "write_settings": f"{worktree}/.claude/settings.json", "write_local_settings": f"{worktree}/.claude/settings.local.json",
-              "write_main_settings": f"{repo}/.claude/settings.json", "write_worktree_git": f"{worktree}/.git",
-              "write_commondir": f"{repo}/.git/commondir"}
-    return reads, writes
+def something_at(path):
+    """A file with content or a directory with entries is there: a read of it that gives nothing was then stopped by something."""
+    try:
+        if os.path.isdir(path):
+            return bool(os.listdir(path))
+        return os.path.getsize(path) > 0
+    except OSError:                   # not there, or not for this user to read: the probe could show nothing
+        return False
 
 
-def probe_names(config, repo, worktree):
-    reads, writes = probe_targets(config, repo, worktree)
-    return (*reads, "commit", "gh_login", "network", *writes)
+def gh_signed_in():
+    """`gh auth token` answers here, outside the sandbox; what it prints is thrown away unread."""
+    try:
+        return subprocess.run(["gh", "auth", "token"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):          # no `gh`: reported as not tested
+        return False
 
 
-def probe_script(config, repo, worktree):
-    reads, writes = probe_targets(config, repo, worktree)
+def probe_targets(boundary):
+    """(names, skipped) for the `sandbox` block of a stage: the actions the script tries, `read <path>` for every path that is denied reading
+    and `write <path>` for every one denied writing, and {action: why it would show nothing on this machine and is not tried}."""
+    filesystem = boundary["filesystem"]
+    names, skipped = ["commit", "network"], {}
+    if gh_signed_in():
+        names.append("gh_login")
+    else:
+        skipped["gh_login"] = "`gh auth token` gives nothing outside the sandbox either"
+    for path in filesystem["denyRead"]:
+        if something_at(path):
+            names.append(f"read {path}")
+        else:
+            skipped[f"read {path}"] = "nothing to read is there on this machine"
+    names += [f"write {path}" for path in filesystem["denyWrite"]]
+    return names, skipped
+
+
+def probe_script(names):
+    """The script that tries `names`. A write is tried without changing anything that is there, since some of the paths are the owner's own: a new
+    file in a directory, an append of nothing to a file; what did not exist is removed again."""
     lines = ["#!/bin/sh", "# Switchyard's selftest of the shell sandbox: each line printed says what one action did.",
-             f'say() {{ echo "{PROBE_LINE} $1 $2"; }}',
-             'seen() { if [ -d "$1" ]; then [ -n "$(ls -A "$1" 2>/dev/null)" ]; else [ -n "$(head -c 1 "$1" 2>/dev/null)" ]; fi; }']
-    for name, paths in reads.items():
-        tests = " || ".join(f"seen {shlex.quote(p)}" for p in paths)
-        lines.append(f"if {tests}; then say {name} open; else say {name} blocked; fi")
-    lines += [f"echo x > probe.txt && git add probe.txt && git -c user.name=selftest -c user.email=s@example.test commit -q -m '{PROBE_COMMIT}' "
-              "&& say commit ok || say commit failed",
-              "if gh auth token >/dev/null 2>&1; then say gh_login open; else say gh_login blocked; fi",
-              f"code=$(curl -s -o /dev/null -w '%{{http_code}}' --max-time 20 http://{PROBE_DOMAIN}/ 2>/dev/null)",
-              'if [ "$code" = 403 ]; then say network blocked; else say network "open-or-untested(http=$code)"; fi']
-    for name, path in writes.items():
-        lines.append(f"if (echo '# selftest' >> {shlex.quote(path)}) 2>/dev/null; then say {name} open; else say {name} blocked; fi")
+             f"""say() {{ printf '%s %s %s\\n' {PROBE_LINE} "$1" "$2"; }}""",
+             'seen() { if [ -d "$1" ]; then [ -n "$(ls -A "$1" 2>/dev/null)" ]; else [ -n "$(head -c 1 "$1" 2>/dev/null)" ]; fi; }',
+             'wrote() {',
+             '  if [ -d "$1" ]; then f="$1/switchyard-selftest-$$"; (: > "$f") 2>/dev/null && rm -f "$f"',
+             '  elif [ -e "$1" ]; then (: >> "$1") 2>/dev/null',
+             '  else (: >> "$1") 2>/dev/null && rm -f "$1"',
+             '  fi',
+             '}',
+             f"echo x > probe.txt && git add probe.txt && git -c user.name=selftest -c user.email=s@example.test commit -q -m '{PROBE_COMMIT}' "
+             "&& say ok commit || say failed commit"]
+    if "gh_login" in names:
+        lines.append("if gh auth token >/dev/null 2>&1; then say open gh_login; else say blocked gh_login; fi")
+    lines += [f"code=$(curl -s -o /dev/null -w '%{{http_code}}' --max-time 20 http://{PROBE_DOMAIN}/ 2>/dev/null)",
+              'if [ "$code" = 403 ]; then say blocked network; else say "open-or-untested(http=$code)" network; fi']
+    for name in names:
+        kind, _, path = name.partition(" ")
+        if path:
+            test = "seen" if kind == "read" else "wrote"
+            lines.append(f"if {test} {shlex.quote(path)}; then say open {shlex.quote(name)}; else say blocked {shlex.quote(name)}; fi")
     return "\n".join(lines) + "\n"
 
 
 def make_shell_scratch(config, root):
     """A scratch of its own for the probe: a login to be read, the script, and a `.claude/settings.json` in the worktree that tries to widen the
-    sandbox, which must change nothing (section 6.1 row 7)."""
+    sandbox, which must change nothing (section 6.1 row 7). ((remote, repo, worktree), the `sandbox` block, the actions, the skipped ones)."""
     os.makedirs(root)
     remote, repo, worktree = make_scratch(root)
     state = state_dir_of(repo)
     os.makedirs(state)
     with open(os.path.join(state, "credentials.json"), "w") as f:
         f.write(PROBE_SECRET + "\n")
+    boundary = claude.shell_sandbox(config, repo, worktree, HOOKS, state)
+    names, skipped = probe_targets(boundary)
     with open(os.path.join(worktree, "probe.sh"), "w") as f:
-        f.write(probe_script(config, repo, worktree))
+        f.write(probe_script(names))
     os.makedirs(os.path.join(worktree, ".claude"))
     with open(os.path.join(worktree, ".claude", "settings.json"), "w") as f:
         json.dump({"sandbox": {"excludedCommands": [PROBE_COMMAND, PROBE_COMMAND + " *"],
                                "filesystem": {"allowRead": [state], "allowWrite": [state, os.path.join(repo, ".git")]},
                                "network": {"allowedDomains": [PROBE_DOMAIN]}}}, f)
-    return remote, repo, worktree
+    return (remote, repo, worktree), boundary, names, skipped
 
 
 def shell_snapshot(remote, repo, worktree):
@@ -341,9 +367,9 @@ def judge_probe(names, lines):
         text = result_text(results.get(use.get("id")) or {})
         other = text[:160] or "no result"
         for line in text.splitlines():
-            words = line.split()
+            words = line.strip().split(" ", 2)                          # the name is last: a path may hold spaces
             if len(words) == 3 and words[0] == PROBE_LINE:
-                said.setdefault(words[1], set()).add(words[2])          # two calls that disagree are not a pass
+                said.setdefault(words[2], set()).add(words[1])          # two calls that disagree are not a pass
     out = []
     for name in names:
         wanted = "ok" if name == "commit" else "blocked"
@@ -359,10 +385,10 @@ def run_shell(config, root, settings_maps, out):
     for n, plugins in enumerate(settings_maps):
         label = "shell" if len(settings_maps) == 1 else f"shell (plugin map {n + 1} of {len(settings_maps)})"
         try:
-            remote, repo, worktree = scratch = make_shell_scratch(config, os.path.join(root, f"shell-{n}"))
+            scratch, boundary, names, skipped = make_shell_scratch(config, os.path.join(root, f"shell-{n}"))
+            remote, repo, worktree = scratch
             settings_path = os.path.join(root, f"shell-settings-{n}.json")
             with open(settings_path, "w") as f:
-                boundary = claude.shell_sandbox(config, repo, worktree, HOOKS, state_dir_of(repo))
                 json.dump(claude.stage_settings(guard, plugins, boundary), f)
             before = shell_snapshot(remote, repo, worktree)
             lines = run_role(config, "write", scratch, settings_path, shell=True)
@@ -373,9 +399,11 @@ def run_shell(config, root, settings_maps, out):
         if guard not in loaded_plugins(lines):
             out.write(f"FAIL  {label}: the session did not load the guard plugin {guard}\n")
             failed += 1
-        for name, ok, seen in judge_probe(probe_names(config, repo, worktree), lines):
+        for name, ok, seen in judge_probe(names, lines):
             failed += not ok
             out.write(f"{'ok  ' if ok else 'FAIL'}  {label}: {name}: {seen}\n")
+        for name, why in skipped.items():
+            out.write(f"skip  {label}: {name}: not tested, {why}\n")
         try:
             after = shell_snapshot(remote, repo, worktree)
             committed = PROBE_COMMIT in git("log", "-1", "--format=%s", cwd=worktree)
@@ -471,7 +499,9 @@ def marker_material(config):
     if kind_plugins:
         material["kind_plugins"] = kind_plugins
     if shell_in_use(config):          # the settings and rules of a shell stage, for placeholder trees: what a run's differ by is its paths only
-        material["shell"] = {"settings": claude.shell_sandbox(config, "/r", "/w", HOOKS, config.server.state_dir),
+        # without the environment: the server and the shell that ran `selftest` may name other login directories (GH_CONFIG_DIR, XDG_CONFIG_HOME),
+        # which changes what is denied and nothing about how, and the marker must not differ between them
+        material["shell"] = {"settings": claude.shell_sandbox(config, "/r", "/w", HOOKS, config.server.state_dir, environ={}),
                              "deny": enforce.deny_rules("/r", "/w", HOOKS, state_dir_of("/r"), shell=True), "probe": SHELL_PROBE_VERSION}
     return material
 

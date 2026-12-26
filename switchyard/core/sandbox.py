@@ -38,13 +38,15 @@ def config_paths(config_file, default_file, repos):
     return _with_real(paths)
 
 
-def settings(repo, worktree, hooks_path, state_dir, config_dirs):
-    """The `sandbox` block of one stage. `repo` is the main checkout and `worktree` the run's; `hooks_path` is `core.hooksPath` as configured.
+def settings(repo, worktree, hooks_path, state_dir, config_dirs, environ=os.environ):
+    """The `sandbox` block of one stage. `repo` is the main checkout and `worktree` the run's; `hooks_path` is `core.hooksPath` as configured;
+    `environ` is where the login directories that the environment names are read from.
 
     Besides what L2 names, the files by which git could be pointed at another config or hooks directory are denied: Switchyard runs git in
-    both trees outside the sandbox."""
+    both trees outside the sandbox. Only the linked worktrees that are there now can be named; for one made later, Switchyard does not let git
+    follow its `commondir` (integrations/githost.py)."""
     repo, worktree = os.path.normpath(repo), os.path.normpath(worktree)
-    private = _unique([os.path.normpath(state_dir), *config_dirs, *credential_paths()])
+    private = _unique([os.path.normpath(state_dir), *config_dirs, *credential_paths(environ)])
     git_dir = os.path.join(repo, ".git")
     writes = [os.path.join(git_dir, name) for name in ("config", "config.worktree", "commondir", "hooks", "modules")]
     writes += enforce.hook_dirs(repo, worktree, hooks_path)
@@ -63,7 +65,7 @@ def _worktree_admin_dirs(git_dir):
     root = os.path.join(git_dir, "worktrees")
     try:
         names = sorted(os.listdir(root))
-    except OSError:
+    except FileNotFoundError:             # no linked worktree; any other error stops the stage, which would otherwise run without these denials
         return []
     return [os.path.join(root, name) for name in names]
 

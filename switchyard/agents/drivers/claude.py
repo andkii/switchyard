@@ -386,10 +386,10 @@ def stage_settings(guard_plugin, plugins, sandbox=None):
     return {"enabledPlugins": enabled, **({"sandbox": sandbox} if sandbox else {})}
 
 
-def shell_sandbox(config, repo, worktree, hooks_path, state_dir):
+def shell_sandbox(config, repo, worktree, hooks_path, state_dir, environ=os.environ):
     """The `sandbox` block of a stage with a shell, for `config`: what a run's stage and the selftest both give the CLI."""
     directories = sandbox.config_paths(config.path, DEFAULT_PATH, [p.repo for p in config.projects])
-    return sandbox.settings(repo, worktree, hooks_path, state_dir, directories)
+    return sandbox.settings(repo, worktree, hooks_path, state_dir, directories, environ)
 
 
 def stage_argv(command, spec, allow, deny, settings_path, session_id, resume=False):
