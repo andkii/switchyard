@@ -1,3 +1,4 @@
-- A carriage return inside a line no longer splits it in the diff a reviewer is given: it is written as `\r`.
+- A carriage return inside a line no longer splits it in the diff or the commit list a reviewer is given: it is written as `\r`.
 - A design file that is not UTF-8 can be viewed and approved: the bytes that cannot be read are replaced.
-- A changed or uncommitted file whose name is not valid text no longer stops the end of a run: the name is written with escapes. A design file with such a name fails the run.
+- A changed or uncommitted file whose name is not valid text no longer stops the end of a run. A control character or line break in a file name is written as an escape, so a name cannot add lines to a run's summary. A design file with such a name fails the run.
+- Git output that is not text, such as a hook's, is reported as a git error where it cannot be read, and does not fail a push that succeeded.

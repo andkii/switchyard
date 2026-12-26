@@ -92,12 +92,12 @@ def open_prs(repo, command="gh", timeout=60):
 
 def git(repo, *args, timeout=120, check=True, errors=None, names=False):
     """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails). `errors` is how output that
-    is not text in this locale is decoded (`subprocess.run`; None raises UnicodeError). With `names`, stdout is file names as they are: decoded as
+    is not text in this locale is decoded (`subprocess.run`; with None it is a GitHostError). With `names`, stdout is file names as they are: decoded as
     the file system's (`os.fsdecode`), with no newline translation, which would change a name that holds a carriage return."""
     try:
         proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=not names, errors=errors, timeout=timeout,
                               stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as err:
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as err:
         raise GitHostError(f"git {args[0]}: {err}") from None
     if names:
         proc.stdout, proc.stderr = os.fsdecode(proc.stdout), proc.stderr.decode(errors="replace")
@@ -118,10 +118,7 @@ def oldest_subject(repo, base, head, upstream):
     """The subject of the oldest commit of `head`'s own line after `base` (first parents: a merged branch's commits are not its own) that is not on
     `upstream` (a branch rebased onto a newer default branch has that branch's commits after `base` too), or "" when there is none. The subject is the
     message's first line: `%s` would join a message with no blank line after it into one long subject."""
-    try:
-        out = git(repo, "log", "--first-parent", "--reverse", "--format=%B", f"{base}..{head}", f"^{upstream}", "--").stdout
-    except UnicodeError as err:                    # a subject that is not text in this locale
-        raise GitHostError(f"git log: {err}") from None
+    out = git(repo, "log", "--first-parent", "--reverse", "--format=%B", f"{base}..{head}", f"^{upstream}", "--").stdout
     return out.split("\n", 1)[0].strip()
 
 
@@ -199,35 +196,46 @@ def mark_new_files(worktree):
     git(worktree, "add", "-N", ".", check=False)
 
 
+def _shown(worktree, *args):
+    """What git printed, as text to show line by line: UTF-8, a byte that is not replaced. A carriage return that does not end a line is written
+    `\\r`: as it is, or as text mode's newline, what follows it would read as a line of its own."""
+    out = os.fsencode(git(worktree, *args, names=True).stdout)        # the bytes as git printed them
+    return out.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\\r")
+
+
 def diff_text(worktree, base_commit):
-    """What the run changed since `base_commit`, committed or not, new files included, as text. A carriage return that does not end a line is
-    written `\\r`: as it is, or as text mode's newline, what follows it would read as a line of the diff of its own."""
+    """What the run changed since `base_commit`, committed or not, new files included, as text (`_shown`: a changed file need not be text)."""
     mark_new_files(worktree)
-    out = os.fsencode(git(worktree, "diff", base_commit, names=True).stdout)        # the bytes as git printed them
-    return out.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\\r")          # a changed file need not be text
+    return _shown(worktree, "diff", base_commit)
 
 
 def commits_text(worktree, base_commit):
     """The commits after `base_commit`, oldest first: a line with the short hash and the subject, then one line per file with its status letter
     (A added, M modified, D deleted), and last the files with changes that are in no commit. A merge commit lists what it brought to the branch (its
     first parent), so a file changed only while merging is listed too. UTF-8 whatever the repository's log encoding is; a byte that is not UTF-8
-    is replaced, so one odd subject does not stop the stage."""
+    is replaced, so one odd subject does not stop the stage. A lone carriage return in a subject is written `\\r` (`_shown`)."""
     mark_new_files(worktree)
-    out = git(worktree, "log", "--reverse", "--diff-merges=first-parent", "--name-status", "--no-renames", "--encoding=UTF-8", "--format=%x00%h %s",
-              f"{base_commit}..HEAD", "--", errors="replace").stdout
+    out = _shown(worktree, "log", "--reverse", "--diff-merges=first-parent", "--name-status", "--no-renames", "--encoding=UTF-8", "--format=%x00%h %s",
+                 f"{base_commit}..HEAD", "--")
     lines = []
     for entry in out.split("\0")[1:]:
         subject, *files = [line for line in entry.split("\n") if line]
         lines += [f"- {subject}", *(f"  {f}" for f in files)]
-    loose = git(worktree, "diff", "--name-status", "--no-renames", "HEAD", "--", errors="replace").stdout.splitlines()
+    loose = _shown(worktree, "diff", "--name-status", "--no-renames", "HEAD", "--").splitlines()
     if loose:
         lines += ["- (not committed)", *(f"  {f}" for f in loose)]
     return "\n".join(lines) or "(no commits)"
 
 
+# What would break the line a name is written in, or is not text: the C0 and C1 control characters and DEL, the line and paragraph separators,
+# and the lone surrogates.
+UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+
+
 def printable(name):
-    """A file name as text that can be stored and sent: a byte of it that is not text (`os.fsdecode` reads it as a lone surrogate) is escaped."""
-    return name.encode(errors="backslashreplace").decode()
+    """A file name as text that can be stored and sent, on one line: each `UNPRINTABLE` character is escaped (a byte that is not text is one:
+    `os.fsdecode` reads it as a lone surrogate)."""
+    return UNPRINTABLE.sub(lambda m: m[0].encode("unicode_escape").decode(), name)
 
 
 def changed_paths(worktree, base_commit):
@@ -291,7 +299,7 @@ def push_branch(repo, branch, default_branch):
     force (S§7.4)."""
     if branch == default_branch or branch.startswith("-") or ":" in branch:
         raise GitHostError(f"refusing to push {branch!r}")
-    git(repo, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300)
+    git(repo, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300, errors="replace")     # a hook may print bytes that are not text
 
 
 def create_pr(repo, branch, base, title, body, command="gh", draft=False):

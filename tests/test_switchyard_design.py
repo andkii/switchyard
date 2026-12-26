@@ -489,6 +489,19 @@ class Design(DesignBase):
         self.assertEqual(self.state(out["workflow_id"])["state"], "failed")
         self.assertIn("docs/designs/odd-\\udcff.md", self.comments("1")[-1])
 
+    def refused_for_its_name(self, name, shown):
+        self.behavior({"author": {"touch": ["docs/designs/" + name]}, "review": {"text": PASS + SCORES}})
+        out = self.start()
+        self.assertEqual(self.r.store.run(out["run_id"])["outcome"], "failed")
+        self.assertEqual(self.state(out["workflow_id"])["state"], "failed")
+        self.assertIn("docs/designs/" + shown, self.comments("1")[-1])
+
+    def test_a_design_file_whose_name_holds_a_newline_fails_the_run_and_names_it_on_one_line(self):
+        self.refused_for_its_name("a\nb.md", "a\\nb.md")
+
+    def test_a_design_file_whose_name_holds_a_carriage_return_fails_the_run_and_names_it_on_one_line(self):
+        self.refused_for_its_name("a\rb.md", "a\\rb.md")
+
     def test_stop_and_retry(self):
         self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC}}, "review": {"text": PASS}})        # no scores: the run fails
         out = self.start()

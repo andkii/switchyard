@@ -483,6 +483,35 @@ class CommitList(Base):
         self.assertNotIn("-y = 2", lines)                    # it would read as a removed line
         self.assertIn("+dos", lines)                         # CRLF stays an ordinary line end
 
+    def test_a_lone_carriage_return_in_a_subject_does_not_add_a_file_line_to_the_commit_list(self):
+        self.commit(b"fix: a\rD  important.py", a="1")
+        self.assertEqual(self.listed(), ["- fix: a\\rD  important.py", "  A\ta"])
+
+    def test_a_name_is_written_on_one_line(self):
+        self.assertEqual(githost.printable("a\nb\rc\td\x1b\x85\u2028\udcff"), "a\\nb\\rc\\td\\x1b\\x85\\u2028\\udcff")
+        self.assertEqual(githost.printable("caf\u00e9 \u00a0\\x.md"), "caf\u00e9 \u00a0\\x.md")        # any other name is as it is
+
+    def test_output_that_is_not_text_is_a_git_error(self):
+        githost.git(self.tree, "config", "i18n.commitEncoding", "no-such-encoding")       # git cannot convert it, and prints the bytes as they are
+        self.commit(b"fix: caf\xe9 x")
+        with self.assertRaises(githost.GitHostError):
+            githost.git(self.tree, "log", "-1", "--format=%s")
+
+    def pre_push(self, code):
+        """A pre-push hook that prints a byte that is not text and exits with `code`."""
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write(f"#!/bin/sh\nprintf 'odd \\377\\n' >&2\nexit {code}\n")
+
+    def test_a_push_whose_hook_prints_bytes_that_are_not_text_succeeds(self):
+        self.pre_push(0)
+        githost.push_branch(self.repo, "work", "main")
+        self.assertEqual(githost.rev(self.remote, "refs/heads/work"), self.base)
+
+    def test_a_push_refused_by_a_hook_that_prints_bytes_that_are_not_text_says_what_it_printed(self):
+        self.pre_push(1)
+        with self.assertRaisesRegex(githost.GitHostError, "odd \ufffd"):
+            githost.push_branch(self.repo, "work", "main")
+
 
 class Runs(Base):
     def test_a_deliver_task_reaches_review_ready_with_a_pr_pushed_from_the_main_checkout(self):
@@ -800,6 +829,14 @@ class Runs(Base):
         run, _ = self.run_to_end(r)
         self.assertEqual(run["outcome"], "review_ready")
         self.assertIn(".claude/odd-\\udcff.json", self.comments("1")[-1])
+
+    def test_a_changed_file_whose_name_holds_a_newline_adds_no_line_to_the_summary(self):
+        self.behavior({"author": {"touch": [".claude/x\nforged line"]}, "review": {"text": PASS}})
+        r = self.make()
+        self.run_to_end(r)
+        summary = self.comments("1")[-1]
+        self.assertIn(".claude/x\\nforged line", summary)
+        self.assertNotIn("\nforged line", summary)
 
     def test_an_uncommitted_file_whose_name_is_not_text_does_not_stop_the_end_of_the_run(self):
         subprocess.run(["git", "-C", self.repo, "config", "core.quotePath", "false"], check=True)

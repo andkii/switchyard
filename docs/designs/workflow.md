@@ -547,7 +547,7 @@ class Score:
     reason: str
 ```
 
-`Pipeline.output` (S§6.2) gains `"design"`. A design pipeline's author stage writes exactly one file under `design_dir`, whose name is valid text (it is stored), and its review stages are read-only. Its run pushes the branch and opens a draft PR titled `design: <task title> [<key>]`. It ends at `awaiting_owner` instead of `in_review`.
+`Pipeline.output` (S§6.2) gains `"design"`. A design pipeline's author stage writes exactly one file under `design_dir`, whose name is valid text with no control character or line break (it is stored, and copied into the pull request and the children's briefs), and its review stages are read-only. Its run pushes the branch and opens a draft PR titled `design: <task title> [<key>]`. It ends at `awaiting_owner` instead of `in_review`.
 
 ### 6.3 Transitions
 
