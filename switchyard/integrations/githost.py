@@ -82,14 +82,17 @@ def open_prs(repo, command="gh", timeout=60):
 
 # --- git and gh for runs (design S§7.1, S§7.4) -----------------------------------------------------------------------
 
-def git(repo, *args, timeout=120, check=True, errors=None):
+def git(repo, *args, timeout=120, check=True, errors=None, names=False):
     """`git -C repo ...`; the CompletedProcess, or GitHostError when it cannot run (and, with `check`, when it fails). `errors` is how output that
-    is not text in this locale is decoded (`subprocess.run`; None raises UnicodeError)."""
+    is not text in this locale is decoded (`subprocess.run`; None raises UnicodeError). With `names`, stdout is file names as they are: decoded as
+    the file system's (`os.fsdecode`), with no newline translation, which would change a name that holds a carriage return."""
     try:
-        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors=errors, timeout=timeout,
+        proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=not names, errors=errors, timeout=timeout,
                               stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"git {args[0]}: {err}") from None
+    if names:
+        proc.stdout, proc.stderr = os.fsdecode(proc.stdout), proc.stderr.decode(errors="replace")
     if check and proc.returncode != 0:
         raise GitHostError(f"git {' '.join(args[:2])}: exit {proc.returncode}: {_said(proc.stderr or proc.stdout, 300)}")
     return proc
@@ -239,7 +242,7 @@ def is_dirty(worktree):
 
 def untracked_paths(worktree):
     """The files in the worktree that git does not track and does not ignore, as paths relative to it (what `git status` and `git add -N .` see)."""
-    out = git(worktree, "ls-files", "--others", "--exclude-standard", "-z").stdout
+    out = git(worktree, "ls-files", "--others", "--exclude-standard", "-z", names=True).stdout                        # a name need not be text
     return {p for p in out.split("\0") if p}
 
 

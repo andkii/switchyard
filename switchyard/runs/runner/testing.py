@@ -232,7 +232,7 @@ class Testing(RunnerBase):
                 continue
             try:
                 os.unlink(path)
-                gone.append(rel)
+                gone.append(rel.encode(errors="backslashreplace").decode())          # the row's detail is text, a file name need not be
             except OSError:
                 continue
             parent = os.path.dirname(path)

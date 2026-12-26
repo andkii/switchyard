@@ -1,0 +1,1 @@
+- A test run that leaves a file whose name is not valid text no longer fails the run: the name is written with escapes in the list of removed files.
