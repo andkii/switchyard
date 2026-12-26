@@ -3224,7 +3224,8 @@ class SendBack(Dying):
 
     def test_a_restart_after_the_worktree_was_made_again_does_not_say_it_was_reused(self):
         marker = os.path.join(self.dir, "once")          # outside the worktree: the second run of the command fails wherever it runs
-        r = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["mkdir", marker]]))
+        self.raw["projects"][0]["worktree_setup"] = [["mkdir", marker]]          # in `self.raw`, which `reopen` reads: the next server runs it too
+        r = self.make()
         first = self.finished(r)
         self.assertIn("removed", r.remove_worktree(first["id"]))
         add = githost.add_worktree
@@ -3239,7 +3240,7 @@ class SendBack(Dying):
         self.assertEqual((dead["ended_at"], dead["phase"], os.path.isdir(dead["worktree"])), (None, "setup", True))
         r2 = self.reopen(r, run_id)
         self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
-        self.assertIn("exit 1", self.comments("1")[-1])
+        self.assertIn(f"worktree_setup mkdir {marker}: exit 1", self.comments("1")[-1])
         self.assertNotIn("reused the worktree", self.comments("1")[-1])
 
     def test_a_setup_that_fails_in_a_new_worktree_does_not_say_it_was_reused(self):
