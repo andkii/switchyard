@@ -193,8 +193,10 @@ class RunViews(RunnerBase):
 
     def wait_counted_on(self, run):
         """The id of the run of this run's branch that carries the wait for its merge, of those the observer wrote `pr_closed` on: the newest
-        with a pull request of Switchyard's, or when none has one (the owner opened it), the newest. A run left out of a merge carries none."""
-        closed = {e["run_id"] for e in self.store.events(kind="pr_closed") if not e["data"].get("left_out")}
+        with a pull request of Switchyard's, or when none has one (the owner opened it), the newest. A run left out of a merge carries none,
+        also one that was told of an earlier, closed pull request."""
+        events = self.store.events(kind="pr_closed")
+        closed = {e["run_id"] for e in events} - self.left_out_ids(events, self.merges(events))
         told = [r["id"] for r in self.store.runs_of_branch(run["project"], run["branch"]) if r["id"] in closed]     # in the order the rows were written
         opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
         return next((i for i in reversed(told) if i in opened), told[-1] if told else None)
@@ -210,8 +212,10 @@ class RunViews(RunnerBase):
     def merged_tasks(self):
         """{"<project>/<ref>": true} for each task with a merged pull request that counts (`merged_run`), whether Switchyard or the owner opened it
         (workflow.md 5D.7): the page shows Mark done for these, and counts such a piece of a design as merged."""
-        merges = self.merges()
-        return {f"{project}/{ref}": True for (project, ref), runs in self.runs_by_task().items() if self.merged_run(runs, merges)}
+        events = self.store.events(kind="pr_closed")
+        merges = self.merges(events)
+        left_out = self.left_out_ids(events, merges)
+        return {f"{project}/{ref}": True for (project, ref), runs in self.runs_by_task().items() if self.merged_run(runs, merges, left_out)}
 
     def covered_run_ids(self):
         """The runs a merge covers: the newest of a task that was seen merged and the task's runs before it. A run made after it is not in what
@@ -219,7 +223,7 @@ class RunViews(RunnerBase):
         done does not bring the older ones back."""
         events, covered = self.store.events(kind="pr_closed"), set()
         merges = self.merges(events)
-        left_out = {e["run_id"] for e in events if e["data"].get("left_out")} - merges.keys()
+        left_out = self.left_out_ids(events, merges)
         for runs in self.runs_by_task().values():
             newest_merged = next((i for i, run in enumerate(runs) if run["id"] in merges), len(runs))
             covered.update(r["id"] for r in runs[newest_merged:] if r["id"] not in left_out)
@@ -241,11 +245,18 @@ class RunViews(RunnerBase):
                 merges.setdefault(e["run_id"], set()).add(e["data"].get("base"))
         return merges
 
-    def merged_run(self, runs, merges):
-        """Of a task's runs, newest first: the one whose merged pull request counts for the task, or None. The newest run decides: a newer run
-        without a PR (the task is being worked on) hides the button. A piece of a design whose newest run has ended is merged by any of its runs
-        that was seen merged into the default branch, as for `check_ready` (workflow.md 6.3): each run of a piece can have its own branch."""
-        newest = runs[0]
+    def left_out_ids(self, events, merges):
+        """The runs left out of a merge and not seen merged since (workflow.md 5D.4). `events`: the `pr_closed` events."""
+        return {e["run_id"] for e in events if e["data"].get("left_out")} - merges.keys()
+
+    def merged_run(self, runs, merges, left_out):
+        """Of a task's runs, newest first: the one whose merged pull request counts for the task, or None. The newest run that was not left out
+        of a merge decides: a newer run without a PR (the task is being worked on) hides the button, one whose commits missed the merge (a send
+        back whose push failed) does not. A piece of a design whose newest such run has ended is merged by any of its runs that was seen merged
+        into the default branch, as for `check_ready` (workflow.md 6.3): each run of a piece can have its own branch."""
+        newest = next((run for run in runs if run["id"] not in left_out), None)
+        if newest is None:
+            return None
         project = self.projects.get(newest["project"])
         if project and newest["plan_id"] and newest["ended_at"]:
             for run in runs:

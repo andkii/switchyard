@@ -29,7 +29,9 @@ class OwnerActions(RunnerBase):
         runs = self.runs_by_task().get((project_id, task_ref), [])
         run = runs[0] if runs else None
         if run is not None:          # a piece of a design may be merged from an older run's branch: that branch is the one read again below
-            run = self.merged_run(runs, self.merges()) or run
+            events = self.store.events(kind="pr_closed")
+            merges = self.merges(events)
+            run = self.merged_run(runs, merges, self.left_out_ids(events, merges)) or run
         # `pr_closed` without `pr_created`: a pull request of the branch that the owner opened and the observer saw merged
         if run is None or not run["ended_at"] or not (self.store.events(run["id"], "pr_created") or self.store.events(run["id"], "pr_closed")):
             return {"error": "the newest run of this task has not ended with a pull request", "code": 409}

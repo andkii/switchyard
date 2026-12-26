@@ -2565,6 +2565,20 @@ class MarkDone(Base):
         waits = [r.run_detail(run_id)["pilot"]["review_seconds"] for run_id in ("r1", "r2")]
         self.assertEqual((waits[0], waits[1] is None), (None, False))
 
+    def test_a_run_left_out_of_a_later_merge_hides_no_mark_done_and_has_no_review_time(self):
+        r = self.setup_run()
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", r.store.run("r1")["branch"], "base")
+        r.store.event("pr_created", {"url": "u"}, "r2")
+        r.store.end_run("r2", "failed")
+        for run_id in ("r1", "r2"):             # the pull request was closed unmerged, then the owner merged another without r2's commits
+            r.store.event("pr_closed", {"state": "CLOSED", "at": "x", "base": None}, run_id)
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
+        r.store.event("pr_closed", {"state": "CLOSED", "at": "x", "base": None, "left_out": True}, "r2")
+        waits = [r.run_detail(run_id)["pilot"]["review_seconds"] for run_id in ("r1", "r2")]
+        self.assertEqual((waits[0] is None, waits[1]), (False, None))
+        self.assertEqual(r.merged_tasks(), {"ex/1": True})
+        self.assertEqual(r.mark_done("ex", "1"), {"done": "1", "pr": 7})
+
     def test_the_page_state_lists_merged_tasks_and_the_pilot_totals(self):
         r = self.setup_run()
         self.assertEqual(r.merged_tasks(), {})
@@ -3884,7 +3898,7 @@ class SendBack(Dying):
                 scheduler.Scheduler(r.config, r, None, gh=r.gh).observe_prs(time.time())
                 told = [first["id"]] if how == "failed" else [first["id"], run_id]        # the failed run made a commit that was not pushed
                 self.assertEqual(sorted(r.merges()), sorted(told))
-                self.assertEqual(r.merged_tasks(), {} if how == "failed" else {"ex/1": True})
+                self.assertEqual(r.merged_tasks(), {"ex/1": True})       # a run left out of the merge does not hide Mark done
 
     def pr_head(self, head):
         with open(os.path.join(self.bin, "view.json"), "w") as f:
@@ -3907,7 +3921,7 @@ class SendBack(Dying):
         self.assertEqual((states, sched.observer_error), ({first["id"]: "MERGED", run["id"]: "CLOSED"}, None))
         views = {v["id"]: (v["merged"], v["send_back"]) for v in r.runs_of_task("ex", "1")}
         self.assertEqual(views, {first["id"]: (True, None), run["id"]: (False, None)})       # still in Needs you, with no Send back
-        self.assertEqual((r.merged_tasks(), self.awaiting(r)), ({}, []))                  # and it holds no slot
+        self.assertEqual((r.merged_tasks(), self.awaiting(r)), ({"ex/1": True}, []))      # Mark done stays, and it holds no slot
         self.assertIsNotNone(r.pilot(first, r.store.events(first["id"]))["review_seconds"])      # the wait is counted on the merged run
         self.assertIsNone(r.pilot(run, r.store.events(run["id"]))["review_seconds"])
 

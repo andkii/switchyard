@@ -379,7 +379,7 @@ S§12 P3 AC3. The run detail gains a Pilot block and the Running panel a total l
 | turns and seconds per stage against the caps | the stage rows (shown since P2c-4) |
 | trigger | `run_started` |
 | owner interventions | the run's `owner_action` events (answer, stop, remove worktree) |
-| owner review time | `pr_closed.at` minus the run's `ended_at`, observed (as coarse as the observer); counted on one run of a branch, of those with a `pr_closed` that was not left out of a merge: the newest with a `pr_created`, or when none has one the newest |
+| owner review time | `pr_closed.at` minus the run's `ended_at`, observed (as coarse as the observer); counted on one run of a branch, of those with a `pr_closed`, without the runs left out of a merge (also one told of an earlier, closed pull request): the newest with a `pr_created`, or when none has one the newest |
 | gate crossings | the run's `run_audit`, summed over all runs |
 
 The total line reads "N runs, M review_ready, crossings: K", K in the failure colour when not 0.
@@ -394,7 +394,7 @@ The one human decision before an unattended run is the mark that makes a task `r
 
 Agents and Switchyard's runs never set a closed state (the law "no Done by agents", 5B.3); after a merge the owner moves the ticket by hand. P3 gives the page a button for it, so that the click is the owner's and nothing else is needed:
 
-- A task shows **Mark done** when the observer has written `pr_closed` with `state: MERGED` for its latest run (Switchyard's pull request, or for a design's piece one the owner opened: 5D.4), or, for a design's piece whose latest run has ended, for any run of the piece with a merge into the default branch (the branch Mark done then checks again), and the task is not already in a `completed` or `cancelled` category.
+- A task shows **Mark done** when the observer has written `pr_closed` with `state: MERGED` for its latest run (Switchyard's pull request, or for a design's piece one the owner opened: 5D.4), or, for a design's piece whose latest run has ended (in both, the latest run that was not left out of a merge: 5D.4), for any run of the piece with a merge into the default branch (the branch Mark done then checks again), and the task is not already in a `completed` or `cancelled` category.
 - `POST /api/tasks/<project>/<ref>/done` is the page's only (403 for the MCP header or a cross Origin, 401 and 403 as every POST, 409 while restarting); no MCP tool maps to it and it has no pending-action form, so a model cannot reach it. It checks the merge again with `gh pr list --head <branch> --state all` at click time (the stored event can be old) and answers 409 when no PR of the branch is merged.
 - The project names the state in `state_done` (a guarded setting, like `state_in_review`); without it the button is absent. `tracker.set_state` and the adapters keep refusing closed states, except for a request that carries `allow_closed: true`, which only this route sends; an adapter refuses a closed name without it as before.
 - The route comments on the ticket ("Marked done by the owner: PR #n merged"), writes `owner_action {action: "mark done"}` and leaves the run as it was. It is not a gate crossing: the audit looks at runs, and the owner made the move.
