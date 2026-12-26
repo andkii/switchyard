@@ -80,7 +80,7 @@ class Units(FakeFiles):
 class Run(FakeFiles):
     def run_script(self):
         script = shutil.copy(timing_run.__file__, self.dir)                     # it runs the files beside itself
-        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_STEP_SUMMARY", "TEST_COVERAGE")}
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_STEP_SUMMARY", "TEST_COVERAGE", "TEST_SHARD")}
         return subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, timeout=60)
 
     def test_the_end_of_the_output_holds_the_failing_unit_and_its_traceback(self):
