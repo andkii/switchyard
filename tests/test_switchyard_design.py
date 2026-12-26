@@ -801,8 +801,8 @@ class Children(DesignBase):
         self.assertEqual(self.r.store.run(again)["outcome"], "failed")
         self.child_pr("MERGED")
         scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh).observe_prs(time.time())
-        closed = [e["run_id"] for e in self.r.store.events(kind="pr_closed") if self.r.store.run(e["run_id"])["plan_id"] == "S1"]
-        self.assertEqual(closed, [first])        # the failed run's commit was never pushed, so the merge does not hold it (5D.4)
+        merged = [i for i in self.r.merges() if self.r.store.run(i)["plan_id"] == "S1"]
+        self.assertEqual(merged, [first])        # the failed run's commit was never pushed, so the merge does not hold it (5D.4)
         self.behavior({"author": {"touch": ["second.txt"]}, "review": {"text": PASS + SCORES}})
         second = self.flows.run_child(wid, "S2")
         self.r.join(second["run_id"], 60)
@@ -999,6 +999,8 @@ class Children(DesignBase):
         self.assertTrue(self.r.merged_tasks().get(f"ex/{s1['task_ref']}"))          # the piece itself is merged
         self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, ready)
         self.assertEqual(covered(), {capped: True, failed: True, ready: True})
+        self.r.store.event("pr_closed", {"state": "CLOSED", "at": "x", "base": None, "left_out": True}, failed)
+        self.assertEqual(covered(), {capped: True, failed: False, ready: True})      # its commits were not in what was merged
 
     def test_a_recorded_merge_of_a_child_is_not_asked_of_gh_again(self):
         wid, s1, capped, failed, _ = self.two_runs_of_s1()

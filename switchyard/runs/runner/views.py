@@ -193,8 +193,8 @@ class RunViews(RunnerBase):
 
     def wait_counted_on(self, run):
         """The id of the run of this run's branch that carries the wait for its merge, of those the observer wrote `pr_closed` on: the newest
-        with a pull request of Switchyard's, or when none has one (the owner opened it), the newest."""
-        closed = {e["run_id"] for e in self.store.events(kind="pr_closed")}
+        with a pull request of Switchyard's, or when none has one (the owner opened it), the newest. A run left out of a merge carries none."""
+        closed = {e["run_id"] for e in self.store.events(kind="pr_closed") if not e["data"].get("left_out")}
         told = [r["id"] for r in self.store.runs_of_branch(run["project"], run["branch"]) if r["id"] in closed]     # in the order the rows were written
         opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
         return next((i for i in reversed(told) if i in opened), told[-1] if told else None)
@@ -215,11 +215,14 @@ class RunViews(RunnerBase):
 
     def covered_run_ids(self):
         """The runs a merge covers: the newest of a task that was seen merged and the task's runs before it. A run made after it is not in what
-        was merged, so Needs you still lists it. Not `merged_run`: a newer run that hides Mark done does not bring the older ones back."""
-        merges, covered = self.merges(), set()
+        was merged, so Needs you still lists it; so does an older one that was left out of a merge. Not `merged_run`: a newer run that hides Mark
+        done does not bring the older ones back."""
+        events, covered = self.store.events(kind="pr_closed"), set()
+        merges = self.merges(events)
+        left_out = {e["run_id"] for e in events if e["data"].get("left_out")} - merges.keys()
         for runs in self.runs_by_task().values():
             newest_merged = next((i for i, run in enumerate(runs) if run["id"] in merges), len(runs))
-            covered.update(r["id"] for r in runs[newest_merged:])
+            covered.update(r["id"] for r in runs[newest_merged:] if r["id"] not in left_out)
         return covered
 
     def runs_by_task(self):
@@ -229,10 +232,11 @@ class RunViews(RunnerBase):
             tasks.setdefault((run["project"], run["task_ref"]), []).append(run)
         return tasks
 
-    def merges(self):
-        """{run id: the bases its pull request was seen merged into}, from one read of the events (`base` is None where it was not written)."""
+    def merges(self, events=None):
+        """{run id: the bases its pull request was seen merged into}, from one read of the events (`base` is None where it was not written).
+        `events`: the `pr_closed` events, when the caller has read them."""
         merges = {}
-        for e in self.store.events(kind="pr_closed"):
+        for e in self.store.events(kind="pr_closed") if events is None else events:
             if e["data"].get("state") == "MERGED":
                 merges.setdefault(e["run_id"], set()).add(e["data"].get("base"))
         return merges

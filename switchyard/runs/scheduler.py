@@ -271,15 +271,15 @@ class Scheduler:
             self.record_closed(project, run, data, merged_prs, told={e["run_id"] for e in self.store.events(kind="pr_closed")})
 
     def record_closed(self, project, run, data, merged_prs, told):
-        """`pr_closed` on every ended run of the run's branch that is not in `told`; of a merge, not on a run whose commits are not in it."""
+        """`pr_closed` on every ended run of the run's branch that is not in `told`. A run whose commits are not in the merge is told that the pull
+        request is closed, not that it was merged (`left_out`)."""
         ended = [r for r in self.store.runs_of_branch(run["project"], run["branch"]) if r["ended_at"]]
         others = [r for r in ended if r["id"] not in told]
-        if merged_prs:
-            left_out = self.left_out(project, ended, merged_prs)      # before the transaction: it asks `gh` and may fetch
-            others = [r for r in others if r["id"] not in left_out]
+        left_out = self.left_out(project, ended, merged_prs) if merged_prs else set()      # before the transaction: it asks `gh` and may fetch
+        not_merged = dict(data, state="CLOSED", base=None, left_out=True)
         with self.store.transaction():          # all or none: a run that is told is not looked at again (B9)
             for other in others:
-                self.store.event("pr_closed", data, other["id"])
+                self.store.event("pr_closed", not_merged if other["id"] in left_out else data, other["id"])
 
     def left_out(self, project, runs, merged_prs):
         """The ids of the runs of a branch whose commits are not in any of its merged pull requests (workflow.md 5D.4). A run that Switchyard
@@ -295,8 +295,8 @@ class Scheduler:
             if tip is None:                     # no stage left a commit: nothing is known to be missing
                 continue
             if heads is None:
-                heads = [githost.pr_view(project.repo, p["number"], command=self.gh).get("headRefOid") for p in merged_prs]
-            if not any(githost.holds(project.repo, head, tip) for head in heads):
+                heads = [(p["number"], githost.pr_view(project.repo, p["number"], command=self.gh).get("headRefOid")) for p in merged_prs]
+            if not any(githost.holds(project.repo, head, tip, number) for number, head in heads):
                 out.add(run["id"])
         return out if len(out) < len(runs) else set()
 
