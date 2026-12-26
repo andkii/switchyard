@@ -53,13 +53,6 @@ export const needsOwner = (w, all) => NEEDS_OWNER.has(w.state) && !(w.state === 
 /** @param {Run} r */
 const ownedByDesign = r => !!r.workflow_id && !r.plan_id && !["designing", "revising", null, undefined].includes(r.workflow_state);
 
-// A run whose task has a merged pull request (the observer saw it) was read by the owner, who merged it: it does not wait for Reviewed.
-/**
- * @param {Run} r
- * @param {Snapshot} st
- */
-const taskMerged = (r, st) => !!(st.merged && st.merged[`${r.project}/${r.task_ref}`]);
-
 // A later run of a task (or of the same piece of a design) supersedes the earlier ones: Needs you shows the newest, and its row says how many earlier
 // runs it stands for. The earlier runs stay in the run history.
 /** @param {{project: string, task_ref: string | null, plan_id?: string | null}} r */
@@ -83,9 +76,11 @@ function newestRuns(runs) {
           earlier: r => (!r.task_ref ? [] : r.outcome === "review_ready" ? below(r) : r.sent_back_from ? below(r).filter(x => x.superseded && x.branch === r.branch) : [])};
 }
 
-// A run that ended badly waits until the owner marks it reviewed, or its task has a merged pull request (the observer saw it).
+// A run that ended badly waits until the owner marks it reviewed, or a merge covers it (`r.merged`: the observer saw a pull request of its task
+// merged, of this run or of a later one). A run made after the merged one is not in what was merged.
 // A sent-back run that was stopped is one too: it is what its branch waits with (send-back.md B8).
-const endedBadly = (r, st) => r.status === "ended" && (BAD_OUTCOME.has(r.outcome) || (r.outcome === "stopped" && !!r.sent_back_from)) && !r.reviewed && !taskMerged(r, st);
+/** @param {Run} r */
+const endedBadly = r => r.status === "ended" && (BAD_OUTCOME.has(r.outcome) || (r.outcome === "stopped" && !!r.sent_back_from)) && !r.reviewed && !r.merged;
 
 // The runs Needs you lists: the ones that wait for an answer or ended badly, and the finished ones not yet read; the newest run of each task only.
 /**
@@ -94,8 +89,8 @@ const endedBadly = (r, st) => r.status === "ended" && (BAD_OUTCOME.has(r.outcome
  */
 export function needsRuns(st, show) {
   const newest = newestRuns(st.runs);
-  return {newest, runs: (st.runs || []).filter(r => show(r.project) && !r.superseded && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || endedBadly(r, st))),
-          finished: (st.runs || []).filter(r => isFinished(r, st) && !r.superseded && show(r.project) && !newest.superseded(r))};
+  return {newest, runs: (st.runs || []).filter(r => show(r.project) && !r.superseded && !ownedByDesign(r) && !newest.superseded(r) && (r.status === "waiting" || endedBadly(r))),
+          finished: (st.runs || []).filter(r => isFinished(r) &&!r.superseded && show(r.project) && !newest.superseded(r))};
 }
 
 /**
@@ -160,11 +155,8 @@ export function totalText(t) {
 }
 
 
-/**
- * @param {Run} r
- * @param {Snapshot} st
- */
-const isFinished = (r, st) => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r) && !(r.pr_url && taskMerged(r, st));
+/** @param {Run} r */
+const isFinished = r => r.status === "ended" && r.outcome === "review_ready" && !r.reviewed && !ownedByDesign(r) && !(r.pr_url && r.merged);
 
 /**
  * The cost on a run's row (SWYD-54): the dollars of the stages that have ended; "so far" while the run is not over, because a stage still running has recorded none yet. Empty when no cost was recorded.

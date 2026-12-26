@@ -79,7 +79,7 @@ class RunViews(RunnerBase):
         except Refused:          # the normal answer for most runs: nothing is refused until the owner asks
             return None
 
-    def run_view(self, run, reviewed=None, superseded=None):
+    def run_view(self, run, reviewed=None, superseded=None, covered=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
         snap = json.loads(run["task_snapshot"])
@@ -95,6 +95,7 @@ class RunViews(RunnerBase):
         status = self.run_status(run)
         reviewed = reviewed if reviewed is not None else self.store.reviewed_runs()
         superseded = superseded if superseded is not None else self.store.superseded_runs()
+        covered = covered if covered is not None else self.covered_run_ids()
         flow = self.store.workflow(run["workflow_id"]) if run["workflow_id"] else None
         pr = next((e["data"]["url"] for e in reversed(self.store.events(run_id, "pr_created"))), None)
         questions = verdict.questions(stages[-1]["output"] or "") if status == "waiting" and stages else None
@@ -112,6 +113,7 @@ class RunViews(RunnerBase):
                 "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed, "waits": self.limit_wait(run_id, current),
                 "sent_back_from": run["sent_back_from"], "superseded": run_id in superseded,      # superseded: not in Needs you (send-back.md B8)
                 "send_back": self.send_back_offer(run, pr),
+                "merged": run_id in covered,          # a merge covers it: not in Needs you (workflow.md 5F.1)
                 "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
                              and run["next_stage"] < len(pipeline.stages) else None}}
 
@@ -125,14 +127,16 @@ class RunViews(RunnerBase):
         changes = self.store.changes
         rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
         reviewed, superseded = self.store.reviewed_runs(), self.store.superseded_runs()
-        views = [self.run_view(r, reviewed, superseded) for r in rows]
+        covered = self.covered_run_ids()
+        views = [self.run_view(r, reviewed, superseded, covered) for r in rows]
         with self.lock:
             self.runs_cache = (changes, self.clock(), views)
         return views
 
     def runs_of_task(self, project_id, task_ref):
         reviewed, superseded = self.store.reviewed_runs(), self.store.superseded_runs()
-        return [self.run_view(r, reviewed, superseded) for r in self.store.runs_of(project_id, task_ref)]
+        covered = self.covered_run_ids()
+        return [self.run_view(r, reviewed, superseded, covered) for r in self.store.runs_of(project_id, task_ref)]
 
     def chain_of(self, run):
         """The runs of this run's task (of the same piece, for a design's piece), oldest first, each with how it started: for the run drawer's chain.
@@ -174,7 +178,7 @@ class RunViews(RunnerBase):
         last = next((e for e in reversed(events) if e["kind"] == "pr_closed"), None)     # a merge may follow a closed pull request
         closed = last["data"] if last else None
         review = None
-        if last and closed and run["ended_at"] and run["id"] not in self.store.superseded_runs():        # one wait for the merge, counted on the newest run
+        if last and closed and run["ended_at"] and run["id"] == self.wait_counted_on(run):        # one wait for the merge, counted on one run
             at = last["at"]       # when the observer saw it
             try:                          # the PR's own merge or close time, when it was written: the observer may have been down or slow
                 at = int(datetime.datetime.fromisoformat(closed["at"].replace("Z", "+00:00")).timestamp())
@@ -187,6 +191,17 @@ class RunViews(RunnerBase):
                 "review_seconds": review, "pr": closed["state"] if closed else None,
                 "crossing": bool(audit and audit.get("crossing"))}
 
+    def wait_counted_on(self, run):
+        """The id of the run of this run's branch that carries the wait for its merge: the newest with a pull request of Switchyard's, or when
+        none has one (the owner opened it), the newest the observer wrote `pr_closed` on."""
+        branch = [r["id"] for r in self.store.runs_of_branch(run["project"], run["branch"])]        # in the order the rows were written
+        for kind in ("pr_created", "pr_closed"):
+            having = {e["run_id"] for e in self.store.events(kind=kind)}
+            found = next((i for i in reversed(branch) if i in having), None)
+            if found:
+                return found
+        return None
+
     def pilot_totals(self):
         """The total line of the Running panel: runs, how many reached review, and the gate crossings summed over all runs."""
         runs = self.store.runs()
@@ -198,16 +213,35 @@ class RunViews(RunnerBase):
     def merged_tasks(self):
         """{"<project>/<ref>": true} for each task with a merged pull request that counts (`merged_run`), whether Switchyard or the owner opened it
         (workflow.md 5D.7): the page shows Mark done for these, and counts such a piece of a design as merged."""
-        closed = self.merged_run_ids()
+        merges = self.merges()
+        return {f"{project}/{ref}": True for (project, ref), runs in self.runs_by_task().items() if self.merged_run(runs, merges)}
+
+    def covered_run_ids(self):
+        """The runs a merge covers: the one whose merged pull request counts for its task (`merged_run`) and the task's runs before it. A run made
+        after it is not in what was merged, so Needs you still lists it."""
+        merges, covered = self.merges(), set()
+        for runs in self.runs_by_task().values():
+            run = self.merged_run(runs, merges)
+            if run:
+                covered.update(r["id"] for r in runs[runs.index(run):])
+        return covered
+
+    def runs_by_task(self):
+        """{(project, ref): the task's runs, newest first}."""
         tasks = {}
-        for run in reversed(self.store.runs()):             # newest first, as `merged_run` takes them
+        for run in reversed(self.store.runs()):
             tasks.setdefault((run["project"], run["task_ref"]), []).append(run)
-        return {f"{project}/{ref}": True for (project, ref), runs in tasks.items() if self.merged_run(runs, closed)}
+        return tasks
 
-    def merged_run_ids(self):
-        return {e["run_id"] for e in self.store.events(kind="pr_closed") if e["data"].get("state") == "MERGED"}
+    def merges(self):
+        """{run id: the bases its pull request was seen merged into}, from one read of the events (`base` is None where it was not written)."""
+        merges = {}
+        for e in self.store.events(kind="pr_closed"):
+            if e["data"].get("state") == "MERGED":
+                merges.setdefault(e["run_id"], set()).add(e["data"].get("base"))
+        return merges
 
-    def merged_run(self, runs, closed):
+    def merged_run(self, runs, merges):
         """Of a task's runs, newest first: the one whose merged pull request counts for the task, or None. The newest run decides: a newer run
         without a PR (the task is being worked on) hides the button. A piece of a design whose newest run has ended is merged by any of its runs
         that was seen merged into the default branch, as for `check_ready` (workflow.md 6.3): each run of a piece can have its own branch."""
@@ -215,6 +249,6 @@ class RunViews(RunnerBase):
         project = self.projects.get(newest["project"])
         if project and newest["plan_id"] and newest["ended_at"]:
             for run in runs:
-                if (run["workflow_id"], run["plan_id"]) == (newest["workflow_id"], newest["plan_id"]) and self.workflows.seen_merged(run["id"], project):
+                if (run["workflow_id"], run["plan_id"]) == (newest["workflow_id"], newest["plan_id"]) and project.default_branch in merges.get(run["id"], ()):
                     return run
-        return newest if newest["id"] in closed else None
+        return newest if newest["id"] in merges else None

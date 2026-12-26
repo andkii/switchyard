@@ -85,6 +85,7 @@ class Workflows:
         # `stop` holds that one while it joins a child's thread, which ends here. Taken after `lock`, never before it
         self.rework_lock = threading.Lock()
         self.owner_login = None
+        self.unwatched: set[str] = set()      # workflows already logged as not watched for merges (`unmerged_child_runs`)
 
     @property
     def store(self):
@@ -424,15 +425,16 @@ class Workflows:
     def child_merged(self, project, child):
         """Whether a run of this child has a pull request merged into the default branch. Every run counts, however it ended: the owner can open the
         pull request of one that pushed nothing."""
-        for run in self.store.runs_of(project.id, child["task_ref"]):
-            if run["plan_id"] == child["plan_id"] and run["workflow_id"] == child["workflow_id"]:
-                try:
-                    if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
-                           for p in githost.prs_of_branch(project.repo, run["branch"], self.runner.gh)):
-                        return True
-                except githost.GitHostError as err:
-                    self.git_failed(child["workflow_id"], "child merged", err, throttle=True)
-                    raise WorkflowError(f"the pull request of {child['task_key']} could not be read: {err}", 502) from None
+        branches = dict.fromkeys(r["branch"] for r in self.store.runs_of(project.id, child["task_ref"])       # runs share a branch: each is asked once
+                                 if r["plan_id"] == child["plan_id"] and r["workflow_id"] == child["workflow_id"])
+        for branch in branches:
+            try:
+                if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
+                       for p in githost.prs_of_branch(project.repo, branch, self.runner.gh)):
+                    return True
+            except githost.GitHostError as err:
+                self.git_failed(child["workflow_id"], "child merged", err, throttle=True)
+                raise WorkflowError(f"the pull request of {child['task_key']} could not be read: {err}", 502) from None
         return False
 
     def run_child(self, workflow_id, plan_id):
@@ -530,6 +532,9 @@ class Workflows:
         run of every branch. With or without a pull request that Switchyard opened (6.3)."""
         project = self.runner.projects.get(row["project"])
         if project is None:
+            if row["id"] not in self.unwatched:          # asked at every scheduler tick: said once
+                self.unwatched.add(row["id"])
+                LOG.warn(f"project {row['project']!r} is not in the config: no merge of a piece of this design is looked for", wf=row["id"])
             return []
         out = []
         for child in self.store.children_of(row["id"]):

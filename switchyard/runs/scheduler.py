@@ -231,8 +231,9 @@ class Scheduler:
         children = [r for row in self.store.workflows(active_only=True) if row["state"] == "implementing"
                     for r in self.runner.workflows.unmerged_child_runs(row) if (r["project"], r["branch"]) not in waited]
         child_ids = {r["id"] for r in children}
+        # the pull requests that wait for the owner take the tick's budget first: a design's pieces have no age limit and can be many
         due = sorted((r for r in pr_runs + children if now - self.observed.get(r["id"], 0) >= OBSERVE_EVERY_S),
-                     key=lambda r: self.observed.get(r["id"], 0))
+                     key=lambda r: (r["id"] in child_ids, self.observed.get(r["id"], 0)))
         errors = []
         for run in due[:OBSERVE_PER_TICK]:
             self.observed[run["id"]] = now

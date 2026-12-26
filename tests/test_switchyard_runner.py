@@ -2531,6 +2531,15 @@ class MarkDone(Base):
         self.assertEqual(r.merged_tasks(), {"ex/1": True})
         self.assertEqual(r.mark_done("ex", "1"), {"done": "1", "pr": 7})
 
+    def test_the_wait_for_a_merge_of_a_branch_without_pr_created_is_counted_on_one_run(self):
+        r = self.setup_run(with_pr=False)
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", r.store.run("r1")["branch"], "base")
+        r.store.end_run("r2", "failed")
+        for run_id in ("r1", "r2"):
+            r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, run_id)
+        waits = [r.run_detail(run_id)["pilot"]["review_seconds"] for run_id in ("r1", "r2")]
+        self.assertEqual((waits[0], waits[1] is None), (None, False))
+
     def test_the_page_state_lists_merged_tasks_and_the_pilot_totals(self):
         r = self.setup_run()
         self.assertEqual(r.merged_tasks(), {})
