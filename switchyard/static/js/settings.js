@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
 import {WORK_KINDS, changeCount, deleteIn, editSetting, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
-import {entryOf, entryReady, fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "./schemamodel.js";
+import {entryHolding, entryOf, entryReady, fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
 import {tableList} from "./tablelist.js";
 import {sizeOf, treeOf} from "./settingstree.js";
@@ -74,7 +74,7 @@ function valueInput(path, original, current, onChange, field, namesIn = (_table,
   const widget = field && widgetFor(field);          // what the schema says needs more than a box: a name not to be changed, a reference, a choice, a list
   if (widget && widget.kind === "identity")
     return el("input", {type: "text", readonly: true, "aria-label": label, value: valueText(current), title: "Other settings refer to this name, so it is not changed here: remove the entry and add a new one."});
-  if (widget && widget.kind === "reference") return chooser(label, [...widget.also, ...namesIn(widget.table, widget.here ? path.slice(0, -1) : undefined)], current, onChange, field && field.nullable);
+  if (widget && widget.kind === "reference") return chooser(label, [...widget.also, ...namesIn(widget.table, widget.here ? entryHolding(path, widget.table) : undefined)], current, onChange, field && field.nullable);
   if (widget && widget.kind === "choice") return chooser(label, widget.options, current, onChange, field && field.nullable);
   if (widget && widget.kind === "tables" && Array.isArray(current))
     return tableList(widget.fields, current, onChange, label, (subpath, subfield, value, change, fresh) =>

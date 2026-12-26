@@ -66,6 +66,24 @@ class PipelinesWorkRubricsWorkflows(unittest.TestCase):
             self.pipeline(proposals_from="nope")
         self.assertEqual(self.pipeline(proposals_from="b").proposals_from, "b")
 
+    def test_a_stage_continues_only_an_earlier_write_stage_of_its_own_agent(self):
+        def pipeline(*stages):
+            return self.pipeline(stages=list(stages))
+        a, read = self.stage("a"), self.stage("r", "read")
+        self.assertEqual(pipeline(a, read, self.stage("b", continues="a")).stages[2].continues, "a")
+        cases = {
+            "only a write stage may continue a session": (a, self.stage("b", "read", continues="a")),
+            "the pipeline has no stage of that name": (a, self.stage("b", continues="nope")),
+            "must name an earlier stage": (self.stage("b", continues="a"), a),
+            "must name a write stage": (a, read, self.stage("b", continues="r")),
+            r"must name a stage of the same agent \('claude', not 'author'\)": (a, self.stage("b", agent="claude", continues="a")),
+        }
+        for message, stages in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]: stages 'b'\.continues '\w+': " + message + "$"):
+                pipeline(*stages)
+        with self.assertRaisesRegex(config.ConfigError, "must name an earlier stage"):          # itself
+            pipeline(a, self.stage("b", continues="b"))
+
     def test_a_stage_with_an_unknown_role_is_refused_with_its_path(self):
         with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]\.stages\[0\]\.role: Input should be 'write' or 'read'$"):
             self.pipeline(stages=[self.stage("a", "root")])
@@ -108,6 +126,7 @@ class Kinds(unittest.TestCase):
     EXPECTED = {("projects", "id"): ("identity", True), ("projects", "tracker"): ("refers_to", "trackers"), ("projects", "author"): ("refers_to", "agents"),
                 ("projects", "default_kind"): ("refers_to", "pipelines"),
                 ("pipelines", "output"): ("identity", True), ("pipelines", "stages", "name"): ("identity", True), ("pipelines", "stages", "agent"): ("refers_to", "agents"),
+                ("pipelines", "stages", "continues"): ("refers_to", "stages"),
                 ("pipelines", "proposals_from"): ("refers_to", "stages"), ("rubrics", "dimensions", "id"): ("identity", True),
                 ("workflows", "phases", "name"): ("identity", True), ("workflows", "phases", "pipeline"): ("refers_to", "pipelines"), ("workflows", "phases", "rubric"): ("refers_to", "rubrics")}
 

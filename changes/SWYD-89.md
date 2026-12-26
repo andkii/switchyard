@@ -1,0 +1,1 @@
+- A write stage may set `continues = "<earlier write stage>"`: it resumes that stage's session with its own prompt, and with the model, effort and plugins that stage started with (`docs/designs/author-loop.md` L4, L8). A run whose pipeline has no such stage, a sent-back run, starts a new session. No shipped pipeline sets it.
