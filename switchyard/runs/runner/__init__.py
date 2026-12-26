@@ -74,7 +74,8 @@ def tool_name(entry):
 
 def tools_text(allow, deny):
     """What a stage may run and what is refused, said from the lists its process gets, so that it does not spend turns on calls that are denied.
-    The read-only commands are those Claude Code runs with no allow rule (code.claude.com/docs/en/permissions, "Read-only commands")."""
+    File reads, `Grep` and the read-only commands need no allow rule inside the working directory, and the allow lists of Claude Code's settings files add to
+    `--allowedTools` (code.claude.com/docs/en/permissions, "Read-only commands"; code.claude.com/docs/en/settings), so the text does not call those refused."""
     allow, deny = list(dict.fromkeys(allow)), list(dict.fromkeys(deny))
     commands = [e for e in allow if e.startswith("Bash")]
     lines = ["## Your tools", "This is the tool list this stage runs with. Nobody can approve a permission prompt: a call that would need one is refused.",
@@ -84,10 +85,12 @@ def tools_text(allow, deny):
         lines.append("  In a command, `*` stands for any text; a command without one runs only as written.")
     if deny:
         lines.append(f"- Denied, whatever else says: {', '.join(map(tool_name, deny))}")
-    lines.append("Every other tool and shell command is refused, except the read-only commands Claude Code itself lets through (`ls`, `cat`, `echo`, `pwd`, "
-                 "`head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd` and read-only `git`) on paths inside the working directory. "
-                 "You have no general shell: no interpreter (`python3`, `node`, `sh`), and do not try to run code another way.")
-    edit = [f"`{t}`" for t in ("Edit", "Write") if t in allow and t not in deny]
+    lines.append("Do not count on any other tool or shell command: it is refused unless Claude Code needs no approval for it or a Claude Code settings file "
+                 "allows it. Inside the working directory, no approval is needed to read files, to use `Grep`, or for the read-only commands (`ls`, `cat`, "
+                 "`echo`, `pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd` and read-only `git`). "
+                 "This stage is given no general shell and no interpreter (`python3`, `node`, `sh`): do not try to run code another way.")
+    names = {e.strip().split("(")[0] for e in allow}          # `Edit(src/**)` is `Edit` too
+    edit = [f"`{t}`" for t in ("Edit", "Write") if t in names and t not in deny]
     if edit:
         lines.append(f"Change files with {' and '.join(edit)}, not with a shell command (`cat >`, `sed`).")
     return "\n".join(lines) + "\n\n---\n\n"

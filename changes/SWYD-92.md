@@ -1,1 +1,1 @@
-- Each stage's prompt says which tools and shell commands the stage has, from its role list and the project's `extra_allow`, and that the rest is refused, so that agents spend fewer turns on denied calls.
+- Each stage's prompt says which tools and shell commands the stage has, from its role list and the project's `extra_allow`, and what else runs without approval, so that agents spend fewer turns on denied calls.
