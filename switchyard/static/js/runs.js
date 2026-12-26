@@ -4,7 +4,7 @@ import {el, empty, fold, lamp, link, mmss, placeTip, replaceKeepingFocus, row} f
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
 import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, rowBadges, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
-import {sendBack, sentBackNodes} from "./sendback.js";
+import {sendBack, sentBackNodes, shownName} from "./sendback.js";
 import {now, projectPrefix, show, state} from "./state.js";
 import {openTranscript} from "./transcript.js";
 
@@ -51,7 +51,7 @@ export function earlierRuns(runs, key) {
 
 /** The warning of a run whose open pull request has failing checks, by name; null when none fails. @param {Run} r */
 export const failingChecks = r => r.failing_checks && r.failing_checks.length
-  ? el("div", {class: "bad checks"}, `CI fails on the pull request: ${r.failing_checks.join(", ")}`) : null;
+  ? el("div", {class: "bad checks"}, `CI fails on the pull request: ${r.failing_checks.map(shownName).join(", ")}`) : null;
 
 // What a running row's badges hold: the badges, and the tooltip with the whole status line and what the run has cost.
 function badgeNodes(r, tip) {
@@ -254,14 +254,17 @@ export async function refreshRunDetail() {
       const body = document.getElementById("drawer-body");
       const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
       const typed = answer ? answer.value : "";
-      // the send-back field has its draft's text already; only the focus and the selection are carried over
+      // the send-back field has its draft's text already; only the focus and the selection are carried over, as for the answer field
       const draft = /** @type {HTMLTextAreaElement | null} */ (body.querySelector("textarea[data-draft]"));
-      const held = draft && document.activeElement === draft ? [draft.selectionStart, draft.selectionEnd] : null;
+      const focused = [draft, answer].find(field => field && document.activeElement === field);
+      const held = focused ? [focused.selectionStart, focused.selectionEnd] : null;
       body.replaceChildren(...nodes.filter(n => n != null && n !== false));
       const box = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
       if (box && typed) box.value = typed;                  // a half-written answer survives the refresh
-      const again = held && /** @type {HTMLTextAreaElement | null} */ (body.querySelector("textarea[data-draft]"));
+      const again = held && (focused === draft ? /** @type {HTMLTextAreaElement | null} */ (body.querySelector("textarea[data-draft]")) : box);
       if (again) { again.focus(); again.setSelectionRange(held[0], held[1]); }
     }
-  } catch (err) { /* the next change tries again */ }
+  } catch (err) {          // the next render tries again: its signature is forgotten, unless a newer fetch has succeeded
+    if (turn > answered) open.sig = undefined;
+  }
 }

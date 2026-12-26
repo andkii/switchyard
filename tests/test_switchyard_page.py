@@ -672,6 +672,87 @@ class SendBackOnThePage(unittest.TestCase):
         filled = "CI fails on the pull request. Fix these failing checks:\n- "
         self.assertEqual(out, [filled + "lint", filled + "types"])
 
+    def test_a_refresh_of_the_drawer_keeps_the_focus_and_the_cursor_of_the_answer_field(self):
+        out = self.run_drawer("""
+            const waiting = {...detail, status: "waiting", send_back: null, failing_checks: [], questions: null};
+            replies.push([200, waiting]);
+            openRun("r1");
+            await settle();
+            const old = field();
+            old.value = "Half an answer";
+            old.focus();
+            old.setSelectionRange(2, 4);
+            replies.push([200, waiting]);                      // another pull request's check changed
+            await refreshRunDetail();
+            const again = field();
+            console.log(JSON.stringify([again !== old, again.value, document.activeElement === again, again.selectionStart, again.selectionEnd]));
+        """)
+        self.assertEqual(out, [True, "Half an answer", True, 2, 4])
+
+    def test_a_send_from_one_place_locks_the_field_of_the_other_and_its_press_sends_nothing(self):
+        out = self.run_page("""
+            const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
+            const needs = sendBack(run), drawer = sendBack(run, "drawer");
+            needs.button.on.click();
+            const locked = () => [needs, drawer].map(back => [all(back.form, "button")[0].disabled, all(back.form, "textarea")[0].readOnly]);
+            const seen = [];
+            for (const [from, other] of [[needs, drawer], [drawer, needs]]) {
+              all(from.form, "textarea")[0].value = "Again";
+              all(from.form, "textarea")[0].on.input();
+              replies.push([409, {refused: "usage", message: "over the ceiling"}]);
+              const first = press(from.form, "Send back"), during = locked();
+              const second = press(other.form, "Send back");
+              await Promise.all([first, second]);
+              seen.push([during, locked(), sent.length]);
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        both = lambda on: [[on, on], [on, on]]
+        self.assertEqual(out, [[both(True), both(False), 1], [both(True), both(False), 2]])
+
+    def test_a_refresh_of_the_drawer_that_fails_is_tried_again_at_the_next_render(self):
+        out = self.run_drawer(f'const {{state}} = await import("{os.path.abspath(os.path.join(JS, "state.js"))}");' + """
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            state.runDetail.sig = "seen";                       // as render.js stores it before it asks
+            replies.push([500, {error: "gone"}]);
+            await refreshRunDetail();
+            const lone = state.runDetail.sig === undefined;
+            state.runDetail.sig = "seen";
+            const real = globalThis.fetch;
+            let fail;
+            globalThis.fetch = () => new Promise((done, no) => { fail = () => no(new Error("gone")); });
+            const older = refreshRunDetail();
+            globalThis.fetch = real;
+            replies.push([200, detail]);
+            await refreshRunDetail();
+            fail();                                             // a newer one has succeeded: nothing to try again
+            await older;
+            console.log(JSON.stringify([lone, state.runDetail.sig]));
+        """)
+        self.assertEqual(out, [True, "seen"])
+
+    def test_a_long_list_of_checks_is_filled_in_short_enough_to_send_and_counts_the_rest(self):
+        out = self.run_page("""
+            const names = Array.from({length: 120}, (_, i) => i + "x".repeat(200));
+            const {form} = sendBack({id: "r1", send_back: {why_not: null}, failing_checks: names});
+            const text = all(form, "textarea")[0].value, lines = text.split("\\n");
+            console.log(JSON.stringify([text.length, lines.length - 2, lines.at(-1)]));
+        """)
+        length, named, last = out
+        self.assertLessEqual(length, 10100)
+        self.assertGreater(named, 0)
+        self.assertEqual(last, f"- and {120 - named} more, not named here")
+
+    def test_the_warning_shows_the_hidden_characters_of_a_check_name(self):
+        out = self.run_panel("""
+            run.failing_checks = ["unit\\u202e\\u200b", "x".repeat(300)];
+            renderNeeds(st);
+            console.log(JSON.stringify(all(box, "div").find(d => d.className === "bad checks").textContent));
+        """)
+        self.assertEqual(out, "CI fails on the pull request: unit<U+202E><U+200B>, " + "x" * 200 + "…")
+
     def test_needs_you_puts_it_beside_reviewed_and_the_drawer_has_the_lines(self):
         needs = modules()["needs"]
         self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run

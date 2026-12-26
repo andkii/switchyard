@@ -131,9 +131,28 @@ class RunViews(RunnerBase):
                 "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
                              and run["next_stage"] < len(pipeline.stages) else None}}
 
+    def older_failing_runs(self, listed, reviewed, superseded, covered):
+        """The ended runs not in `listed` whose open pull request has failing checks and that Needs you still holds: not reviewed, superseded or
+        merged, ended as Needs you lists them, and with no later `review_ready` run of the task (static/js/runmodel.js `needsRuns`)."""
+        failing = {(project, p["url"]) for project, prs in (self.pr_lists() or {}).items() if isinstance(prs, list) for p in prs if p.get("failing")}
+        if not failing:
+            return []
+        urls = {e["run_id"]: e["data"]["url"] for e in self.store.events(kind="pr_created")}
+        skip = {r["id"] for r in listed} | reviewed | superseded | covered
+        older = []
+        for runs in self.runs_by_task().values():
+            for run in runs:
+                waits = run["outcome"] in ("review_ready", "checks_failed", "capped", "failed", "design_change") or (run["outcome"] == "stopped" and run["sent_back_from"])
+                if (run["id"] in skip or not run["ended_at"] or not waits or (run["project"], urls.get(run["id"])) not in failing
+                        or any(r["outcome"] == "review_ready" and r["plan_id"] == run["plan_id"] and r["started_at"] > run["started_at"] for r in runs)):
+                    continue
+                older.append(run)
+        return older
+
     def runs_state(self, ended=10):
-        """For `/api/state`: every active run and the newest `ended` that ended. Kept until the store changes again, since every
-        event stream client asks for it on every change; a new read of the pull requests, whose checks the views show, ends it too."""
+        """For `/api/state`: every active run, the newest `ended` that ended, and the older ones whose failing checks Needs you shows. Kept until
+        the store changes again, since every event stream client asks for it on every change; a new read of the pull requests, whose checks the
+        views show, ends it too."""
         with self.lock:
             kept = self.runs_cache
         prs = self.pr_lists()
@@ -143,6 +162,7 @@ class RunViews(RunnerBase):
         rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
         reviewed, superseded = self.store.reviewed_runs(), self.store.superseded_runs()
         covered = self.covered_run_ids()
+        rows += self.older_failing_runs(rows, reviewed, superseded, covered)
         views = [self.run_view(r, reviewed, superseded, covered) for r in rows]
         with self.lock:
             self.runs_cache = (changes, self.clock(), views, prs)

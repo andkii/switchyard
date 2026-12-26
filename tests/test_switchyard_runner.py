@@ -4356,6 +4356,13 @@ class SendBack(Dying):
         read(check("unit"))                                                  # the next good read is shown again
         self.assertEqual(shown(), [])
         self.assertEqual(r.collector.snapshot()[1]["pr_failures"], {"ex": {}})
+        listed = lambda: [v["id"] for v in r.runs_state(ended=0)]            # the run is older than the newest ended ones
+        r.runs_cache = None                                                  # the views kept so far list the newest ten
+        self.assertEqual(listed(), [])
+        read(check("unit", conclusion="FAILURE"))
+        self.assertEqual(listed(), [first["id"]])                            # its failing checks keep it for Needs you
+        r.store.event("owner_action", {"action": "reviewed"}, first["id"])
+        self.assertEqual(listed(), [])
 
 
 class ContinuedSession(Dying):
