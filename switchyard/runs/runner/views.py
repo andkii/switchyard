@@ -196,16 +196,25 @@ class RunViews(RunnerBase):
         return {"runs": len(runs), "review_ready": sum(1 for r in runs if r["outcome"] == "review_ready"), "crossings": sum(latest.values())}
 
     def merged_tasks(self):
-        """{"<project>/<ref>": true} for each task whose newest run has a merged pull request that the observer saw, whether Switchyard or the
-        owner opened it (workflow.md 5D.7): the page shows Mark done for these, and counts such a piece of a design as merged."""
-        out = {}
-        closed = {e["run_id"] for e in self.store.events(kind="pr_closed") if e["data"].get("state") == "MERGED"}
-        seen = set()
-        for run in reversed(self.store.runs()):
-            key = (run["project"], run["task_ref"])
-            if key in seen:
-                continue
-            seen.add(key)                       # the newest run decides: a newer run without a PR (the task is being worked on) hides the button
-            if run["id"] in closed:
-                out[f"{key[0]}/{key[1]}"] = True
-        return out
+        """{"<project>/<ref>": true} for each task with a merged pull request that counts (`merged_run`), whether Switchyard or the owner opened it
+        (workflow.md 5D.7): the page shows Mark done for these, and counts such a piece of a design as merged."""
+        closed = self.merged_run_ids()
+        tasks = {}
+        for run in reversed(self.store.runs()):             # newest first, as `merged_run` takes them
+            tasks.setdefault((run["project"], run["task_ref"]), []).append(run)
+        return {f"{project}/{ref}": True for (project, ref), runs in tasks.items() if self.merged_run(runs, closed)}
+
+    def merged_run_ids(self):
+        return {e["run_id"] for e in self.store.events(kind="pr_closed") if e["data"].get("state") == "MERGED"}
+
+    def merged_run(self, runs, closed):
+        """Of a task's runs, newest first: the one whose merged pull request counts for the task, or None. The newest run decides: a newer run
+        without a PR (the task is being worked on) hides the button. A piece of a design whose newest run has ended is merged by any of its runs
+        that was seen merged into the default branch, as for `check_ready` (workflow.md 6.3): each run of a piece can have its own branch."""
+        newest = runs[0]
+        project = self.projects.get(newest["project"])
+        if project and newest["plan_id"] and newest["ended_at"]:
+            for run in runs:
+                if (run["workflow_id"], run["plan_id"]) == (newest["workflow_id"], newest["plan_id"]) and self.workflows.seen_merged(run["id"], project):
+                    return run
+        return newest if newest["id"] in closed else None

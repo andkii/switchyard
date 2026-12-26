@@ -918,12 +918,99 @@ class Children(DesignBase):
         wid, _ = self.approved()
         self.merged_design()
         kids = {c["plan_id"]: c for c in self.r.store.children_of(wid)}
-        ids = []
-        for plan_id, outcome in zip(("S1", "S2"), outcomes):
-            ids.append(str(uuid.uuid4()))
-            self.r.store.start_run(ids[-1], "ex", kids[plan_id]["task_ref"], {}, "claude", "/w", "agent/" + ids[-1], "base", workflow_id=wid, plan_id=plan_id)
-            self.r.store.end_run(ids[-1], outcome)
-        return wid, ids
+        return wid, [self.child_run(wid, kids[plan_id], outcome) for plan_id, outcome in zip(("S1", "S2"), outcomes)]
+
+    def child_run(self, wid, child, outcome, branch=None, started=None):
+        """An ended run of the child, rows only, on its own branch unless one is given; `started` orders runs made within one second."""
+        run_id = str(uuid.uuid4())
+        self.r.store.start_run(run_id, "ex", child["task_ref"], {}, "claude", "/w", branch or "agent/" + run_id, "base",
+                               workflow_id=wid, plan_id=child["plan_id"])
+        self.r.store.end_run(run_id, outcome)
+        if started is not None:
+            self.r.store.db.execute("UPDATE runs SET started_at = ? WHERE id = ?", (started, run_id))
+        return run_id
+
+    def two_runs_of_s1(self):
+        """A workflow with the design merged whose S1 ended `capped` and later `failed`, on two branches, and whose S2 ended `review_ready`:
+        (workflow id, S1, the capped run's id, the failed run's id, S2's)."""
+        wid, _ = self.approved()
+        self.merged_design()
+        s1, s2 = self.r.store.children_of(wid)
+        capped = self.child_run(wid, s1, "capped", started=1)
+        failed = self.child_run(wid, s1, "failed", started=2)
+        return wid, s1, capped, failed, self.child_run(wid, s2, "review_ready")
+
+    def prs_by_branch(self, answers, looked):
+        """A `prs_of_branch` that answers per branch (no pull request by default), raises what is an exception, and records the branches asked for."""
+        def prs_of_branch(repo, branch, command="gh"):
+            looked.append(branch)
+            answer = answers.get(branch, [])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return mock.patch.object(githost, "prs_of_branch", side_effect=prs_of_branch)
+
+    MERGED = [{"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}]
+
+    def test_a_child_merged_from_its_older_capped_branch_counts_although_a_newer_run_failed(self):
+        wid, s1, capped, failed, s2_run = self.two_runs_of_s1()
+        branch = lambda run_id: self.r.store.run(run_id)["branch"]
+        again = self.child_run(wid, s1, "failed", branch=branch(failed), started=3)          # a second run on the newer branch
+        sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+        looked = []
+        with self.prs_by_branch({branch(capped): self.MERGED}, looked):
+            sched.observe_prs(time.time())
+            sched.ready_workflows(0)
+        self.assertEqual((looked.count(branch(capped)), looked.count(branch(failed))), (1, 1))          # one look per branch
+        self.assertEqual([len(self.r.store.events(i, "pr_closed")) for i in (capped, failed, again)], [1, 0, 0])
+        self.assertEqual(self.state(wid)["state"], "ready")
+        self.assertTrue(self.r.merged_tasks().get(f"ex/{s1['task_ref']}"))
+        self.r.projects["ex"] = dataclasses.replace(self.r.projects["ex"], state_done="Shipped")
+        looked.clear()
+        with self.prs_by_branch({branch(capped): self.MERGED}, looked):
+            self.assertEqual(self.r.mark_done("ex", s1["task_ref"]), {"done": s1["task_ref"], "pr": 8})
+        self.assertEqual(looked, [branch(capped)])
+
+    def test_the_observer_leaves_a_dropped_child_and_a_workflow_that_is_not_implementing_alone(self):
+        wid, s1, capped, failed, s2_run = self.two_runs_of_s1()
+        branches = lambda *ids: {self.r.store.run(i)["branch"] for i in ids}
+        sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+
+        def looked_at(at):
+            looked = []
+            with self.prs_by_branch({}, looked):
+                sched.observe_prs(at)
+            return set(looked) & branches(capped, failed, s2_run)
+        now = time.time()
+        self.assertEqual(looked_at(now), branches(capped, failed, s2_run))
+        self.r.store.set_child(wid, "S1", dropped_at=1)
+        self.assertEqual(looked_at(now + scheduler.OBSERVE_EVERY_S), branches(s2_run))
+        self.r.store.transition(wid, "rework", "switchyard", "x", expect="implementing")
+        self.assertEqual(looked_at(now + 2 * scheduler.OBSERVE_EVERY_S), set())
+
+    def test_a_childs_branch_that_already_waits_for_the_owner_is_looked_at_once(self):
+        wid, ids = self.unpushed_runs("review_ready")
+        self.r.store.event("pr_created", {"url": "u"}, ids[0])
+        looked = []
+        with self.prs_by_branch({}, looked):
+            scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh).observe_prs(time.time())
+        self.assertEqual(looked.count(self.r.store.run(ids[0])["branch"]), 1)
+
+    def test_a_childs_branch_that_cannot_be_read_is_an_observer_error_and_its_merge_is_seen_later(self):
+        wid, ids = self.unpushed_runs("failed")
+        branch = self.r.store.run(ids[0])["branch"]
+        sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+        errors = lambda: [e["data"]["what"] for e in self.r.store.events(kind="git_error")]
+        now, looked = time.time(), []
+        with self.prs_by_branch({branch: githost.GitHostError("gh down")}, looked):
+            sched.observe_prs(now)
+            sched.observe_prs(now + scheduler.OBSERVE_EVERY_S)
+        self.assertEqual((looked.count(branch), self.r.store.events(ids[0], "pr_closed"), errors()), (2, [], ["pr observer"]))
+        self.assertIn("gh down", sched.observer_error)
+        with self.prs_by_branch({branch: self.MERGED}, looked):
+            sched.observe_prs(now + 2 * scheduler.OBSERVE_EVERY_S)
+        self.assertIsNone(sched.observer_error)
+        self.assertEqual([e["data"]["state"] for e in self.r.store.events(ids[0], "pr_closed")], ["MERGED"])
 
     def test_a_merge_of_a_pull_request_switchyard_did_not_open_makes_capped_and_failed_children_count(self):
         wid, ids = self.unpushed_runs("capped", "failed")
