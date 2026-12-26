@@ -1,6 +1,7 @@
 """The sandbox of a stage with a shell (SWYD-88): switchyard/core/sandbox.py and the deny rules that go with it.
 Run: python3 -m unittest tests.test_switchyard_sandbox
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -228,6 +229,32 @@ class OwnGit(unittest.TestCase):
         self.assertIn("work", githost.commits_text(self.worktree, base))
         # the design file is read with a `git show` that is given no environment of its own (runs/workflow.py)
         self.assertNotEqual(subprocess.run(["git", "-C", self.repo, "show", f"{base}:new.txt"], capture_output=True).returncode, 0)
+
+    def test_a_forged_commit_graph_hides_nothing(self):
+        self.add_worktree()
+        base = githost.rev(self.worktree, "HEAD")
+        with open(os.path.join(self.worktree, "new.txt"), "w") as f:
+            f.write("new\n")
+        self.git(self.worktree, "add", "new.txt")
+        self.git(self.worktree, "commit", "-q", "-m", "work")
+        self.git(self.worktree, "config", "core.commitGraph", "true")        # the repository's own config does not bring it back
+        self.git(self.worktree, "-c", "core.commitGraph=true", "commit-graph", "write", "--reachable")
+        # as a stage's shell can: the graph now says that the head has the base's tree, and the files and the index are the base's
+        trees = [bytes.fromhex(githost.rev(self.worktree, f"{ref}^{{tree}}")) for ref in ("HEAD", base)]
+        graph = os.path.join(self.repo, ".git", "objects", "info", "commit-graph")
+        with open(graph, "rb") as f:
+            data = f.read()[:-20]
+        self.assertEqual(data.count(trees[0]), 1)
+        data = data.replace(trees[0], trees[1])
+        os.chmod(graph, 0o644)
+        with open(graph, "wb") as f:
+            f.write(data + hashlib.sha1(data).digest())
+        self.git(self.worktree, "read-tree", "--reset", "-u", base)
+        honouring = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_") or k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+        fooled = subprocess.run(["git", "-C", self.worktree, "status", "--porcelain"], check=True, capture_output=True, text=True, env=honouring)
+        self.assertEqual(fooled.stdout, "")                                  # git alone believes it
+        self.assertTrue(githost.is_dirty(self.worktree))
+        self.assertEqual(githost.uncommitted_paths(self.worktree), ["new.txt"])
 
     def test_new_files_that_cannot_be_marked_are_an_error_not_a_shorter_diff(self):
         self.add_worktree()

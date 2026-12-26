@@ -231,6 +231,15 @@ class TestStep(StepBase):
         self.assertEqual(r.run_tests(r.store.run(run_id), project, pipeline, 1, active)[0], "stopped")
         self.assertEqual(len(r.store.events(run_id, "tests_skipped")), 1)
 
+    def test_a_left_file_whose_name_is_not_text_is_removed_and_the_row_is_still_written(self):
+        self.mode(create=["odd-\udcff.txt"])          # the byte 0xff, as os.fsdecode reads it
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        row = r.store.tests(run_id)[0]
+        self.assertEqual(row["status"], "passed", row)
+        self.assertIn("odd-\\udcff.txt", row["detail"])
+        self.assertNotIn(b"odd-\xff.txt", os.listdir(os.fsencode(run["worktree"])))
+
     def test_what_the_tests_leave_behind_is_removed_and_what_git_ignores_is_not(self):
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
             f.write("ignored.log\n")
