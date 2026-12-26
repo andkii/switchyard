@@ -26,7 +26,7 @@ interface Run { id: string; project: string; task_ref: string | null; key: strin
                 worktree: string; started_at: number; ended_at: number | null; outcome: string | null; status: string; workflow_id: string | null;
                 plan_id: string | null; workflow_state: string | null; stage: RunStage | null; turns: number; seconds: number;
                 run_caps: {turns: number; seconds: number} | null; pr_url: string | null; questions: string[] | null; reviewed: boolean;
-                position: {phase: string | null; next_stage: string | null}; sent_back_from: string | null; superseded: boolean;
+                position: {phase: string | null; next_stage: string | null}; sent_back_from: string | null; superseded: boolean; merged: boolean;
                 send_back?: {why_not: string | null} | null; sent_back_text?: string | null;
                 waits?: {agent: string; window: string | null; until: number; text: string} | null;
                 figures: Figures | null; task_figures?: Figures | null }

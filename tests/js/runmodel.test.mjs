@@ -6,7 +6,7 @@ import {needsRuns, chainNote, positionText, needsOwner, silentFor, stalled, task
 let n = 0;
 const run = (over = {}) => ({id: "r" + ++n, project: "p", task_ref: "t1", status: "ended", outcome: "review_ready", reviewed: false, started_at: n,
                              workflow_id: null, plan_id: null, workflow_state: null, pr_url: null, ...over});
-const snap = (runs, merged = {}) => ({runs, merged});
+const snap = (runs, merged = {}) => ({runs, merged});          // `merged`: tasks with a merged pull request; which runs it covers is `r.merged`
 const all = () => true;
 const ids = list => list.map(r => r.id);
 
@@ -15,8 +15,8 @@ test("a finished run that nobody read waits for the owner; a read one does not",
   assert.deepEqual(ids(needsRuns(snap([a, b]), all).finished), [a.id]);
 });
 
-test("a run that ended badly leaves the list once it is read or its task's pull request is merged", () => {
-  const open = run({outcome: "capped"}), read = run({task_ref: "t2", outcome: "capped", reviewed: true}), merged = run({task_ref: "t3", outcome: "checks_failed"});
+test("a run that ended badly leaves the list once it is read or a merge covers it", () => {
+  const open = run({outcome: "capped"}), read = run({task_ref: "t2", outcome: "capped", reviewed: true}), merged = run({task_ref: "t3", outcome: "checks_failed", merged: true});
   assert.deepEqual(ids(needsRuns(snap([open, read, merged], {"p/t3": true}), all).runs), [open.id]);
 });
 
@@ -63,9 +63,17 @@ test("pieces of one design fold per piece, not per task", () => {
 });
 
 test("a run whose pull request is merged leaves the list", () => {
-  const r = run({pr_url: "https://x/pull/1"});
+  const r = run({pr_url: "https://x/pull/1", merged: true});
   assert.deepEqual(needsRuns(snap([r], {"p/t1": true}), all).finished, []);
-  assert.deepEqual(ids(needsRuns(snap([r]), all).finished), [r.id]);
+  const open = run({pr_url: "https://x/pull/1"});
+  assert.deepEqual(ids(needsRuns(snap([open]), all).finished), [open.id]);
+});
+
+test("a task with a merged pull request does not hide a run the merge does not cover", () => {
+  const older = run({outcome: "capped", merged: true}), failed = run({outcome: "failed"}), ready = run({pr_url: "https://x/pull/2"});
+  const tasks = {"p/t1": true};
+  assert.deepEqual(ids(needsRuns(snap([older, failed], tasks), all).runs), [failed.id]);
+  assert.deepEqual(ids(needsRuns(snap([older, ready], tasks), all).finished), [ready.id]);
 });
 
 test("a design run is not a row once its design left designing and revising", () => {

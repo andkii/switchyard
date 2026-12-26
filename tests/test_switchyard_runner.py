@@ -1872,7 +1872,8 @@ class EndSteps(Dying):
     def test_a_finished_run_has_every_step_recorded_in_order(self):
         r = self.make()
         run, run_id = self.run_to_end(r)
-        done = [row["step"] for row in r.store.db.execute("SELECT step FROM run_steps WHERE run_id = ? AND done_at IS NOT NULL ORDER BY done_at, rowid", (run_id,))]
+        # by the order the rows were written, not by `done_at`: that is the wall clock in whole seconds, and a host can set it back during a run
+        done = [row["step"] for row in r.store.db.execute("SELECT step FROM run_steps WHERE run_id = ? AND done_at IS NOT NULL ORDER BY rowid", (run_id,))]
         self.assertEqual(done, [*runner.SETUP_STEPS, *runner.finish.END_STEPS])
         self.assertEqual(r.store.step_data(run_id, "publish")["outcome"], "review_ready")
         self.assertEqual((run["phase"], run["outcome"]), ("done", "review_ready"))
@@ -2530,6 +2531,53 @@ class MarkDone(Base):
         self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
         self.assertEqual(self.post(port, path)[0], 200)
         self.assertFalse(any("done" in t.path for t in __import__("switchyard.agents.mcp", fromlist=["TOOLS"]).TOOLS))
+
+    def test_a_merge_of_a_pull_request_switchyard_did_not_open_can_be_marked_done(self):
+        r = self.setup_run(with_pr=False)
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
+        self.assertEqual(r.merged_tasks(), {"ex/1": True})
+        self.assertEqual(r.mark_done("ex", "1"), {"done": "1", "pr": 7})
+
+    def test_a_newer_run_of_an_ordinary_task_does_not_bring_back_the_older_merged_one(self):
+        r = self.setup_run()
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", "agent/L-1-again", "base")
+        r.store.end_run("r2", "failed")
+        self.assertEqual({v["id"]: v["merged"] for v in r.runs_of_task("ex", "1")}, {"r1": True, "r2": False})
+        self.assertEqual(r.merged_tasks(), {})                  # the newer run hides Mark done
+
+    def test_newer_is_the_order_the_runs_were_made_although_the_clock_was_set_back(self):
+        r = self.setup_run()
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", "agent/L-1-again", "base")
+        r.store.end_run("r2", "failed")
+        r.store.db.execute("UPDATE runs SET started_at = started_at - 3600 WHERE id = 'r2'")
+        self.assertEqual(r.covered_run_ids(), {"r1"})
+        self.assertEqual(r.merged_tasks(), {})
+        self.assertEqual(r.mark_done("ex", "1")["code"], 409)
+
+    def test_the_wait_for_a_merge_of_a_branch_without_pr_created_is_counted_on_one_run(self):
+        r = self.setup_run(with_pr=False)
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", r.store.run("r1")["branch"], "base")
+        r.store.end_run("r2", "failed")
+        for run_id in ("r1", "r2"):
+            r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, run_id)
+        waits = [r.run_detail(run_id)["pilot"]["review_seconds"] for run_id in ("r1", "r2")]
+        self.assertEqual((waits[0], waits[1] is None), (None, False))
+
+    def test_a_run_left_out_of_a_later_merge_hides_no_mark_done_and_has_no_review_time(self):
+        r = self.setup_run()
+        r.store.start_run("r2", "ex", "1", asdict_task(), "claude", "/w2", r.store.run("r1")["branch"], "base")
+        r.store.event("pr_created", {"url": "u"}, "r2")
+        r.store.end_run("r2", "failed")
+        for run_id in ("r1", "r2"):             # the pull request was closed unmerged, then the owner merged another without r2's commits
+            r.store.event("pr_closed", {"state": "CLOSED", "at": "x", "base": None}, run_id)
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
+        r.store.event("pr_closed", {"state": "CLOSED", "at": "x", "base": None, "left_out": True}, "r2")
+        waits = [r.run_detail(run_id)["pilot"]["review_seconds"] for run_id in ("r1", "r2")]
+        self.assertEqual((waits[0] is None, waits[1]), (False, None))
+        self.assertEqual(r.merged_tasks(), {"ex/1": True})
+        self.assertEqual(r.mark_done("ex", "1"), {"done": "1", "pr": 7})
 
     def test_the_page_state_lists_merged_tasks_and_the_pilot_totals(self):
         r = self.setup_run()
@@ -3846,9 +3894,116 @@ class SendBack(Dying):
                 self.assertEqual(r.store.run(run_id)["outcome"], outcome)
                 self.assertEqual(r.merged_tasks(), {})
                 self.pr("MERGED")
+                self.pr_head(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"))
                 scheduler.Scheduler(r.config, r, None, gh=r.gh).observe_prs(time.time())
-                self.assertEqual(sorted(e["run_id"] for e in r.store.events(kind="pr_closed")), sorted([first["id"], run_id]))
-                self.assertEqual(r.merged_tasks(), {"ex/1": True})
+                told = [first["id"]] if how == "failed" else [first["id"], run_id]        # the failed run made a commit that was not pushed
+                self.assertEqual(sorted(r.merges()), sorted(told))
+                self.assertEqual(r.merged_tasks(), {"ex/1": True})       # a run left out of the merge does not hide Mark done
+
+    def pr_head(self, head):
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            json.dump({"state": "MERGED", "headRefOid": head}, f)
+
+    def test_a_merge_does_not_cover_a_run_whose_commits_never_reached_the_pull_request(self):
+        r = self.make()
+        first = self.finished(r)
+        pushed = self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}")
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "failed")
+        self.pr("MERGED")
+        self.pr_head(pushed)
+        self.assertEqual(r.run_view(r.store.run(run["id"]))["send_back"], {"why_not": None})
+        sched = scheduler.Scheduler(r.config, r, None, gh=r.gh)
+        sched.observe_prs(time.time())
+        states = {e["run_id"]: e["data"]["state"] for e in r.store.events(kind="pr_closed")}
+        self.assertEqual((states, sched.observer_error), ({first["id"]: "MERGED", run["id"]: "CLOSED"}, None))
+        views = {v["id"]: (v["merged"], v["send_back"]) for v in r.runs_of_task("ex", "1")}
+        self.assertEqual(views, {first["id"]: (True, None), run["id"]: (False, None)})       # still in Needs you, with no Send back
+        self.assertEqual((r.merged_tasks(), self.awaiting(r)), ({"ex/1": True}, []))      # Mark done stays, and it holds no slot
+        self.assertIsNotNone(r.pilot(first, r.store.events(first["id"]))["review_seconds"])      # the wait is counted on the merged run
+        self.assertIsNone(r.pilot(run, r.store.events(run["id"]))["review_seconds"])
+
+    def test_a_send_back_that_made_no_commit_is_not_left_out_of_a_rewritten_merge(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"sleep": 30}))
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        r.stop(run_id)
+        r.join(run_id, 30)
+        clone = os.path.join(self.dir, "clone-rewritten")
+        subprocess.run(["git", "clone", "-q", self.remote, clone], check=True, capture_output=True)
+        self.git(clone, "checkout", "-q", first["branch"])
+        self.git(clone, "-c", "user.name=o", "-c", "user.email=o@example.test", "commit", "-q", "--amend", "-m", "rewritten by the owner")
+        self.git(clone, "push", "-q", "--force", "origin", first["branch"])
+        self.pr("MERGED")
+        self.pr_head(self.git(clone, "rev-parse", "HEAD"))
+        scheduler.Scheduler(r.config, r, None, gh=r.gh).observe_prs(time.time())
+        self.assertEqual(sorted(r.merges()), sorted([first["id"], run_id]))
+
+    def test_a_merge_of_a_deleted_branch_is_checked_against_the_pull_requests_own_ref(self):
+        r = self.make()
+        first = self.finished(r)
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        run = self.back(r, first["id"])
+        # the owner pushes the run's commits, adds one that is not in this repository, merges, and the branch is deleted
+        self.git(run["worktree"], "push", "-q", "origin", f"HEAD:{run['branch']}")
+        head = self.pushed_elsewhere(run["branch"], "owner.txt")
+        self.git(self.remote, "update-ref", "refs/pull/7/head", head)
+        self.git(self.remote, "update-ref", "-d", f"refs/heads/{run['branch']}")
+        self.pr("MERGED")
+        self.pr_head(head)
+        sched = scheduler.Scheduler(r.config, r, None, gh=r.gh)
+        sched.observe_prs(time.time())
+        self.assertEqual((sorted(r.merges()), sched.observer_error), (sorted([first["id"], run["id"]]), None))
+
+    def test_a_merge_does_not_cover_a_send_back_whose_commit_could_not_be_read_at_publish(self):
+        r = self.make()
+        first = self.finished(r)
+        pushed = self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}")
+        publish, rev = r.step_publish, githost.rev
+
+        def unread(repo, ref):
+            if ref == "HEAD":
+                raise githost.GitHostError("boom")
+            return rev(repo, ref)
+
+        def publish_unread(*args):
+            with mock.patch.object(githost, "rev", unread):
+                publish(*args)
+        r.step_publish = publish_unread
+        run = self.back(r, first["id"])
+        self.assertIsNone(r.store.step_data(run["id"], "publish")["head"])
+        self.assertEqual(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"), pushed)        # its commit was not pushed
+        self.pr("MERGED")
+        self.pr_head(pushed)
+        scheduler.Scheduler(r.config, r, None, gh=r.gh).observe_prs(time.time())
+        self.assertEqual(sorted(r.merges()), [first["id"]])
+        self.assertEqual(self.awaiting(r), [])
+
+    def test_a_merge_whose_commits_cannot_be_checked_is_written_on_no_run_and_is_seen_later(self):
+        r = self.make()
+        first = self.finished(r)
+        with open(os.path.join(self.repo, ".githooks", "pre-push"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        run = self.back(r, first["id"])
+        self.pr("MERGED")
+        self.pr_head("0" * 40)                  # not in the repository, so it is fetched
+        sched, now = scheduler.Scheduler(r.config, r, None, gh=r.gh), time.time()
+        errors = lambda: [e["data"]["what"] for e in r.store.events(kind="git_error") if e["data"]["what"] == "pr observer"]
+        with mock.patch.object(githost, "pr_view", side_effect=githost.GitHostError("pr_view down")):
+            sched.observe_prs(now)
+        self.assertEqual((r.store.events(kind="pr_closed"), errors()), ([], ["pr observer"]))
+        self.assertIn("pr_view down", sched.observer_error)
+        sched.observe_prs(now + scheduler.OBSERVE_EVERY_S)              # the remote has no ref of pull request 7: the fetch fails
+        self.assertEqual(r.store.events(kind="pr_closed"), [])
+        self.assertIn("git fetch origin", sched.observer_error)
+        self.pr_head(self.git(self.remote, "rev-parse", f"refs/heads/{first['branch']}"))
+        sched.observe_prs(now + 2 * scheduler.OBSERVE_EVERY_S)
+        self.assertIsNone(sched.observer_error)
+        self.assertEqual(sorted(r.merges()), [first["id"]])
 
     # --- the comment, draft and ready (B11) ---
 

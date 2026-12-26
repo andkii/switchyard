@@ -255,6 +255,21 @@ def is_ancestor(repo, ancestor, descendant):
     return proc.returncode == 0
 
 
+def holds(repo, head, commit, number):
+    """Whether `commit` is `head`, the head of pull request `number`, or an ancestor of it. A `head` that is not in the repository is fetched from
+    the pull request's own ref, since its branch may be deleted; a fetch that fails is a GitHostError. False when it is still not there, since
+    nothing then shows that the commit is in it."""
+    if not head or commit == head:
+        return commit == head
+    if find_rev(repo, f"{commit}^{{commit}}") is None:
+        return False
+    if find_rev(repo, f"{head}^{{commit}}") is None:
+        git(repo, "fetch", "origin", f"refs/pull/{int(number)}/head")
+        if find_rev(repo, f"{head}^{{commit}}") is None:
+            return False
+    return is_ancestor(repo, commit, head)
+
+
 def push_branch(repo, branch, default_branch):
     """Push `branch` from the main checkout, so the project's unmodified hooks run: never a default-branch refspec, never
     force (S§7.4)."""

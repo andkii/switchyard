@@ -26,9 +26,14 @@ class OwnerActions(RunnerBase):
         with self.lock:
             if self.restarting:
                 return {"error": "the server is restarting to apply settings", "code": 409}
-        runs = self.store.runs_of(project_id, task_ref)
+        runs = self.runs_by_task().get((project_id, task_ref), [])
         run = runs[0] if runs else None
-        if run is None or not run["ended_at"] or not self.store.events(run["id"], "pr_created"):
+        if run is not None:          # a piece of a design may be merged from an older run's branch: that branch is the one read again below
+            events = self.store.events(kind="pr_closed")
+            merges = self.merges(events)
+            run = self.merged_run(runs, merges, self.left_out_ids(events, merges)) or run
+        # `pr_closed` without `pr_created`: a pull request of the branch that the owner opened and the observer saw merged
+        if run is None or not run["ended_at"] or not (self.store.events(run["id"], "pr_created") or self.store.events(run["id"], "pr_closed")):
             return {"error": "the newest run of this task has not ended with a pull request", "code": 409}
         with self.lock:
             if (project_id, task_ref) in self.marking:
