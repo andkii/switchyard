@@ -240,6 +240,19 @@ class TestStep(StepBase):
         self.assertIn("odd-\\udcff.txt", row["detail"])
         self.assertNotIn(b"odd-\xff.txt", os.listdir(os.fsencode(run["worktree"])))
 
+    def test_a_left_file_whose_name_holds_a_carriage_return_is_removed(self):
+        self.mode(create=["a\rb.txt"])
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        self.assertNotIn("a\rb.txt", os.listdir(run["worktree"]))
+
+    def test_a_changed_file_that_is_not_utf_8_does_not_stop_the_diff(self):
+        r = self.with_tests()
+        run, run_id = self.run_to_end(r)
+        with open(os.path.join(run["worktree"], "latin.txt"), "wb") as f:
+            f.write(b"caf\xe9\n")
+        self.assertIn("+caf", githost.diff_text(run["worktree"], "HEAD"))
+
     def test_what_the_tests_leave_behind_is_removed_and_what_git_ignores_is_not(self):
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
             f.write("ignored.log\n")

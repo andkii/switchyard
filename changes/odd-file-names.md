@@ -1,1 +1,2 @@
 - A test run that leaves a file whose name is not valid text no longer fails the run: the name is written with escapes in the list of removed files.
+- A changed file that is not UTF-8 no longer fails the stage that is given the diff: the bytes that cannot be read are replaced.

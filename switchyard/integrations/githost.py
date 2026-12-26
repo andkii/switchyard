@@ -194,7 +194,7 @@ def mark_new_files(worktree):
 def diff_text(worktree, base_commit):
     """What the run changed since `base_commit`, committed or not, new files included, as text."""
     mark_new_files(worktree)
-    return git(worktree, "diff", base_commit).stdout
+    return git(worktree, "diff", base_commit, errors="replace").stdout          # a changed file need not be text in this locale
 
 
 def commits_text(worktree, base_commit):
