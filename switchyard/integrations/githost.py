@@ -307,6 +307,11 @@ def prs_of_branch(repo, branch, command="gh"):
     return data
 
 
+def any_open(prs):
+    """Whether one of `prs_of_branch`'s is still open: it may hold commits that the merged ones do not."""
+    return any(p.get("state") == "OPEN" for p in prs)
+
+
 def set_draft(repo, number, draft, command="gh"):
     """`gh pr ready <number>`, with `--undo` to make the PR a draft (docs/designs/send-back.md B11); a GitHostError when the host refuses."""
     try:

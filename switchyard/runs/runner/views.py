@@ -220,12 +220,16 @@ class RunViews(RunnerBase):
     def covered_run_ids(self):
         """The runs a merge covers: the newest of a task that was seen merged and the task's runs before it. A run made after it is not in what
         was merged, so Needs you still lists it; so does an older one that was left out of a merge. Not `merged_run`: a newer run that hides Mark
-        done does not bring the older ones back."""
+        done does not bring the older ones back. A design's piece is covered only by a merge into the default branch, as in `merged_run`."""
         events, covered = self.store.events(kind="pr_closed"), set()
         merges = self.merges(events)
         left_out = self.left_out_ids(events, merges)
+
+        def counts(run):
+            project = self.projects.get(run["project"])
+            return project.default_branch in merges.get(run["id"], ()) if project and run["plan_id"] else run["id"] in merges
         for runs in self.runs_by_task().values():
-            newest_merged = next((i for i, run in enumerate(runs) if run["id"] in merges), len(runs))
+            newest_merged = next((i for i, run in enumerate(runs) if counts(run)), len(runs))
             covered.update(r["id"] for r in runs[newest_merged:] if r["id"] not in left_out)
         return covered
 
