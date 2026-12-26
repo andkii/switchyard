@@ -411,6 +411,21 @@ class ShellStage(Base):
         self.assertEqual(out.get("refused"), "shell_remote", out)
         self.assertIn("boom", out["message"])
 
+    def test_a_config_that_cannot_be_read_refuses_the_dispatch_and_the_send_back(self):
+        r = self.make(self.shell)
+        broken = mock.patch.object(githost, "worktree_config", side_effect=githost.GitHostError("boom"))
+        with broken:
+            out = r.dispatch("ex", "1", wait=True)
+        self.assertEqual(out.get("refused"), "shell_worktree_config", out)
+        self.assertIn("boom", out["message"])
+        self.assertEqual((self.records(), r.store.runs()), ([], []))
+        with self.out_of_reach():
+            _, run_id = self.run_to_end(r)
+        with broken:
+            out = r.send_back(run_id, "again")
+        self.assertEqual(out.get("refused"), "shell_worktree_config", out)
+        self.assertIn("boom", out["message"])
+
     def test_a_repository_with_a_config_for_each_worktree_is_refused(self):
         subprocess.run(["git", "-C", self.repo, "config", "extensions.worktreeConfig", "true"], check=True)
         with self.out_of_reach():

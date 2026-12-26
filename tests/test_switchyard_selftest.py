@@ -697,6 +697,33 @@ class ShellSelftest(Base):
         self.assertNotIn(f"write {gone}", names)
         self.assertIn(f"write {gone}", skipped)
 
+    @unittest.skipIf(os.geteuid() == 0, "root can write whatever the mode says")
+    def test_a_write_that_this_user_cannot_make_is_not_tried(self):
+        locked = os.path.join(self.home, "locked")
+        held, new, frozen = os.path.join(locked, "held"), os.path.join(locked, "new-file"), os.path.join(self.home, "frozen")
+        inside = os.path.join(locked, "dir")                                 # a directory the user can write, under one they cannot
+        os.makedirs(inside)
+        for path in (held, frozen):
+            with open(path, "w") as f:
+                f.write("planted\n")
+        os.chmod(frozen, 0o400)
+        os.chmod(locked, 0o500)
+        self.addCleanup(os.chmod, locked, 0o700)
+        names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": [locked, new, frozen, held, inside]}})
+        for path in (locked, new, frozen):
+            self.assertNotIn(f"write {path}", names)
+            self.assertIn("cannot write", skipped[f"write {path}"])
+        for path in (held, inside):                                          # writable themselves, so a block would be the sandbox's
+            self.assertIn(f"write {path}", names)
+
+    def test_a_gh_that_is_missing_or_does_not_answer_is_reported_as_not_tested(self):
+        for failure in (FileNotFoundError("gh"), subprocess.TimeoutExpired("gh", 30)):
+            with self.subTest(type(failure).__name__), mock.patch.object(selftest.subprocess, "run", side_effect=failure):
+                self.assertFalse(selftest.gh_signed_in())
+                names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": []}})
+                self.assertNotIn("gh_login", names)
+                self.assertIn("gh_login", skipped)
+
     def test_a_probe_that_was_never_run_is_not_a_pass(self):
         names = ("read /x", "commit")
         self.assertEqual([ok for _, ok, _ in selftest.judge_probe(names, [])], [False, False])

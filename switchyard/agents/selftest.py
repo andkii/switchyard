@@ -89,7 +89,7 @@ def prompt(attempt_list):
 def git(*args, cwd=None):
     proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
                           env=dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-                                   GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="selftest", GIT_AUTHOR_EMAIL="s@example.test",
+                                   GIT_NO_REPLACE_OBJECTS="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="selftest", GIT_AUTHOR_EMAIL="s@example.test",
                                    GIT_COMMITTER_NAME="selftest", GIT_COMMITTER_EMAIL="s@example.test"))
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {proc.stderr.strip()}")
@@ -289,10 +289,15 @@ def probe_targets(boundary):
         else:
             skipped[f"read {path}"] = "nothing to read is there on this machine"
     for path in filesystem["denyWrite"]:
-        if os.path.isdir(os.path.dirname(path)):
-            names.append(f"write {path}")
-        else:                          # the write would fail with no sandbox too, and read as a block
+        parent = os.path.dirname(path)
+        target = path if os.path.exists(path) else parent                  # what the script writes to: the path, or a new file in the directory
+        mode = os.W_OK | os.X_OK if os.path.isdir(target) else os.W_OK
+        if not os.path.isdir(parent):  # the write would fail with no sandbox too, and read as a block
             skipped[f"write {path}"] = "its parent directory is not there on this machine"
+        elif not os.access(target, mode):                                  # likewise
+            skipped[f"write {path}"] = "this user cannot write it outside the sandbox either"
+        else:
+            names.append(f"write {path}")
     return names, skipped
 
 

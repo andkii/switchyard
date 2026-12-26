@@ -212,6 +212,23 @@ class OwnGit(unittest.TestCase):
         named = subprocess.run(["git", "-C", self.worktree, "diff", "--name-only", "-z", base], check=True, capture_output=True).stdout
         self.assertEqual(named, b"a\rb.txt\0new.txt\0")              # bytes: text mode would translate the carriage return
 
+    def test_a_planted_replace_ref_hides_nothing(self):
+        self.add_worktree()
+        base = githost.rev(self.worktree, "HEAD")
+        with open(os.path.join(self.worktree, "new.txt"), "w") as f:
+            f.write("new\n")
+        self.git(self.worktree, "add", "new.txt")
+        self.git(self.worktree, "commit", "-q", "-m", "work")
+        self.git(self.worktree, "replace", base, "HEAD")                     # as a stage's shell can: the base now reads as the head
+        honouring = {k: v for k, v in os.environ.items() if k != "GIT_NO_REPLACE_OBJECTS"}
+        fooled = subprocess.run(["git", "-C", self.worktree, "diff", "--name-only", base], check=True, capture_output=True, text=True, env=honouring)
+        self.assertEqual(fooled.stdout, "")                                  # git alone follows it
+        self.assertEqual(githost.changed_paths(self.worktree, base), ["new.txt"])
+        self.assertIn("+new", githost.diff_text(self.worktree, base))
+        self.assertIn("work", githost.commits_text(self.worktree, base))
+        # the design file is read with a `git show` that is given no environment of its own (runs/workflow.py)
+        self.assertNotEqual(subprocess.run(["git", "-C", self.repo, "show", f"{base}:new.txt"], capture_output=True).returncode, 0)
+
     def test_new_files_that_cannot_be_marked_are_an_error_not_a_shorter_diff(self):
         self.add_worktree()
         with mock.patch.object(githost, "untracked_paths", return_value={"not-there"}):
