@@ -273,6 +273,8 @@ class Stage(Model):
     model: ModelName | None = Field(None, title="Model", description="Unset means the CLI's default (or the kind of work's).")
     effort: Effort | None = Field(None, title="Effort", description="Unset means the CLI's default (or the kind of work's).")
     work: WorkKind | None = Field(None, title="Kind of work", description="Takes model and effort from [work.<kind>].")
+    continues: str | None = Field(None, title="Continues the session of", description="Write stages only: an earlier write stage of the same agent. This stage resumes its session, with this stage's prompt and that stage's model, effort and plugins; a run that has no such stage (a send back) starts a new session. Unset: a new session.",
+                                  json_schema_extra=refers_to("stages", here=True))
 
 
 class Pipeline(Model):
@@ -294,6 +296,21 @@ class Pipeline(Model):
             raise ValueError(f"a {self.output} pipeline needs a write stage")
         if self.proposals_from is not None and self.proposals_from not in names:
             raise ValueError("proposals_from must name one of the pipeline's stages")
+        for index, stage in enumerate(self.stages):
+            if stage.continues is None:
+                continue
+            where = f"stages {stage.name!r}.continues {stage.continues!r}"
+            if stage.role != "write":
+                raise ValueError(f"{where}: only a write stage may continue a session")
+            if stage.continues not in names:
+                raise ValueError(f"{where}: the pipeline has no stage of that name")
+            if stage.continues not in names[:index]:
+                raise ValueError(f"{where}: must name an earlier stage")
+            named = self.stages[names.index(stage.continues)]
+            if named.role != "write":
+                raise ValueError(f"{where}: must name a write stage")
+            if named.agent != stage.agent:
+                raise ValueError(f"{where}: must name a stage of the same agent ({stage.agent!r}, not {named.agent!r})")
         return self
 
 
