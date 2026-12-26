@@ -1642,6 +1642,12 @@ class OrphanStage(Base):
         self.assertIsNone(proc.poll())
         self.assertEqual(r2.store.events(run_id, "orphan_killed"), [])
 
+    def test_a_dead_process_that_is_being_reaped_has_no_start_time(self):
+        for state, expected in (("S", 77), ("Z", None), ("X", None), ("x", None)):      # Z turns to X while its parent reaps it (SWYD-57)
+            stat = f"123 (sleep) {state} " + "0 " * 18 + "77 0\n"
+            with mock.patch.object(run_types, "open", mock.mock_open(read_data=stat), create=True):
+                self.assertEqual(runner.process_start(123), expected, state)
+
     def test_the_start_time_of_a_process_is_read_past_a_name_with_brackets(self):
         link = os.path.join(self.dir, "a b) c")
         # a copy of the shell, not of `sleep`: that is a multi-command binary on Ubuntu 26.04 (uutils), which exits at once under an unknown name
