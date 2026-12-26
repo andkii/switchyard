@@ -362,8 +362,8 @@ class Gates(Base):
         self.assertEqual(self.refused(r)["refused"], "fetch")
         subprocess.run(["git", "-C", self.repo, "remote", "set-url", "origin", self.remote], check=True)
         # 7 usage
-        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,
-                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,   # ahead of the stages' own: a clock
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time()) + 60})             # that steps back (WSL2) is no newer reading
         out = self.refused(r)
         self.assertEqual(out["refused"], "usage")
         self.assertIn("at or over the ceiling", out["message"])
@@ -1641,6 +1641,12 @@ class OrphanStage(Base):
         r2, run_id = self.lost(r, self.running(r, proc, runner.process_start(proc.pid) - 1))       # the pid was given out again
         self.assertIsNone(proc.poll())
         self.assertEqual(r2.store.events(run_id, "orphan_killed"), [])
+
+    def test_a_dead_process_that_is_being_reaped_has_no_start_time(self):
+        for state, expected in (("S", 77), ("Z", None), ("X", None), ("x", None)):      # Z turns to X while its parent reaps it (SWYD-57)
+            stat = f"123 (sleep) {state} " + "0 " * 18 + "77 0\n"
+            with mock.patch.object(run_types, "open", mock.mock_open(read_data=stat), create=True):
+                self.assertEqual(runner.process_start(123), expected, state)
 
     def test_the_start_time_of_a_process_is_read_past_a_name_with_brackets(self):
         link = os.path.join(self.dir, "a b) c")
@@ -3291,8 +3297,8 @@ class SendBack(Dying):
         r.join(other, 20)
         r.config = good
         self.behavior(self.passing)
-        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,
-                                "source": "claude_rate_limit_event", "observed_at": int(time.time())})
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,   # ahead of the stages' own: a clock
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time()) + 60})             # that steps back (WSL2) is no newer reading
         self.refused(r, rid, "usage")
         r.store.db.execute("DELETE FROM events WHERE kind = 'usage'")
         self.assertIn("run_id", r.send_back(rid, FOUND))                 # not approved and in a completed state
