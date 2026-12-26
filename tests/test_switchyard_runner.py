@@ -4319,6 +4319,99 @@ class SendBack(Dying):
         self.assertIsNone(offer(again["id"]))
 
 
+class ContinuedSession(Dying):
+    """A write stage with `continues` resumes the named stage's session with its own prompt and that stage's model, effort and plugins (SWYD-89,
+    docs/designs/author-loop.md L4, L8)."""
+
+    pr, finished, back, die = SendBack.pr, SendBack.finished, SendBack.back, SendBack.die
+
+    def setUp(self):
+        super().setUp()
+        self.behavior({"review": {"text": FAIL}, "criteria": {"text": PASS}})
+        self.raw["work"] = {"implement": {"model": "opus", "effort": "high", "plugins": {"author@m": True}},
+                            "fix": {"model": "haiku", "effort": "low", "plugins": {"fix@m": True}}}
+        author, _, fix, _ = self.raw["pipelines"]["deliver"]["stages"]
+        author["work"] = "implement"
+        fix.update(work="fix", continues="author")
+
+    def rows(self, r, run_id):
+        return [(s["name"], s["status"]) for s in r.store.stages(run_id)]
+
+    def flag(self, record, name):
+        return record["argv"][record["argv"].index(name) + 1]
+
+    def assert_continues_the_author(self, record):
+        author = self.records("author")[0]
+        self.assertEqual(self.flag(record, "--resume"), self.flag(author, "--session-id"))
+        self.assertNotIn("--session-id", record["argv"])
+        self.assertEqual((self.flag(record, "--model"), self.flag(record, "--effort")), ("opus", "high"))
+        self.assertEqual(record["settings"], author["settings"])
+        self.assertTrue(record["settings"]["enabledPlugins"]["author@m"])
+        self.assertNotIn("fix@m", record["settings"]["enabledPlugins"])
+        self.assertIn("A cold review found the problems below", record["prompt"])          # its own prompt, not the author's
+
+    def test_the_stage_resumes_the_named_session_with_its_own_prompt(self):
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "succeeded"), ("fix", "succeeded"), ("final_check", "succeeded")])
+        fix = self.records("fix")[0]
+        self.assert_continues_the_author(fix)
+        self.assertNotIn("The task of this step", fix["prompt"])
+        stages = r.store.stages(run_id)
+        self.assertEqual(stages[2]["session_id"], stages[0]["session_id"])
+        self.assertEqual((stages[2]["model"], stages[2]["effort"], stages[2]["plugins"]), (stages[0]["model"], stages[0]["effort"], stages[0]["plugins"]))
+        self.assertNotIn("--resume", self.records("review")[0]["argv"])                    # a review stays cold
+
+    def test_a_sent_back_run_has_no_stage_to_continue_and_starts_a_new_session(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make()
+        first = self.finished(r)
+        run = self.back(r, first["id"])
+        self.assertEqual(run["outcome"], "review_ready")
+        record = self.records("fix")[0]                                                     # findings_fix, a copy of `fix`
+        self.assertNotIn("--resume", record["argv"])
+        self.assertNotEqual(self.flag(record, "--session-id"), self.flag(self.records("author")[0], "--session-id"))
+        self.assertEqual((self.flag(record, "--model"), self.flag(record, "--effort")), ("haiku", "low"))          # its own
+
+    def test_a_restart_in_the_stage_resumes_the_session_and_says_the_task_again(self):
+        r = self.make()
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "fix":
+                self.die(r)
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run_id = r.dispatch("ex", "1")["run_id"]
+        r.join(run_id, 30)
+        os.unlink(os.path.join(self.dir, "state", "logs", run_id, "3.jsonl"))              # cut off: it wrote no result
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(self.rows(r2, run_id), [("author", "succeeded"), ("review", "succeeded"), ("fix", "failed"), ("answer:fix", "succeeded"),
+                                                 ("final_check", "succeeded")])
+        resumed = self.records("fix")[1]
+        self.assert_continues_the_author(resumed)
+        self.assertTrue(resumed["prompt"].startswith(recovery.CONTINUE_PROMPT), resumed["prompt"])
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_restart_before_the_stage_started_still_continues_the_session(self):
+        r = self.make()
+        original = r.start_stage_process
+
+        def start(agent_name, argv, run, spec, *args):
+            if spec.name == "fix":
+                self.die(r)
+            return original(agent_name, argv, run, spec, *args)
+        r.start_stage_process = start
+        run_id = r.dispatch("ex", "1")["run_id"]
+        r.join(run_id, 30)
+        self.assertEqual(self.rows(r, run_id)[-1], ("fix", "queued"))
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(self.rows(r2, run_id), [("author", "succeeded"), ("review", "succeeded"), ("fix", "succeeded"), ("final_check", "succeeded")])
+        self.assert_continues_the_author(self.records("fix")[0])
+        self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+
+
 class Units(unittest.TestCase):
     def test_render_fills_placeholders_once_and_leaves_task_text_alone(self):
         out = runner.render("{task.title} / {diff} / {nope} / {", {"task.title": "has {diff} in it", "diff": "D"})

@@ -27,7 +27,7 @@ from .finish import Finishing
 from .gates import Gates
 from .owner import OwnerActions
 from .process import run_argv
-from .recovery import CUT_OFFS_MAX, LIMIT_MARGIN_S, LIMITED, LIMITED_PROMPT, Recovery
+from .recovery import CONTINUE_PROMPT, CUT_OFFS_MAX, LIMIT_MARGIN_S, LIMITED, LIMITED_PROMPT, Recovery
 from .testing import Testing, did_not_pass
 from .views import RunViews
 from .types import Active, Refused, process_start  # noqa: F401  (Active and Refused are used by tests and callers as runner.Active)
@@ -451,17 +451,31 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return "failed", f"{output}\n\nSwitchyard: {problem}", problem
         return status, output, None
 
+    def continued_row(self, run_id, spec):
+        """The newest row of the stage whose session `spec` continues (its answer rows too), or None when it continues none, or when the named
+        stage did not run in this run, as in a sent-back run's pipeline, which has no such stage (docs/designs/author-loop.md L4, L8)."""
+        if not spec.continues:
+            return None
+        rows = [r for r in self.store.stages(run_id) if r["name"].removeprefix("answer:") == spec.continues]
+        if not rows:
+            LOG.info(f"stage {spec.name} continues {spec.continues}, which did not run in this run: it starts a new session", run=run_id)
+            return None
+        return rows[-1]
+
     def run_stage(self, run, project, task, pipeline, spec, active, resume=None):
-        """One stage process; writes the store row and events. Returns {"status", "output"}. `resume` is (session id, text)."""
+        """One stage process; writes the store row and events. Returns {"status", "output"}. `resume` is (session id, text). A stage with `continues`
+        and no `resume` resumes the named stage's session with its own prompt."""
         run_id = run["id"]
         agent_name = project.author if spec.agent == "author" else spec.agent
         agent = self.config.agents[agent_name]
         seq = len(self.store.stages(run_id)) + 1
-        session_id = resume[0] if resume else str(uuid.uuid4())
+        earlier = None if resume else self.continued_row(run_id, spec)
+        session_id = resume[0] if resume else earlier["session_id"] if earlier else str(uuid.uuid4())
         name = f"answer:{spec.name}" if resume else spec.name
-        before = None
-        if resume:                         # the same session goes on with the model it started with, and `auto` is not asked again
+        before = earlier
+        if resume:
             before = next((s for s in reversed(self.store.stages(run_id)) if s["name"] == spec.name), None)
+        if resume or earlier:              # the same session goes on with the model it started with, and `auto` is not asked again
             model, effort, reason = (before["model"], before["effort"], before["model_reason"]) if before else (spec.model, spec.effort, None)
         else:
             model, effort, reason = self.choose_model(spec, task, agent_name)
@@ -486,12 +500,15 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return {"status": "failed", "output": message}
         try:
             prompt = resume[1] if resume else self.stage_prompt(run, project, task, pipeline, spec)
+            if resume and spec.continues and resume[1] in (CONTINUE_PROMPT, LIMITED_PROMPT):
+                # the session is older than this stage: a stage cut off before its prompt arrived would otherwise go on with the earlier stage's task
+                prompt = f"{resume[1]}\n\nThe task of this step, in case it did not reach you:\n\n{self.stage_prompt(run, project, task, pipeline, spec)}"
             allow, deny = self.role_lists(run, project, agent_name, spec.role)
             os.makedirs(self.config.server.state_dir, exist_ok=True)
             with open(settings_path, "w") as f:                    # one file per stage: stages of other runs read theirs meanwhile
                 json.dump(claude.stage_settings(agent.guard_plugin, plugins), f)
             argv = claude.stage_argv(agent.command, dataclasses.replace(spec, model=model, effort=effort), allow, deny, settings_path, session_id,
-                                     resume=bool(resume))
+                                     resume=bool(resume or earlier))
         except Exception as err:
             return fail(f"stage not started: {err}")
         log_dir = os.path.join(self.config.server.state_dir, "logs", run_id)

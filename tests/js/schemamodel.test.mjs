@@ -1,7 +1,7 @@
 // The rules of schemamodel.js: what the server's schema says of a setting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {entryOf, entryReady, fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
+import {entryHolding, entryOf, entryReady,fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
 
 const schema = {properties: {
   usage: {title: "Usage", properties: {
@@ -127,6 +127,12 @@ test("the settings that name an entry are found, a reference to the stages of th
   const rows = [[["pipelines", "a", "proposals_from"], "fix"], [["pipelines", "b", "proposals_from"], "fix"], [["pipelines", "a", "stages", "fix", "role"], "fix"]];
   assert.deepEqual(referrers(stageSchema, rows, "stages", "fix", ["pipelines", "a"]), [["pipelines", "a", "proposals_from"]]);
   assert.deepEqual(referrers(stageSchema, rows, "stages", "other", ["pipelines", "a"]), []);
+});
+
+test("a reference to the stages of the same pipeline is offered from that pipeline, on the pipeline and on one of its stages", () => {
+  assert.deepEqual(entryHolding(["pipelines", "a", "proposals_from"], "stages"), ["pipelines", "a"]);
+  assert.deepEqual(entryHolding(["pipelines", "a", "stages", "fix", "continues"], "stages"), ["pipelines", "a"]);
+  assert.deepEqual(entryHolding(["pipelines", "stages", "proposals_from"], "stages"), ["pipelines", "stages"]);          // a pipeline of that name
 });
 
 test("a tracker's command is a list that needs at least one non-empty word, and starts empty", () => {

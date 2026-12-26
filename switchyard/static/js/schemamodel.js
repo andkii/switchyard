@@ -215,6 +215,18 @@ export function entryReady(fields, values) {
 }
 
 /**
+ * The path of the entry whose own `table` the setting at `path` refers to (`here`): its pipeline, for `proposals_from` and for a stage's `continues` alike.
+ * The first two keys are the table and the entry's name, which may be the name of `table`.
+ * @param {string[]} path
+ * @param {string} table
+ * @returns {string[]}
+ */
+export function entryHolding(path, table) {
+  const at = path.indexOf(table, 2);
+  return path.slice(0, at < 0 ? -1 : at);
+}
+
+/**
  * The settings that name an entry of a table (design S12), for refusing to remove one that is in use: every value equal to `name` whose schema says it refers
  * to `table`, inside `scope` when the reference is to a table of the same entry (`here`: a stage named by `proposals_from` of its own pipeline).
  * @param {Field | undefined} schema
