@@ -47,7 +47,8 @@ export function sendBack(run) {
       draft.paint();
       return;
     }
-    Object.assign(draft, {busy: true, refusal: "", changes: []});
+    // text the owner pressed Send with is theirs, the filled-in one too: a change of the checks does not replace it, and a proposal goes after it
+    Object.assign(draft, {busy: true, filled: null, refusal: "", changes: []});
     draft.paint();
     const said = draft.text;
     try {

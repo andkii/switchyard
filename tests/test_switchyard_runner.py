@@ -4329,9 +4329,13 @@ class SendBack(Dying):
                                               "statusCheckRollup": list(rollup), "updatedAt": "2026-12-01T10:00:00Z"}])
             r.collector.run_source("prs")
 
-        r.collector = collector.Collector(r.config, sources={"prs": lambda: {k: [dataclasses.asdict(p) for p in v] for k, v in lists.items()}})
+        r.collector = collector.Collector(r.config, sources={"prs": lambda: {k: v if isinstance(v, dict) else [dataclasses.asdict(p) for p in v]
+                                                                             for k, v in lists.items()}})
         shown = lambda: next(v for v in r.runs_state() if v["id"] == first["id"])["failing_checks"]
         self.assertEqual(shown(), [])                                        # not read yet
+        lists["ex"] = {"error": "gh failed"}
+        r.collector.run_source("prs")
+        self.assertEqual(shown(), [])                                        # no read has worked yet
         for rollup, expected in (([check("unit", conclusion="FAILURE"), check("lint"), check("types", "IN_PROGRESS", "")], ["unit"]),
                                  ([check("unit", "QUEUED", "")], []),                                  # pending
                                  ([check("unit"), check("lint", conclusion="SKIPPED")], []),           # passing
@@ -4344,7 +4348,11 @@ class SendBack(Dying):
         self.assertEqual(shown(), [])
         read(check("unit", conclusion="FAILURE"))
         self.assertEqual(r.run_view(dict(r.store.run(first["id"]), ended_at=None))["failing_checks"], [])      # the run goes on
-        r.collector.values["prs"] = {"ex": {"error": "gh failed"}}
+        lists["ex"] = {"error": "gh failed"}
+        for _ in range(2):                                                   # a failed read is not a passing one: the last good one stays
+            r.collector.run_source("prs")
+            self.assertEqual(shown(), ["unit"])
+        read(check("unit"))                                                  # the next good read is shown again
         self.assertEqual(shown(), [])
 
 

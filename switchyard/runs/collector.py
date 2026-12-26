@@ -55,6 +55,7 @@ class Collector:
         self.config = config
         self.sources = sources if sources is not None else self.default_sources()
         self.values, self.errors, self.refreshed_at = {}, {}, {}
+        self.good_prs: dict[str, list | None] | None = None      # per project, the pull requests of its last read that did not fail
         self.version = 0
         self.cond = threading.Condition()
         self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
@@ -183,6 +184,9 @@ class Collector:
             changed = (json.dumps(value, sort_keys=True) != json.dumps(self.values.get(name), sort_keys=True)
                        or error != self.errors.get(name))
             self.values[name] = value
+            if name == "prs" and value is not None:
+                before = self.good_prs or {}
+                self.good_prs = {key: prs if isinstance(prs, list) else before.get(key) for key, prs in value.items()}
             if error:
                 self.errors[name] = error
             else:
@@ -214,10 +218,10 @@ class Collector:
             self.cond.notify_all()
 
     def pr_lists(self):
-        """The last read of the open pull requests, {project id: list, or {"error"}}, or None before the first. A new object at every read.
-        It reads no store, so a store's caller may ask."""
+        """The open pull requests as last read, {project id: list, or None when no read of it has worked}, or None before the first read. A project
+        whose read failed keeps the list of the one before. A new object at every read. It reads no store, so a store's caller may ask."""
         with self.cond:
-            return self.values.get("prs")
+            return self.good_prs
 
     def snapshot(self):
         """The state of the sources only, without the runs and pending actions: for the callers that need sessions, PRs or usage.

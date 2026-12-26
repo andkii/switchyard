@@ -83,12 +83,13 @@ class RunViews(RunnerBase):
         return self.collector.pr_lists() if self.collector is not None else None
 
     def failing_checks(self, run, pr_url):
-        """The names of the failing checks of an ended run's pull request, as the collector last read it; [] while the run goes on, when the pull
-        request is not an open one, when it was not read, and when no check failed (pending and passing ones are no warning)."""
+        """The names of the failing checks of an ended run's pull request, as the collector last read it (a failed read changes nothing); [] while
+        the run goes on, when the pull request is not an open one, when no read has worked, and when no check failed (pending and passing ones are
+        no warning)."""
         if not run["ended_at"] or not pr_url:
             return []
         prs = (self.pr_lists() or {}).get(run["project"])
-        if not isinstance(prs, list):          # not read yet, or the read failed: the collector reports that itself
+        if not isinstance(prs, list):          # no read has worked yet: the collector reports a failing one itself
             return []
         return next((list(p["failing"]) for p in prs if p["url"] == pr_url), [])
 

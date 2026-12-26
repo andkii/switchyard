@@ -380,6 +380,68 @@ class SendBackOnThePage(unittest.TestCase):
         filled = "CI fails on the pull request. Fix these failing checks:\n- unit\n- lint"
         self.assertEqual(out, [[[], ""], ["CI fails on the pull request: unit, lint"], filled, 0, filled + "\nAlso the docs", [filled + "\nAlso the docs"]])
 
+    def test_a_change_of_the_checks_during_a_send_does_not_change_the_text_that_was_sent(self):
+        out = self.run_page("""
+            const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
+            const field = () => { const {form} = sendBack(run); return [all(form, "textarea")[0].value, form.hidden]; };
+            const first = sendBack(run);
+            first.button.on.click();
+            replies.push([409, {refused: "usage", message: "over the ceiling"}], [200, {run_id: "n"}]);
+            const refused = press(first.form, "Send back");
+            run.failing_checks = ["unit", "lint"];
+            const during = field();
+            await refused;
+            const after = field();
+            const again = sendBack(run);
+            const accepted = press(again.form, "Send back");
+            run.failing_checks = ["types"];
+            sendBack(run);
+            await accepted;
+            console.log(JSON.stringify([during, after, field(), sent.map(s => s[1].text)]));
+        """)
+        filled = "CI fails on the pull request. Fix these failing checks:\n- unit"
+        self.assertEqual(out, [[filled, False], [filled, False], ["", True], [filled, filled]])
+
+    def test_a_proposal_refused_while_the_filled_in_text_is_sent_stays_after_it(self):
+        out = self.run_page(f'const {{keepProposal}} = await import("{os.path.abspath(os.path.join(JS, "sendback.js"))}");' + """
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]});
+            button.on.click();
+            const area = all(form, "textarea")[0], filled = area.value;
+            replies.push([200, {run_id: "n"}]);
+            const pending = press(form, "Send back");
+            keepProposal("r1", "Proposed", "refused");
+            const during = area.value;
+            await pending;
+            console.log(JSON.stringify([during === filled + "\\n\\nProposed", area.value, form.hidden]));
+        """)
+        self.assertEqual(out, [True, "Proposed", False])
+
+    def test_a_refused_proposal_replaces_the_filled_in_text(self):
+        out = self.run_panel("""
+            run.failing_checks = ["unit"];
+            st.pending = [proposal];
+            renderNeeds(st);
+            replies.push([409, {refused: "usage", message: "over the ceiling", confirmed: "p1", proposed: {run: "r1", text: "From the model"}}]);
+            const confirm = all(box, "button").find(b => b.textContent === "Confirm");
+            await confirm.on.click({target: {parentNode: {querySelectorAll: () => []}}});
+            st.pending = [];
+            renderNeeds(st);
+            console.log(JSON.stringify(all(box, "textarea")[0].value));
+        """)
+        self.assertEqual(out, "From the model")
+
+    def test_a_run_that_ended_badly_names_the_failing_checks_in_needs_you(self):
+        out = self.run_panel("""
+            run.failing_checks = ["unit"];
+            const shown = ["capped", "checks_failed", "failed"].map(outcome => {
+              run.outcome = outcome;
+              renderNeeds(st);
+              return all(box, "div").filter(d => d.className === "bad checks").map(d => d.textContent);
+            });
+            console.log(JSON.stringify(shown));
+        """)
+        self.assertEqual(out, [["CI fails on the pull request: unit"]] * 3)
+
     def test_needs_you_puts_it_beside_reviewed_and_the_drawer_has_the_lines(self):
         needs = modules()["needs"]
         self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run
