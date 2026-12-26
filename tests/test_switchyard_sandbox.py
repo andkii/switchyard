@@ -50,6 +50,18 @@ class Settings(unittest.TestCase):
         self.assertNotIn("/r/.git", writes)                       # `git commit` writes there
         self.assertFalse([p for p in writes if "*" in p])         # Linux takes no wildcard in a write list
 
+    def test_hooks_under_the_state_directory_can_be_read_and_not_written(self):
+        filesystem = self.make(hooks="/state/hooks/p")["filesystem"]
+        self.assertEqual(filesystem["allowRead"], ["/state/hooks/p"])
+        self.assertIn("/state/hooks/p", filesystem["denyWrite"])
+        for hooks in (".githooks", "/state", "/srv/hooks"):                  # nothing is re-opened that was not denied, and never the state directory
+            with self.subTest(hooks=hooks):
+                self.assertNotIn("allowRead", self.make(hooks=hooks)["filesystem"])
+
+    def test_the_shell_cannot_cut_the_history_that_git_reads(self):
+        self.assertIn("/r/.git/shallow", self.make()["filesystem"]["denyWrite"])
+        self.assertIn("Edit(//r/.git/shallow)", enforce.deny_rules("/r", "/w", ".githooks", shell=True))
+
     def test_an_absolute_hooks_path_is_the_one_denied(self):
         writes = self.make(hooks="/srv/hooks")["filesystem"]["denyWrite"]
         self.assertIn("/srv/hooks", writes)

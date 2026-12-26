@@ -110,7 +110,7 @@ def hook_dirs(repo, worktree, hooks_path):
 # so a rule on all of `.git/` would stop `git commit`: only the files by which git could be made to run something are denied.
 SHELL_GIT_DENIED = ("config", "config.worktree", "commondir", "hooks/**", "modules/**", "worktrees/*/commondir", "worktrees/*/gitdir",
                     "worktrees/*/config.worktree", "worktrees/*/modules/**", "index", "sharedindex.*", "HEAD", "info/**", "remotes/**",
-                    "branches/**", "objects/info/alternates")
+                    "branches/**", "objects/info/alternates", "shallow")
 
 
 def deny_rules(repo, worktree, hooks_path, state_dir=None, shell=False):

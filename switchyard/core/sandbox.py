@@ -16,7 +16,8 @@ from . import enforce
 # What of the main checkout's git directory a commit made in a linked worktree does not write (it writes objects, refs, logs and its own
 # worktrees/<name>). With the index a shell could name a repository it made in its worktree as a submodule, whose config would run when git or
 # gh reads the status of the main checkout; with `remotes` or `branches` it could name a remote, which `gh` would follow.
-MAIN_GIT_DENIED = ("index", "HEAD", "info", "remotes", "branches", os.path.join("objects", "info", "alternates"))
+MAIN_GIT_DENIED = ("index", "HEAD", "info", "remotes", "branches", os.path.join("objects", "info", "alternates"),
+                   "shallow")          # which cuts the history git reads, so that a log or a diff of commits shows less than a push sends
 
 
 def credential_paths(environ=os.environ):
@@ -73,9 +74,13 @@ def settings(repo, worktree, hooks_path, state_dir, config_dirs, environ=os.envi
             writes += [os.path.join(admin, name) for name in ("commondir", "gitdir", "config.worktree", "modules")]
         else:                     # not this run's (or it cannot be told): the whole directory, and nothing inside it, which a read-only mount covers
             writes.append(admin)
+    # The hooks that `switchyard preflight` sets up are under the state directory, and a commit whose hooks cannot be read runs none, silently. So a
+    # hooks directory there is re-opened for reading (`allowRead`); writing it stays denied.
+    state = os.path.normpath(state_dir)
+    hooks = [h for h in enforce.hook_dirs(repo, worktree, hooks_path) if h != state and _inside(h, state)]
     return {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False, "autoAllowBashIfSandboxed": True,
             "excludedCommands": [],
-            "filesystem": {"denyRead": private, "denyWrite": _unique([*private, *writes])},
+            "filesystem": {"denyRead": private, **({"allowRead": hooks} if hooks else {}), "denyWrite": _unique([*private, *writes])},
             "network": {"allowedDomains": [], "strictAllowlist": True}}
 
 
