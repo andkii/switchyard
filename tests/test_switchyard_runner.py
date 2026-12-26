@@ -3243,6 +3243,18 @@ class SendBack(Dying):
         self.assertIn(f"worktree_setup mkdir {marker}: exit 1", self.comments("1")[-1])
         self.assertNotIn("reused the worktree", self.comments("1")[-1])
 
+    def test_a_run_whose_worktree_an_older_server_made_does_not_say_it_was_reused(self):
+        self.raw["projects"][0]["worktree_setup"] = [["false"]]
+        r = self.make()
+        self.die_at(r, "worktree")
+        run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        with r.store.transaction():          # an older server recorded its steps and no marker about the directory
+            r.store.db.execute("DELETE FROM run_steps WHERE run_id = ? AND step IN ('worktree_add', 'worktree_reused')", (run_id,))
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
+        self.assertIn("worktree_setup false: exit 1", self.comments("1")[-1])
+        self.assertNotIn("reused the worktree", self.comments("1")[-1])
+
     def test_a_setup_that_fails_in_a_new_worktree_does_not_say_it_was_reused(self):
         r = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["false"]]))
         run, _ = self.run_to_end(r)
