@@ -1,0 +1,1 @@
+- A killed process that was being reaped (state `X` in `/proc/<pid>/stat`) counted as alive, so two kill tests failed now and then. Two usage-gate tests no longer fail when the system clock steps back. [SWYD-57]

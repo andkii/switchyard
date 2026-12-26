@@ -58,7 +58,7 @@ In TOML:
 ```toml
 [[projects]]
 id = "example"
-worktree_setup = [["python3", "-m", "venv", ".venv"], [".venv/bin/pip", "install", "-e", "."]]
+worktree_setup = [["python3", "-m", "venv", "--clear", ".venv"], [".venv/bin/pip", "install", "-e", "."]]
 
 [projects.tests]
 command = [".venv/bin/python", "-m", "unittest", "discover", "-s", "tests"]

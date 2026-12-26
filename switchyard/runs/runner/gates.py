@@ -306,7 +306,7 @@ class Gates(RunnerBase):
                 raise Refused("fetch", f"origin/{project.default_branch} or the design branch cannot be resolved: {err}") from None
             try:
                 self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base, trigger,
-                                     workflow_id=workflow_id, plan_id=child)
+                                     workflow_id=workflow_id, plan_id=child, reused_worktree=os.path.isdir(worktree))
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author, run_id)
@@ -445,7 +445,8 @@ class Gates(RunnerBase):
                 self.gate_newest(run)
                 try:
                     self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, "send_back",
-                                         workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events)
+                                         workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events,
+                                         reused_worktree=os.path.isdir(run["worktree"]))
                 except ActiveRun:
                     raise Refused("claim", f"{task.key} already has an active run", task.key) from None
                 self.active[run_id] = Active(project.author, run_id)
