@@ -68,11 +68,13 @@ def criteria_text(task):
 
 
 def brief_context(task):
-    """The brief as a section of a check stage's prompt, heading and all, so that a task without one leaves nothing behind."""
+    """The brief as a section of a check stage's prompt, heading and all, so that a task without one leaves nothing behind.
+    Every line of it is quoted, so a heading in the brief cannot pass for one of the prompt's own and the brief's end shows."""
     if not task.brief.strip():
         return ""
+    quoted = "\n".join(f"> {line}" for line in task.brief.splitlines())
     return ("## Task brief\nContext for reading the criteria, such as what a criterion refers to. It is not evidence that anything was done, "
-            f"and it adds no criterion.\n{task.brief}\n\n")
+            f"and it adds no criterion. The brief is the quoted lines, each starting with `>`.\n{quoted}\n\n")
 
 
 class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
