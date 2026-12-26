@@ -293,9 +293,11 @@ def create_pr(repo, branch, base, title, body, command="gh", draft=False):
 
 
 def prs_of_branch(repo, branch, command="gh"):
-    """[{number, state, mergedAt, closedAt, url}] of every PR, open or not, whose head is `branch`."""
+    """[{number, state, mergedAt, closedAt, url}] of every PR, open or not, whose head is `branch` of this repository: `--head` matches the
+    branch's name only, so a fork's pull request of the same name is left out."""
     try:
-        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt,closedAt,baseRefName,url"],
+        proc = subprocess.run([command, "pr", "list", "--head", branch, "--state", "all", "--json",
+                               "number,state,mergedAt,closedAt,baseRefName,url,isCrossRepository"],
                               cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise GitHostError(f"gh pr list: exit {proc.returncode}: {_said(proc.stderr, 200)}")
@@ -304,7 +306,7 @@ def prs_of_branch(repo, branch, command="gh"):
         raise GitHostError(f"gh pr list: {err}") from None
     if not isinstance(data, list):
         raise GitHostError("gh pr list: not a list")
-    return data
+    return [p for p in data if not p.get("isCrossRepository")]
 
 
 def any_open(prs):

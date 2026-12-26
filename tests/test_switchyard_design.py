@@ -1039,6 +1039,13 @@ class Children(DesignBase):
         self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, ids[0])
         self.assertEqual((self.r.merged_tasks(), covered()), ({f"ex/{ref}": True}, [True]))
 
+    def test_a_pieces_merge_recorded_without_its_base_still_shows_as_merged(self):
+        wid, ids = self.unpushed_runs("review_ready")
+        ref = self.r.store.run(ids[0])["task_ref"]
+        self.r.store.event("pr_closed", {"state": "MERGED", "at": "x"}, ids[0])          # as written before `base` was stored
+        self.assertEqual(self.r.merged_tasks(), {f"ex/{ref}": True})
+        self.assertEqual([v["merged"] for v in self.r.runs_of_task("ex", ref)], [True])
+
     def test_a_merge_of_an_older_runs_branch_covers_that_run_and_not_the_newer_ones(self):
         wid, s1, capped, failed, _ = self.two_runs_of_s1()
         ready = self.child_run(wid, s1, "review_ready", started=3)

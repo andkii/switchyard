@@ -1,1 +1,2 @@
 - Merges of a design's pieces: while a design is being implemented, a merge from a second branch of a piece already seen merged is now recorded; while a pull request of a piece's branch is open, a merge from that branch is not recorded, does not let the pieces after it run, and Mark done is refused; and a piece merged only into a branch other than the default one no longer shows as merged, offers Mark done or takes its runs out of Needs you.
+- A pull request from a fork whose branch has the same name as a run's is no longer read as that branch's.

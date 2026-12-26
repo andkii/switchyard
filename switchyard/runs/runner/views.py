@@ -220,14 +220,16 @@ class RunViews(RunnerBase):
     def covered_run_ids(self):
         """The runs a merge covers: the newest of a task that was seen merged and the task's runs before it. A run made after it is not in what
         was merged, so Needs you still lists it; so does an older one that was left out of a merge. Not `merged_run`: a newer run that hides Mark
-        done does not bring the older ones back. A design's piece is covered only by a merge into the default branch, as in `merged_run`."""
+        done does not bring the older ones back. A design's piece is not covered by a merge into another branch; one recorded without its base
+        covers it."""
         events, covered = self.store.events(kind="pr_closed"), set()
         merges = self.merges(events)
         left_out = self.left_out_ids(events, merges)
 
         def counts(run):
             project = self.projects.get(run["project"])
-            return project.default_branch in merges.get(run["id"], ()) if project and run["plan_id"] else run["id"] in merges
+            bases = merges.get(run["id"], ())
+            return project.default_branch in bases or None in bases if project and run["plan_id"] else run["id"] in merges
         for runs in self.runs_by_task().values():
             newest_merged = next((i for i, run in enumerate(runs) if counts(run)), len(runs))
             covered.update(r["id"] for r in runs[newest_merged:] if r["id"] not in left_out)
@@ -258,7 +260,7 @@ class RunViews(RunnerBase):
         of a merge decides: a newer run without a PR (the task is being worked on) hides the button, one whose commits missed the merge (a send
         back whose push failed) does not. A piece of a design whose newest such run has ended is merged by any of its runs that was seen merged
         into the default branch, as for `check_ready` (workflow.md 6.3): each run of a piece can have its own branch. A merge of a piece into
-        another branch does not count: the pieces after it are refused."""
+        another branch does not count: the pieces after it are refused. The newest run's merge recorded without its base does count."""
         newest = next((run for run in runs if run["id"] not in left_out), None)
         if newest is None:
             return None
@@ -268,5 +270,5 @@ class RunViews(RunnerBase):
                 if newest["ended_at"] and (run["workflow_id"], run["plan_id"]) == (newest["workflow_id"], newest["plan_id"]) \
                         and project.default_branch in merges.get(run["id"], ()):
                     return run
-            return None
+            return newest if None in merges.get(newest["id"], ()) else None
         return newest if newest["id"] in merges else None

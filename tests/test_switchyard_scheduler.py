@@ -649,7 +649,15 @@ class Wiring(unittest.TestCase):
         with mock.patch.object(githost.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="[]", stderr="")
             githost.prs_of_branch("/tmp", "b", "gh")
-        self.assertIn("number,state,mergedAt,closedAt,baseRefName,url", run.call_args[0][0])
+        self.assertIn("number,state,mergedAt,closedAt,baseRefName,url,isCrossRepository", run.call_args[0][0])
+
+    def test_prs_of_branch_leaves_out_a_forks_pull_request_of_the_same_branch_name(self):
+        own = {"number": 1, "state": "MERGED", "isCrossRepository": False}
+        fork = {"number": 2, "state": "OPEN", "isCrossRepository": True}
+        with mock.patch.object(githost.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=json.dumps([own, fork]), stderr="")
+            prs = githost.prs_of_branch("/tmp", "b", "gh")
+        self.assertEqual((prs, githost.any_open(prs)), ([own], False))
 
 
 if __name__ == "__main__":
