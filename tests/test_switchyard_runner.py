@@ -3222,6 +3222,33 @@ class SendBack(Dying):
         self.assertIn("exit 1", self.comments("1")[-1])
         self.assertNotIn("reused the worktree", self.comments("1")[-1])
 
+    def test_a_restart_after_the_worktree_was_made_again_does_not_say_it_was_reused(self):
+        marker = os.path.join(self.dir, "once")          # outside the worktree: the second run of the command fails wherever it runs
+        r = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["mkdir", marker]]))
+        first = self.finished(r)
+        self.assertIn("removed", r.remove_worktree(first["id"]))
+        add = githost.add_worktree
+
+        def add_then_die(*args, **kw):
+            add(*args, **kw)
+            self.die(r)
+        with mock.patch.object(githost, "add_worktree", add_then_die):
+            run_id = r.send_back(first["id"], FOUND)["run_id"]
+            r.join(run_id, 30)
+        dead = r.store.run(run_id)
+        self.assertEqual((dead["ended_at"], dead["phase"], os.path.isdir(dead["worktree"])), (None, "setup", True))
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(r2.store.run(run_id)["outcome"], "failed")
+        self.assertIn("exit 1", self.comments("1")[-1])
+        self.assertNotIn("reused the worktree", self.comments("1")[-1])
+
+    def test_a_setup_that_fails_in_a_new_worktree_does_not_say_it_was_reused(self):
+        r = self.make(lambda raw: raw["projects"][0].update(worktree_setup=[["false"]]))
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "failed")
+        self.assertIn("worktree_setup false: exit 1", self.comments("1")[-1])
+        self.assertNotIn("reused the worktree", self.comments("1")[-1])
+
     # --- the refusals (B5, B6, B7) ---
 
     def test_a_run_that_is_unknown_active_not_the_newest_or_given_no_text_is_refused(self):

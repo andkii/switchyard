@@ -83,7 +83,7 @@ switchyard serve     # starts the dashboard
 
 **3. Change settings, in the page.** The rest of the configuration (limits, usage ceilings, the model, effort and plugins for each kind of work, pipelines and more) is edited in the same Settings drawer. Your `switchyard.toml` is never written: changes go to an overlay beside the state, and anything that affects what agents may do shows its old and new value and waits for your confirmation. A saved change applies when you press Restart now, except the usage ceilings and the oldest usage reading used, which apply as soon as they are saved.
 
-A project's `worktree_setup` commands (an install, for example) must be repeatable: a send back runs them again in the worktree of the earlier run. For a Python virtual environment use `["python3", "-m", "venv", "--clear", ".venv"]`; without `--clear` the second run can fail.
+A project's `worktree_setup` commands (an install, for example) must be repeatable: a send back, and a design revision or retry, run them again in the worktree of the earlier run. For a Python virtual environment use `["python3", "-m", "venv", "--clear", ".venv"]`; without `--clear` the second run can fail.
 
 **4. Before the first run.** Runs are refused until these hold, and `switchyard doctor` names whichever does not:
 

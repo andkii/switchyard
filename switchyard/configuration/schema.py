@@ -237,7 +237,7 @@ class Project(Model):
     state_in_progress: Filled | None = Field(None, title="State while a run works", description="The tracker's name for work started.")
     state_in_review: Filled | None = Field(None, title="State while a pull request is open", description="The tracker's name for work that waits for review.")
     state_done: Filled | None = Field(None, title="State after a merge", description="What Mark done sets; with no name there is no button.")
-    worktree_setup: list[Annotated[list[NonEmpty], Field(min_length=1)]] = Field([], title="Worktree setup", description="Commands (argument lists) run in a run's worktree, for example an install. They must be repeatable, since a send back runs them again in the same worktree: use python3 -m venv --clear .venv, not python3 -m venv .venv.")
+    worktree_setup: list[Annotated[list[NonEmpty], Field(min_length=1)]] = Field([], title="Worktree setup", description="Commands (argument lists) run in a run's worktree, for example an install. They must be repeatable, since a send back, and a design revision or retry, run them again in the same worktree: use python3 -m venv --clear .venv, not python3 -m venv .venv.")
     auto_dispatch: bool = Field(False, title="Auto dispatch", description="On: the scheduler starts ready, approved tasks without a click.")
     default_kind: Annotated[str, Field(pattern=NAME_PATTERN)] = Field(_PROJECT["default_kind"], title="Default kind", description="The pipeline for tasks the tracker does not tag with a kind.",
                                                                                  json_schema_extra=refers_to("pipelines"))
