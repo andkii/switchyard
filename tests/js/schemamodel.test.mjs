@@ -1,7 +1,7 @@
 // The rules of schemamodel.js: what the server's schema says of a setting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {entryHolding, entryOf, entryReady,fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
+import {entryHolding, entryOf, entryReady, fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "../../switchyard/static/js/schemamodel.js";
 
 const schema = {properties: {
   usage: {title: "Usage", properties: {

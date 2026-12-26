@@ -4324,9 +4324,11 @@ class ContinuedSession(Dying):
     docs/designs/author-loop.md L4, L8)."""
 
     pr, finished, back, die = SendBack.pr, SendBack.finished, SendBack.back, SendBack.die
+    clock, waits, waiting, goes_on = UsageLimit.clock, UsageLimit.waits, UsageLimit.waiting, UsageLimit.goes_on
 
     def setUp(self):
         super().setUp()
+        self.ahead = 0
         self.behavior({"review": {"text": FAIL}, "criteria": {"text": PASS}})
         self.raw["work"] = {"implement": {"model": "opus", "effort": "high", "plugins": {"author@m": True}},
                             "fix": {"model": "haiku", "effort": "low", "plugins": {"fix@m": True}}}
@@ -4341,6 +4343,10 @@ class ContinuedSession(Dying):
         return record["argv"][record["argv"].index(name) + 1]
 
     def assert_continues_the_author(self, record):
+        self.assert_in_the_authors_session(record)
+        self.assertIn("A cold review found the problems below", record["prompt"])          # its own prompt, not the author's
+
+    def assert_in_the_authors_session(self, record):
         author = self.records("author")[0]
         self.assertEqual(self.flag(record, "--resume"), self.flag(author, "--session-id"))
         self.assertNotIn("--session-id", record["argv"])
@@ -4348,7 +4354,62 @@ class ContinuedSession(Dying):
         self.assertEqual(record["settings"], author["settings"])
         self.assertTrue(record["settings"]["enabledPlugins"]["author@m"])
         self.assertNotIn("fix@m", record["settings"]["enabledPlugins"])
-        self.assertIn("A cold review found the problems below", record["prompt"])          # its own prompt, not the author's
+
+    def die_after_the_stage(self, r):
+        """The first server dies when the `fix` process has ended and before it is recorded; its log is removed, as of a stage that was cut off."""
+        original = r.end_stage
+
+        def end(run, pipeline, spec, *args):
+            if spec.name == "fix":
+                self.die(r)
+            return original(run, pipeline, spec, *args)
+        r.end_stage = end
+        run_id = r.dispatch("ex", "1")["run_id"]
+        r.join(run_id, 30)
+        os.unlink(os.path.join(self.dir, "state", "logs", run_id, "3.jsonl"))              # it wrote no result
+        return run_id
+
+    def test_an_answer_to_the_stage_goes_on_in_the_session_with_the_owners_text_only(self):
+        self.behavior({"review": {"text": FAIL}, "criteria": {"text": PASS}, "fix": {"text": "## Questions for the owner\nWhich?\n"}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        self.assertIsNone(run["outcome"])
+        self.assertEqual(self.rows(r, run_id)[-1], ("fix", "needs_input"))
+        self.assertEqual(r.answer(run_id, "files", wait=True), {"run_id": run_id})
+        resumed = self.records("answer")[0]
+        self.assert_in_the_authors_session(resumed)
+        self.assertEqual(resumed["prompt"], "files")
+        self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
+
+    def test_a_usage_limit_cut_off_of_the_stage_resumes_the_session_and_says_the_task_again(self):
+        self.behavior({"review": {"text": FAIL}, "criteria": {"text": PASS}, "fix": REFUSED})
+        r = self.make(clock=self.clock)
+        run_id = self.waiting(r)
+        self.behavior({"criteria": {"text": PASS}})                                        # the reset: the next call is not refused
+        self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
+        self.assertEqual(self.rows(r, run_id), [("author", "succeeded"), ("review", "succeeded"), ("fix", "failed"), ("answer:fix", "succeeded"),
+                                                ("final_check", "succeeded")])
+        resumed = self.records("fix")[1]
+        self.assert_continues_the_author(resumed)
+        self.assertTrue(resumed["prompt"].startswith(recovery.LIMITED_PROMPT), resumed["prompt"])
+        self.assertIn("The task of this step", resumed["prompt"])
+
+    def test_a_continuation_goes_on_without_the_task_when_its_prompt_cannot_be_built_again(self):
+        prompt = os.path.join(self.dir, "fix.md")
+        with open(prompt, "w") as f:
+            f.write("## Findings to address\n{findings}\n{diff}\n")
+        stages = self.raw["pipelines"]["deliver"]["stages"]
+        stages[2]["prompt"] = prompt
+        del stages[3]                                                                      # a check would read the same diff, over the limit
+        self.raw["limits"]["max_diff_bytes"] = 2000
+        self.behavior({"review": {"text": FAIL}, "fix": {"content": {"fix-0.txt": "x" * 5000 + "\n"}}})
+        r = self.make()
+        run_id = self.die_after_the_stage(r)
+        r2 = self.reopen(r, run_id)
+        self.assertEqual(self.rows(r2, run_id), [("author", "succeeded"), ("review", "succeeded"), ("fix", "failed"), ("answer:fix", "succeeded")])
+        resumed = self.records("answer")[0]                                                # the text alone holds no marker of the stage
+        self.assert_in_the_authors_session(resumed)
+        self.assertEqual(resumed["prompt"], recovery.CONTINUE_PROMPT)
 
     def test_the_stage_resumes_the_named_session_with_its_own_prompt(self):
         r = self.make()
@@ -4376,16 +4437,7 @@ class ContinuedSession(Dying):
 
     def test_a_restart_in_the_stage_resumes_the_session_and_says_the_task_again(self):
         r = self.make()
-        original = r.end_stage
-
-        def end(run, pipeline, spec, *args):
-            if spec.name == "fix":
-                self.die(r)
-            return original(run, pipeline, spec, *args)
-        r.end_stage = end
-        run_id = r.dispatch("ex", "1")["run_id"]
-        r.join(run_id, 30)
-        os.unlink(os.path.join(self.dir, "state", "logs", run_id, "3.jsonl"))              # cut off: it wrote no result
+        run_id = self.die_after_the_stage(r)
         r2 = self.reopen(r, run_id)
         self.assertEqual(self.rows(r2, run_id), [("author", "succeeded"), ("review", "succeeded"), ("fix", "failed"), ("answer:fix", "succeeded"),
                                                  ("final_check", "succeeded")])

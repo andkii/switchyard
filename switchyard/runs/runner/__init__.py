@@ -502,7 +502,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             prompt = resume[1] if resume else self.stage_prompt(run, project, task, pipeline, spec)
             if resume and spec.continues and resume[1] in (CONTINUE_PROMPT, LIMITED_PROMPT):
                 # the session is older than this stage: a stage cut off before its prompt arrived would otherwise go on with the earlier stage's task
-                prompt = f"{resume[1]}\n\nThe task of this step, in case it did not reach you:\n\n{self.stage_prompt(run, project, task, pipeline, spec)}"
+                try:
+                    prompt = f"{resume[1]}\n\nThe task of this step, in case it did not reach you:\n\n{self.stage_prompt(run, project, task, pipeline, spec)}"
+                except Exception as err:         # the repeat is a help, not a need: the stage's own commits can have put the diff over its limit
+                    LOG.warn(f"the prompt of stage {name} was not built again, so its session is continued without it: {err}", run=run_id)
             allow, deny = self.role_lists(run, project, agent_name, spec.role)
             os.makedirs(self.config.server.state_dir, exist_ok=True)
             with open(settings_path, "w") as f:                    # one file per stage: stages of other runs read theirs meanwhile
