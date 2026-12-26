@@ -708,8 +708,10 @@ class ShellSelftest(Base):
                 f.write("planted\n")
         os.chmod(frozen, 0o400)
         os.chmod(locked, 0o500)
-        self.addCleanup(os.chmod, locked, 0o700)
-        names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": [locked, new, frozen, held, inside]}})
+        try:            # not a cleanup: those run after tearDown has removed the directory
+            names, skipped = selftest.probe_targets({"filesystem": {"denyRead": [], "denyWrite": [locked, new, frozen, held, inside]}})
+        finally:
+            os.chmod(locked, 0o700)
         for path in (locked, new, frozen):
             self.assertNotIn(f"write {path}", names)
             self.assertIn("cannot write", skipped[f"write {path}"])
