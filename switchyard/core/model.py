@@ -95,6 +95,7 @@ class StageSpec:
     model: str | None = None
     effort: str | None = None
     work: str | None = None        # the kind of work, one of schema.WORK_KINDS: takes model and effort from [work.<kind>] (workflow.md 5E)
+    shell: bool = False            # role "write" of a claude agent only: a Bash shell inside Claude Code's sandbox (core/sandbox.py)
 
 
 @dataclass(frozen=True)

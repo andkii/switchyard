@@ -273,6 +273,7 @@ class Stage(Model):
     model: ModelName | None = Field(None, title="Model", description="Unset means the CLI's default (or the kind of work's).")
     effort: Effort | None = Field(None, title="Effort", description="Unset means the CLI's default (or the kind of work's).")
     work: WorkKind | None = Field(None, title="Kind of work", description="Takes model and effort from [work.<kind>].")
+    shell: bool = Field(False, title="Sandboxed shell", description="A write stage of a claude agent only: the agent gets Bash inside Claude Code's sandbox, so it can run the project's code. It needs bubblewrap and socat, and a new selftest.")
 
 
 class Pipeline(Model):

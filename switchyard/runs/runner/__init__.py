@@ -34,7 +34,16 @@ from .types import Active, Refused, process_start  # noqa: F401  (Active and Ref
 from ..store import StoreError
 from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 
-PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "commits", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output")
+PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "commits", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output", "tests_note")
+# What `{tests_note}` says, without a shell and with one (docs/designs/author-loop.md L7), and what every stage with a shell is told after its prompt.
+NO_SHELL_TESTS = "You cannot run the project's tests: Switchyard does, outside your session, after your stage."
+SHELL_TESTS = ("You have a shell, so run the project's code and tests yourself while you work. Switchyard runs the tests again after your stage, "
+               "outside your session, and its run is the one that counts.")
+SHELL_NOTE = """
+
+## Your shell
+You have the Bash tool, inside a sandbox: use it to run the code and the tests while you work. It reaches no network and no login, so what needs a download or an account fails. It writes in this worktree, in temporary directories and in the repository's `.git` (not its config or hooks). `bwrap` does not work inside it. A command with a variable in front of it, or in a pipeline, may be refused: put it in a script file and run the script.
+"""
 SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 LEFT = "left"               # what a stage and its run "end" with when the server stops while the stage waits at the usage gate: nothing is written, the next start goes on (never stored)
@@ -304,10 +313,10 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return f"run time cap {pipeline.run_caps.seconds} s reached ({seconds} s)"
         return None
 
-    def role_lists(self, run, project, agent, role):
+    def role_lists(self, run, project, agent, role, shell=False):
         tools = self.config.agents[agent].roles[role]
         allow = [*tools.allow, *project.extra_allow.get(role, ())]
-        deny = [*tools.deny, *enforce.deny_rules(project.repo, run["worktree"], githost.hooks_path(project.repo) or "", self.config.server.state_dir)]
+        deny = [*tools.deny, *enforce.deny_rules(project.repo, run["worktree"], githost.hooks_path(project.repo) or "", self.config.server.state_dir, shell=shell)]
         return allow, deny
 
     def stage_prompt(self, run, project, task, pipeline, spec):
@@ -341,7 +350,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             values["design_change_note"] = ("If the design this task belongs to is wrong, or cannot be built as it is written, stop and write what must change "
                                             "under the heading `## Design change needed`: do not work around it." if run["plan_id"] else "")
         if "{test_output}" in template:
-            values["test_output"] = self.test_text(run["id"], project, pipeline, writes=spec.role == "write")
+            values["test_output"] = self.test_text(run["id"], project, pipeline, writes=spec.role == "write", shell=spec.shell)
+        values["tests_note"] = SHELL_TESTS if spec.shell else NO_SHELL_TESTS
         if "{findings}" in template:
             failed = self.tests_failing(run["id"], project, pipeline)
             found = []
@@ -359,7 +369,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 if back["changes"]:
                     values["findings"] += ("\n\nThe worktree had uncommitted changes when this run started. The owner hands them to you: commit or undo "
                                            "each of them.\n" + "\n".join(f"- {p}" for p in back["changes"]))
-        return self.laws_preamble(project) + render(template, values)
+        return self.laws_preamble(project) + render(template, values) + (SHELL_NOTE if spec.shell else "")
 
     def laws_preamble(self, project):
         if self.laws is None:
@@ -486,10 +496,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             return {"status": "failed", "output": message}
         try:
             prompt = resume[1] if resume else self.stage_prompt(run, project, task, pipeline, spec)
-            allow, deny = self.role_lists(run, project, agent_name, spec.role)
+            allow, deny = self.role_lists(run, project, agent_name, spec.role, shell=spec.shell)
             os.makedirs(self.config.server.state_dir, exist_ok=True)
+            boundary = claude.shell_sandbox(self.config, project.repo, run["worktree"], githost.hooks_path(project.repo) or "",
+                                            self.config.server.state_dir) if spec.shell else None
             with open(settings_path, "w") as f:                    # one file per stage: stages of other runs read theirs meanwhile
-                json.dump(claude.stage_settings(agent.guard_plugin, plugins), f)
+                json.dump(claude.stage_settings(agent.guard_plugin, plugins, boundary), f)
             argv = claude.stage_argv(agent.command, dataclasses.replace(spec, model=model, effort=effort), allow, deny, settings_path, session_id,
                                      resume=bool(resume))
         except Exception as err:

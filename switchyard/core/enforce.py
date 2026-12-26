@@ -99,17 +99,31 @@ def writes(entry):
     return None
 
 
-def deny_rules(repo, worktree, hooks_path, state_dir=None):
+def hook_dirs(repo, worktree, hooks_path):
+    """The hooks directory: the one absolute `core.hooksPath`, or the copy in each working tree of a relative one (githooks(5))."""
+    if hooks_path.startswith("/"):
+        return [os.path.normpath(hooks_path)]
+    return [os.path.normpath(f"{repo}/{hooks_path}"), os.path.normpath(f"{worktree}/{hooks_path}")]
+
+
+# What a shell stage is denied under `.git`. Claude Code applies `Edit` deny rules to sandboxed commands too (code.claude.com/docs/en/sandbox-reference),
+# so a rule on all of `.git/` would stop `git commit`: only the files by which git could be made to run something are denied.
+SHELL_GIT_DENIED = ("config", "config.worktree", "commondir", "hooks/**", "modules/**", "worktrees/*/commondir", "worktrees/*/gitdir",
+                    "worktrees/*/config.worktree", "worktrees/*/modules/**")
+
+
+def deny_rules(repo, worktree, hooks_path, state_dir=None, shell=False):
     """`--disallowedTools` entries every stage gets: edits under the main checkout's `.git/`, the hooks directory
     and `.claude/settings*`, in the main checkout and in the run's worktree. `//` marks an absolute path
     (research doc section 7.1). `hooks_path` is `core.hooksPath` as configured: an absolute path, or one relative
     to the root of each working tree (githooks(5)), so both trees' copies are denied. Paths are normalised (no
     trailing slash, no `..`); symlinks are the caller's to resolve, as config.parse does for `repo`. With `state_dir`, reading
-    and editing anything under it is denied too: the API token, the credentials and the store live there (workflow.md 5C)."""
+    and editing anything under it is denied too: the API token, the credentials and the store live there (workflow.md 5C).
+    With `shell` (a stage with a sandboxed shell) the rule on all of `.git/` gives way to SHELL_GIT_DENIED and the worktree's `.git` file."""
     repo, worktree = os.path.normpath(repo), os.path.normpath(worktree)
-    hooks = [os.path.normpath(hooks_path)] if hooks_path.startswith("/") else [
-        os.path.normpath(f"{repo}/{hooks_path}"), os.path.normpath(f"{worktree}/{hooks_path}")]
-    paths = [f"{repo}/.git/**", *(f"{h}/**" for h in hooks), f"{repo}/.claude/settings*", f"{worktree}/.claude/settings*"]
+    hooks = hook_dirs(repo, worktree, hooks_path)
+    git = [f"{repo}/.git/{name}" for name in SHELL_GIT_DENIED] + [f"{worktree}/.git"] if shell else [f"{repo}/.git/**"]
+    paths = [*git, *(f"{h}/**" for h in hooks), f"{repo}/.claude/settings*", f"{worktree}/.claude/settings*"]
     for path in paths:
         if "," in path:
             raise ValueError(f"a comma in {path!r} would split the rule in the comma-joined --disallowedTools")

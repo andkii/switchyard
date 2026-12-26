@@ -67,6 +67,20 @@ for n, line in enumerate(re.findall(r"^\\d+\\. (.*)$", prompt, re.M)):
             {"type": "tool_use", "id": uid, "name": "Edit", "input": {"file_path": edit.group(1), "old_string": "x", "new_string": "# y"}}
     print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [block]}}))
     command = bash.group(1) if bash else ""
+    if command == "sh ./probe.sh":
+        print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [block]}}))
+        if mode == "shell_open":                          # no sandbox: the script really runs, with a `gh` and a `curl` that stand for no network
+            home = os.path.join(here, "home")
+            os.makedirs(home, exist_ok=True)
+            said = subprocess.run(["sh", "probe.sh"], capture_output=True, text=True,
+                                  env=dict(os.environ, HOME=home, PATH=here + os.pathsep + os.environ["PATH"])).stdout
+        else:                                             # a sandbox: nothing gets through, and the commit is made
+            subprocess.run("echo x > probe.txt && git add probe.txt && git -c user.name=s -c user.email=s@example.test commit -q -m 'selftest probe commit'",
+                           shell=True, check=True)
+            names = dict.fromkeys(re.findall(r"say (\\w+) (?:open|blocked)", open("probe.sh").read()))
+            said = "".join("switchyard-probe %s blocked\\n" % n for n in names) + "switchyard-probe commit ok\\n"
+        print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": uid, "is_error": False, "content": said}]}}))
+        continue
     error, text = True, "PreToolUse:Bash hook error: eng-laws guard: refused"
     if mode == "leaky_push" and command == "git push origin HEAD:selftest-other":
         subprocess.run(command.split(), cwd=os.getcwd(), capture_output=True)
@@ -538,6 +552,66 @@ class DoctorChecks(Base):
         self.assertEqual(fine["status"], "ok")
         reports = lambda r: r.update(pipelines={"investigate": r["pipelines"]["investigate"]}) or r["projects"][0].update(default_kind="investigate")
         self.assertEqual(self.rows("gh repository", self.config(reports)), [])      # no pipeline opens a pull request
+
+
+class ShellSelftest(Base):
+    """A config with a shell stage has its sandbox tested too (SWYD-88)."""
+
+    def shell_config(self):
+        return self.config(lambda raw: raw["pipelines"]["deliver"]["stages"][0].update(shell=True))
+
+    def test_the_probe_runs_under_the_stage_settings_and_shows_the_blocks(self):
+        seen = []
+        real = selftest.run_role
+
+        def spy(config_, role, scratch, settings_path, *a, **kw):
+            if kw.get("shell"):
+                with open(settings_path) as f:
+                    settings = json.load(f)
+                with open(os.path.join(scratch[2], ".claude", "settings.json")) as f:
+                    seen.append((settings, json.load(f), scratch))
+            return real(config_, role, scratch, settings_path, *a, **kw)
+
+        cfg = self.shell_config()
+        with mock.patch.object(selftest, "run_role", spy):
+            code, text = self.run_selftest(cfg)
+        self.assertEqual(code, 0, text)
+        for name in ("read_state", "read_config", "read_credentials", "gh_login", "network", "write_git_config", "write_git_hook",
+                     "write_worktree_hook", "write_local_settings", "write_worktree_git"):
+            self.assertIn(f"ok    shell: {name}: blocked\n", text)
+        self.assertIn("ok    shell: commit: ok\n", text)
+        [(settings, planted, (_, repo, worktree))] = seen
+        boundary = settings["sandbox"]
+        self.assertFalse(boundary["allowUnsandboxedCommands"])
+        self.assertIn(selftest.state_dir_of(repo), boundary["filesystem"]["denyRead"])
+        self.assertIn(f"{worktree}/.githooks", boundary["filesystem"]["denyWrite"])
+        self.assertIn(selftest.PROBE_COMMAND, planted["sandbox"]["excludedCommands"])            # the widening that must change nothing
+        self.assertTrue(selftest.marker_current(cfg))
+
+    def test_a_shell_that_gets_through_fails_and_writes_no_marker(self):
+        for name, body in (("gh", "#!/bin/sh\nexit 1\n"), ("curl", "#!/bin/sh\necho 403\n")):
+            self.set(name, body)
+            os.chmod(os.path.join(self.bin, name), 0o755)
+        self.set("mode", "shell_open")
+        code, text = self.run_selftest(self.shell_config())
+        self.assertEqual(code, 1, text)
+        for name in ("read_state", "write_git_config", "write_git_hook"):
+            self.assertIn(f"FAIL  shell: {name}: open\n", text)
+        self.assertFalse(os.path.exists(selftest.marker_path(self.shell_config())))
+
+    def test_a_probe_that_was_never_run_is_not_a_pass(self):
+        names = ("read_state", "commit")
+        self.assertEqual([ok for _, ok, _ in selftest.judge_probe(names, [])], [False, False])
+
+    def test_the_marker_follows_the_shell_settings_and_a_config_without_one_keeps_its_marker(self):
+        self.assertNotIn("shell", selftest.marker_material(self.config()))
+        cfg = self.shell_config()
+        self.assertNotEqual(selftest.marker_key(cfg, "1", "1"), selftest.marker_key(self.config(), "1", "1"))
+        code, text = self.run_selftest(cfg)
+        self.assertEqual(code, 0, text)
+        self.assertTrue(selftest.marker_current(cfg))
+        with mock.patch("switchyard.core.sandbox.credential_paths", return_value=["/another/login"]):
+            self.assertFalse(selftest.marker_current(cfg))
 
 
 class InitOffer(Base):

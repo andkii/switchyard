@@ -3,6 +3,7 @@
 Design: docs/designs/switchyard.md section 6.1. Keys the design defines for later phases are accepted
 but their values are not yet validated; any other key is an error, so a typo does not pass silently.
 """
+import dataclasses
 import os
 import re
 import tomllib
@@ -33,6 +34,7 @@ SECTIONS = {
 }
 DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
+SHELL_AGENT = "claude"             # the one whose driver can give a stage a sandboxed shell (StageSpec.shell)
 PIPELINE_NAME = re.compile(schema.NAME_PATTERN)
 
 
@@ -83,6 +85,7 @@ class Config:
     rubrics: dict = field(default_factory=dict)       # {name: Rubric}
     workflows: dict = field(default_factory=dict)     # {kind: Workflow}
     retention: Retention = Retention()
+    path: str | None = None        # the file it was read from, when it was read from one: a shell stage is denied its directory
 
 
 def check_keys(where, table, allowed):
@@ -229,6 +232,10 @@ def parse_pipelines(raw, agents):
         for spec in specs:
             if spec.name == FINDINGS_FIX:
                 raise ConfigError(f"{where}.stages {spec.name!r}: this name is the stage a sent-back run adds; choose another")
+            if spec.shell and spec.role != "write":
+                raise ConfigError(f"{where}.stages {spec.name!r}.shell: only a write stage may have a shell")
+            if spec.shell and spec.agent not in ("author", SHELL_AGENT):
+                raise ConfigError(f"{where}.stages {spec.name!r}.shell: only the {SHELL_AGENT} driver has a sandboxed shell, not {spec.agent!r}")
             if spec.agent != "author" and spec.agent not in ARGV_AGENTS:
                 raise ConfigError(f"{where}.stages {spec.name!r}.agent {spec.agent!r} has a driver without argv: it runs no stages yet")
             if spec.agent != "author" and spec.agent not in agents:
@@ -328,6 +335,8 @@ def check_pipelines_against_projects(projects, pipelines, agents):
                 if spec.agent != "author":
                     continue
                 where = f"[pipelines.{kind}] stage {spec.name!r} (agent \"author\") for project {project.id!r}"
+                if spec.shell and project.author != SHELL_AGENT:
+                    raise ConfigError(f"{where}: shell: only the {SHELL_AGENT} driver has a sandboxed shell, not {project.author!r}")
                 if project.author not in ARGV_AGENTS:
                     raise ConfigError(f"{where}: author {project.author!r} has a driver without argv: it runs no stages yet")
                 if spec.role not in agents[project.author].roles:
@@ -427,7 +436,7 @@ def load_layers(path):
 def load(path):
     file_raw, overlay, merged = load_layers(path)
     try:
-        return parse(merged)
+        return dataclasses.replace(parse(merged), path=os.path.abspath(path))
     except Incomplete:
         raise
     except ConfigError as err:

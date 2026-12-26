@@ -12,7 +12,8 @@ import time
 from dataclasses import dataclass
 from typing import IO, Callable
 
-from ...core import enforce, logs
+from ...configuration.config import DEFAULT_PATH
+from ...core import enforce, logs, sandbox
 from ...core.model import HandSession, UsageReading
 
 LOG = logs.logger("collector")          # session_activity is read by the collector
@@ -375,13 +376,20 @@ def resolved_plugins(agent_plugins, row_plugins=None):
     return {**agent_plugins, **(row_plugins or {})}
 
 
-def stage_settings(guard_plugin, plugins):
+def stage_settings(guard_plugin, plugins, sandbox=None):
     """The `--settings` file's content: the guard plugin on, and the agent's `plugins` map, so the guard does not
-    depend on where the owner enabled it (research doc section 7.1)."""
+    depend on where the owner enabled it (research doc section 7.1). `sandbox` is the block of a stage with a shell
+    (core/sandbox.settings)."""
     enabled = dict(plugins)
     if guard_plugin:
         enabled[guard_plugin] = True
-    return {"enabledPlugins": enabled}
+    return {"enabledPlugins": enabled, **({"sandbox": sandbox} if sandbox else {})}
+
+
+def shell_sandbox(config, repo, worktree, hooks_path, state_dir):
+    """The `sandbox` block of a stage with a shell, for `config`: what a run's stage and the selftest both give the CLI."""
+    directories = sandbox.config_paths(config.path, DEFAULT_PATH, [p.repo for p in config.projects])
+    return sandbox.settings(repo, worktree, hooks_path, state_dir, directories)
 
 
 def stage_argv(command, spec, allow, deny, settings_path, session_id, resume=False):

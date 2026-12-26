@@ -99,6 +99,11 @@ def fetch_origin(repo):
     git(repo, "fetch", "origin")
 
 
+def remote_urls(repo, remote="origin"):
+    """Every URL of `remote` that git would fetch from or push to, `insteadOf` rewrites applied."""
+    return [url for which in ((), ("--push",)) for url in git(repo, "remote", "get-url", "--all", *which, remote).stdout.splitlines() if url]
+
+
 def rev(repo, ref):
     return git(repo, "rev-parse", "--verify", "-q", ref).stdout.strip()
 

@@ -14,7 +14,7 @@ from dataclasses import asdict
 from typing import Any
 
 from ...agents.drivers import claude
-from ...core import logs
+from ...core import logs, sandbox
 from ...integrations import githost, tracker
 from ..store import PR_OUTCOMES, ActiveRun
 from . import sent_back
@@ -269,6 +269,7 @@ class Gates(RunnerBase):
             githost.fetch_origin(project.repo)
         except githost.GitHostError as err:
             raise Refused("fetch", str(err)) from None
+        self.gate_shell_remote(project, pipeline)
         if pipeline.opens_pr:                  # before the worktree and any agent: the push step would fail after all the work
             problem = githost.read_problem(project.repo, self.gh)
             if problem:
@@ -311,6 +312,20 @@ class Gates(RunnerBase):
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author, run_id)
         return self.store.require_run(run_id)
+
+    def gate_shell_remote(self, project, pipeline, key=None):
+        """A shell with no network and no login still pushes to a remote that is a directory it can write (docs/designs/author-loop.md 6.1
+        row 3), so a pipeline with a shell stage is refused for such a repository."""
+        if not any(spec.shell for spec in pipeline.stages):
+            return
+        try:
+            urls = githost.remote_urls(project.repo)
+        except githost.GitHostError as err:
+            raise Refused("shell_remote", f"the remote could not be read: {err}", key) from None
+        found = sandbox.writable_remote(urls, project.repo, sandbox.writable_roots(project.repo, project.worktree_dir))
+        if found:
+            raise Refused("shell_remote", f"the remote of {project.repo} is the local path {found[0]!r}, and the sandboxed shell of a stage can write "
+                                          f"{found[1]}: it could push there. Move the remote out of that directory, or run a pipeline with no shell", key)
 
     def gate_slot(self, author):
         """What may not be so when a run of `author` is claimed; asked under `lock`, which the claim is made under."""
@@ -403,12 +418,14 @@ class Gates(RunnerBase):
             phase = next((p for p in workflow.phases if p.name == "implement"), None) if workflow else None
             if phase is None:
                 raise Refused("pipeline", f"the workflow of {flow['kind']!r} has no implement phase in the config", task.key)
-        if sent_back.derive(self.gate_pipeline(project, task, phase)) is None:
+        derived = sent_back.derive(self.gate_pipeline(project, task, phase))
+        if derived is None:
             raise Refused("pipeline", f"{task.key} cannot be sent back: its pipeline makes no pull request or has no write stage that runs on findings", task.key)
         try:
             githost.fetch_origin(project.repo)
         except githost.GitHostError as err:
             raise Refused("fetch", str(err), task.key) from None
+        self.gate_shell_remote(project, derived, task.key)
         try:
             prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
         except githost.GitHostError as err:

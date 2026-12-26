@@ -1,6 +1,6 @@
 # One author session that writes, tests and fixes (SWYD-82)
 
-A second pipeline, to be compared with `deliver`: the author gets a shell, so it can run code while it writes, and the findings of the review go back to the same session. Nothing here is built. The owner approves this document first.
+A second pipeline, to be compared with `deliver`: the author gets a shell, so it can run code while it writes, and the findings of the review go back to the same session. The owner approved this document on 2026-12-25. Built: S2 of section 8 (`shell`, its sandbox and the selftest; `switchyard.md` section 10 says what the code does). Section 1 describes the code before that.
 
 Read with: `docs/designs/switchyard.md` S§7.2 (stages) and S§10 (enforcement), `docs/designs/test-step.md`, `docs/designs/send-back.md`.
 
