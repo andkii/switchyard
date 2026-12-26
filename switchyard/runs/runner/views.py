@@ -171,10 +171,11 @@ class RunViews(RunnerBase):
 
     def pilot(self, run, events):
         """The pilot measures of one run (workflow.md 5D.5): how it started, what the owner had to do, and how long review took."""
-        closed = next((e["data"] for e in events if e["kind"] == "pr_closed"), None)
+        last = next((e for e in reversed(events) if e["kind"] == "pr_closed"), None)     # a merge may follow a closed pull request
+        closed = last["data"] if last else None
         review = None
-        if closed and run["ended_at"] and run["id"] not in self.store.superseded_runs():        # one wait for the merge, counted on the newest run
-            at = next((e["at"] for e in events if e["kind"] == "pr_closed"), None)       # when the observer saw it
+        if last and closed and run["ended_at"] and run["id"] not in self.store.superseded_runs():        # one wait for the merge, counted on the newest run
+            at = last["at"]       # when the observer saw it
             try:                          # the PR's own merge or close time, when it was written: the observer may have been down or slow
                 at = int(datetime.datetime.fromisoformat(closed["at"].replace("Z", "+00:00")).timestamp())
             except (ValueError, AttributeError, KeyError) as err:       # W§5D.5: the observed time stands
@@ -195,17 +196,16 @@ class RunViews(RunnerBase):
         return {"runs": len(runs), "review_ready": sum(1 for r in runs if r["outcome"] == "review_ready"), "crossings": sum(latest.values())}
 
     def merged_tasks(self):
-        """{"<project>/<ref>": true} for each task whose newest run with a pull request has a merged one that the observer saw
-        (workflow.md 5D.7): the page shows Mark done for these."""
+        """{"<project>/<ref>": true} for each task whose newest run has a merged pull request that the observer saw, whether Switchyard or the
+        owner opened it (workflow.md 5D.7): the page shows Mark done for these, and counts such a piece of a design as merged."""
         out = {}
         closed = {e["run_id"] for e in self.store.events(kind="pr_closed") if e["data"].get("state") == "MERGED"}
-        opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
         seen = set()
         for run in reversed(self.store.runs()):
             key = (run["project"], run["task_ref"])
             if key in seen:
                 continue
             seen.add(key)                       # the newest run decides: a newer run without a PR (the task is being worked on) hides the button
-            if run["id"] in opened and run["id"] in closed:
+            if run["id"] in closed:
                 out[f"{key[0]}/{key[1]}"] = True
         return out

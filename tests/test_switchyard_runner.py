@@ -2525,6 +2525,12 @@ class MarkDone(Base):
         self.assertEqual(self.post(port, path)[0], 200)
         self.assertFalse(any("done" in t.path for t in __import__("switchyard.agents.mcp", fromlist=["TOOLS"]).TOOLS))
 
+    def test_a_merge_of_a_pull_request_switchyard_did_not_open_can_be_marked_done(self):
+        r = self.setup_run(with_pr=False)
+        r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, "r1")
+        self.assertEqual(r.merged_tasks(), {"ex/1": True})
+        self.assertEqual(r.mark_done("ex", "1"), {"done": "1", "pr": 7})
+
     def test_the_page_state_lists_merged_tasks_and_the_pilot_totals(self):
         r = self.setup_run()
         self.assertEqual(r.merged_tasks(), {})

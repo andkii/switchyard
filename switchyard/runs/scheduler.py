@@ -226,7 +226,13 @@ class Scheduler:
 
     def observe_prs(self, now):
         _, pr_runs = self.awaiting_runs(now)
-        due = sorted((r for r in pr_runs if now - self.observed.get(r["id"], 0) >= OBSERVE_EVERY_S), key=lambda r: self.observed.get(r["id"], 0))
+        # also the branches of a design's children that no seen merge covers: the owner may open and merge a pull request Switchyard did not (6.3)
+        waited = {(r["project"], r["branch"]) for r in pr_runs}
+        children = [r for row in self.store.workflows(active_only=True) if row["state"] == "implementing"
+                    for r in self.runner.workflows.unmerged_child_runs(row) if (r["project"], r["branch"]) not in waited]
+        child_ids = {r["id"] for r in children}
+        due = sorted((r for r in pr_runs + children if now - self.observed.get(r["id"], 0) >= OBSERVE_EVERY_S),
+                     key=lambda r: self.observed.get(r["id"], 0))
         errors = []
         for run in due[:OBSERVE_PER_TICK]:
             self.observed[run["id"]] = now
@@ -238,17 +244,19 @@ class Scheduler:
             except githost.GitHostError as err:
                 errors.append(f"{run['id'][:8]}: {err}")
                 continue
-            if prs and not any(p.get("state") == "OPEN" for p in prs):
-                merged = any(p.get("state") == "MERGED" or p.get("mergedAt") for p in prs)
+            merged_prs = [p for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
+            if run["id"] in child_ids:
+                # only a merge into the default branch is written: after anything else the owner may still merge one from this branch
+                merged_prs = [p for p in merged_prs if p.get("baseRefName") == project.default_branch]
+                if merged_prs:
+                    self.record_closed(run, {"state": "MERGED", "at": max(p.get("mergedAt") or "" for p in merged_prs), "base": project.default_branch},
+                                       told=set())       # a run that was told of an earlier, closed pull request is told of the merge too
+            elif prs and not any(p.get("state") == "OPEN" for p in prs):
                 at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
-                bases = [p.get("baseRefName") for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
+                bases = [p.get("baseRefName") for p in merged_prs]
                 base = project.default_branch if project.default_branch in bases else next(iter(bases), None)
-                data = {"state": "MERGED" if merged else "CLOSED", "at": at, "base": base}
-                told = {e["run_id"] for e in self.store.events(kind="pr_closed")}
-                with self.store.transaction():          # every ended run of the branch, all or none: the one looked at is not looked at again (B9)
-                    for other in self.store.runs_of_branch(run["project"], run["branch"]):
-                        if other["ended_at"] and other["id"] not in told:
-                            self.store.event("pr_closed", data, other["id"])
+                data = {"state": "MERGED" if merged_prs else "CLOSED", "at": at, "base": base}
+                self.record_closed(run, data, told={e["run_id"] for e in self.store.events(kind="pr_closed")})
         if not due:                 # nothing was looked at this tick: the last answer stands
             return
         self.observer_error = "; ".join(errors) or None
@@ -256,6 +264,13 @@ class Scheduler:
             self.observer_failing = False
         elif not self.observer_failing:                 # stays False until the event is stored: a failed write is tried again
             self.observer_failing = self.store.failure("git_error", {"what": "pr observer", "error": self.observer_error})
+
+    def record_closed(self, run, data, told):
+        """`pr_closed` on every ended run of the run's branch that is not in `told`."""
+        with self.store.transaction():          # every ended run of the branch, all or none: the one looked at is not looked at again (B9)
+            for other in self.store.runs_of_branch(run["project"], run["branch"]):
+                if other["ended_at"] and other["id"] not in told:
+                    self.store.event("pr_closed", data, other["id"])
 
     def ready_workflows(self, now):
         """A workflow whose last open child was merged by the owner becomes `ready` (workflow.md 6.3): no run ends then, so nothing else asks."""

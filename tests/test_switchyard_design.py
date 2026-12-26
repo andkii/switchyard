@@ -912,6 +912,63 @@ class Children(DesignBase):
                     sched.ready_workflows(0)
                     self.assertEqual(self.r.store.workflow(wid)["state"], "ready")
 
+    def unpushed_runs(self, *outcomes):
+        """A workflow with the design merged whose S1 and then S2 ended with `outcomes`, rows only and with no pull request of Switchyard's:
+        (workflow id, the runs' ids)."""
+        wid, _ = self.approved()
+        self.merged_design()
+        kids = {c["plan_id"]: c for c in self.r.store.children_of(wid)}
+        ids = []
+        for plan_id, outcome in zip(("S1", "S2"), outcomes):
+            ids.append(str(uuid.uuid4()))
+            self.r.store.start_run(ids[-1], "ex", kids[plan_id]["task_ref"], {}, "claude", "/w", "agent/" + ids[-1], "base", workflow_id=wid, plan_id=plan_id)
+            self.r.store.end_run(ids[-1], outcome)
+        return wid, ids
+
+    def test_a_merge_of_a_pull_request_switchyard_did_not_open_makes_capped_and_failed_children_count(self):
+        wid, ids = self.unpushed_runs("capped", "failed")
+        sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+        closed = lambda: [e["data"]["base"] for i in ids for e in self.r.store.events(i, "pr_closed")]
+
+        def tick(at, *prs):
+            with open(os.path.join(self.bin, "prs.json"), "w") as f:
+                json.dump([{"number": 8, "state": s, "mergedAt": "x" if s == "MERGED" else None, "baseRefName": b} for s, b in prs], f)
+            sched.observe_prs(at)
+            sched.ready_workflows(at)
+        now = time.time()
+        for step, prs in enumerate(([], [("OPEN", "main")], [("CLOSED", "main")], [("MERGED", "elsewhere")])):       # nothing of these is final
+            tick(now + step * scheduler.OBSERVE_EVERY_S, *prs)
+            self.assertEqual((closed(), self.state(wid)["state"]), ([], "implementing"), prs)
+        tick(now + 10 * scheduler.OBSERVE_EVERY_S, ("MERGED", "main"))
+        self.assertEqual((closed(), self.state(wid)["state"]), (["main", "main"], "ready"))
+        merged = self.r.merged_tasks()
+        for child in self.r.store.children_of(wid):
+            self.assertTrue(merged.get(f"ex/{child['task_ref']}"), child["plan_id"])         # the page says so too
+
+    def test_a_merge_is_seen_after_switchyards_own_pull_request_of_the_child_was_closed(self):
+        wid, ids = self.unpushed_runs("checks_failed", "review_ready")
+        self.r.store.event("pr_created", {"url": "u"}, ids[0])
+        self.r.store.event("pr_closed", {"state": "CLOSED", "at": "x", "base": None}, ids[0])
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": "CLOSED", "baseRefName": "main"}, {"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}], f)
+        sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+        sched.observe_prs(time.time())
+        sched.ready_workflows(0)
+        self.assertEqual(self.state(wid)["state"], "ready")
+        self.assertEqual(self.r.pilot(self.r.store.run(ids[0]), self.r.store.events(ids[0]))["pr"], "MERGED")
+
+    def test_a_child_can_start_after_the_owner_merged_the_branch_of_a_failed_dependency(self):
+        wid, _ = self.unpushed_runs("failed")
+        with self.assertRaisesRegex(workflow.WorkflowError, "has no merged pull request yet"):
+            self.flows.run_child(wid, "S2")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 8, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}], f)
+        with self.assertRaisesRegex(workflow.WorkflowError, "its own pull request is already merged"):
+            self.flows.run_child(wid, "S1")
+        out = self.flows.run_child(wid, "S2")
+        self.r.join(out["run_id"], 60)
+        self.assertEqual(self.r.store.run(out["run_id"])["plan_id"], "S2")
+
     def two_ended_children(self, outcome):
         """A workflow whose S1 run ended with `outcome` and whose S2 run is active, rows only: (workflow id, S1's run id, S2's)."""
         self.r.store.db.execute("UPDATE workflows SET ended_at = 1, state = 'stopped' WHERE ended_at IS NULL")

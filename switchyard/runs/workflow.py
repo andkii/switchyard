@@ -11,7 +11,7 @@ from typing import Any
 from ..core import logs
 from ..integrations import githost, tracker
 from . import plan
-from .store import PR_OUTCOMES, ActiveRun, StoreError
+from .store import ActiveRun, StoreError
 
 LOG = logs.logger("workflow")
 
@@ -422,10 +422,10 @@ class Workflows:
             raise WorkflowError(f"the design pull request could not be read: {err}", 502) from None
 
     def child_merged(self, project, child):
-        """Whether a run of this child (a `review_ready`, `checks_failed` or `capped` one: each pushes a pull request) has a pull request merged into
-        the default branch."""
+        """Whether a run of this child has a pull request merged into the default branch. Every run counts, however it ended: the owner can open the
+        pull request of one that pushed nothing."""
         for run in self.store.runs_of(project.id, child["task_ref"]):
-            if run["plan_id"] == child["plan_id"] and run["workflow_id"] == child["workflow_id"] and run["outcome"] in PR_OUTCOMES:
+            if run["plan_id"] == child["plan_id"] and run["workflow_id"] == child["workflow_id"]:
                 try:
                     if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
                            for p in githost.prs_of_branch(project.repo, run["branch"], self.runner.gh)):
@@ -498,8 +498,8 @@ class Workflows:
 
     def check_ready(self, row, run_id=None):
         """`implementing` to `ready` when every child that is not dropped is done (6.3): its newest run ended `review_ready`, or its newest run has
-        ended and the pull request of one of its runs was seen merged into the default branch (a `checks_failed` or `capped` run the owner merged:
-        `run_child` refuses to run that child again). Asked at the end of a child run and at every scheduler tick, from the store only."""
+        ended and the pull request of one of its runs was seen merged into the default branch (a run the owner merged, whoever opened the pull
+        request: `run_child` refuses to run that child again). Asked at the end of a child run and at every scheduler tick, from the store only."""
         if self.get(row["id"])["state"] != "implementing":
             return
         children = [c for c in self.store.children_of(row["id"]) if not c["dropped_at"]]
@@ -524,6 +524,22 @@ class Workflows:
         """Whether the observer saw the run's pull request merged into the default branch (`pr_closed`; one written before it had `base` does not
         say so)."""
         return any(e["data"].get("state") == "MERGED" and e["data"].get("base") == project.default_branch for e in self.store.events(run_id, "pr_closed"))
+
+    def unmerged_child_runs(self, row):
+        """The runs whose branches the observer watches for a merge: of each child that is not dropped and has no run seen merged, the newest ended
+        run of every branch. With or without a pull request that Switchyard opened (6.3)."""
+        project = self.runner.projects.get(row["project"])
+        if project is None:
+            return []
+        out = []
+        for child in self.store.children_of(row["id"]):
+            if child["dropped_at"] or not child["task_ref"]:
+                continue
+            runs = [r for r in self.store.runs_of(row["project"], child["task_ref"])
+                    if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"] and r["ended_at"]]
+            if not any(self.seen_merged(r["id"], project) for r in runs):
+                out.extend({r["branch"]: r for r in reversed(runs)}.values())         # `runs_of` is newest first
+        return out
 
     def design_changes(self, row):
         """The texts of the `design_change` outcomes since the workflow entered `rework`, oldest first."""

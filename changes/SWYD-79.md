@@ -1,0 +1,1 @@
+- A design no longer stays "implementing" when you opened and merged the pull request of a piece's run yourself (a run that ended `capped`, `failed` or `stopped` and pushed nothing, for example). The scheduler now looks for a merge on the branch of every piece it has not yet seen merged, and such a piece also shows as merged, unblocks the pieces after it and offers Mark done.
