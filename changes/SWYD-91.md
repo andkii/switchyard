@@ -1,1 +1,1 @@
-- A finished run whose open pull request has failing checks says so, with their names, in Needs you and in the run view, and its Send back field starts with those names. Nothing is sent until you press Send back.
+- A finished run whose open pull request has failing checks says so, with their names, in Needs you and in the run view, and its Send back field starts with those names. The run view offers Send back with the warning, for a run already marked Reviewed too. Nothing is sent until you press Send back.

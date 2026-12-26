@@ -8,7 +8,11 @@ const drafts = new Map();
 
 /** @param {string} id */
 function draftOf(id) {
-  if (!drafts.has(id)) drafts.set(id, {open: false, text: "", filled: "", refusal: "", changes: [], busy: false, paint: () => {}});
+  if (!drafts.has(id)) {
+    // Needs you and the drawer can each have a form of one run: `views` holds the newest of each place, and `paint` draws them all
+    const views = new Map();
+    drafts.set(id, {open: false, text: "", filled: "", refusal: "", changes: [], busy: false, views, paint: () => views.forEach(view => view())});
+  }
   return drafts.get(id);
 }
 
@@ -31,10 +35,11 @@ export function keepProposal(id, text, refusal, changes) {
 
 /**
  * The parts of an ended run's row: `button` goes beside Reviewed, `form` under the row. A pipeline that cannot run a send-back has the reason in place
- * of the button and no form; a run that is not one to send back has neither.
+ * of the button and no form; a run that is not one to send back has neither. `open` is whether the field is shown.
  * @param {Run} run
+ * @param {"needs" | "drawer"} [place] where the parts go
  */
-export function sendBack(run) {
+export function sendBack(run, place = "needs") {
   if (!run.send_back) return {button: null, form: null};
   if (run.send_back.why_not) return {button: el("span", {class: "muted"}, `cannot be sent back: ${run.send_back.why_not}`), form: null};
   const draft = draftOf(run.id);
@@ -61,15 +66,18 @@ export function sendBack(run) {
       Object.assign(draft, {refusal: err.message, changes: (err.body && err.body.changes) || []});
     }
     draft.busy = false;
-    draft.paint();                   // the newest form of this run: the panel may have been drawn again meanwhile
+    draft.paint();                   // the newest forms of this run: the panel or the drawer may have been drawn again meanwhile
   };
   const area = el("textarea", {rows: "4", maxlength: "20000", "aria-label": "Findings", placeholder: "What is wrong: the findings for the new run", "data-run": run.id,
                                "data-draft": "",          // `paint` gives it its text: a redraw of Needs you does not put the old field's back
-                               oninput: () => { draft.text = area.value; }});
+                               oninput: () => {          // the other place's field shows it too: its button sends the draft
+                                 draft.text = area.value;
+                                 draft.views.forEach((view, at) => { if (at !== place) view(); });
+                               }});
   const send = el("button", {type: "button", onclick: () => submit(false)}, "Send back");
   const said = el("div");
   const form = el("div", {class: "answer"}, area, send, said);
-  draft.paint = () => {
+  draft.views.set(place, () => {
     form.hidden = !draft.open;
     area.value = draft.text;
     area.readOnly = draft.busy;      // what is typed while the request is out would be lost when it succeeds
@@ -78,11 +86,11 @@ export function sendBack(run) {
       ...(draft.changes.length ? [el("ul", null, ...draft.changes.map(path => el("li", null, path))),
                                   el("button", {type: "button", title: "The new run is told these paths and commits or undoes each", onclick: () => submit(true)},
                                      "Send back and hand these changes to the agent")] : []));
-  };
+  });
   draft.paint();
   const button = el("button", {type: "button", title: "Start a new run on the same branch with your findings",
                                onclick: () => { draft.open = !draft.open; draft.paint(); if (draft.open) area.focus(); }}, "Send back");
-  return {button, form};
+  return {button, form, open: draft.open};
 }
 
 /**

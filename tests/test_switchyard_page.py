@@ -442,6 +442,88 @@ class SendBackOnThePage(unittest.TestCase):
         """)
         self.assertEqual(out, [["CI fails on the pull request: unit"]] * 3)
 
+    DRAWER = r"""
+        const boxes = {};
+        document.getElementById = id => boxes[id] ||= new N("div");
+        document.body = new N("body");
+        N.prototype.focus = function () { document.activeElement = this; };
+        N.prototype.setSelectionRange = function (from, to) { Object.assign(this, {selectionStart: from, selectionEnd: to}); };
+        const body = document.getElementById("drawer-body");
+        body.querySelector = selector => all(body, "textarea").find(a => (a.dataset.draft !== undefined) === (selector === "textarea[data-draft]")) || null;
+        const detail = {id: "r1", project: "ex", task_ref: "1", key: "EX-1", title: "T", status: "ended", outcome: "review_ready", reviewed: true, pr_url: null,
+          stage: null, turns: 1, seconds: 2, run_caps: null, figures: null, stages: [], events: [], chain: [], sent_back_from: null, send_back: {why_not: null},
+          failing_checks: ["unit", "lint"], task: {url: "https://tracker.example/EX-1", brief: "", criteria: []}};
+        const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done)); };
+        const buttons = () => all(body, "button").filter(b => b.textContent === "Send back");          // the one that opens the field, then the field's own
+        const field = () => all(body, "textarea")[0];
+        """
+
+    def run_drawer(self, body):
+        return self.run_page(f'const {{openRun, refreshRunDetail}} = await import("{os.path.abspath(os.path.join(JS, "runs.js"))}");' + self.DRAWER + body)
+
+    def test_the_drawer_of_a_reviewed_run_with_failing_checks_offers_send_back_and_sends_only_on_the_press(self):
+        out = self.run_drawer("""
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            buttons()[0].on.click();
+            const filled = field().value, before = sent.length;
+            field().value = filled + "\\nAlso the docs";
+            field().on.input();
+            replies.push([200, {run_id: "n"}]);
+            await buttons()[1].on.click();
+            console.log(JSON.stringify([filled, before, sent.slice(before)]));
+        """)
+        filled = "CI fails on the pull request. Fix these failing checks:\n- unit\n- lint"
+        self.assertEqual(out, [filled, 1, [["/api/runs/r1/send_back", {"text": filled + "\nAlso the docs", "keep_changes": False}]]])
+
+    def test_the_drawer_has_no_send_back_without_the_warning(self):
+        out = self.run_drawer("""
+            const shown = [];
+            for (const change of [{failing_checks: []}, {send_back: null}, {send_back: {why_not: "no such stage"}}]) {
+              replies.push([200, {...detail, ...change}]);
+              openRun("r1");
+              await settle();
+              shown.push([buttons().length, all(body, "textarea").length, body.textContent.includes("cannot be sent back: no such stage")]);
+            }
+            console.log(JSON.stringify(shown));
+        """)
+        self.assertEqual(out, [[0, 0, False], [0, 0, False], [0, 0, True]])
+
+    def test_a_refresh_of_the_drawer_keeps_the_field_its_text_and_the_cursor(self):
+        out = self.run_drawer("""
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            buttons()[0].on.click();
+            const old = field();
+            old.value = "Half typed";
+            old.on.input();
+            old.setSelectionRange(2, 4);
+            replies.push([200, {...detail, failing_checks: []}]);          // the checks pass while the owner writes
+            await refreshRunDetail();
+            const again = field();
+            console.log(JSON.stringify([again !== old, again.value, document.activeElement === again, again.selectionStart, again.selectionEnd, buttons().length]));
+        """)
+        self.assertEqual(out, [True, "Half typed", True, 2, 4, 2])
+
+    def test_the_fields_of_needs_you_and_the_drawer_show_the_same_text(self):
+        out = self.run_page("""
+            const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
+            const needs = sendBack(run), drawer = sendBack(run, "drawer");
+            const [one, other] = [needs, drawer].map(back => all(back.form, "textarea")[0]);
+            drawer.button.on.click();
+            other.value = "From the drawer";
+            other.on.input();
+            const typed = [one.value, needs.form.hidden];
+            replies.push([409, {refused: "usage", message: "over the ceiling"}]);
+            await press(drawer.form, "Send back");
+            console.log(JSON.stringify([typed, needs.form.textContent, drawer.form.textContent]));
+        """)
+        self.assertEqual(out[0], ["From the drawer", False])
+        self.assertIn("over the ceiling", out[1])
+        self.assertIn("over the ceiling", out[2])
+
     def test_needs_you_puts_it_beside_reviewed_and_the_drawer_has_the_lines(self):
         needs = modules()["needs"]
         self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run

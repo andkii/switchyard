@@ -4,7 +4,7 @@ import {el, empty, fold, lamp, link, mmss, placeTip, replaceKeepingFocus, row} f
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
 import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, rowBadges, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
-import {sentBackNodes} from "./sendback.js";
+import {sendBack, sentBackNodes} from "./sendback.js";
 import {now, projectPrefix, show, state} from "./state.js";
 import {openTranscript} from "./transcript.js";
 
@@ -176,6 +176,9 @@ function runDetailNodes(d) {
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
   const checks = failingChecks(d);
   if (checks) nodes.push(checks);
+  // Send back goes with the warning, for a run already marked Reviewed too; an open field stays when the checks pass meanwhile
+  const back = sendBack(d, "drawer");
+  if (back.button && (checks || back.open)) nodes.push(el("p", null, back.button), back.form);
   nodes.push(...sentBackNodes(d, openRun));
   const where = positionText(d.position, d.resumed);
   if (where) nodes.push(el("p", {class: "muted"}, where));
@@ -223,11 +226,16 @@ export async function refreshRunDetail() {
     const nodes = runDetailNodes(await api("/api/runs/" + encodeURIComponent(open.id)));
     if (state.runDetail === open && seq === state.drawerSeq) {
       const body = document.getElementById("drawer-body");
-      const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
+      const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
       const typed = answer ? answer.value : "";
+      // the send-back field has its draft's text already; only the focus and the selection are carried over
+      const draft = /** @type {HTMLTextAreaElement | null} */ (body.querySelector("textarea[data-draft]"));
+      const held = draft && document.activeElement === draft ? [draft.selectionStart, draft.selectionEnd] : null;
       body.replaceChildren(...nodes.filter(n => n != null && n !== false));
-      const box = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
+      const box = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
       if (box && typed) box.value = typed;                  // a half-written answer survives the refresh
+      const again = held && /** @type {HTMLTextAreaElement | null} */ (body.querySelector("textarea[data-draft]"));
+      if (again) { again.focus(); again.setSelectionRange(held[0], held[1]); }
     }
   } catch (err) { /* the next change tries again */ }
 }
