@@ -20,7 +20,7 @@ export function renderNeeds(st) {
   const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length + st.events.count;     // errors belong to no project: the filter does not hide them
   document.getElementById("n-needs").textContent = total;
   const box = document.getElementById("needs");
-  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title]), finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks]), proposed, needs, stale.map(s => s.id), st.events.count, st.events.events.map(e => e.id)]);
+  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title, designFailing(st, w)]), finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks]), proposed, needs, stale.map(s => s.id), st.events.count, st.events.events.map(e => e.id)]);
   if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
   box.dataset.sig = sig;
   const typed = new Map([.../** @type {NodeListOf<HTMLTextAreaElement>} */ (box.querySelectorAll(".answer textarea"))].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
@@ -30,7 +30,7 @@ export function renderNeeds(st) {
   box.replaceChildren(
     ...pending.map(pendingCard),
     ...runs.map(endedOrWaitingRow(newest)),
-    ...designs.map(workflowRow),
+    ...designs.map(w => el("div", null, workflowRow(w), failingChecks({failing_checks: designFailing(st, w)}))),
     ...finished.map(r => {
       const back = sendBack(r);
       return el("div", null, finishedRow(r, back.button), failingChecks(r), back.form, earlierRuns(newest.earlier(r), r.id));
@@ -105,6 +105,14 @@ function proposalForm(p) {
                     created ? el("span", {class: "muted"}, "the task exists; approving it again finishes the job")
                             : el("button", {type: "button", onclick: () => decide("dismiss", {}, false)}, "Dismiss")));
   return box;
+}
+
+// The names of the failing checks of a design's pull request. The design's row stands for its runs (`ownedByDesign`), so it carries their warning; it is
+// read from the pull requests, because the state lists only the newest ended runs.
+function designFailing(st, w) {
+  const open = st.prs && st.prs[w.project];          // a project whose pull requests could not be read has {error}, not a list
+  const pr = Array.isArray(open) && open.find(p => p.number === w.design_pr);
+  return pr ? pr.failing : [];
 }
 
 function workflowRow(w) {

@@ -566,6 +566,56 @@ class SendBackOnThePage(unittest.TestCase):
         """)
         self.assertEqual(out, [True, True])
 
+    def test_of_two_refreshes_of_the_drawer_the_older_one_answered_last_changes_nothing(self):
+        out = self.run_drawer("""
+            const real = globalThis.fetch;
+            const held = failing => {                          // a refresh whose request is answered when the returned function is called
+              let answer;
+              globalThis.fetch = () => new Promise((done, fail) => {
+                answer = () => failing ? done({ok: true, status: 200, json: async () => ({...detail, failing_checks: failing})}) : fail(new Error("gone"));
+              });
+              const out = refreshRunDetail();
+              globalThis.fetch = real;
+              return () => { answer(); return out; };
+            };
+            replies.push([200, {...detail, failing_checks: ["first"]}]);
+            openRun("r1");
+            await settle();
+            const shown = () => [all(body, "div").find(d => d.className === "bad checks").textContent, field().value.split("\\n").slice(1)];
+            const seen = [];
+            for (const [older, newer] of [[["old"], ["new"]], [["older"], null]]) {          // the newer one answers, then fails
+              const early = held(older), late = held(newer);
+              await late();
+              await early();
+              seen.push(shown());
+            }
+            const early = held(["third"]), late = held(["fourth"]);          // answered in the order asked: each is shown
+            await early();
+            seen.push(shown());
+            await late();
+            seen.push(shown());
+            console.log(JSON.stringify(seen));
+        """)
+        says = lambda name: [f"CI fails on the pull request: {name}", [f"- {name}"]]
+        self.assertEqual(out, [says("new"), says("new"), says("third"), says("fourth")])
+
+    def test_the_row_of_a_design_names_the_failing_checks_of_its_pull_request(self):
+        out = self.run_panel("""
+            const design = {id: "w1", project: "p", task_ref: "2", key: "P-2", title: "D", state: "awaiting_owner", revisions: 0, design_pr: 7, ended_at: null};
+            Object.assign(run, {workflow_id: "w1", workflow_state: "awaiting_owner", failing_checks: ["unit"]});          // the design's row stands for this run
+            st.workflows = [design];
+            const warned = () => all(box, "div").filter(d => d.className === "bad checks").map(d => d.textContent);
+            const seen = [];
+            for (const prs of [undefined, {p: {error: "gh failed"}}, {p: [{number: 7, failing: []}]}, {p: [{number: 8, failing: ["other"]}]},
+                               {p: [{number: 7, failing: ["unit", "lint"]}]}, {p: [{number: 7, failing: ["lint"]}]}, {p: [{number: 7, failing: []}]}]) {
+              st.prs = prs;
+              renderNeeds(st);                                   // the same box each time: a change of the checks alone draws it again
+              seen.push(warned());
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(out, [[], [], [], [], ["CI fails on the pull request: unit, lint"], ["CI fails on the pull request: lint"], []])
+
     def test_a_change_of_the_checks_seen_in_one_place_repaints_the_field_of_the_other(self):
         out = self.run_page("""
             const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
