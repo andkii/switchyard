@@ -49,23 +49,24 @@ jobs:
           python -m pip install --quiet coverage
           TEST_COVERAGE=1 python tests/timing_run.py
           coverage combine --quiet
-          { echo '### Coverage (code run in the test processes; adapters and fake CLIs run as subprocesses of a test are not counted)'; echo; echo '```'; coverage report --skip-empty; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### Coverage of shard ${{ matrix.shard }} only (code run in the test processes; adapters and fake CLIs run as subprocesses of a test are not counted)'; echo; echo '```'; coverage report --skip-empty; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Types (Pyrefly)
-        if: matrix.python-version == '3.x' && matrix.shard == '1/2'
+        if: matrix.python-version == '3.x' && startsWith(matrix.shard, '1/')
         run: |
           python -m pip install --quiet pyrefly==1.5.3
           pyrefly check
       - name: Page scripts parse
-        if: matrix.shard == '1/2'
+        if: startsWith(matrix.shard, '1/')
         run: for f in switchyard/static/js/*.js switchyard/static/md.js switchyard/static/term.js; do node --check "$f"; done
       - name: Page scripts type-check
-        if: matrix.shard == '1/2'
+        if: startsWith(matrix.shard, '1/')
         run: npx --yes --package typescript@6.0.3 tsc -p .
       - name: Page rules (node --test)
-        if: matrix.shard == '1/2'
+        if: startsWith(matrix.shard, '1/')
         run: node --test "tests/js/*.test.mjs"
 
-  # one check per Python version under the names branch protection requires: it passes when every shard did
+  # one check per Python version under the names branch protection requires: it passes when every shard did, of both versions (a job cannot
+  # ask for the result of part of a matrix, so a failure on one version marks both)
   tests:
     needs: shards
     if: always()

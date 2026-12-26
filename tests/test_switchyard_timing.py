@@ -250,7 +250,7 @@ class Shards(unittest.TestCase):
         self.assertEqual(timing_run.shard(names, None), names)
 
     def test_a_shard_that_does_not_exist_is_an_error(self):
-        for spec in ("0/2", "3/2", "2", "a/b"):
+        for spec in ("0/2", "3/2", "2", "a/b", "2/2"):      # 2/2 of one unit is nothing
             with self.assertRaises(ValueError, msg=spec):
                 timing_run.shard(["m.C"], spec)
 

@@ -3,6 +3,7 @@ written to the job summary ($GITHUB_STEP_SUMMARY). Unlike `python -m unittest di
 files import once more for each of them, this runs every class once (see `units`), so the two can report different test counts.
 When a unit fails, the failing units are printed again after the report, last and cut to fit what Switchyard's test step keeps: it keeps
 only the end of the output (see `failures_last`).
+TEST_SHARD ("1/2") runs one part of several and says so before the report (see `shard`); CI uses it.
 Standard library only. Not collected as a test (its name does not start with `test`)."""
 import collections
 import concurrent.futures
@@ -135,7 +136,10 @@ def shard(names, spec):
     part, of = (int(x) for x in spec.split("/"))
     if not 1 <= part <= of:
         raise ValueError(f"TEST_SHARD {spec!r}: the shard is not one of 1 to {of}")
-    return names[part - 1::of]
+    chosen = names[part - 1::of]
+    if not chosen:
+        raise ValueError(f"TEST_SHARD {spec!r}: there is nothing for it to run")
+    return chosen
 
 
 def main():
@@ -160,6 +164,8 @@ def main():
     for chunk in sorted(output):                       # a class's lines stay together: only failures need reading in full
         print(chunk)
     text = report(times, time.monotonic() - started)
+    if os.environ.get("TEST_SHARD"):
+        text = f"Shard {os.environ['TEST_SHARD']} only: the other shards run the rest.\n\n{text}"
     print("\n" + text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
