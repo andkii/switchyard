@@ -1,0 +1,1 @@
+- The `worktree_setup` commands must be repeatable (SWYD-86): a send back runs them again in the worktree it reuses. The setting's description and the documentation say so, with `python3 -m venv --clear .venv` as the example, and a send back whose setup fails in the reused worktree says so in the run and on the ticket.

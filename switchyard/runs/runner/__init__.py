@@ -231,6 +231,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             wf = self.store.workflow(run["workflow_id"]) if run["workflow_id"] and not run["plan_id"] else None      # the design run's, not a child's
             if not os.path.isdir(run["worktree"]):
                 again = bool(run["sent_back_from"])      # a removed worktree is made again on the branch as it is (docs/designs/send-back.md B6)
+                if again:       # recorded before the add, so a repeat of this step does not take the new directory for a reused one
+                    self.store.done_step(run["id"], "worktree_made")
                 # git refuses a path or a branch that it still lists for a directory that is gone: `gate_branch` let those through, so the add is forced
                 listed = again and any(path == os.path.realpath(run["worktree"]) or on == run["branch"] and not os.path.isdir(path)
                                        for path, on in githost.worktrees(project.repo))
@@ -244,13 +246,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         return None
 
     def setup_worktree_setup(self, run, project, task, active):
-        """The project's `worktree_setup` commands; run again on a repeat (they are installs and builds, which are repeatable)."""
+        """The project's `worktree_setup` commands. They must be repeatable: a send back runs them again in the worktree it reuses, and so does a
+        restart in the middle of this step (`python3 -m venv --clear .venv`: without `--clear` a second run can fail)."""
         for command in project.worktree_setup:
             problem = self.run_setup(command, run["worktree"], active)
             if active.stop.is_set():
                 return "stopped", {}
             if problem:
                 error = f"worktree_setup {' '.join(command)}: {problem}"
+                if run["sent_back_from"] and not self.store.step_done(run["id"], "worktree_made"):
+                    error += ("\nThis send back reused the worktree of the earlier run, so every worktree_setup command must work a second time "
+                              "there (for a virtual environment: python3 -m venv --clear .venv).")
                 self.store.failure("run_error", {"error": error}, run["id"])
                 return "failed", {"error": error}
         return None

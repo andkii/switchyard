@@ -140,7 +140,7 @@ default_branch = "main"
 tracker = "plane"
 tracker_project = "EXAMPLE"       # passed through to the adapter
 author = "claude"
-worktree_setup = []               # argv lists run in a new worktree, e.g. [["npm", "ci"]]
+worktree_setup = []               # argv lists run in a run's worktree, e.g. [["npm", "ci"]]; they must be repeatable (7.1, step 4)
 auto_dispatch = false             # true: the scheduler pulls ready + approved tasks without a click
 default_kind = "deliver"          # pipeline for tasks the tracker does not tag with a kind
 worktree_dir = ".claude/worktrees" # relative to repo
@@ -369,7 +369,7 @@ A run whose last stage is `needs_input` is waiting: it has no outcome, keeps its
 1. Candidates: the owner clicks "Run" on a task in the page, or, for projects with `auto_dispatch = true`, the scheduler lists `ready` tasks every 60 seconds.
 2. Gates, in order; the first that fails writes `dispatch_refused` and the task waits: the task is ready (`plan_approved` in the tracker, or an approval made on the page from P2h); selftest marker current (section 10); the task's kind (or the project's `default_kind`) names a pipeline; the task has at least one criterion; `git fetch origin` succeeds; for a pipeline that opens pull requests (`output` `pr` or `design`), `gh` does not answer that no remote of the repository is on a host it knows (gate `gh_remote`, `gh pr list --limit 1`; any other failure of `gh`, such as no network, is logged and refuses nothing); usage under ceiling and fresh for the author agent (D11); concurrency limits; claim insert succeeds.
 3. `set_state in_progress`, comment "run started" with the run id.
-4. Create the worktree: `git worktree add <repo>/<worktree_dir>/run-<key>-<run8> -b <branch> origin/<default_branch>`, where `<branch>` is the project's `branch` template filled in and `<run8>` is the first 8 characters of the run id, so every run, re-runs included, gets a new branch and worktree; record `base_commit`; run `worktree_setup`. A failure here ends the run `failed`.
+4. Create the worktree: `git worktree add <repo>/<worktree_dir>/run-<key>-<run8> -b <branch> origin/<default_branch>`, where `<branch>` is the project's `branch` template filled in and `<run8>` is the first 8 characters of the run id, so every run, re-runs included, gets a new branch and worktree; record `base_commit`; run `worktree_setup`. A failure here ends the run `failed`. The `worktree_setup` commands must be repeatable: a send-back runs them again in the worktree it reuses (`send-back.md` B6), and a restart in the middle of the step runs them again (`durable-runs.md` D3). For a Python virtual environment that is `["python3", "-m", "venv", "--clear", ".venv"]`: without `--clear` a second run can fail, as it did with Homebrew Python 3.14.2, whose activate scripts are read-only.
 
 ### 7.2 Stages
 
