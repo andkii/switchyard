@@ -329,6 +329,7 @@ body.dragging iframe { pointer-events: none; }
 .pending-act button, .row .side button, .answer button { cursor: pointer; }
 .row .side .pending-act { margin-top: 0; flex-wrap: nowrap; }
 .answer { margin: .2rem 0 .6rem 1.4rem; }
+.checks { margin: .1rem 0 .2rem 1.4rem; overflow-wrap: anywhere; }
 .answer textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: .3rem .4rem; margin: .3rem 0; }
 .event { font-size: .85em; }
 .pending-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; margin: .25rem 0; padding: .25rem .4rem; background: var(--bg); border-radius: 3px; }

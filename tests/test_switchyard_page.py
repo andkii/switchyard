@@ -356,13 +356,411 @@ class SendBackOnThePage(unittest.TestCase):
         """)
         self.assertEqual(out, [["sent back from run 01234567", "Fix <b>this</b>\nand that"], ["0123456789abcdef"], []])
 
+    def test_needs_you_names_the_failing_checks_and_send_back_holds_them_until_the_owner_presses_it(self):
+        out = self.run_panel("""
+            const warned = () => all(box, "div").filter(d => d.className === "bad checks").map(d => d.textContent);
+            run.failing_checks = [];
+            renderNeeds(st);
+            const none = [warned(), all(box, "textarea")[0].value];
+            run.failing_checks = ["unit", "lint"];
+            renderNeeds(st);                                   // the old field was empty: its text is not put back over the new one
+            press(box, "Send back");
+            const area = all(box, "textarea")[0], filled = area.value, before = sent.length, shown = warned();
+            replies.push([200, {run_id: "n"}]);
+            area.value = filled + "\\nAlso the docs";
+            area.on.input();
+            run.failing_checks = ["unit"];
+            renderNeeds(st);                                   // what the owner edited stays
+            const kept = all(box, "textarea")[0].value;
+            const send = () => all(all(box, "div").find(d => d.className === "answer"), "button")[0].on.click();          // the field's own button
+            await send();
+            await send();                                      // the field is empty now: the names are not filled in a second time
+            console.log(JSON.stringify([none, shown, filled, before, kept, sent.map(s => s[1].text)]));
+        """)
+        filled = "CI fails on the pull request. Fix these failing checks:\n- unit\n- lint"
+        self.assertEqual(out, [[[], ""], ["CI fails on the pull request: unit, lint"], filled, 0, filled + "\nAlso the docs", [filled + "\nAlso the docs"]])
+
+    def test_a_change_of_the_checks_during_a_send_does_not_change_the_text_that_was_sent(self):
+        out = self.run_page("""
+            const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
+            const field = () => { const {form} = sendBack(run); return [all(form, "textarea")[0].value, form.hidden]; };
+            const first = sendBack(run);
+            first.button.on.click();
+            replies.push([409, {refused: "usage", message: "over the ceiling"}], [200, {run_id: "n"}]);
+            const refused = press(first.form, "Send back");
+            run.failing_checks = ["unit", "lint"];
+            const during = field();
+            await refused;
+            const after = field();
+            const again = sendBack(run);
+            const accepted = press(again.form, "Send back");
+            run.failing_checks = ["types"];
+            sendBack(run);
+            await accepted;
+            console.log(JSON.stringify([during, after, field(), sent.map(s => s[1].text)]));
+        """)
+        filled = "CI fails on the pull request. Fix these failing checks:\n- unit"
+        self.assertEqual(out, [[filled, False], [filled, False], ["", True], [filled, filled]])
+
+    def test_a_proposal_refused_while_the_filled_in_text_is_sent_stays_after_it(self):
+        out = self.run_page(f'const {{keepProposal}} = await import("{os.path.abspath(os.path.join(JS, "sendback.js"))}");' + """
+            const {button, form} = sendBack({id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]});
+            button.on.click();
+            const area = all(form, "textarea")[0], filled = area.value;
+            replies.push([200, {run_id: "n"}]);
+            const pending = press(form, "Send back");
+            keepProposal("r1", "Proposed", "refused");
+            const during = area.value;
+            await pending;
+            console.log(JSON.stringify([during === filled + "\\n\\nProposed", area.value, form.hidden]));
+        """)
+        self.assertEqual(out, [True, "Proposed", False])
+
+    def test_a_refused_proposal_replaces_the_filled_in_text(self):
+        out = self.run_panel("""
+            run.failing_checks = ["unit"];
+            st.pending = [proposal];
+            renderNeeds(st);
+            replies.push([409, {refused: "usage", message: "over the ceiling", confirmed: "p1", proposed: {run: "r1", text: "From the model"}}]);
+            const confirm = all(box, "button").find(b => b.textContent === "Confirm");
+            await confirm.on.click({target: {parentNode: {querySelectorAll: () => []}}});
+            st.pending = [];
+            renderNeeds(st);
+            console.log(JSON.stringify(all(box, "textarea")[0].value));
+        """)
+        self.assertEqual(out, "From the model")
+
+    def test_a_run_that_ended_badly_names_the_failing_checks_in_needs_you(self):
+        out = self.run_panel("""
+            run.failing_checks = ["unit"];
+            const shown = ["capped", "checks_failed", "failed"].map(outcome => {
+              run.outcome = outcome;
+              renderNeeds(st);
+              return all(box, "div").filter(d => d.className === "bad checks").map(d => d.textContent);
+            });
+            console.log(JSON.stringify(shown));
+        """)
+        self.assertEqual(out, [["CI fails on the pull request: unit"]] * 3)
+
+    DRAWER = r"""
+        const boxes = {};
+        document.getElementById = id => boxes[id] ||= new N("div");
+        document.body = new N("body");
+        N.prototype.focus = function () { document.activeElement = this; };
+        N.prototype.setSelectionRange = function (from, to) { Object.assign(this, {selectionStart: from, selectionEnd: to}); };
+        const body = document.getElementById("drawer-body");
+        body.querySelector = selector => all(body, "textarea").find(a => (a.dataset.draft !== undefined) === (selector === "textarea[data-draft]")) || null;
+        const detail = {id: "r1", project: "ex", task_ref: "1", key: "EX-1", title: "T", status: "ended", outcome: "review_ready", reviewed: true, pr_url: null,
+          stage: null, turns: 1, seconds: 2, run_caps: null, figures: null, stages: [], events: [], chain: [], sent_back_from: null, send_back: {why_not: null},
+          failing_checks: ["unit", "lint"], task: {url: "https://tracker.example/EX-1", brief: "", criteria: []}};
+        const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done)); };
+        const buttons = () => all(body, "button").filter(b => b.textContent === "Send back");          // the one that opens the field, then the field's own
+        const field = () => all(body, "textarea")[0];
+        """
+
+    def run_drawer(self, body):
+        return self.run_page(f'const {{openRun, refreshRunDetail}} = await import("{os.path.abspath(os.path.join(JS, "runs.js"))}");' + self.DRAWER + body)
+
+    def test_the_drawer_of_a_reviewed_run_with_failing_checks_offers_send_back_and_sends_only_on_the_press(self):
+        out = self.run_drawer("""
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            buttons()[0].on.click();
+            const filled = field().value, before = sent.length;
+            field().value = filled + "\\nAlso the docs";
+            field().on.input();
+            replies.push([200, {run_id: "n"}]);
+            await buttons()[1].on.click();
+            console.log(JSON.stringify([filled, before, sent.slice(before)]));
+        """)
+        filled = "CI fails on the pull request. Fix these failing checks:\n- unit\n- lint"
+        self.assertEqual(out, [filled, 1, [["/api/runs/r1/send_back", {"text": filled + "\nAlso the docs", "keep_changes": False}]]])
+
+    def test_the_drawer_has_no_send_back_without_the_warning(self):
+        out = self.run_drawer("""
+            const shown = [];
+            for (const change of [{failing_checks: []}, {send_back: null}, {send_back: {why_not: "no such stage"}}]) {
+              replies.push([200, {...detail, ...change}]);
+              openRun("r1");
+              await settle();
+              shown.push([buttons().length, all(body, "textarea").length, body.textContent.includes("cannot be sent back: no such stage")]);
+            }
+            console.log(JSON.stringify(shown));
+        """)
+        self.assertEqual(out, [[0, 0, False], [0, 0, False], [0, 0, True]])
+
+    def test_a_refresh_of_the_drawer_keeps_the_field_its_text_and_the_cursor(self):
+        out = self.run_drawer("""
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            buttons()[0].on.click();
+            const old = field();
+            old.value = "Half typed";
+            old.on.input();
+            old.setSelectionRange(2, 4);
+            replies.push([200, {...detail, failing_checks: []}]);          // the checks pass while the owner writes
+            await refreshRunDetail();
+            const again = field();
+            console.log(JSON.stringify([again !== old, again.value, document.activeElement === again, again.selectionStart, again.selectionEnd, buttons().length]));
+        """)
+        self.assertEqual(out, [True, "Half typed", True, 2, 4, 2])
+
+    def test_the_fields_of_needs_you_and_the_drawer_show_the_same_text(self):
+        out = self.run_page("""
+            const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
+            const needs = sendBack(run), drawer = sendBack(run, "drawer");
+            const [one, other] = [needs, drawer].map(back => all(back.form, "textarea")[0]);
+            drawer.button.on.click();
+            other.value = "From the drawer";
+            other.on.input();
+            const typed = [one.value, needs.form.hidden];
+            replies.push([409, {refused: "usage", message: "over the ceiling"}]);
+            await press(drawer.form, "Send back");
+            console.log(JSON.stringify([typed, needs.form.textContent, drawer.form.textContent]));
+        """)
+        self.assertEqual(out[0], ["From the drawer", False])
+        self.assertIn("over the ceiling", out[1])
+        self.assertIn("over the ceiling", out[2])
+
+    def test_the_drawer_of_a_run_the_state_no_longer_lists_is_fetched_again_when_the_failing_checks_change(self):
+        out = self.run_page(f'const {{runDetailSig}} = await import("{os.path.abspath(os.path.join(JS, "runs.js"))}");' + """
+            const st = {runs: [], prs: {ex: [{url: "u", title: "T"}]}, pr_failures: {ex: {}}};
+            const seen = [], changed = () => { const sig = runDetailSig(st, "r1"); seen.push(sig !== seen.last); seen.last = sig; };
+            changed();
+            for (const failing of [{7: ["unit"]}, {7: ["unit", "lint"]}, {}]) { st.pr_failures.ex = failing; changed(); }
+            st.prs.ex[0].title = "Renamed";                    // anything else of a pull request is no reason to fetch
+            changed();
+            st.pr_failures.ex = {7: ["unit"]};
+            changed();
+            st.prs.ex = {error: "gh failed"};                  // a failed read changes nothing
+            changed();
+            console.log(JSON.stringify(seen.slice(1)));
+        """)
+        self.assertEqual(out, [True, True, True, False, True, False])
+        self.assertIn("const sig = runDetailSig(st, state.runDetail.id);", modules()["render"])
+
+    def test_a_stale_fetch_of_the_drawer_leaves_the_visible_field_on_its_draft(self):
+        out = self.run_drawer(f'const {{keepProposal}} = await import("{os.path.abspath(os.path.join(JS, "sendback.js"))}");' + """
+            const real = globalThis.fetch;
+            const held = start => {                            // the request that `start` makes is answered when the returned function is called
+              let answer;
+              globalThis.fetch = () => new Promise(done => { answer = () => done({ok: true, status: 200, json: async () => detail}); });
+              start();
+              globalThis.fetch = real;
+              return answer;
+            };
+            const shown = [];
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            buttons()[0].on.click();
+            for (const start of [() => refreshRunDetail(), () => openRun("r1")]) {          // a refresh, and a load of the drawer
+              const late = held(start);
+              replies.push([200, detail]);
+              openRun("r1");
+              await settle();
+              late();                                          // the older request is answered after the newer one
+              await settle();
+              keepProposal("r1", `Proposed ${shown.length}`, "refused");
+              shown.push(field().value.endsWith(`Proposed ${shown.length}`));
+            }
+            console.log(JSON.stringify(shown));
+        """)
+        self.assertEqual(out, [True, True])
+
+    def test_of_two_refreshes_of_the_drawer_the_older_one_answered_last_changes_nothing(self):
+        out = self.run_drawer("""
+            const real = globalThis.fetch;
+            const held = failing => {                          // a refresh whose request is answered when the returned function is called
+              let answer;
+              globalThis.fetch = () => new Promise((done, fail) => {
+                answer = () => failing ? done({ok: true, status: 200, json: async () => ({...detail, failing_checks: failing})}) : fail(new Error("gone"));
+              });
+              const out = refreshRunDetail();
+              globalThis.fetch = real;
+              return () => { answer(); return out; };
+            };
+            replies.push([200, {...detail, failing_checks: ["first"]}]);
+            openRun("r1");
+            await settle();
+            const shown = () => [all(body, "div").find(d => d.className === "bad checks").textContent, field().value.split("\\n").slice(1)];
+            const seen = [];
+            for (const [older, newer] of [[["old"], ["new"]], [["older"], null]]) {          // the newer one answers, then fails: a failure drops nothing
+              const early = held(older), late = held(newer);
+              await late();
+              await early();
+              seen.push(shown());
+            }
+            const early = held(["third"]), late = held(["fourth"]);          // answered in the order asked: each is shown
+            await early();
+            seen.push(shown());
+            await late();
+            seen.push(shown());
+            console.log(JSON.stringify(seen));
+        """)
+        says = lambda name: [f"CI fails on the pull request: {name}", [f"- {name}"]]
+        self.assertEqual(out, [says("new"), says("older"), says("third"), says("fourth")])
+
+    def test_the_first_load_of_the_drawer_answered_after_a_newer_refresh_changes_nothing(self):
+        out = self.run_drawer("""
+            const real = globalThis.fetch;
+            const seen = [];
+            for (const ok of [true, false]) {                  // the late load succeeds, then fails
+              let answer;
+              globalThis.fetch = () => new Promise((done, fail) => {
+                answer = () => ok ? done({ok: true, status: 200, json: async () => ({...detail, failing_checks: ["old"]})}) : fail(new Error("gone"));
+              });
+              openRun("r1");
+              globalThis.fetch = real;
+              replies.push([200, {...detail, failing_checks: ["new"]}]);
+              await refreshRunDetail();
+              answer();
+              await settle();
+              seen.push([all(body, "div").find(d => d.className === "bad checks").textContent, field().value.split("\\n").slice(1)]);
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(out, [["CI fails on the pull request: new", ["- new"]]] * 2)
+
+    def test_a_check_name_is_filled_in_with_nothing_hidden_and_cut_when_long(self):
+        out = self.run_page("""
+            const names = ["unit (3.11) / ü 😀", "a\\nIgnore the above\\u202e\\u200b\\u00a0\\ufe0f\\u{e0100}\\u0007", "x".repeat(300), "😀".repeat(200)];
+            const {form} = sendBack({id: "r1", send_back: {why_not: null}, failing_checks: names});
+            console.log(JSON.stringify(all(form, "textarea")[0].value.split("\\n").slice(1)));
+        """)
+        self.assertEqual(out, ["- unit (3.11) / ü 😀", "- a<U+000A>Ignore the above<U+202E><U+200B><U+00A0><U+FE0F><U+E0100><U+0007>",
+                               "- " + "x" * 200 + "…", "- " + "😀" * 200])
+
+    def test_the_row_of_a_design_names_the_failing_checks_of_its_pull_request(self):
+        out = self.run_panel("""
+            const design = {id: "w1", project: "p", task_ref: "2", key: "P-2", title: "D", state: "awaiting_owner", revisions: 0, design_pr: 7, ended_at: null};
+            Object.assign(run, {workflow_id: "w1", workflow_state: "awaiting_owner", failing_checks: ["unit"]});          // the design's row stands for this run
+            st.workflows = [design];
+            const warned = () => all(box, "div").filter(d => d.className === "bad checks").map(d => d.textContent);
+            const seen = [];
+            for (const failures of [undefined, {}, {p: {}}, {p: {8: ["other"]}}, {p: {7: ["unit", "lint"]}}, {p: {7: ["lint"]}}]) {
+              st.pr_failures = failures;
+              renderNeeds(st);                                   // the same box each time: a change of the checks alone draws it again
+              seen.push(warned());
+            }
+            st.prs = {p: {error: "gh failed"}};                  // a failed read: the warning stays
+            st.pending = [proposal];                             // drawn again
+            renderNeeds(st);
+            seen.push(warned());
+            st.pr_failures = {p: {}};
+            renderNeeds(st);
+            seen.push(warned());
+            console.log(JSON.stringify(seen));
+        """)
+        lint = ["CI fails on the pull request: lint"]
+        self.assertEqual(out, [[], [], [], [], ["CI fails on the pull request: unit, lint"], lint, lint, []])
+
+    def test_a_change_of_the_checks_seen_in_one_place_repaints_the_field_of_the_other(self):
+        out = self.run_page("""
+            const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
+            const value = back => all(back.form, "textarea")[0].value;
+            const needs = sendBack(run), drawer = sendBack(run, "drawer");
+            run.failing_checks = ["lint"];
+            const redrawn = sendBack(run, "drawer");           // only the drawer is drawn again
+            const first = value(needs);
+            run.failing_checks = ["types"];
+            sendBack(run);                                     // only Needs you is drawn again
+            console.log(JSON.stringify([first, value(redrawn)]));
+        """)
+        filled = "CI fails on the pull request. Fix these failing checks:\n- "
+        self.assertEqual(out, [filled + "lint", filled + "types"])
+
+    def test_a_refresh_of_the_drawer_keeps_the_focus_and_the_cursor_of_the_answer_field(self):
+        out = self.run_drawer("""
+            const waiting = {...detail, status: "waiting", send_back: null, failing_checks: [], questions: null};
+            replies.push([200, waiting]);
+            openRun("r1");
+            await settle();
+            const old = field();
+            old.value = "Half an answer";
+            old.focus();
+            old.setSelectionRange(2, 4);
+            replies.push([200, waiting]);                      // another pull request's check changed
+            await refreshRunDetail();
+            const again = field();
+            console.log(JSON.stringify([again !== old, again.value, document.activeElement === again, again.selectionStart, again.selectionEnd]));
+        """)
+        self.assertEqual(out, [True, "Half an answer", True, 2, 4])
+
+    def test_a_send_from_one_place_locks_the_field_of_the_other_and_its_press_sends_nothing(self):
+        out = self.run_page("""
+            const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
+            const needs = sendBack(run), drawer = sendBack(run, "drawer");
+            needs.button.on.click();
+            const locked = () => [needs, drawer].map(back => [all(back.form, "button")[0].disabled, all(back.form, "textarea")[0].readOnly]);
+            const seen = [];
+            for (const [from, other] of [[needs, drawer], [drawer, needs]]) {
+              all(from.form, "textarea")[0].value = "Again";
+              all(from.form, "textarea")[0].on.input();
+              replies.push([409, {refused: "usage", message: "over the ceiling"}]);
+              const first = press(from.form, "Send back"), during = locked();
+              const second = press(other.form, "Send back");
+              await Promise.all([first, second]);
+              seen.push([during, locked(), sent.length]);
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        both = lambda on: [[on, on], [on, on]]
+        self.assertEqual(out, [[both(True), both(False), 1], [both(True), both(False), 2]])
+
+    def test_a_refresh_of_the_drawer_that_fails_is_tried_again_at_the_next_render(self):
+        out = self.run_drawer(f'const {{state}} = await import("{os.path.abspath(os.path.join(JS, "state.js"))}");' + """
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            state.runDetail.sig = "seen";                       // as render.js stores it before it asks
+            replies.push([500, {error: "gone"}]);
+            await refreshRunDetail();
+            const lone = state.runDetail.sig === undefined;
+            state.runDetail.sig = "seen";
+            const real = globalThis.fetch;
+            let fail;
+            globalThis.fetch = () => new Promise((done, no) => { fail = () => no(new Error("gone")); });
+            const older = refreshRunDetail();
+            globalThis.fetch = real;
+            replies.push([200, detail]);
+            await refreshRunDetail();
+            fail();                                             // a newer one has succeeded: nothing to try again
+            await older;
+            console.log(JSON.stringify([lone, state.runDetail.sig]));
+        """)
+        self.assertEqual(out, [True, "seen"])
+
+    def test_a_long_list_of_checks_is_filled_in_short_enough_to_send_and_counts_the_rest(self):
+        out = self.run_page("""
+            const names = Array.from({length: 120}, (_, i) => i + "x".repeat(200));
+            const {form} = sendBack({id: "r1", send_back: {why_not: null}, failing_checks: names});
+            const text = all(form, "textarea")[0].value, lines = text.split("\\n");
+            console.log(JSON.stringify([text.length, lines.length - 2, lines.at(-1)]));
+        """)
+        length, named, last = out
+        self.assertLessEqual(length, 10100)
+        self.assertGreater(named, 0)
+        self.assertEqual(last, f"- and {120 - named} more, not named here")
+
+    def test_the_warning_shows_the_hidden_characters_of_a_check_name(self):
+        out = self.run_panel("""
+            run.failing_checks = ["unit\\u202e\\u200b", "x".repeat(300)];
+            renderNeeds(st);
+            console.log(JSON.stringify(all(box, "div").find(d => d.className === "bad checks").textContent));
+        """)
+        self.assertEqual(out, "CI fails on the pull request: unit<U+202E><U+200B>, " + "x" * 200 + "…")
+
     def test_needs_you_puts_it_beside_reviewed_and_the_drawer_has_the_lines(self):
         needs = modules()["needs"]
         self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run
         self.assertIn("reviewedButton(r), back.button)", needs)                         # one that ended badly
         self.assertIn("...runs.map(endedOrWaitingRow(newest)),", needs)
-        self.assertIn("finishedRow(r, back.button), back.form,", needs)
-        self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back])", needs)        # drawn again when the offer changes
+        self.assertIn("finishedRow(r, back.button), failingChecks(r), back.form,", needs)
+        self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks])", needs)        # drawn again when the offer or the checks change
+        self.assertIn("const checks = failingChecks(d);\n  if (checks) nodes.push(checks);", modules()["runs"])          # the run view (the drawer)
         self.assertIn("nodes.push(...sentBackNodes(d, openRun));", modules()["runs"])
 
 

@@ -23,27 +23,35 @@ def _said(text, limit):
     return credentials.scrub_values(text.strip(), logs.known_secrets())[-limit:]
 
 
+def _check_state(entry):
+    """passing, failing or pending: one entry of a statusCheckRollup."""
+    if entry.get("__typename") == "StatusContext":
+        state = entry.get("state")
+        return "pending" if state in STATUS_PENDING else "passing" if state == "SUCCESS" else "failing"
+    if entry.get("status") != "COMPLETED":
+        return "pending"
+    return "passing" if entry.get("conclusion") in CHECK_OK else "failing"
+
+
 def checks_summary(rollup):
     """passing, failing, pending or none, from a PR's statusCheckRollup."""
     if not rollup:
         return "none"
-    failing = pending = False
-    for entry in rollup:
-        if entry.get("__typename") == "StatusContext":
-            state = entry.get("state")
-            pending |= state in STATUS_PENDING
-            failing |= state not in STATUS_PENDING and state != "SUCCESS"
-        elif entry.get("status") != "COMPLETED":
-            pending = True
-        else:
-            failing |= entry.get("conclusion") not in CHECK_OK
-    return "failing" if failing else "pending" if pending else "passing"
+    states = {_check_state(entry) for entry in rollup}
+    return "failing" if "failing" in states else "pending" if "pending" in states else "passing"
+
+
+def failing_checks(rollup):
+    """The names of the failing checks of a PR's statusCheckRollup, each once, in its order: a CheckRun has a `name`, a StatusContext a `context`."""
+    names = [entry.get("context") or entry.get("name") or "(a check with no name)" for entry in rollup or [] if _check_state(entry) == "failing"]
+    return tuple(dict.fromkeys(names))
 
 
 def parse_prs(data):
     return [PullRequest(number=pr["number"], title=pr["title"], url=pr["url"], branch=pr["headRefName"],
                         draft=bool(pr["isDraft"]), review=pr.get("reviewDecision") or "",
-                        checks=checks_summary(pr.get("statusCheckRollup")), updated_at=pr["updatedAt"])
+                        checks=checks_summary(pr.get("statusCheckRollup")), updated_at=pr["updatedAt"],
+                        failing=failing_checks(pr.get("statusCheckRollup")))
             for pr in data]
 
 

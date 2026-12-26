@@ -4,7 +4,7 @@ import {el, empty, fold, lamp, link, mmss, placeTip, replaceKeepingFocus, row} f
 import {openDrawer} from "./drawer.js";
 import {act} from "./notice.js";
 import {BAD_OUTCOME, chainNote, costText, figureText, liveTokensText, needsRuns, positionText, rowBadges, silentFor, stalled, taskKey, totalText, waitText} from "./runmodel.js";
-import {sentBackNodes} from "./sendback.js";
+import {sendBack, sentBackNodes, shownName} from "./sendback.js";
 import {now, projectPrefix, show, state} from "./state.js";
 import {openTranscript} from "./transcript.js";
 
@@ -48,6 +48,10 @@ export function earlierRuns(runs, key) {
         [OUTCOME_LABEL[r.outcome || ""] || r.outcome || r.status, el("span", {class: "muted"}, `${when(r.started_at)}${r.ended_at ? " to " + when(r.ended_at) : ""}`),
          r.pr_url ? link(r.pr_url, "pull request") : null])));
 }
+
+/** The warning of a run whose open pull request has failing checks, by name; null when none fails. @param {{failing_checks?: string[]}} r a run, or a design's row */
+export const failingChecks = r => r.failing_checks && r.failing_checks.length
+  ? el("div", {class: "bad checks"}, `CI fails on the pull request: ${r.failing_checks.map(shownName).join(", ")}`) : null;
 
 // What a running row's badges hold: the badges, and the tooltip with the whole status line and what the run has cost.
 function badgeNodes(r, tip) {
@@ -170,6 +174,11 @@ function runDetailNodes(d) {
                  el("p", null, caps, d.pr_url ? [" · ", link(d.pr_url, "pull request")] : null, " ",
                     d.status === "running" || d.status === "waiting"
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
+  const checks = failingChecks(d);
+  if (checks) nodes.push(checks);
+  // Send back goes with the warning, for a run already marked Reviewed too; an open field stays when the checks pass meanwhile
+  const back = sendBack(d, "drawer");
+  if (back.button && (checks || back.open)) nodes.push(el("p", null, back.button), back.form);
   nodes.push(...sentBackNodes(d, openRun));
   const where = positionText(d.position, d.resumed);
   if (where) nodes.push(el("p", {class: "muted"}, where));
@@ -203,25 +212,59 @@ function runDetailNodes(d) {
   return nodes;
 }
 
+// The first load of a drawer and its refreshes can be out together, and the older one can be answered last: its nodes are not built, or `sendBack`
+// would put its old check names back into the run's draft. A newer one that failed changes nothing, so an older one answered after it is shown.
+let fetches = 0, answered = 0;          // the number of the last fetch asked for, and of the newest one that succeeded
+
+// `runDetailNodes` registers the drawer's send-back form with the run's draft, so it is called only for a fetch that is still current: the form of a
+// stale one, which is never shown, would take the place of the visible one.
 export function openRun(id) {
-  openDrawer("Run " + id.slice(0, 8), async () => runDetailNodes(await api("/api/runs/" + encodeURIComponent(id))));
+  openDrawer("Run " + id.slice(0, 8), async () => {
+    const seq = state.drawerSeq, turn = ++fetches;
+    const d = await api("/api/runs/" + encodeURIComponent(id)).catch(err => {
+      if (turn > answered) throw err;
+      return null;
+    });
+    if (seq !== state.drawerSeq) return [];                          // the drawer drops a stale load anyway
+    if (turn < answered) return new Promise(() => {});               // a newer refresh is shown: the load never ends, so the drawer keeps it
+    answered = turn;
+    return runDetailNodes(d);
+  });
   state.runDetail = {id};
 }
+
+/**
+ * What an open run drawer is fetched again for: the run's entry in the state, and the failing checks of the pull requests. The state lists only the
+ * active runs and the newest ended ones, so the drawer of an older run learns of a change of its checks from the pull requests.
+ * @param {Snapshot} st
+ * @param {string} id the run
+ */
+export const runDetailSig = (st, id) => JSON.stringify([(st.runs || []).find(r => r.id === id) || null, st.pr_failures || {}]);
 
 // While a run is open in the drawer the page keeps it current: it is fetched again after every change of the state.
 export async function refreshRunDetail() {
   const open = state.runDetail;
   if (!open) return;
-  const seq = state.drawerSeq;
+  const seq = state.drawerSeq, turn = ++fetches;
   try {
-    const nodes = runDetailNodes(await api("/api/runs/" + encodeURIComponent(open.id)));
-    if (state.runDetail === open && seq === state.drawerSeq) {
+    const d = await api("/api/runs/" + encodeURIComponent(open.id));
+    if (state.runDetail === open && seq === state.drawerSeq && turn > answered) {
+      answered = turn;
+      const nodes = runDetailNodes(d);
       const body = document.getElementById("drawer-body");
-      const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
+      const answer = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
       const typed = answer ? answer.value : "";
+      // the send-back field has its draft's text already; only the focus and the selection are carried over, as for the answer field
+      const draft = /** @type {HTMLTextAreaElement | null} */ (body.querySelector("textarea[data-draft]"));
+      const focused = [draft, answer].find(field => field && document.activeElement === field);
+      const held = focused ? [focused.selectionStart, focused.selectionEnd] : null;
       body.replaceChildren(...nodes.filter(n => n != null && n !== false));
-      const box = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea"));
+      const box = /** @type {HTMLTextAreaElement | null} */ (body.querySelector(".answer textarea:not([data-draft])"));
       if (box && typed) box.value = typed;                  // a half-written answer survives the refresh
+      const again = held && (focused === draft ? /** @type {HTMLTextAreaElement | null} */ (body.querySelector("textarea[data-draft]")) : box);
+      if (again) { again.focus(); again.setSelectionRange(held[0], held[1]); }
     }
-  } catch (err) { /* the next change tries again */ }
+  } catch (err) {          // the next render tries again: its signature is forgotten, unless a newer fetch has succeeded
+    if (turn > answered) open.sig = undefined;
+  }
 }

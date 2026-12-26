@@ -4360,6 +4360,52 @@ class SendBack(Dying):
         r.store.event("pr_closed", {"state": "MERGED", "at": 1}, again["id"])
         self.assertIsNone(offer(again["id"]))
 
+    def test_a_finished_run_names_the_failing_checks_of_its_open_pull_request_and_pending_or_passing_ones_are_none(self):
+        r = self.make()
+        first = self.finished(r)
+        check = lambda name, status="COMPLETED", conclusion="SUCCESS": {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
+        lists, its_url = {}, r.run_view(first)["pr_url"]
+
+        def read(*rollup, url=its_url):
+            lists["ex"] = githost.parse_prs([{"number": 7, "title": "t", "url": url, "headRefName": first["branch"], "isDraft": False,
+                                              "statusCheckRollup": list(rollup), "updatedAt": "2026-12-01T10:00:00Z"}])
+            r.collector.run_source("prs")
+
+        r.collector = collector.Collector(r.config, sources={"prs": lambda: {k: v if isinstance(v, dict) else [dataclasses.asdict(p) for p in v]
+                                                                             for k, v in lists.items()}})
+        shown = lambda: next(v for v in r.runs_state() if v["id"] == first["id"])["failing_checks"]
+        self.assertEqual(shown(), [])                                        # not read yet
+        lists["ex"] = {"error": "gh failed"}
+        r.collector.run_source("prs")
+        self.assertEqual(shown(), [])                                        # no read has worked yet
+        for rollup, expected in (([check("unit", conclusion="FAILURE"), check("lint"), check("types", "IN_PROGRESS", "")], ["unit"]),
+                                 ([check("unit", "QUEUED", "")], []),                                  # pending
+                                 ([check("unit"), check("lint", conclusion="SKIPPED")], []),           # passing
+                                 ([], [])):
+            with self.subTest(rollup=rollup):
+                read(*rollup)
+                self.assertEqual(shown(), expected)                          # a new read is shown at once, not after the kept views age
+                self.assertEqual(r.run_detail(first["id"])["failing_checks"], expected)
+        read(check("unit", conclusion="FAILURE"), url=its_url + "0")         # its own pull request is not among the open ones
+        self.assertEqual(shown(), [])
+        read(check("unit", conclusion="FAILURE"))
+        self.assertEqual(r.run_view(dict(r.store.run(first["id"]), ended_at=None))["failing_checks"], [])      # the run goes on
+        lists["ex"] = {"error": "gh failed"}
+        for _ in range(2):                                                   # a failed read is not a passing one: the last good one stays
+            r.collector.run_source("prs")
+            self.assertEqual(shown(), ["unit"])
+            self.assertEqual(r.collector.snapshot()[1]["pr_failures"], {"ex": {7: ["unit"]}})      # what the page reads for a design's row
+        read(check("unit"))                                                  # the next good read is shown again
+        self.assertEqual(shown(), [])
+        self.assertEqual(r.collector.snapshot()[1]["pr_failures"], {"ex": {}})
+        listed = lambda: [v["id"] for v in r.runs_state(ended=0)]            # the run is older than the newest ended ones
+        r.runs_cache = None                                                  # the views kept so far list the newest ten
+        self.assertEqual(listed(), [])
+        read(check("unit", conclusion="FAILURE"))
+        self.assertEqual(listed(), [first["id"]])                            # its failing checks keep it for Needs you
+        r.store.event("owner_action", {"action": "reviewed"}, first["id"])
+        self.assertEqual(listed(), [])
+
 
 class ContinuedSession(Dying):
     """A write stage with `continues` resumes the named stage's session with its own prompt and that stage's model, effort and plugins (SWYD-89,

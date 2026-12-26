@@ -13,7 +13,7 @@ interface Approval { state: "approved" | "withdrawn"; by: string; mirror?: strin
 interface Task { ref: string; key: string; title: string; url: string; state: string; kind: string | null; brief: string; criteria: string[];
                  plan_approved: boolean; category: string; parent_ref: string | null; marker: string | null; ready: boolean; approval: Approval | null }
 
-interface Pr { number: number; title: string; url: string; branch: string; draft: boolean; review: string; checks: string; updated_at: string }
+interface Pr { number: number; title: string; url: string; branch: string; draft: boolean; review: string; checks: string; updated_at: string; failing: string[] }
 
 interface Usage { agent: string; window: string; used_pct: number; resets_at: number; source: string; observed_at: number }
 
@@ -27,7 +27,7 @@ interface Run { id: string; project: string; task_ref: string | null; key: strin
                 plan_id: string | null; workflow_state: string | null; stage: RunStage | null; turns: number; seconds: number;
                 run_caps: {turns: number; seconds: number} | null; pr_url: string | null; questions: string[] | null; reviewed: boolean;
                 position: {phase: string | null; next_stage: string | null}; sent_back_from: string | null; superseded: boolean; merged: boolean;
-                send_back?: {why_not: string | null} | null; sent_back_text?: string | null;
+                send_back?: {why_not: string | null} | null; sent_back_text?: string | null; failing_checks?: string[];
                 waits?: {agent: string; window: string | null; until: number; text: string} | null;
                 figures: Figures | null; task_figures?: Figures | null }
 
@@ -47,6 +47,7 @@ interface EventRow { id: number; at: number; time: string; level: "info" | "warn
 
 /** `GET /api/state`, and what the event stream carries. Fields the page does not read are not listed. */
 interface Snapshot { server_time: number; projects: Project[]; hand_sessions: Session[]; tasks: Record<string, Task[]>; prs: Record<string, Pr[]>;
+                     pr_failures: Record<string, Record<string, string[]>>;
                      usage: Usage[]; errors: Record<string, string>; runs: Run[]; workflows: Workflow[]; merged: Record<string, boolean>;
                      pilot: {runs: number; review_ready: number; crossings: number}; runner: boolean; setup: boolean;
                      events: {count: number; events: EventRow[]};

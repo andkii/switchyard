@@ -79,6 +79,20 @@ class RunViews(RunnerBase):
         except Refused:          # the normal answer for most runs: nothing is refused until the owner asks
             return None
 
+    def pr_lists(self):
+        return self.collector.pr_lists() if self.collector is not None else None
+
+    def failing_checks(self, run, pr_url):
+        """The names of the failing checks of an ended run's pull request, as the collector last read it (a failed read changes nothing); [] while
+        the run goes on, when the pull request is not an open one, when no read has worked, and when no check failed (pending and passing ones are
+        no warning)."""
+        if not run["ended_at"] or not pr_url:
+            return []
+        prs = (self.pr_lists() or {}).get(run["project"])
+        if not isinstance(prs, list):          # no read has worked yet: the collector reports a failing one itself
+            return []
+        return next((list(p["failing"]) for p in prs if p["url"] == pr_url), [])
+
     def run_view(self, run, reviewed=None, superseded=None, covered=None):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
@@ -112,25 +126,46 @@ class RunViews(RunnerBase):
                 "run_caps": {"turns": pipeline.run_caps.turns, "seconds": pipeline.run_caps.seconds} if pipeline else None,
                 "pr_url": pr, "questions": questions, "reviewed": run_id in reviewed, "waits": self.limit_wait(run_id, current),
                 "sent_back_from": run["sent_back_from"], "superseded": run_id in superseded,      # superseded: not in Needs you (send-back.md B8)
-                "send_back": self.send_back_offer(run, pr),
+                "send_back": self.send_back_offer(run, pr), "failing_checks": self.failing_checks(run, pr),
                 "merged": run_id in covered,          # a merge covers it: not in Needs you (workflow.md 5F.1)
                 "position": {"phase": run["phase"], "next_stage": pipeline.stages[run["next_stage"]].name if pipeline and run["next_stage"] is not None
                              and run["next_stage"] < len(pipeline.stages) else None}}
 
+    def older_failing_runs(self, listed, reviewed, superseded, covered):
+        """The ended runs not in `listed` whose open pull request has failing checks and that Needs you still holds: not reviewed, superseded or
+        merged, ended as Needs you lists them, and with no later `review_ready` run of the task (static/js/runmodel.js `needsRuns`)."""
+        failing = {(project, p["url"]) for project, prs in (self.pr_lists() or {}).items() if isinstance(prs, list) for p in prs if p.get("failing")}
+        if not failing:
+            return []
+        urls = {e["run_id"]: e["data"]["url"] for e in self.store.events(kind="pr_created")}
+        skip = {r["id"] for r in listed} | reviewed | superseded | covered
+        older = []
+        for runs in self.runs_by_task().values():
+            for run in runs:
+                waits = run["outcome"] in ("review_ready", "checks_failed", "capped", "failed", "design_change") or (run["outcome"] == "stopped" and run["sent_back_from"])
+                if (run["id"] in skip or not run["ended_at"] or not waits or (run["project"], urls.get(run["id"])) not in failing
+                        or any(r["outcome"] == "review_ready" and r["plan_id"] == run["plan_id"] and r["started_at"] > run["started_at"] for r in runs)):
+                    continue
+                older.append(run)
+        return older
+
     def runs_state(self, ended=10):
-        """For `/api/state`: every active run and the newest `ended` that ended. Kept until the store changes again, since every
-        event stream client asks for it on every change."""
+        """For `/api/state`: every active run, the newest `ended` that ended, and the older ones whose failing checks Needs you shows. Kept until
+        the store changes again, since every event stream client asks for it on every change; a new read of the pull requests, whose checks the
+        views show, ends it too."""
         with self.lock:
             kept = self.runs_cache
-        if kept and kept[0] == self.store.changes and self.clock() - kept[1] < 2:
+        prs = self.pr_lists()
+        if kept and kept[0] == self.store.changes and self.clock() - kept[1] < 2 and kept[3] is prs:
             return kept[2]
         changes = self.store.changes
         rows = [*self.store.runs(active_only=True), *self.store.recent_ended(ended)]
         reviewed, superseded = self.store.reviewed_runs(), self.store.superseded_runs()
         covered = self.covered_run_ids()
+        rows += self.older_failing_runs(rows, reviewed, superseded, covered)
         views = [self.run_view(r, reviewed, superseded, covered) for r in rows]
         with self.lock:
-            self.runs_cache = (changes, self.clock(), views)
+            self.runs_cache = (changes, self.clock(), views, prs)
         return views
 
     def runs_of_task(self, project_id, task_ref):

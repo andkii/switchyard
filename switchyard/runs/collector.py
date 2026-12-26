@@ -55,6 +55,7 @@ class Collector:
         self.config = config
         self.sources = sources if sources is not None else self.default_sources()
         self.values, self.errors, self.refreshed_at = {}, {}, {}
+        self.good_prs: dict[str, list | None] | None = None      # per project, the pull requests of its last read that did not fail
         self.version = 0
         self.cond = threading.Condition()
         self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
@@ -183,6 +184,9 @@ class Collector:
             changed = (json.dumps(value, sort_keys=True) != json.dumps(self.values.get(name), sort_keys=True)
                        or error != self.errors.get(name))
             self.values[name] = value
+            if name == "prs" and value is not None:
+                before = self.good_prs or {}
+                self.good_prs = {key: prs if isinstance(prs, list) else before.get(key) for key, prs in value.items()}
             if error:
                 self.errors[name] = error
             else:
@@ -213,6 +217,12 @@ class Collector:
             self.version += 1
             self.cond.notify_all()
 
+    def pr_lists(self):
+        """The open pull requests as last read, {project id: list, or None when no read of it has worked}, or None before the first read. A project
+        whose read failed keeps the list of the one before. A new object at every read. It reads no store, so a store's caller may ask."""
+        with self.cond:
+            return self.good_prs
+
     def snapshot(self):
         """The state of the sources only, without the runs and pending actions: for the callers that need sessions, PRs or usage.
         The tasks in it carry the approvals, which are read from the store, so do not call it from inside a store transaction."""
@@ -233,6 +243,7 @@ class Collector:
         write holds the store's lock and calls `poke`, which takes `cond` (holding both here in the other order is a deadlock)."""
         with self.cond:
             values, errors, refreshed = dict(self.values), dict(self.errors), dict(self.refreshed_at)
+            good_prs = self.good_prs or {}
         usage = self.config.usage                  # read once: a save can swap the config between two reads
         return {
             "server_time": int(time.time()),
@@ -243,6 +254,8 @@ class Collector:
             "tasks": {pid: self.with_approvals(pid, v.get("tasks", v)) for pid, v in (values.get("tasks") or {}).items()},
             "task_states": {pid: v["states"] for pid, v in (values.get("tasks") or {}).items() if "states" in v},
             "prs": values.get("prs") or {},
+            # {project id: {PR number: names of its failing checks}}, from the last read that worked: `prs` holds {error} after a failed one
+            "pr_failures": {pid: {p["number"]: list(p["failing"]) for p in prs or [] if p.get("failing")} for pid, prs in good_prs.items()},
             "usage": (values.get("claude_usage") or []) + (values.get("codex_usage") or []),
             "usage_limits": {"ceiling_pct": usage.ceiling_pct, "max_age_s": usage.max_age_s},
             "errors": errors,
