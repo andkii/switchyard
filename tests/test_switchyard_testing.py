@@ -418,7 +418,7 @@ class TestOutput(StepBase):
             real = r.step_publish
 
             def step_publish(run, *args):              # the retention sweep deleted the events, or the server died before it wrote them
-                r.store.prune_events(r.store.now() + 1, [kind for kind in EVENT_KINDS if kind != "stage_ended"])
+                r.store.prune_events(r.store.now() + 60, [kind for kind in EVENT_KINDS if kind != "stage_ended"])          # a clock set back (WSL2) must not keep an event
                 self.assertEqual(r.store.events(run["id"], "stage_ended"), [])
                 return real(run, *args)
             r.step_publish = step_publish
