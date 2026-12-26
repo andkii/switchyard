@@ -3925,6 +3925,23 @@ class SendBack(Dying):
         self.assertIsNotNone(r.pilot(first, r.store.events(first["id"]))["review_seconds"])      # the wait is counted on the merged run
         self.assertIsNone(r.pilot(run, r.store.events(run["id"]))["review_seconds"])
 
+    def test_a_send_back_that_made_no_commit_is_not_left_out_of_a_rewritten_merge(self):
+        r = self.make()
+        first = self.finished(r)
+        self.behavior(dict(self.passing, fix={"sleep": 30}))
+        run_id = r.send_back(first["id"], FOUND)["run_id"]
+        r.stop(run_id)
+        r.join(run_id, 30)
+        clone = os.path.join(self.dir, "clone-rewritten")
+        subprocess.run(["git", "clone", "-q", self.remote, clone], check=True, capture_output=True)
+        self.git(clone, "checkout", "-q", first["branch"])
+        self.git(clone, "-c", "user.name=o", "-c", "user.email=o@example.test", "commit", "-q", "--amend", "-m", "rewritten by the owner")
+        self.git(clone, "push", "-q", "--force", "origin", first["branch"])
+        self.pr("MERGED")
+        self.pr_head(self.git(clone, "rev-parse", "HEAD"))
+        scheduler.Scheduler(r.config, r, None, gh=r.gh).observe_prs(time.time())
+        self.assertEqual(sorted(r.merges()), sorted([first["id"], run_id]))
+
     def test_a_merge_of_a_deleted_branch_is_checked_against_the_pull_requests_own_ref(self):
         r = self.make()
         first = self.finished(r)

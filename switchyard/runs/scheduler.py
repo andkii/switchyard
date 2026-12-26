@@ -292,7 +292,7 @@ class Scheduler:
             # the commit the run ended at; a run that ended before `publish` stored it has the one of its last stage
             tip = done.get("head") or next((e["data"]["head"] for e in reversed(self.store.events(run["id"], "stage_ended"))
                                             if e["data"].get("head")), None)
-            if tip is None:                     # no stage left a commit: nothing is known to be missing
+            if tip is None or tip == run["start_commit"]:      # the run made no commit: nothing of its own can be missing
                 continue
             if heads is None:
                 heads = [(p["number"], githost.pr_view(project.repo, p["number"], command=self.gh).get("headRefOid")) for p in merged_prs]
