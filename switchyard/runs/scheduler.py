@@ -257,13 +257,14 @@ class Scheduler:
         the owner."""
         prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
         merged_prs = [p for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
+        still_open = any(p.get("state") == "OPEN" for p in prs)          # it may hold commits the merged ones do not: nothing is written yet
         if child:
             # only a merge into the default branch is written: after anything else the owner may still merge one from this branch
             merged_prs = [p for p in merged_prs if p.get("baseRefName") == project.default_branch]
-            if merged_prs:
-                data = {"state": "MERGED", "at": max(p.get("mergedAt") or "" for p in merged_prs), "base": project.default_branch}
+            if merged_prs and not still_open:
+                data ={"state": "MERGED", "at": max(p.get("mergedAt") or "" for p in merged_prs), "base": project.default_branch}
                 self.record_closed(project, run, data, merged_prs, told=set())       # a run that was told of an earlier, closed pull request is told of the merge too
-        elif prs and not any(p.get("state") == "OPEN" for p in prs):
+        elif prs and not still_open:
             at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
             bases = [p.get("baseRefName") for p in merged_prs]
             base = project.default_branch if project.default_branch in bases else next(iter(bases), None)

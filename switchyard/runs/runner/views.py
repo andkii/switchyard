@@ -253,13 +253,16 @@ class RunViews(RunnerBase):
         """Of a task's runs, newest first: the one whose merged pull request counts for the task, or None. The newest run that was not left out
         of a merge decides: a newer run without a PR (the task is being worked on) hides the button, one whose commits missed the merge (a send
         back whose push failed) does not. A piece of a design whose newest such run has ended is merged by any of its runs that was seen merged
-        into the default branch, as for `check_ready` (workflow.md 6.3): each run of a piece can have its own branch."""
+        into the default branch, as for `check_ready` (workflow.md 6.3): each run of a piece can have its own branch. A merge of a piece into
+        another branch does not count: the pieces after it are refused."""
         newest = next((run for run in runs if run["id"] not in left_out), None)
         if newest is None:
             return None
         project = self.projects.get(newest["project"])
-        if project and newest["plan_id"] and newest["ended_at"]:
+        if project and newest["plan_id"]:
             for run in runs:
-                if (run["workflow_id"], run["plan_id"]) == (newest["workflow_id"], newest["plan_id"]) and project.default_branch in merges.get(run["id"], ()):
+                if newest["ended_at"] and (run["workflow_id"], run["plan_id"]) == (newest["workflow_id"], newest["plan_id"]) \
+                        and project.default_branch in merges.get(run["id"], ()):
                     return run
+            return None
         return newest if newest["id"] in merges else None

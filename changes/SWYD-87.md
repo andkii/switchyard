@@ -1,0 +1,1 @@
+- Merges of a design's pieces: while a design is being implemented, a merge from a second branch of a piece already seen merged is now recorded; a merge is not recorded on a piece's branch while another pull request of that branch is open; and a piece merged only into a branch other than the default one no longer shows as merged or offers Mark done.

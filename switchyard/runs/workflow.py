@@ -530,8 +530,8 @@ class Workflows:
         return any(e["data"].get("state") == "MERGED" and e["data"].get("base") == project.default_branch for e in self.store.events(run_id, "pr_closed"))
 
     def unmerged_child_runs(self, row):
-        """The runs whose branches the observer watches for a merge: of each child that is not dropped and has no run seen merged, the newest ended
-        run of every branch. With or without a pull request that Switchyard opened (6.3)."""
+        """The runs whose branches the observer watches for a merge: of each child that is not dropped, the newest ended run of every branch that
+        has no run seen merged. With or without a pull request that Switchyard opened (6.3)."""
         project = self.runner.projects.get(row["project"])
         if project is None:
             if row["id"] not in self.unwatched:          # asked at every scheduler tick: said once
@@ -544,8 +544,8 @@ class Workflows:
                 continue
             runs = [r for r in self.store.runs_of(row["project"], child["task_ref"])
                     if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"] and r["ended_at"]]
-            if not any(self.seen_merged(r["id"], project) for r in runs):
-                out.extend({r["branch"]: r for r in reversed(runs)}.values())         # `runs_of` is newest first
+            merged = {r["branch"] for r in runs if self.seen_merged(r["id"], project)}
+            out.extend({r["branch"]: r for r in reversed(runs) if r["branch"] not in merged}.values())         # `runs_of` is newest first
         return out
 
     def design_changes(self, row):
