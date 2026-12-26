@@ -554,9 +554,10 @@ class Store:
                               (project, task_ref)).fetchone()
         return dict(row) if row else None
 
-    def runs(self, active_only=False):
+    def runs(self, active_only=False, as_made=False):
+        """Oldest first by start time; `as_made`: by the order the rows were written, as in `newest_run`."""
         where = " WHERE ended_at IS NULL" if active_only else ""
-        return [dict(r) for r in self.db.execute(f"SELECT * FROM runs{where} ORDER BY started_at, id")]
+        return [dict(r) for r in self.db.execute(f"SELECT * FROM runs{where} ORDER BY {'rowid' if as_made else 'started_at, id'}")]
 
     def runs_of_branch(self, project, branch):
         return [dict(r) for r in self.db.execute("SELECT * FROM runs WHERE project = ? AND branch = ? ORDER BY rowid", (project, branch))]

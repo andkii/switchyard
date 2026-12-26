@@ -192,15 +192,12 @@ class RunViews(RunnerBase):
                 "crossing": bool(audit and audit.get("crossing"))}
 
     def wait_counted_on(self, run):
-        """The id of the run of this run's branch that carries the wait for its merge: the newest with a pull request of Switchyard's, or when
-        none has one (the owner opened it), the newest the observer wrote `pr_closed` on."""
-        branch = [r["id"] for r in self.store.runs_of_branch(run["project"], run["branch"])]        # in the order the rows were written
-        for kind in ("pr_created", "pr_closed"):
-            having = {e["run_id"] for e in self.store.events(kind=kind)}
-            found = next((i for i in reversed(branch) if i in having), None)
-            if found:
-                return found
-        return None
+        """The id of the run of this run's branch that carries the wait for its merge, of those the observer wrote `pr_closed` on: the newest
+        with a pull request of Switchyard's, or when none has one (the owner opened it), the newest."""
+        closed = {e["run_id"] for e in self.store.events(kind="pr_closed")}
+        told = [r["id"] for r in self.store.runs_of_branch(run["project"], run["branch"]) if r["id"] in closed]     # in the order the rows were written
+        opened = {e["run_id"] for e in self.store.events(kind="pr_created")}
+        return next((i for i in reversed(told) if i in opened), told[-1] if told else None)
 
     def pilot_totals(self):
         """The total line of the Running panel: runs, how many reached review, and the gate crossings summed over all runs."""
@@ -226,9 +223,9 @@ class RunViews(RunnerBase):
         return covered
 
     def runs_by_task(self):
-        """{(project, ref): the task's runs, newest first}."""
+        """{(project, ref): the task's runs, newest first}: newest as `newest_run` has it, since a clock can be set back."""
         tasks = {}
-        for run in reversed(self.store.runs()):
+        for run in reversed(self.store.runs(as_made=True)):
             tasks.setdefault((run["project"], run["task_ref"]), []).append(run)
         return tasks
 

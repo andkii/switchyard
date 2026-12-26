@@ -493,6 +493,15 @@ class Observer(Base):
             self.tick()
         self.assertEqual([(e["run_id"], e["data"]["state"]) for e in self.store.events(kind="pr_closed")], [("r", "MERGED")])
 
+    def test_a_merge_that_holds_no_runs_commits_is_told_to_every_run(self):
+        self.ended_with_pr("failed")
+        self.store.db.execute("UPDATE runs SET sent_back_from = 'r0' WHERE id = 'r'")        # waits although it failed (send-back.md B8)
+        self.store.done_step("r", "publish", {"pr_url": None, "head": "a" * 40})
+        with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": 1, "state": "MERGED", "mergedAt": "x", "baseRefName": "main"}]), \
+                mock.patch.object(githost, "pr_view", return_value={"headRefOid": "b" * 40}):      # rebased before it was merged
+            self.tick()
+        self.assertEqual([e["run_id"] for e in self.store.events(kind="pr_closed")], ["r"])
+
     def test_a_merged_or_closed_pr_is_written_once(self):
         self.ended_with_pr()
         with mock.patch.object(githost, "prs_of_branch", return_value=[{"number": 1, "state": "MERGED", "mergedAt": "2026-01-02T00:00:00Z", "closedAt": "x"}]):

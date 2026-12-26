@@ -37,7 +37,7 @@ class Finishing(RunnerBase):
                 getattr(self, "step_" + step)(run, project, task, pipeline, outcome, summary)
 
     def published(self, run_id):
-        """What the `publish` step found: {outcome, pr_url, notes, design, change}; the outcome the run ends with is `published(...)["outcome"]`."""
+        """What the `publish` step found: {outcome, pr_url, notes, design, change, capped, head}; the outcome the run ends with is `published(...)["outcome"]`."""
         done = self.store.step_data(run_id, "publish")
         if done is None:                        # the steps after `publish` run only once it is done
             raise RuntimeError(f"run {run_id}: the publish step is not done")
@@ -123,7 +123,7 @@ class Finishing(RunnerBase):
             pushed = self.store.step_begun(run_id, "push")        # a head that only moved (reset, pushed by the owner) is not this run's push
         if pushed and outcome in DRAFT_AFTER_PUSH:
             notes += self.set_pr_draft(project, run, DRAFT_AFTER_PUSH[outcome])
-        self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change, "capped": capped})
+        self.store.done_step(run_id, "publish", {"outcome": outcome, "pr_url": pr_url, "notes": notes, "design": design, "change": change, "capped": capped, "head": head})
 
     def pr_number(self, url):
         match = re.search(r"/pull/(\d+)", url)

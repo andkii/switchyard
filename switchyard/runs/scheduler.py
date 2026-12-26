@@ -241,23 +241,9 @@ class Scheduler:
             if project is None:
                 continue
             try:
-                prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
+                self.observe_branch(project, run, run["id"] in child_ids)
             except githost.GitHostError as err:
                 errors.append(f"{run['id'][:8]}: {err}")
-                continue
-            merged_prs = [p for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
-            if run["id"] in child_ids:
-                # only a merge into the default branch is written: after anything else the owner may still merge one from this branch
-                merged_prs = [p for p in merged_prs if p.get("baseRefName") == project.default_branch]
-                if merged_prs:
-                    self.record_closed(run, {"state": "MERGED", "at": max(p.get("mergedAt") or "" for p in merged_prs), "base": project.default_branch},
-                                       told=set())       # a run that was told of an earlier, closed pull request is told of the merge too
-            elif prs and not any(p.get("state") == "OPEN" for p in prs):
-                at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
-                bases = [p.get("baseRefName") for p in merged_prs]
-                base = project.default_branch if project.default_branch in bases else next(iter(bases), None)
-                data = {"state": "MERGED" if merged_prs else "CLOSED", "at": at, "base": base}
-                self.record_closed(run, data, told={e["run_id"] for e in self.store.events(kind="pr_closed")})
         if not due:                 # nothing was looked at this tick: the last answer stands
             return
         self.observer_error = "; ".join(errors) or None
@@ -266,12 +252,53 @@ class Scheduler:
         elif not self.observer_failing:                 # stays False until the event is stored: a failed write is tried again
             self.observer_failing = self.store.failure("git_error", {"what": "pr observer", "error": self.observer_error})
 
-    def record_closed(self, run, data, told):
-        """`pr_closed` on every ended run of the run's branch that is not in `told`."""
-        with self.store.transaction():          # every ended run of the branch, all or none: the one looked at is not looked at again (B9)
-            for other in self.store.runs_of_branch(run["project"], run["branch"]):
-                if other["ended_at"] and other["id"] not in told:
-                    self.store.event("pr_closed", data, other["id"])
+    def observe_branch(self, project, run, child):
+        """Look at the pull requests of the run's branch and record what closed. `child`: the branch of a design's piece that does not wait for
+        the owner."""
+        prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
+        merged_prs = [p for p in prs if p.get("state") == "MERGED" or p.get("mergedAt")]
+        if child:
+            # only a merge into the default branch is written: after anything else the owner may still merge one from this branch
+            merged_prs = [p for p in merged_prs if p.get("baseRefName") == project.default_branch]
+            if merged_prs:
+                data = {"state": "MERGED", "at": max(p.get("mergedAt") or "" for p in merged_prs), "base": project.default_branch}
+                self.record_closed(project, run, data, merged_prs, told=set())       # a run that was told of an earlier, closed pull request is told of the merge too
+        elif prs and not any(p.get("state") == "OPEN" for p in prs):
+            at = max((p.get("mergedAt") or p.get("closedAt") or "" for p in prs), default="")
+            bases = [p.get("baseRefName") for p in merged_prs]
+            base = project.default_branch if project.default_branch in bases else next(iter(bases), None)
+            data = {"state": "MERGED" if merged_prs else "CLOSED", "at": at, "base": base}
+            self.record_closed(project, run, data, merged_prs, told={e["run_id"] for e in self.store.events(kind="pr_closed")})
+
+    def record_closed(self, project, run, data, merged_prs, told):
+        """`pr_closed` on every ended run of the run's branch that is not in `told`; of a merge, not on a run whose commits are not in it."""
+        ended = [r for r in self.store.runs_of_branch(run["project"], run["branch"]) if r["ended_at"]]
+        others = [r for r in ended if r["id"] not in told]
+        if merged_prs:
+            left_out = self.left_out(project, ended, merged_prs)      # before the transaction: it asks `gh` and may fetch
+            others = [r for r in others if r["id"] not in left_out]
+        with self.store.transaction():          # all or none: a run that is told is not looked at again (B9)
+            for other in others:
+                self.store.event("pr_closed", data, other["id"])
+
+    def left_out(self, project, runs, merged_prs):
+        """The ids of the runs of a branch whose commits are not in any of its merged pull requests (workflow.md 5D.4). A run that Switchyard
+        pushed is in it. When the merge holds no run's commits (the owner rewrote them), nothing tells which are missing: none is left out."""
+        heads, out = None, set()
+        for run in runs:
+            done = self.store.step_data(run["id"], "publish") or {}
+            if done.get("pr_url"):
+                continue
+            # the commit the run ended at; a run that ended before `publish` stored it has the one of its last stage
+            tip = done.get("head") or next((e["data"]["head"] for e in reversed(self.store.events(run["id"], "stage_ended"))
+                                            if e["data"].get("head")), None)
+            if tip is None:                     # no stage left a commit: nothing is known to be missing
+                continue
+            if heads is None:
+                heads = [githost.pr_view(project.repo, p["number"], command=self.gh).get("headRefOid") for p in merged_prs]
+            if not any(githost.holds(project.repo, head, tip) for head in heads):
+                out.add(run["id"])
+        return out if len(out) < len(runs) else set()
 
     def ready_workflows(self, now):
         """A workflow whose last open child was merged by the owner becomes `ready` (workflow.md 6.3): no run ends then, so nothing else asks."""

@@ -424,10 +424,12 @@ class Workflows:
 
     def child_merged(self, project, child):
         """Whether a run of this child has a pull request merged into the default branch. Every run counts, however it ended: the owner can open the
-        pull request of one that pushed nothing."""
-        branches = dict.fromkeys(r["branch"] for r in self.store.runs_of(project.id, child["task_ref"])       # runs share a branch: each is asked once
-                                 if r["plan_id"] == child["plan_id"] and r["workflow_id"] == child["workflow_id"])
-        for branch in branches:
+        pull request of one that pushed nothing. A merge the store already has is not asked about again."""
+        runs = [r for r in self.store.runs_of(project.id, child["task_ref"])
+                if r["plan_id"] == child["plan_id"] and r["workflow_id"] == child["workflow_id"]]
+        if any(self.seen_merged(r["id"], project) for r in runs):
+            return True
+        for branch in dict.fromkeys(r["branch"] for r in runs):       # runs share a branch: each is asked once
             try:
                 if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
                        for p in githost.prs_of_branch(project.repo, branch, self.runner.gh)):

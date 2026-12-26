@@ -26,7 +26,7 @@ class OwnerActions(RunnerBase):
         with self.lock:
             if self.restarting:
                 return {"error": "the server is restarting to apply settings", "code": 409}
-        runs = self.store.runs_of(project_id, task_ref)
+        runs = self.runs_by_task().get((project_id, task_ref), [])
         run = runs[0] if runs else None
         if run is not None:          # a piece of a design may be merged from an older run's branch: that branch is the one read again below
             run = self.merged_run(runs, self.merges()) or run
