@@ -424,15 +424,16 @@ class Workflows:
 
     def child_merged(self, project, child):
         """Whether a run of this child has a pull request merged into the default branch. Every run counts, however it ended: the owner can open the
-        pull request of one that pushed nothing. A merge the store already has is not asked about again."""
+        pull request of one that pushed nothing. A merge the store already has is not asked about again. As for the observer, a branch with an open
+        pull request does not count yet."""
         runs = [r for r in self.store.runs_of(project.id, child["task_ref"])
                 if r["plan_id"] == child["plan_id"] and r["workflow_id"] == child["workflow_id"]]
         if any(self.seen_merged(r["id"], project) for r in runs):
             return True
         for branch in dict.fromkeys(r["branch"] for r in runs):       # runs share a branch: each is asked once
             try:
-                if any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch
-                       for p in githost.prs_of_branch(project.repo, branch, self.runner.gh)):
+                prs = githost.prs_of_branch(project.repo, branch, self.runner.gh)
+                if not githost.any_open(prs) and any(p.get("state") == "MERGED" and p.get("baseRefName") == project.default_branch for p in prs):
                     return True
             except githost.GitHostError as err:
                 self.git_failed(child["workflow_id"], "child merged", err, throttle=True)
@@ -530,8 +531,8 @@ class Workflows:
         return any(e["data"].get("state") == "MERGED" and e["data"].get("base") == project.default_branch for e in self.store.events(run_id, "pr_closed"))
 
     def unmerged_child_runs(self, row):
-        """The runs whose branches the observer watches for a merge: of each child that is not dropped and has no run seen merged, the newest ended
-        run of every branch. With or without a pull request that Switchyard opened (6.3)."""
+        """The runs whose branches the observer watches for a merge: of each child that is not dropped, the newest ended run of every branch that
+        has no run seen merged. With or without a pull request that Switchyard opened (6.3)."""
         project = self.runner.projects.get(row["project"])
         if project is None:
             if row["id"] not in self.unwatched:          # asked at every scheduler tick: said once
@@ -544,8 +545,8 @@ class Workflows:
                 continue
             runs = [r for r in self.store.runs_of(row["project"], child["task_ref"])
                     if r["workflow_id"] == row["id"] and r["plan_id"] == child["plan_id"] and r["ended_at"]]
-            if not any(self.seen_merged(r["id"], project) for r in runs):
-                out.extend({r["branch"]: r for r in reversed(runs)}.values())         # `runs_of` is newest first
+            merged = {r["branch"] for r in runs if self.seen_merged(r["id"], project)}
+            out.extend({r["branch"]: r for r in reversed(runs) if r["branch"] not in merged}.values())         # `runs_of` is newest first
         return out
 
     def design_changes(self, row):

@@ -649,7 +649,30 @@ class Wiring(unittest.TestCase):
         with mock.patch.object(githost.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="[]", stderr="")
             githost.prs_of_branch("/tmp", "b", "gh")
-        self.assertIn("number,state,mergedAt,closedAt,baseRefName,url", run.call_args[0][0])
+        self.assertIn("number,state,mergedAt,closedAt,baseRefName,url,isCrossRepository,author", run.call_args[0][0])
+
+    def test_prs_of_branch_leaves_out_a_forks_pull_request_of_the_same_branch_name(self):
+        own = {"number": 1, "state": "MERGED", "isCrossRepository": False, "author": {"login": "the-owner"}}
+        fork = {"number": 2, "state": "OPEN", "isCrossRepository": True, "author": {"login": "someone-else"}}
+        with mock.patch.object(githost.subprocess, "run") as run, mock.patch.object(githost, "gh_login", return_value="the-owner"):
+            run.return_value = mock.Mock(returncode=0, stdout=json.dumps([own, fork]), stderr="")
+            prs = githost.prs_of_branch("/tmp", "b", "gh")
+        self.assertEqual((prs, githost.any_open(prs)), ([own], False))
+
+    def test_prs_of_branch_keeps_the_owners_pull_request_from_a_fork_on_its_parent(self):
+        own = {"number": 1, "state": "OPEN", "isCrossRepository": True, "author": {"login": "the-owner"}}
+        with mock.patch.object(githost.subprocess, "run") as run, mock.patch.object(githost, "gh_login", return_value="the-owner"):
+            run.return_value = mock.Mock(returncode=0, stdout=json.dumps([own]), stderr="")
+            self.assertEqual(githost.prs_of_branch("/tmp", "b", "gh"), [own])
+
+    def test_prs_of_branch_refuses_a_full_list_since_the_own_pull_request_may_be_cut_off(self):
+        forks = [{"number": n, "state": "OPEN", "isCrossRepository": True} for n in range(githost.BRANCH_PRS_LIMIT)]
+        with mock.patch.object(githost.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=json.dumps(forks), stderr="")
+            with self.assertRaisesRegex(githost.GitHostError, "or more pull requests"):
+                githost.prs_of_branch("/tmp", "b", "gh")
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[argv.index("--limit") + 1], str(githost.BRANCH_PRS_LIMIT))
 
 
 if __name__ == "__main__":

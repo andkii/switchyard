@@ -989,6 +989,64 @@ class Children(DesignBase):
             self.assertEqual(self.r.mark_done("ex", s1["task_ref"]), {"done": s1["task_ref"], "pr": 8})
         self.assertEqual(looked, [branch(capped)])
 
+    def test_a_later_merge_on_another_branch_of_a_merged_piece_is_recorded(self):
+        wid, s1, capped, failed, _ = self.two_runs_of_s1()
+        branch = lambda run_id: self.r.store.run(run_id)["branch"]
+        sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+        now, looked = time.time(), []
+        with self.prs_by_branch({branch(capped): self.MERGED}, looked):
+            sched.observe_prs(now)
+        looked.clear()
+        with self.prs_by_branch({branch(failed): self.MERGED}, looked):
+            sched.observe_prs(now + scheduler.OBSERVE_EVERY_S)
+        self.assertEqual([len(self.r.store.events(i, "pr_closed")) for i in (capped, failed)], [1, 1])
+        self.assertNotIn(branch(capped), looked)          # its merge is recorded
+
+    def test_a_piece_branch_with_an_open_pull_request_is_not_recorded_as_merged_yet(self):
+        wid, ids = self.unpushed_runs("failed")
+        branch = self.r.store.run(ids[0])["branch"]
+        sched = scheduler.Scheduler(self.r.config, self.r, None, gh=self.r.gh)
+        now, looked = time.time(), []
+        still_open = {"number": 9, "state": "OPEN", "mergedAt": None, "baseRefName": "main"}
+        with self.prs_by_branch({branch: self.MERGED + [still_open]}, looked), mock.patch.object(scheduler.LOG, "info") as said:
+            sched.observe_prs(now)
+        self.assertTrue([c for c in said.call_args_list if "pull request 9 of it is still open" in c.args[0]], said.call_args_list)
+        self.assertEqual(self.r.store.events(ids[0], "pr_closed"), [])
+        with self.prs_by_branch({branch: self.MERGED + [dict(still_open, state="CLOSED")]}, looked):
+            sched.observe_prs(now + scheduler.OBSERVE_EVERY_S)
+        self.assertEqual([e["data"]["state"] for e in self.r.store.events(ids[0], "pr_closed")], ["MERGED"])
+
+    def test_a_piece_with_a_merged_and_an_open_pull_request_is_not_merged_for_run_or_mark_done(self):
+        wid, ids = self.unpushed_runs("failed")
+        run = self.r.store.run(ids[0])
+        s1 = self.r.store.children_of(wid)[0]
+        still_open = {"number": 9, "state": "OPEN", "mergedAt": None, "baseRefName": "main"}
+        answers = {run["branch"]: self.MERGED + [still_open]}
+        with self.prs_by_branch(answers, []):
+            self.assertFalse(self.flows.child_merged(self.r.projects["ex"], s1))
+            with self.assertRaisesRegex(workflow.WorkflowError, "S1 .* has no merged pull request yet"):
+                self.flows.run_child(wid, "S2")
+        self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, ids[0])          # seen before the second one was opened
+        self.r.projects["ex"] = dataclasses.replace(self.r.projects["ex"], state_done="Shipped")
+        with self.prs_by_branch(answers, []):
+            self.assertEqual(self.r.mark_done("ex", run["task_ref"]), {"error": "a pull request of the branch is still open", "code": 409})
+
+    def test_a_piece_merged_into_another_branch_only_is_not_shown_as_merged(self):
+        wid, ids = self.unpushed_runs("review_ready")
+        ref = self.r.store.run(ids[0])["task_ref"]
+        self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "elsewhere"}, ids[0])
+        covered = lambda: [v["merged"] for v in self.r.runs_of_task("ex", ref)]          # what takes a run's card out of Needs you
+        self.assertEqual((self.r.merged_tasks(), covered()), ({}, [False]))
+        self.r.store.event("pr_closed", {"state": "MERGED", "at": "x", "base": "main"}, ids[0])
+        self.assertEqual((self.r.merged_tasks(), covered()), ({f"ex/{ref}": True}, [True]))
+
+    def test_a_pieces_merge_recorded_without_its_base_still_shows_as_merged(self):
+        wid, ids = self.unpushed_runs("review_ready")
+        ref = self.r.store.run(ids[0])["task_ref"]
+        self.r.store.event("pr_closed", {"state": "MERGED", "at": "x"}, ids[0])          # as written before `base` was stored
+        self.assertEqual(self.r.merged_tasks(), {f"ex/{ref}": True})
+        self.assertEqual([v["merged"] for v in self.r.runs_of_task("ex", ref)], [True])
+
     def test_a_merge_of_an_older_runs_branch_covers_that_run_and_not_the_newer_ones(self):
         wid, s1, capped, failed, _ = self.two_runs_of_s1()
         ready = self.child_run(wid, s1, "review_ready", started=3)

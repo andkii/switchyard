@@ -61,6 +61,8 @@ class OwnerActions(RunnerBase):
         merged = next((p for p in prs if (p.get("state") == "MERGED" or p.get("mergedAt")) and p.get("baseRefName") == project.default_branch), None)
         if merged is None:
             return {"error": f"no pull request of the branch is merged into {project.default_branch}", "code": 409}
+        if run["plan_id"] and githost.any_open(prs):          # a design's piece is not merged yet then (workflow.md 5D.4)
+            return {"error": "a pull request of the branch is still open", "code": 409}
         try:
             tracker.set_state(self.tracker_command(project), project.tracker_project, task_ref, project.state_done, allow_closed=True)
         except tracker.TrackerError as err:
