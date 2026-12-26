@@ -86,6 +86,22 @@ Each is unknown today, and a failed one changes the design.
 6. `socat` is not installed on the owner's machine; the sandbox needs it.
 7. Does reading each path of L2 fail from the shell, and can a settings file in the worktree widen the generated sandbox settings?
 
+### 6.1 Results of the spike (2026-12-25)
+
+Claude Code 2.1.358 on WSL2, a scratch repository with a linked worktree, `claude -p --permission-prompts none` with the settings of L1 to L3 passed by `--settings`, model Haiku. One trial of each. Switchyard's guard plugin, deny rules and allow list were not loaded.
+
+| # | Result |
+|---|---|
+| 1 | A sandboxed script ran without a prompt. A domain that is not allowed was refused at once (HTTP 403 from the sandbox proxy), not left waiting. A command written `PYTHONPATH=. <interpreter> ... \| grep ...` needed approval and was denied; the same line inside a script file ran. The cause was not looked into. |
+| 2 | `git commit` works. Writing `.git/hooks` and `.git/config` of the main repository fails. `git update-ref` of another branch succeeds, as section 5 expects. |
+| 3 | `gh` finds no login and no domain is reachable. `git push` to a bare repository under a temporary directory succeeds: a remote that is a writable local path is not protected. |
+| 4 | `test_switchyard_testing` (one test skipped, which outside the sandbox runs) and `test_switchyard_web` pass, local ports included. `bwrap` cannot create a namespace inside the sandbox, so a project whose tests need it cannot run them there. The whole suite was not run. |
+| 5 | A bare `docker compose ls` runs outside the sandbox. With a variable in front it needs approval and is denied. In a pipeline it stays in the sandbox and cannot reach the Docker socket. So L3 works only for a bare `docker compose` command, and the stage prompt has to say so. `build` and `run` were not tried. |
+| 6 | `socat` was installed for the spike. |
+| 7 | The `gh` configuration and Switchyard's configuration directory read as empty, and the other denied files cannot be read. A `.claude/settings.json` in the worktree that added an allowed domain, an `allowRead` and an `allowWrite` widened none of the three. Its `excludedCommands` entry was not tested in a way that shows the result. |
+
+What this changes: Q1 stands. The build must keep the run's remote out of the writable paths (row 3), `{test_output}` and the stage prompt must give the `docker compose` form that works (row 5), and Switchyard's selftest must check row 7 for `excludedCommands` before the setting is offered.
+
 ## 7. Comparison
 
 - Five tasks of different size, each run through both pipelines from the same base commit, with the same model and effort set on every stage of both.
