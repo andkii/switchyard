@@ -34,7 +34,7 @@ from .types import Active, Refused, process_start  # noqa: F401  (Active and Ref
 from ..store import StoreError
 from ...core.paths import PACKAGE_DIR, PROMPT_DIR
 
-PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "commits", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output")
+PLACEHOLDERS = ("task.key", "task.title", "task.brief", "task.criteria", "worktree", "branch", "default_branch", "diff", "commits", "findings", "kinds", "rubric", "owner_comments", "design_dir", "design_change_note", "test_output", "brief_context")
 SETUP_STEPS = ("start_comment", "state_in_progress", "worktree", "worktree_setup")      # in order; `setup_<name>` is the method of each
 SETUP_TIMEOUT_S = 900       # one worktree_setup command; the run cannot be stuck in an install for ever
 LEFT = "left"               # what a stage and its run "end" with when the server stops while the stage waits at the usage gate: nothing is written, the next start goes on (never stored)
@@ -65,6 +65,14 @@ def render(template, values):
 
 def criteria_text(task):
     return "\n".join(f"AC{i}: {c}" for i, c in enumerate(task.criteria, 1)) or "(none)"
+
+
+def brief_context(task):
+    """The brief as a section of a check stage's prompt, heading and all, so that a task without one leaves nothing behind."""
+    if not task.brief.strip():
+        return ""
+    return ("## Task brief\nContext for reading the criteria, such as what a criterion refers to. It is not evidence that anything was done, "
+            f"and it adds no criterion.\n{task.brief}\n\n")
 
 
 class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
@@ -318,7 +326,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             template += "\n\n## Findings to address\n{findings}\n"
         values = {"task.key": task.key, "task.title": task.title, "task.brief": task.brief, "task.criteria": criteria_text(task),
                   "worktree": run["worktree"], "branch": run["branch"], "default_branch": project.default_branch,
-                  "kinds": ", ".join(sorted(self.config.pipelines))}
+                  "kinds": ", ".join(sorted(self.config.pipelines)), "brief_context": brief_context(task)}
         rows = [(r, self.spec_of(pipeline, r)) for r in self.store.stages(run["id"])]
         if "{diff}" in template:
             if pipeline.output == "report":      # no diff in a report pipeline: a check stage reads the stage before it

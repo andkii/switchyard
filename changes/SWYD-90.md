@@ -1,0 +1,1 @@
+- The criteria check's prompt (`prompts/criteria.md`) now gets the task's brief, as context for reading the criteria and not as evidence that anything was done, so a criterion that refers to something in the brief can be judged.

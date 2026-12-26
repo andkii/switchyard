@@ -666,6 +666,26 @@ class Runs(Base):
         self.assertIn("loose.txt", self.records("review")[0]["prompt"])
         self.assertEqual(listed("criteria"), [*first, "- docs: later", "  M\ta.txt", "  A\tc.txt", "  A\tloose.txt"])
 
+    def test_the_criteria_prompt_carries_the_brief_as_context_and_not_as_evidence(self):
+        self.behavior({"review": {"text": FAIL}, "criteria": {"text": PASS}})
+        self.run_to_end(self.make())
+        prompt = self.records("criteria")[0]["prompt"]
+        section = prompt.split("\n## Task brief\n")[1].split("\n## Acceptance criteria\n")[0]
+        self.assertIn("Add the file.", section)
+        self.assertIn("Context for reading the criteria", section)
+        self.assertIn("not evidence that anything was done", section)
+
+    def test_a_task_with_no_brief_leaves_no_section_in_the_criteria_prompt(self):
+        for brief in ("", " \n "):
+            with self.subTest(brief=brief):
+                self.behavior({"review": {"text": FAIL}, "criteria": {"text": PASS}})
+                self.write_tracker([task("1", "Todo", plan_approved=True, criteria=["a"], brief=brief)])
+                self.run_to_end(self.make())
+                prompt = self.records("criteria")[-1]["prompt"]
+                self.assertNotIn("## Task brief", prompt)
+                self.assertNotIn("{brief_context}", prompt)
+                self.assertIn("is judged from it.\n\n## Acceptance criteria\nAC1: a\n", prompt)
+
     def test_a_base_that_is_not_there_is_an_error(self):
         with self.assertRaises(githost.GitHostError):
             githost.commits_text(self.repo, "no-such-commit")

@@ -1,6 +1,6 @@
 You are a cold checker of task {task.key}: {task.title}. You have no history of the work. Decide, for each acceptance criterion, whether the diff and the files in the current directory meet it. You may read and search files; you cannot change anything or run the project yourself. Switchyard's own test run, if there was one, is below: a criterion about the tests is judged from it.
 
-## Acceptance criteria
+{brief_context}## Acceptance criteria
 {task.criteria}
 
 ## Diff
