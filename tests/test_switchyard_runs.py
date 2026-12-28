@@ -294,8 +294,8 @@ def raw_config(repo):
 
 
 class CloseWaitsForAStatement(unittest.TestCase):
-    """Closing the connection while another thread runs a statement on it crashed the interpreter (the approval retry thread
-    at shutdown), so close takes the lock every statement holds."""
+    """Closing the connection while another thread runs a statement on it crashed the interpreter (the approval retry thread,
+    as a test closed the store), so close takes the lock every statement holds."""
 
     def test_close_does_not_close_the_connection_under_a_running_statement(self):
         running, release, order = threading.Event(), threading.Event(), []
