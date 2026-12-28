@@ -18,6 +18,7 @@ Not in scope: GitHub Projects (section 8), GitHub Enterprise hosts, issue depend
 | G2 | Workflow state is carried by the issue's open or closed state and at most one `status:` label. | Owner decision, 2026-12-28. |
 | G3 | `ref` is the issue number, `project` is `owner/name`, `key` is `GH-<number>`. | A key goes into branch names (`agent/{key}-{run8}`) and is matched as a word (`workflow.md` 5A.1), so it has no `#`. Matching is per project, so two repositories may both have `GH-1`. |
 | G4 | Criteria are read from the body, under a heading that starts with "Acceptance criteria". | The same rule as Plane, in Markdown. |
+| G5 | On a public repository the `agent-ready` label does not by itself make a task ready: `plan_approved` is false, and approval is given on the page. On a private repository the label counts, as in Plane. The page still copies an approval to the label on both. **Proposed; the owner decides.** | An issue template can label a stranger's issue (section 6). |
 
 ## 3. States
 
@@ -47,7 +48,7 @@ STATES: tuple[State, ...]       # the table above, in board order
 - `set_state` to a closed state needs `allow_closed` (S§1); it closes the issue with the state's `state_reason` and removes the `status:` labels.
 - A project sets `state_in_progress = "In Progress"` and `state_in_review = "In Review"` as it does for Plane.
 
-Switchyard writes no closing keyword ("Closes #12") in a pull request, so a merge does not close the issue.
+A merge closes an issue when the pull request body or a commit message has a closing keyword before its number. The pull request body carries model text, so `githost` puts a zero-width space between such a keyword and the reference. Commit messages are not rewritten: a commit that says "fixes #12" closes the issue when it is merged, and Mark done then reports that it is already closed.
 
 ## 4. Operations
 
@@ -55,25 +56,42 @@ Switchyard writes no closing keyword ("Closes #12") in a pull request, so a merg
 
 | `op` | GitHub calls |
 |---|---|
-| `states` | none: `STATES` |
-| `list` | `GET {r}/issues?state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, pages until that many issues are found |
+| `states` | `GET {r}`, so that a missing login or a wrong repository fails; answers `STATES` |
+| `list` | `GET {r}` and `GET {r}/issues?per_page=100&state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, stops at the page that reaches it. Answers `states` with the tasks (5B.2) |
 | `fetch` | `GET {r}/issues/{n}` |
 | `list_children` | `GET {r}/issues/{n}/sub_issues` |
 | `comment` | `POST {r}/issues/{n}/comments` |
 | `set_state` | `GET` the issue, then the label calls or `PATCH` of section 3 |
 | `mark_ready` | `POST {r}/issues/{n}/labels` or `DELETE {r}/issues/{n}/labels/agent-ready` |
-| `create_child` | `POST {r}/issues` with `parent_issue_id` |
+| `create_child` | `GET` the parent for its database `id`, then `POST {r}/issues` with `parent_issue_id` |
 | `update_child` | `GET` the issue, check its marker, `PATCH` title and body |
 | `projects` | `GET user/repos`; entries with `has_issues`; `id` and `name` are `full_name` |
 
-- **Children are created in one call**, with the parent in the create request, so a crash leaves no orphan that a retry would not find. The field is the parent's database `id`, not its number [U1]. GitHub documents at most 100 sub-issues per parent and eight levels.
-- **Parent.** `parent_ref` is the last segment of the issue's `parent_issue_url`, or null when the field is absent or null [U2].
-- **Marker.** The last line of the body, `<!-- switchyard-child <workflow>/<entry> -->`, hidden in the rendered issue. A line shaped like a marker is removed from a brief before the adapter appends its own.
-- **Comments.** Comment text is partly model text, and GitHub notifies every `@name` in it. The adapter puts a zero-width space after each `@`, in comments and in the title and body it writes.
-- **Labels.** `agent-ready`, `status:*` and `kind:*` are labels of the repository. The adapter creates `agent-ready` and a `status:` label when it first needs it. A missing `kind:` label refuses `create_child`, as the Plane adapter does.
-- **Paging.** `gh api --paginate --jq '.[]'`, one JSON object per line. `gh` 2.45.0 has no `--slurp`.
+- **Children are created in one call**, with the parent in the create request, so a crash leaves no orphan that a retry would not find. The field is the parent's database `id`, not its number [U1]. GitHub documents at most 100 sub-issues per parent and eight levels; follow-up proposals collect under one parent, and GitHub's refusal is reported as it is. GitHub drops `labels` without an error for a caller without push access, so the adapter checks the labels of the answer and fails when the `kind:` label was lost.
+- **Comments and written text.** Comment text is partly model text, and GitHub notifies every `@name` in it. Outside code spans and fences, the adapter puts a zero-width space after each `@` in what it writes, and removes it from what it reads.
+- **Request bodies** are JSON on `gh api --input -`. Never `-F`, which reads a file for a value that starts with `@`.
+- **Labels.** `agent-ready`, `status:*` and `kind:*` are labels of the repository. `SWYD_GITHUB_READY_LABEL` and `SWYD_GITHUB_KIND_PREFIX` rename the first and third, as Plane's variables do. The adapter creates the ready label and a `status:` label when it first needs it, since a new repository has neither and the setup page has no step for it. A missing `kind:` label refuses `create_child`, as the Plane adapter does.
+- **Removing a label** is done only for a label the issue has, and a 404 on the removal is success.
+- **Paging.** `gh api -i`, one page a call, following the `Link` header's `rel="next"`. `--paginate` cannot stop early, and `gh` 2.45.0 has no `--slurp`.
 - **Arguments.** `project` must match `owner/name` of GitHub's characters and `ref` must be digits, checked before either reaches a URL path.
-- **Errors.** Exit 1 on failure with the end of `gh`'s stderr, 2 on a refused request, as S§6.3.
+- **Moved issues.** An answer whose `repository_url` is not the project's repository is refused, for reads and writes [U6].
+- **Errors.** Exit 1 on failure with the end of `gh`'s stderr, 2 on a refused request, as S§6.3. Writes are at least one second apart within one adapter call. A 403 or 429 is reported with its `retry-after`; nothing retries inside the adapter.
+
+### 4.1 From issue to task
+
+| Task field | From the issue |
+|---|---|
+| `ref` | `number`, as text |
+| `key` | `GH-<number>` |
+| `title`, `url` | `title`, `html_url` |
+| `state`, `category` | section 3 |
+| `parent_ref` | the last segment of `parent_issue_url`, else null [U2] |
+| `kind` | the name after the kind prefix; several are joined with `,`, which no pipeline is named |
+| `brief`, `criteria` | the body, after the marker is taken off and every other HTML comment is removed, since a reader of the rendered issue does not see them |
+| `plan_approved` | the ready label, subject to G5 |
+| `marker` | the last line of the body, `<!-- switchyard-child <workflow>/<entry> -->` or the `switchyard-proposal` form |
+
+A criteria heading is an ATX heading (`#` to `######`) whose text starts with "Acceptance criteria", outside a code fence. Every block after it, up to the next heading of the same or a higher level, is criteria: a list item is one criterion with its nested items and continuation lines appended, a task-list box (`[ ]`, `[x]`) is removed, and any other paragraph is one criterion. The rest is the brief. A line shaped like a marker is removed from a brief before the adapter appends its own.
 
 ## 5. Shared code
 
@@ -83,13 +101,13 @@ The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER
 
 ## 6. Who can do what, on a public repository
 
-- Anyone may open an issue, and its title and body are then text from a stranger. Labels sent by a caller without push access are dropped by GitHub, so a stranger cannot create an issue that is already marked ready.
-- Applying a label needs the Triage role or higher (GitHub's organization role table); for a personal repository this is [U3]. Anyone with that role can therefore approve a task by label.
-- The author of an issue can edit its text after it is approved [U4]. SWYD-98 makes an approval lapse when the text changes. **SWYD-98 is built before the adapter is used on a public repository.**
+- Anyone may open an issue, and its title and body are then text from a stranger. Labels sent by a caller without push access are dropped by GitHub, but an issue template may add labels to whatever anyone opens [U7]. Hence G5.
+- Applying a label needs the Triage role or higher (GitHub's organization role table); for a personal repository this is [U3]. On a private repository anyone with that role can therefore approve a task by label.
+- The author of an issue can edit its text after it is approved [U4]. SWYD-98 makes an approval lapse when the text changes. **SWYD-98 is built before the adapter is used on a public repository**; until it is, the adapter refuses a public repository.
 
 ## 7. Request budget
 
-`list` costs one request per 100 open issues and pull requests, once a minute per project. GitHub allows 5,000 requests an hour for a user, shared with the owner's other use of `gh`: about 80 a minute. A repository with 1,000 open items costs 10 a minute. No caching or conditional requests in the first version.
+`list` costs one request for the repository and one per 100 open issues and pull requests, once a minute per project. GitHub allows 5,000 requests an hour for a user, shared with the owner's other use of `gh`: about 80 a minute. A repository with 1,000 open items costs 11 a minute. No caching or conditional requests in the first version.
 
 ## 8. Rejected: GitHub Projects for status
 
@@ -102,7 +120,7 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 | Slice | Content | Acceptance |
 |---|---|---|
 | H1 | `common.py`; `github.py` read ops: `states`, `list`, `fetch`, `list_children`, `projects` | A test per op; pull requests never appear as tasks; `plane` and `local` tests pass unchanged except imports. |
-| H2 | Write ops: `comment`, `set_state`, `mark_ready`, `create_child`, `update_child` | A test per op; no request closes or reopens an issue without `allow_closed`. |
+| H2 | Write ops: `comment`, `set_state`, `mark_ready`, `create_child`, `update_child`; the closing-keyword guard in `githost` | A test per op; no request closes or reopens an issue without `allow_closed`. |
 | H3 | Setup, doctor and service wording; README | The setup page adds a GitHub project; checked in a browser on a scratch server. |
 | H4 | Trial on a scratch repository | One task from approval to a pull request, and one design split into sub-issues. Settles section 10. |
 
@@ -113,6 +131,8 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 - **U3.** The role needed to label an issue in a personal repository.
 - **U4.** That an author without a role can edit their own issue's body. The docs imply it and do not say it.
 - **U5.** The time one `gh api` process takes, which a `set_state` pays several times.
+- **U6.** What `gh` does with the redirect of a transferred issue.
+- **U7.** That template labels are applied for an author without access, and whether `GH-12` after a closing keyword closes an issue.
 
 ## Sources
 
