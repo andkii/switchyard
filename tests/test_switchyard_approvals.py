@@ -44,6 +44,13 @@ class Ready(unittest.TestCase):
 
 
 class Approving(Fixture):
+    def tearDown(self):
+        # A retry of a tracker copy writes the store from its own thread: wait for one that is running, and keep its lock so
+        # that no other starts, before the store is closed and its directory removed.
+        for runner in self.runners:
+            runner.approvals.retrying.acquire(timeout=10)
+        super().tearDown()
+
     def unapproved(self, **more):
         self.write_tracker([task("1", "Todo", criteria=["add a file", "test it"], brief="Add the file.", updated_at="2026-01-01", **more),
                             task("2", "Doing", updated_at="2026-01-02"), task("3", "Shipped", updated_at="2026-01-03")])

@@ -1,0 +1,1 @@
+- Closing the run database waits for a statement another thread is running on it; closing under it could crash the process.
