@@ -1,0 +1,306 @@
+"""Tests for the GitHub tracker adapter (switchyard/adapters/github.py): the adapter runs as a process with a fake `gh`
+on PATH that records its arguments and answers from fixtures (docs/designs/github-tracker.md section 9). The fixtures
+are written by hand in the shape of GitHub's documented responses, not captured from real ones.
+Run: python3 -m unittest discover -s tests -v
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, ROOT)
+
+from switchyard.integrations import tracker  # noqa: E402
+
+PROJECT = "octo/demo"
+REPO = "repos/octo/demo"
+API = "https://api.github.com/"
+FIRST_OPEN = f"{REPO}/issues?per_page=100&state=open"
+CLOSED_PAGE = f"{REPO}/issues?per_page=100&state=closed&sort=updated&direction=desc"
+
+# A `gh` that logs its arguments and answers `gh api -i ... <path>` from fixtures.json; a path without one is a 404.
+FAKE_GH = """#!{python}
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "calls.log"), "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+with open(os.path.join(here, "fixtures.json")) as f:
+    answer = json.load(f).get(sys.argv[-1], {{"status": 404, "body": {{"message": "Not Found"}}}})
+status = answer.get("status", 200)
+head = "".join(f"{{name}}: {{value}}\\r\\n" for name, value in answer.get("headers", {{}}).items())
+sys.stdout.write(f"HTTP/2.0 {{status}} X\\n{{head}}\\r\\n" + json.dumps(answer["body"]))
+if status >= 400:
+    sys.stderr.write(f"gh: {{answer['body'].get('message')}} (HTTP {{status}})\\n")
+    sys.exit(1)
+"""
+
+
+def repo(private=True, full_name=PROJECT, **more):
+    return dict({"full_name": full_name, "private": private, "has_issues": True}, **more)
+
+
+def issue(number, state="open", labels=(), body="", reason=None, updated="2026-01-01T00:00:00Z", home=PROJECT, **more):
+    return dict({"number": number, "title": f"Task {number}", "body": body, "state": state, "state_reason": reason,
+                 "labels": [{"name": name} for name in labels], "updated_at": updated,
+                 "html_url": f"https://github.com/{home}/issues/{number}", "repository_url": f"{API}repos/{home}"}, **more)
+
+
+def pull(number, **more):
+    return issue(number, pull_request={"url": f"{API}repos/octo/demo/pulls/{number}"}, **more)
+
+
+def ok(body, **headers):
+    return {"body": body, "headers": headers}
+
+
+def link(path):
+    return f'<{API}{path}>; rel="next", <{API}{path}>; rel="last"'
+
+
+class Adapter(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        path = os.path.join(self.dir, "gh")
+        with open(path, "w") as f:
+            f.write(FAKE_GH.format(python=sys.executable))
+        os.chmod(path, 0o755)
+        self.fixtures = {REPO: ok(repo())}
+
+    def run_adapter(self, req, **env):
+        with open(os.path.join(self.dir, "fixtures.json"), "w") as f:
+            json.dump(self.fixtures, f)
+        env = {"PATH": self.dir + os.pathsep + os.environ["PATH"], "PYTHONPATH": ROOT, **env}
+        return subprocess.run([sys.executable, "-m", "switchyard.adapters.github"], input=json.dumps(req),
+                              capture_output=True, text=True, env=env, timeout=60)
+
+    def answer(self, req, **env):
+        proc = self.run_adapter(req, **env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def refused(self, req):
+        proc = self.run_adapter(req)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc.stderr
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.dir, "calls.log")) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def paths(self):
+        return [call[-1] for call in self.calls()]
+
+    def fetch(self, one, **env):
+        self.fixtures[f"{REPO}/issues/{one['number']}"] = ok(one)
+        return self.answer({"op": "fetch", "project": PROJECT, "ref": str(one["number"])}, **env)
+
+
+class States(Adapter):
+    def test_states_reads_the_repository_and_answers_the_six_states_in_board_order(self):
+        out = self.answer({"op": "states", "project": PROJECT})
+        self.assertEqual([(s["name"], s["category"]) for s in out["states"]],
+                         [("Backlog", "backlog"), ("Todo", "unstarted"), ("In Progress", "started"), ("In Review", "started"),
+                          ("Done", "completed"), ("Cancelled", "cancelled")])
+        self.assertEqual(self.calls(), [["api", "-i", "--hostname", "github.com", REPO]])
+
+    def test_a_public_repository_is_refused_and_the_message_says_why(self):
+        self.fixtures[REPO] = ok(repo(private=False))
+        for req in ({"op": "states"}, {"op": "list", "categories": ["unstarted"]}, {"op": "fetch", "ref": "1"},
+                    {"op": "list_children", "ref": "1"}):
+            with self.subTest(op=req["op"]):
+                said = self.refused({**req, "project": PROJECT})
+                self.assertIn("is a public repository", said)
+                self.assertIn("change the text after it is approved", said)
+        self.assertEqual(set(self.paths()), {REPO})          # no issue of it is read
+
+    def test_a_renamed_repository_is_refused(self):
+        self.fixtures[REPO] = ok(repo(full_name="octo/other"))
+        self.assertIn("renamed or moved", self.refused({"op": "states", "project": PROJECT}))
+
+    def test_a_failing_gh_exits_1_with_what_it_said_and_the_retry_after(self):
+        self.fixtures[REPO] = {"status": 429, "body": {"message": "rate limit"}, "headers": {"Retry-After": "60"}}
+        proc = self.run_adapter({"op": "states", "project": PROJECT})
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("rate limit", proc.stderr)
+        self.assertIn("retry-after 60", proc.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_bad_arguments_never_reach_gh_and_write_ops_are_refused(self):
+        cases = [["not", "an", "object"], {"op": "delete", "project": PROJECT}, {"op": "states", "project": "../x"},
+                 {"op": "states", "project": "octo/.."}, {"op": "states", "project": "octo/demo/issues"},
+                 {"op": "states", "project": "octo/demo?x=1"}, {"op": "fetch", "project": PROJECT, "ref": "1/../2"},
+                 {"op": "list_children", "project": PROJECT, "ref": 1},
+                 {"op": "list", "project": PROJECT, "categories": []},
+                 {"op": "list", "project": PROJECT, "categories": ["ready"]},
+                 {"op": "list", "project": PROJECT, "categories": ["started"], "limit": 0}]
+        cases += [{"op": op, "project": PROJECT, "ref": "1", "state": "Done", "allow_closed": True, "body": "x", "ready": True}
+                  for op in ("comment", "set_state", "mark_ready", "create_child", "update_child")]
+        for req in cases:
+            with self.subTest(req=req):
+                self.refused(req)
+        self.assertEqual(self.calls(), [])
+
+
+class Fetch(Adapter):
+    def test_fields(self):
+        task = self.fetch(issue(7, labels=("agent-ready", "kind:investigate", "bug"), body="Do it.",
+                                parent_issue_url=f"{API}{REPO}/issues/3"))
+        self.assertEqual(task, {"ref": "7", "key": "GH-7", "title": "Task 7", "url": "https://github.com/octo/demo/issues/7",
+                                "state": "Todo", "category": "unstarted", "parent_ref": "3", "kind": "investigate",
+                                "brief": "Do it.", "criteria": [], "plan_approved": True, "marker": None})
+        self.assertEqual(self.paths(), [REPO, f"{REPO}/issues/7"])
+        self.assertEqual(tracker.to_task(task).key, "GH-7")          # the core accepts it
+
+    def test_labels_two_kinds_and_renamed_labels(self):
+        task = self.fetch(issue(1, labels=("kind:b", "kind:a"), body=None))
+        self.assertEqual((task["kind"], task["plan_approved"], task["brief"], task["parent_ref"]), ("a,b", False, "", None))
+        task = self.fetch(issue(1, labels=("go", "type/a", "agent-ready")),
+                          SWYD_GITHUB_READY_LABEL="go", SWYD_GITHUB_KIND_PREFIX="type/")
+        self.assertEqual((task["kind"], task["plan_approved"]), ("a", True))
+
+    def test_the_state_comes_from_open_or_closed_and_the_status_label(self):
+        for state, reason, labels, name in (("open", None, (), "Todo"), ("open", "reopened", ("status:backlog",), "Backlog"),
+                                            ("open", None, ("status:in-progress",), "In Progress"),
+                                            ("open", None, ("status:in-review",), "In Review"),
+                                            ("open", None, ("status:elsewhere",), "Todo"),
+                                            ("closed", "completed", ("status:in-review",), "Done"), ("closed", None, (), "Done"),
+                                            ("closed", "not_planned", (), "Cancelled"), ("closed", "duplicate", (), "Cancelled")):
+            with self.subTest(state=state, reason=reason, labels=labels):
+                self.assertEqual(self.fetch(issue(1, state, labels, reason=reason))["state"], name)
+
+    def test_two_status_labels_read_as_the_later_one_and_are_reported(self):
+        self.fixtures[f"{REPO}/issues/4"] = ok(issue(4, labels=("status:in-review", "status:backlog")))
+        proc = self.run_adapter({"op": "fetch", "project": PROJECT, "ref": "4"})
+        self.assertEqual(json.loads(proc.stdout)["state"], "In Review", proc.stderr)
+        self.assertIn("issue #4 has the status labels status:backlog, status:in-review", proc.stderr)
+
+    def test_a_ref_that_names_a_pull_request_is_refused(self):
+        self.fixtures[f"{REPO}/issues/9"] = ok(pull(9))
+        for op in ("fetch", "list_children"):
+            with self.subTest(op=op):
+                self.assertIn("#9 is a pull request", self.refused({"op": op, "project": PROJECT, "ref": "9"}))
+        self.assertNotIn(f"{REPO}/issues/9/sub_issues?per_page=100", self.paths())
+
+    def test_an_issue_of_another_repository_is_refused(self):
+        self.fixtures[f"{REPO}/issues/9"] = ok(issue(9, home="octo/elsewhere"))
+        self.assertIn("not in this repository", self.refused({"op": "fetch", "project": PROJECT, "ref": "9"}))
+
+    def test_a_parent_in_another_repository_is_no_parent(self):
+        self.assertIsNone(self.fetch(issue(2, parent_issue_url=f"{API}repos/octo/elsewhere/issues/3"))["parent_ref"])
+
+
+class Body(Adapter):
+    def split(self, body):
+        task = self.fetch(issue(1, body=body))
+        return task["brief"], task["criteria"], task["marker"]
+
+    def test_criteria_under_the_heading_and_the_rest_is_the_brief(self):
+        body = ("## Problem\r\n\r\nIt breaks.\r\n\r\n## Acceptance criteria:\r\n\r\n- [ ] AC1 returns 200\r\n  for GET\r\n"
+                "  - [x] also HEAD\r\n- AC2 logs it\r\nlazily\r\n\r\nAC3 a paragraph\r\non two lines\r\n\r\n### Later\r\n\r\n"
+                "1. AC4\r\n\r\n   continued\r\n\r\n## Notes\r\n\r\nlast")
+        self.assertEqual(self.split(body), ("## Problem\n\nIt breaks.\n\n## Notes\n\nlast",
+                                            ["AC1 returns 200 for GET also HEAD", "AC2 logs it lazily", "AC3 a paragraph on two lines",
+                                             "Later", "AC4 continued"], None))
+
+    def test_a_heading_inside_a_fence_is_not_one(self):
+        body = "```\n## Acceptance criteria\n- no\n```"
+        self.assertEqual(self.split(body), (body, [], None))
+        _, criteria, _ = self.split("## Acceptance criteria\n- AC1\n\n  ```\n  # not a heading\n\n  x\n  ```\n- AC2")
+        self.assertEqual(criteria, ["AC1 ``` # not a heading x ```", "AC2"])
+
+    def test_the_marker_is_taken_off_and_every_other_html_comment_is_removed(self):
+        body = ("Before <!-- hidden one --> after.\n\n<!--\n## Acceptance criteria\n- hidden two\n-->\n\n"
+                "inline <!-- hidden\nthree --> end\n\n## Acceptance criteria\n- AC1 <!-- hidden four -->\n\n"
+                "<!-- switchyard-child w1/S1 -->\n")
+        self.assertEqual(self.split(body), ("Before  after.\n\n\n\ninline  end", ["AC1"], "switchyard-child w1/S1"))
+
+    def test_a_marker_that_is_not_the_last_line_is_only_a_comment(self):
+        self.assertEqual(self.split("<!-- switchyard-proposal r1/p1 -->\ntext"), ("text", [], None))
+
+    def test_a_comment_a_reader_sees_is_kept(self):
+        for body in ("Write `<!-- x -->` there.", "```html\n<!-- x -->\n```", "- ```\n  <!-- x -->\n  ```", "a \\<!-- x", "a <!-- x"):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body)[0], body)
+
+    def test_what_looks_like_code_but_is_not_does_not_keep_a_comment(self):
+        for body, brief in (("a \\` <!-- hidden --> \\`", "a \\`  \\`"),
+                            ("a `\n<!-- hidden -->\n`", "a `\n\n`"),
+                            ("> ```\n> x\n\n<!-- hidden -->", "> ```\n> x"),
+                            ("- ```\n  x\n  ```\n<!-- hidden -->", "- ```\n  x\n  ```"),
+                            ("shown\n<!-- never closed\nhidden", "shown")):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body)[0], brief)
+
+    def test_the_zero_width_space_after_an_at_sign_is_removed(self):
+        self.fixtures[f"{REPO}/issues/1"] = ok(dict(issue(1, body="ask @\u200bsomeone"), title="@\u200bclass"))
+        task = self.answer({"op": "fetch", "project": PROJECT, "ref": "1"})
+        self.assertEqual((task["title"], task["brief"]), ("@class", "ask @someone"))
+
+
+class List(Adapter):
+    def list(self, categories, **more):
+        return self.answer({"op": "list", "project": PROJECT, "categories": categories, **more})
+
+    def test_pages_are_followed_and_pull_requests_are_never_tasks(self):
+        second = "repositories/1/issues?per_page=100&state=open&page=2"
+        self.fixtures[FIRST_OPEN] = ok([issue(1), pull(2), issue(3, labels=("status:in-progress",))], Link=link(second))
+        self.fixtures[API + second] = ok([pull(4), issue(5), issue(1)])
+        out = self.list(["unstarted"])
+        self.assertEqual([t["key"] for t in out["tasks"]], ["GH-1", "GH-5"])
+        self.assertEqual(len(out["states"]), 6)
+        self.assertEqual(self.paths(), [REPO, FIRST_OPEN, API + second])
+
+    def test_closed_categories_read_closed_issues(self):
+        self.fixtures[CLOSED_PAGE] = ok([issue(1, "closed"), issue(2, "closed", reason="not_planned")])
+        self.assertEqual([t["ref"] for t in self.list(["cancelled"])["tasks"]], ["2"])
+        self.assertEqual(self.paths(), [REPO, CLOSED_PAGE])
+
+    def test_a_limit_keeps_the_newest_and_stops_at_the_page_that_reaches_it(self):
+        self.fixtures[CLOSED_PAGE] = ok([issue(1, "closed", updated="2026-03-01T00:00:00Z"), pull(2),
+                                         issue(3, "closed", updated="2026-02-01T00:00:00Z")], Link=link("not-to-be-read"))
+        self.assertEqual([t["ref"] for t in self.list(["completed"], limit=2)["tasks"]], ["1", "3"])
+        self.assertEqual(self.paths(), [REPO, CLOSED_PAGE])
+
+    def test_a_limit_over_open_and_closed_keeps_the_newest_of_both(self):
+        opened = FIRST_OPEN + "&sort=updated&direction=desc"
+        self.fixtures[opened] = ok([issue(1, updated="2026-02-01T00:00:00Z")])
+        self.fixtures[CLOSED_PAGE] = ok([issue(2, "closed", updated="2026-03-01T00:00:00Z")])
+        self.assertEqual([t["ref"] for t in self.list(["unstarted", "completed"], limit=1)["tasks"]], ["2"])
+
+    def test_a_next_page_outside_the_api_is_not_followed(self):
+        self.fixtures[FIRST_OPEN] = ok([], Link='<https://example.test/x>; rel="next"')
+        proc = self.run_adapter({"op": "list", "project": PROJECT, "categories": ["unstarted"]})
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.paths(), [REPO, FIRST_OPEN])
+
+
+class ListChildren(Adapter):
+    def test_the_sub_issues_of_the_issue_without_pull_requests(self):
+        children = f"{REPO}/issues/3/sub_issues?per_page=100"
+        self.fixtures[f"{REPO}/issues/3"] = ok(issue(3))
+        self.fixtures[children] = ok([issue(5, parent_issue_url=f"{API}{REPO}/issues/3"), pull(6)])
+        out = self.answer({"op": "list_children", "project": PROJECT, "ref": "3"})
+        self.assertEqual([(t["ref"], t["parent_ref"]) for t in out["tasks"]], [("5", "3")])
+        self.assertEqual(self.paths(), [REPO, f"{REPO}/issues/3", children])
+
+
+class Projects(Adapter):
+    def test_the_repositories_with_issues_from_every_page(self):
+        second = "user/repos?per_page=100&page=2"
+        self.fixtures["user/repos?per_page=100"] = ok([repo(), repo(full_name="octo/no-issues", has_issues=False)], Link=link(second))
+        self.fixtures[API + second] = ok([repo(full_name="octo/more")])
+        self.assertEqual(self.answer({"op": "projects"}),
+                         {"projects": [{"id": "octo/demo", "name": "octo/demo"}, {"id": "octo/more", "name": "octo/more"}]})
+
+
+if __name__ == "__main__":
+    unittest.main()

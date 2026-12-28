@@ -1,6 +1,6 @@
 # GitHub Issues as a tracker
 
-Status: accepted, not built. Tracked as SWYD-96.
+Status: accepted; slice H1 (section 9) is built. Tracked as SWYD-96.
 
 ## 1. Problem and scope
 
@@ -52,14 +52,14 @@ A merge closes an issue when the pull request body or a commit message has a clo
 
 ## 4. Operations
 
-`{r}` is `repos/<owner>/<name>`. The repository's issue list also returns pull requests; an entry with a `pull_request` key is dropped everywhere, and a `ref` that names one is refused.
+`{r}` is `repos/<owner>/<name>`. The repository's issue list also returns pull requests; an entry with a `pull_request` key is dropped everywhere, and a `ref` that names one is refused. Every op that names a project first does `GET {r}`, and refuses a repository that is public (section 6) or whose `full_name` is no longer the project (renamed or moved). Every call is `gh api -i --hostname github.com`.
 
 | `op` | GitHub calls |
 |---|---|
 | `states` | `GET {r}`, so that a missing login or a wrong repository fails; answers `STATES` |
-| `list` | `GET {r}` and `GET {r}/issues?per_page=100&state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, stops at the page that reaches it. Answers `states` with the tasks (5B.2) |
-| `fetch` | `GET {r}/issues/{n}` |
-| `list_children` | `GET {r}/issues/{n}/sub_issues` |
+| `list` | `GET {r}` and `GET {r}/issues?per_page=100&state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, open ones are sorted the same way, each list stops at the page that reaches it, and the newest of both are kept. Answers `states` with the tasks (5B.2) |
+| `fetch` | `GET {r}` and `GET {r}/issues/{n}` |
+| `list_children` | `GET {r}`, `GET {r}/issues/{n}` (a pull request is refused), then `GET {r}/issues/{n}/sub_issues?per_page=100` |
 | `comment` | `POST {r}/issues/{n}/comments` |
 | `set_state` | `GET` the issue, then the label calls or `PATCH` of section 3 |
 | `mark_ready` | `POST {r}/issues/{n}/labels` or `DELETE {r}/issues/{n}/labels/agent-ready` |
@@ -85,7 +85,7 @@ A merge closes an issue when the pull request body or a commit message has a clo
 | `key` | `GH-<number>` |
 | `title`, `url` | `title`, `html_url` |
 | `state`, `category` | section 3 |
-| `parent_ref` | the last segment of `parent_issue_url`, else null [U2] |
+| `parent_ref` | the last segment of `parent_issue_url` when the parent is in the same repository, else null [U2] |
 | `kind` | the name after the kind prefix; several are joined with `,`, which no pipeline is named |
 | `brief`, `criteria` | the body, after the marker is taken off and every other HTML comment is removed, since a reader of the rendered issue does not see them |
 | `plan_approved` | the ready label, subject to G5 |
@@ -93,11 +93,13 @@ A merge closes an issue when the pull request body or a commit message has a clo
 
 A criteria heading is an ATX heading (`#` to `######`) whose text starts with "Acceptance criteria", outside a code fence. Every block after it, up to the next heading of the same or a higher level, is criteria: a list item is one criterion with its nested items and continuation lines appended, a task-list box (`[ ]`, `[x]`) is removed, and any other paragraph is one criterion. The rest is the brief. A line shaped like a marker is removed from a brief before the adapter appends its own.
 
+A comment inside a code fence or a code span is shown to a reader and is kept. A code span is looked for on one line only, so that where the adapter is unsure it removes text and does not keep hidden text. A comment that starts a line and is never closed removes the rest of the body. A deeper heading inside the criteria is one criterion. A closed issue with a `state_reason` outside section 3 fails the call.
+
 ## 5. Shared code
 
 The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER`, the criteria-heading test and the marker scrub move to `switchyard/adapters/common.py`. It has no `DESCRIPTION`, so the setup page does not offer it.
 
-`DESCRIPTION = {"name": "github", "env": [], "secrets": []}`. The setup page's adapter list, project list and state list then work as they are. `doctor`'s tracker hint and the service file's comment name Plane only and gain GitHub's `gh auth login`.
+`DESCRIPTION = {"name": "github", "env": [], "secrets": []}`, added in H3: until the write operations exist, the setup page does not offer the adapter. The setup page's adapter list, project list and state list then work as they are. `doctor`'s tracker hint and the service file's comment name Plane only and gain GitHub's `gh auth login`.
 
 ## 6. Who can do what, on a public repository
 
@@ -121,7 +123,7 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 |---|---|---|
 | H1 | `common.py`; `github.py` read ops: `states`, `list`, `fetch`, `list_children`, `projects` | A test per op; pull requests never appear as tasks; `plane` and `local` tests pass unchanged except imports. |
 | H2 | Write ops: `comment`, `set_state`, `mark_ready`, `create_child`, `update_child`; the closing-keyword guard in `githost` | A test per op; no request closes or reopens an issue without `allow_closed`. |
-| H3 | Setup, doctor and service wording; README | The setup page adds a GitHub project; checked in a browser on a scratch server. |
+| H3 | `DESCRIPTION`; setup, doctor and service wording; README | The setup page adds a GitHub project; checked in a browser on a scratch server. |
 | H4 | Trial on a scratch repository | One task from approval to a pull request, and one design split into sub-issues. Settles section 10. |
 
 ## 10. Not verified
@@ -133,6 +135,7 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 - **U5.** The time one `gh api` process takes, which a `set_state` pays several times.
 - **U6.** What `gh` does with the redirect of a transferred issue.
 - **U7.** That template labels are applied for an author without access, and whether `GH-12` after a closing keyword closes an issue.
+- **U8.** What H1 expects of `gh api`: `-i` prints the status line, the headers and a blank line before the body, also when the call fails; a whole `https://api.github.com/` URL is accepted as the path. H1's test fixtures are written by hand in the documented shapes, not taken from real responses as section 9 asks; H4 settles both.
 
 ## Sources
 

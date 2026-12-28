@@ -35,12 +35,16 @@ import urllib.parse
 import uuid
 from html.parser import HTMLParser
 
+if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from switchyard.adapters.common import MARKER, is_criteria_heading, scrub  # noqa: E402
+
 DESCRIPTION = {"name": "plane", "env": ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"], "secrets": ["PLANE_API_KEY"]}   # for the setup page
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")   # Plane's state groups
 CLOSED = ("completed", "cancelled")          # Switchyard sets no state in these (design workflow.md section 5B.3)
 REMOVED_ENV = {"SWYD_PLANE_STATE_IN_PROGRESS": "state_in_progress", "SWYD_PLANE_STATE_IN_REVIEW": "state_in_review"}
 PAGE = 100                                   # Plane's v1 page size (per_page)
-CRITERIA_HEADING = "acceptance criteria"     # matched case-insensitively at the start of a heading
 
 
 def note(message):
@@ -58,10 +62,6 @@ def setting(name, default):
 
 HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 BLOCKS = HEADINGS + ("p", "div", "pre", "blockquote", "tr", "ul", "ol")
-
-
-def is_criteria_heading(text):
-    return text.lower().rstrip(" :").startswith(CRITERIA_HEADING)
 
 
 class Sections(HTMLParser):
@@ -123,8 +123,7 @@ def split_description(description_html):
     return "\n".join(parser.brief), tuple(parser.criteria)
 
 
-MARKER = re.compile(r"switchyard-[a-z]+ [A-Za-z0-9/_-]+")
-MARKER_AT_END = re.compile(r"\s*<p(?:\s[^>]*)?>\s*(switchyard-[a-z]+ [A-Za-z0-9/_-]+)\s*</p>(?:\s*<p(?:\s[^>]*)?>\s*(?:<br\s*/?>)?\s*</p>)*\s*$")      # attributes on the paragraph and empty paragraphs after it are what an editor may add
+MARKER_AT_END = re.compile(rf"\s*<p(?:\s[^>]*)?>\s*({MARKER.pattern})\s*</p>(?:\s*<p(?:\s[^>]*)?>\s*(?:<br\s*/?>)?\s*</p>)*\s*$")      # attributes on the paragraph and empty paragraphs after it are what an editor may add
 
 
 def pull_marker(description_html):
@@ -384,11 +383,6 @@ def check_update(req):
         raise Refused("update_child: title and brief must be strings, and the title not empty")
     if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
         raise Refused("update_child: criteria must be a list of strings")
-
-
-def scrub(text):
-    """Text without any line shaped like a marker, so that a brief written by a model cannot imitate one."""
-    return "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))
 
 
 def child_description(brief, criteria, marker):
