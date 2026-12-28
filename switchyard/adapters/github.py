@@ -120,10 +120,14 @@ def pages(path):
 # The body of an issue: what a reader of the rendered issue sees, then brief and criteria (section 4.1)
 
 MARKER_LINE = re.compile(rf"(?:\A|\n)[ \t]{{0,3}}<!--[ \t]*({MARKER.pattern})[ \t]*-->\s*\Z")
-# A code fence, also one that opens inside a quote or a list item.
-FENCE = re.compile(r"(?P<prefix> {0,3}(?:(?:> ?|(?:[-+*]|[0-9]{1,9}[.)]) +) {0,3})*)(?P<run>`{3,}(?=[^`]*$)|~{3,})")
+# A code fence, also one that opens inside a quote or a list item. Each repetition starts with a character that is not a
+# space, so a prefix matches in one way only: an issue body cannot make the match backtrack for long.
+FENCE = re.compile(r"(?P<prefix> {0,3}(?:>[ ]{0,4}|(?:[-+*]|[0-9]{1,9}[.)])[ ]{1,4})*)(?P<run>`{3,}(?=[^`]*$)|~{3,})")
 INLINE = re.compile(r"\\[\\`<]|`+|<!--")     # an escaped character, the start of a code span, the start of a comment
 CONTAINERS = re.compile(r"(?:\s*(?:>|(?:[-+*]|[0-9]{1,9}[.)])(?=\s)))*\s*")    # quote and list markers only
+LIST_MARK = re.compile(r"[ \t>]*(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)")          # a line that may open a list item
+LATE_NUMBER = re.compile(r" {0,3}(?!1[.)])[0-9]")     # an ordered item that does not interrupt a paragraph
+RAW_HTML = re.compile(r"<(?:[A-Za-z/?]|!(?!--))")    # anything that may be HTML other than a comment
 BLANK_LINE = re.compile(r"\n[ \t]*\n")
 QUOTE = re.compile(r" {0,3}> ?")
 
@@ -163,38 +167,72 @@ def unquoted(line, depth):
     return line, found
 
 
+def fence_place(prefix, listed):
+    """(quote depth, list item's column, whether both are certain) of a fence that opens after `prefix`; `listed`: a list
+    may be open above it."""
+    depth = prefix.count(">")
+    after = prefix.rsplit(">", 1)[-1]
+    if depth:
+        after = after.removeprefix(" ")
+    certain = not (depth and listed)
+    if after.strip():                      # the list marker is on this line
+        return depth, len(after), certain
+    if listed and len(after) >= 2:         # the text of a list item above, or a fence of its own
+        return depth, len(after), False
+    return depth, 0, certain
+
+
 def readable(text):
     """The lines of a Markdown text without its HTML comments, as [(what, line)]: `what` is "open" for the line that opens
     a code fence, "code" for a line inside one, else "text". A comment inside a fence or a code span is shown to a reader
-    and is kept. A code span is looked for on one line only: where unsure, text is removed rather than kept."""
+    and is kept, but only where it is certainly code: where unsure, text is removed rather than kept."""
     out: list[tuple[str, str]] = []
     fence: tuple[str, int, int] | None = None      # the run that opened it, its quote depth, its list item's column
     pos = 0
+    sure = True          # False once the text can be read in more than one way: from there on no comment is kept
+    listed = False       # a list may be open
+    blank = True         # the line above is blank
+    dangling = False     # a backtick run of this paragraph has no end yet: a code span may run over the lines below
     while pos <= len(text):
         end = line_end(text, pos)
         line = text[pos:end]
+        empty = not line.strip(" \t")
+        if empty:
+            dangling = False
+        what = "text"
         if fence:
             run, depth, column = fence
             inner, quotes = unquoted(line, depth)
-            left_item = column and inner.strip() and len(inner) - len(inner.lstrip(" ")) < column
+            wide = inner.expandtabs(4)
+            left_item = column and wide.strip() and len(wide) - len(wide.lstrip(" ")) < column
             if quotes == depth and not left_item:
-                out.append(("code", line))
-                closing = re.fullmatch(r"( *)(`{3,}|~{3,})\s*", inner)
+                what = "code"
+                closing = re.fullmatch(r"( *)(`{3,}|~{3,})[ \t]*", inner)
                 if closing and len(closing.group(1)) <= column + 3 and closing.group(2).startswith(run):
                     fence = None
-                pos = end + 1
-                continue
-            fence = None          # the quote or list item that holds it ended
-        opening = FENCE.match(line)
-        if opening:
-            prefix = opening.group("prefix")
-            inner = prefix.replace(">", "").lstrip()
-            column = len(prefix.split(">")[-1].removeprefix(" ")) if inner else 0
-            fence = (opening.group("run"), prefix.count(">"), column)
-            out.append(("open", line))
+            else:
+                fence = None          # the quote or list item that holds it ended
+        if what == "text":
+            opening = FENCE.match(line)
+            if opening:
+                prefix = opening.group("prefix")
+                depth, column, certain = fence_place(prefix, listed)
+                sure = sure and certain and (blank or listed or not LATE_NUMBER.match(prefix))
+                fence = (opening.group("run"), depth, column)
+                what, dangling = "open", False
+        if what != "code":
+            if LIST_MARK.match(line):
+                listed = True
+            elif blank and not empty and not line[0].isspace():
+                listed = False
+        blank = empty
+        if what != "text" and sure:
+            out.append((what, line))
             pos = end + 1
             continue
+        sure = sure and not RAW_HTML.search(line)     # GitHub reads backticks and fences in raw HTML as text
         kept, i = "", pos
+        raw = False          # what follows a comment that starts a line is HTML, not Markdown
         while True:
             token = INLINE.search(text, i, end)
             if not token:
@@ -204,21 +242,38 @@ def readable(text):
             i = token.end()
             found = token.group()
             if found == "<!--":
-                close = comment_end(text, token.start(), bool(CONTAINERS.fullmatch(kept)))
+                # Indented four spaces outside a list, it is code or the next line of a paragraph: it starts no block
+                indented = sure and not listed and kept.expandtabs(4).startswith("    ")
+                starts = not indented and bool(CONTAINERS.fullmatch(kept))
+                close = comment_end(text, token.start(), starts)
                 if close is None:
                     kept += found
-                else:
-                    i = close
-                    if close > end:       # what follows the comment joins this line
-                        end = line_end(text, close)
+                    continue
+                i = close
+                raw = raw or starts
+                if close > end:       # what follows the comment joins this line
+                    passed = text[end:close]
+                    if not starts and ("```" in passed or "~~~" in passed):
+                        sure = False          # the fence ends the paragraph, so this was no comment
+                    if fence and re.search(rf"\n[ >]*{re.escape(fence[0])}", passed):
+                        fence = None
+                    end = line_end(text, close)
+                    sure = sure and not RAW_HTML.search(text, close, end)
             elif found.startswith("`"):
-                closing = re.compile(rf"(?<!`){found}(?!`)").search(text, i, end)
+                closing = None
+                if sure and not raw and not dangling and "|" not in line:     # `|` may split the line into table cells
+                    closing = re.compile(rf"(?<!`){found}(?!`)").search(text, i, end)
                 if closing:
                     i = closing.end()
+                else:
+                    dangling = True
                 kept += text[token.start():i]
+            elif raw or not sure:     # HTML has no backslash escapes
+                kept += found[0]
+                i = token.start() + 1
             else:
                 kept += found
-        out.append(("text", kept))
+        out.append((what, kept))
         pos = end + 1
     return out
 
@@ -301,8 +356,9 @@ def split_body(lines):
             block.append(line)
         blank = False
     close()
-    text = "\n".join(brief)
-    return (re.sub(r"\A(?:[ \t]*\n)+|(?:\n[ \t]*)+\Z", "", text) if text.strip() else ""), criteria
+    # Blank lines at either end go; a regular expression for this takes quadratic time on a body of many blank lines
+    filled = [n for n, line in enumerate(brief) if line.strip()]
+    return ("\n".join(brief[filled[0]:filled[-1] + 1]) if filled else ""), criteria
 
 
 # An issue as a task
@@ -401,7 +457,7 @@ def issues_of(page, repo_url):
 def list_tasks(project, categories, limit):
     """The tasks in `categories`; with `limit`, the newest by update time, reading no further than the page that has them."""
     repo_url = repository(project)
-    found = []
+    chosen = {}       # by number: a list that changes between two pages, or between the two lists, can give an issue twice
     for closed in (False, True):
         wanted = [c for c in categories if (c in CLOSED) == closed]
         if not wanted:
@@ -409,12 +465,17 @@ def list_tasks(project, categories, limit):
         query = f"per_page=100&state={'closed' if closed else 'open'}"
         if closed or limit is not None:
             query += "&sort=updated&direction=desc"
-        chosen = {}       # by number: a list that changes between two pages can give an issue twice
+        matched = set()
         for page in pages(f"repos/{project}/issues?{query}"):
-            chosen.update({issue["number"]: issue for issue in issues_of(page, repo_url) if state_of(issue)[0].category in wanted})
-            if limit is not None and len(chosen) >= limit:
+            for issue in issues_of(page, repo_url):
+                if state_of(issue)[0].category in wanted:
+                    chosen[issue["number"]] = issue      # the later reading is the newer one
+                    matched.add(issue["number"])
+                else:
+                    chosen.pop(issue["number"], None)    # it has left the categories asked for
+            if limit is not None and len(matched) >= limit:
                 break
-        found.extend(chosen.values())
+    found = list(chosen.values())
     if limit is not None:
         found = sorted(found, key=lambda issue: (issue["updated_at"], issue["number"]), reverse=True)[:limit]
     return [to_task(issue, repo_url) for issue in found]

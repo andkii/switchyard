@@ -18,7 +18,10 @@ import stat
 import sys
 import tempfile
 
-from .common import MARKER, scrub
+if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from switchyard.adapters.common import MARKER, scrub  # noqa: E402
 
 DESCRIPTION = {"name": "local", "env": [], "secrets": [],      # what the setup page asks for (workflow.md 5C.3)
                "arguments": [{"name": "file", "kind": "file", "label": "JSON file of tasks and states (the format above)"}]}

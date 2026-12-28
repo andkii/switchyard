@@ -57,7 +57,7 @@ A merge closes an issue when the pull request body or a commit message has a clo
 | `op` | GitHub calls |
 |---|---|
 | `states` | `GET {r}`, so that a missing login or a wrong repository fails; answers `STATES` |
-| `list` | `GET {r}` and `GET {r}/issues?per_page=100&state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, open ones are sorted the same way, each list stops at the page that reaches it, and the newest of both are kept. Answers `states` with the tasks (5B.2) |
+| `list` | `GET {r}` and `GET {r}/issues?per_page=100&state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, open ones are sorted the same way, each list stops at the page that reaches it, and the newest of both are kept; an issue that both give (closed between the two) is taken from the closed list. Answers `states` with the tasks (5B.2) |
 | `fetch` | `GET {r}` and `GET {r}/issues/{n}` |
 | `list_children` | `GET {r}`, `GET {r}/issues/{n}` (a pull request is refused), then `GET {r}/issues/{n}/sub_issues?per_page=100` |
 | `comment` | `POST {r}/issues/{n}/comments` |
@@ -93,7 +93,7 @@ A merge closes an issue when the pull request body or a commit message has a clo
 
 A criteria heading is an ATX heading (`#` to `######`) whose text starts with "Acceptance criteria", outside a code fence. Every block after it, up to the next heading of the same or a higher level, is criteria: a list item is one criterion with its nested items and continuation lines appended, a task-list box (`[ ]`, `[x]`) is removed, and any other paragraph is one criterion. The rest is the brief. A line shaped like a marker is removed from a brief before the adapter appends its own.
 
-A comment inside a code fence or a code span is shown to a reader and is kept. A code span is looked for on one line only, so that where the adapter is unsure it removes text and does not keep hidden text. A comment that starts a line and is never closed removes the rest of the body. A deeper heading inside the criteria is one criterion. A closed issue with a `state_reason` outside section 3 fails the call.
+A comment inside a code fence or a code span is shown to a reader and is kept, where the adapter is sure that it is code. It does not parse all of Markdown, so where unsure it removes the comment and does not keep hidden text; a comment a reader does see can be lost that way. From a line with raw HTML outside a fence (GitHub reads backticks and fences there as text), an indented fence that may belong to a list item above it, or an inline comment that runs over a fence line, no comment in the rest of the body is kept. A code span counts only on one line, with no `|` on it (table cells), with no unpaired backtick earlier in its paragraph, and not after a comment that starts its line. A comment that starts a line and is never closed removes the rest of the body; one indented four spaces or more outside a list is text. A deeper heading inside the criteria is one criterion. A closed issue with a `state_reason` outside section 3 fails the call.
 
 ## 5. Shared code
 

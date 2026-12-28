@@ -23,12 +23,16 @@ CLOSED_PAGE = f"{REPO}/issues?per_page=100&state=closed&sort=updated&direction=d
 
 # A `gh` that logs its arguments and answers `gh api -i ... <path>` from fixtures.json; a path without one is a 404.
 FAKE_GH = """#!{python}
-import json, os, sys
+import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "calls.log"), "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 with open(os.path.join(here, "fixtures.json")) as f:
     answer = json.load(f).get(sys.argv[-1], {{"status": 404, "body": {{"message": "Not Found"}}}})
+time.sleep(answer.get("sleep", 0))
+if "raw" in answer:
+    sys.stdout.write(answer["raw"])
+    sys.exit(0)
 status = answer.get("status", 200)
 head = "".join(f"{{name}}: {{value}}\\r\\n" for name, value in answer.get("headers", {{}}).items())
 sys.stdout.write(f"HTTP/2.0 {{status}} X\\n{{head}}\\r\\n" + json.dumps(answer["body"]))
@@ -133,6 +137,32 @@ class States(Adapter):
         self.assertIn("rate limit", proc.stderr)
         self.assertIn("retry-after 60", proc.stderr)
         self.assertEqual(len(self.calls()), 1)
+
+    def failed(self, proc):
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""), proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc.stderr
+
+    def test_a_missing_gh_exits_1(self):
+        os.remove(os.path.join(self.dir, "gh"))
+        proc = subprocess.run([sys.executable, "-m", "switchyard.adapters.github"],
+                              input=json.dumps({"op": "states", "project": PROJECT}), capture_output=True, text=True,
+                              env={"PATH": self.dir, "PYTHONPATH": ROOT}, timeout=60)
+        self.assertIn(f"gh api {REPO}", self.failed(proc))
+
+    def test_a_gh_that_does_not_answer_in_time_exits_1(self):
+        self.fixtures[REPO] = dict(ok(repo()), sleep=30)
+        with open(os.path.join(self.dir, "fixtures.json"), "w") as f:
+            json.dump(self.fixtures, f)
+        code = "import sys; from switchyard.adapters import github; github.TIMEOUT = 1; sys.exit(github.main())"
+        proc = subprocess.run([sys.executable, "-c", code], input=json.dumps({"op": "states", "project": PROJECT}),
+                              capture_output=True, text=True, timeout=20,
+                              env={"PATH": self.dir + os.pathsep + os.environ["PATH"], "PYTHONPATH": ROOT})
+        self.assertIn("timed out", self.failed(proc))
+
+    def test_an_answer_without_response_headers_exits_1(self):
+        self.fixtures[REPO] = {"raw": json.dumps(repo())}
+        self.assertIn("no response headers", self.failed(self.run_adapter({"op": "states", "project": PROJECT})))
 
     def test_bad_arguments_never_reach_gh_and_write_ops_are_refused(self):
         cases = [["not", "an", "object"], {"op": "delete", "project": PROJECT}, {"op": "states", "project": "../x"},
@@ -240,6 +270,39 @@ class Body(Adapter):
             with self.subTest(body=body):
                 self.assertEqual(self.split(body)[0], brief)
 
+    def test_a_comment_hidden_by_a_list_raw_html_or_a_table_does_not_reach_the_brief(self):
+        for body in ("- a\n\n  ```\n  x\n\n<!-- hidden -->",             # an indented fence ends with its list item
+                     "  - ```\n   <!-- hidden -->",                        # the item's column counts its indent
+                     "- a\n\n  ```\n  x\n<!-- hidden -->",
+                     "<!-- a --> `<!-- hidden -->`",                       # after a comment that starts a line: HTML
+                     "<!-- a --> \\<!-- hidden -->",
+                     "<div>\n```\n<!-- hidden -->\n```\n</div>",
+                     "<div>\n`<!-- hidden -->`\n</div>",
+                     "<pre>\n\n```\n<!-- hidden -->\n```\n</pre>",
+                     '<a title="`"></a> <!-- hidden --> `',
+                     '<a title="`">x</a> <!-- hidden --> `y`',
+                     "a `\nb` <!-- hidden --> `c`",                        # a code span over two lines
+                     "| a ` | <!-- hidden --> ` |",
+                     "text\n2. ```\n   <!-- hidden -->",                   # not a list: it does not end the paragraph
+                     "-     ```\n  <!-- hidden -->",                       # five spaces: no fence
+                     "a <!--\n```\n-->\n```\n<!-- hidden -->",
+                     "- a\n\n    <!--\n\nhidden\n-->"):                    # indented, but the text of a list item
+            with self.subTest(body=body):
+                self.assertNotIn("hidden", self.split(body)[0])
+
+    def test_an_indented_fence_ends_with_its_list_item(self):
+        brief, criteria, _ = self.split("- a\n  ```\n  cmd\n## Acceptance criteria\n- AC1")
+        self.assertEqual((brief, criteria), ("- a\n  ```\n  cmd", ["AC1"]))
+
+    def test_an_unclosed_comment_in_an_indented_code_block_is_text(self):
+        self.assertEqual(self.split("Example:\n\n    <!--\n\n## Acceptance criteria\n- AC1"),
+                         ("Example:\n\n    <!--", ["AC1"], None))
+
+    def test_a_long_quote_or_rule_or_many_blank_lines_do_not_stall(self):
+        for body in ("> " * 40 + "x", "-  " * 40 + "x", "x" + "\n" * 60000 + "y"):
+            with self.subTest(body=body[:20]):
+                self.assertEqual(self.split(body)[0], body)          # the adapter's run is limited to 60 s
+
     def test_the_zero_width_space_after_an_at_sign_is_removed(self):
         self.fixtures[f"{REPO}/issues/1"] = ok(dict(issue(1, body="ask @\u200bsomeone"), title="@\u200bclass"))
         task = self.answer({"op": "fetch", "project": PROJECT, "ref": "1"})
@@ -275,6 +338,27 @@ class List(Adapter):
         self.fixtures[opened] = ok([issue(1, updated="2026-02-01T00:00:00Z")])
         self.fixtures[CLOSED_PAGE] = ok([issue(2, "closed", updated="2026-03-01T00:00:00Z")])
         self.assertEqual([t["ref"] for t in self.list(["unstarted", "completed"], limit=1)["tasks"]], ["2"])
+
+    def test_an_issue_that_both_lists_give_is_taken_once_from_the_later(self):
+        opened = FIRST_OPEN + "&sort=updated&direction=desc"
+        # #1 was closed between the two calls, #2 was closed as not planned
+        self.fixtures[opened] = ok([issue(1, updated="2026-02-01T00:00:00Z"), issue(2, updated="2026-02-01T00:00:00Z"),
+                                    issue(3, updated="2026-01-01T00:00:00Z")])
+        self.fixtures[CLOSED_PAGE] = ok([issue(1, "closed", updated="2026-03-01T00:00:00Z"),
+                                         issue(2, "closed", reason="not_planned", updated="2026-03-01T00:00:00Z")])
+        tasks = self.list(["unstarted", "completed"], limit=2)["tasks"]
+        self.assertEqual([(t["ref"], t["state"]) for t in tasks], [("1", "Done"), ("3", "Todo")])
+
+    def test_a_page_that_fails_after_the_first_fails_the_list(self):
+        self.fixtures[FIRST_OPEN] = ok([issue(1)], Link=link("repositories/1/issues?page=2"))      # page 2: a 404
+        proc = self.run_adapter({"op": "list", "project": PROJECT, "categories": ["unstarted"]})
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""), proc.stderr)
+
+    def test_a_closed_issue_with_an_unknown_reason_fails_the_list(self):
+        self.fixtures[CLOSED_PAGE] = ok([issue(1, "closed", reason="moved")])
+        proc = self.run_adapter({"op": "list", "project": PROJECT, "categories": ["completed"]})
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""), proc.stderr)
+        self.assertIn("'moved', which is not known", proc.stderr)
 
     def test_a_next_page_outside_the_api_is_not_followed(self):
         self.fixtures[FIRST_OPEN] = ok([], Link='<https://example.test/x>; rel="next"')
