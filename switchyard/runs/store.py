@@ -264,7 +264,8 @@ class Locked:
             self.raw.executescript(sql)
 
     def close(self):
-        self.raw.close()
+        with self.lock:             # closing under a running statement crashes the interpreter
+            self.raw.close()
 
 
 def level_of(kind, data):
