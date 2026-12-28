@@ -95,6 +95,8 @@ A criteria heading is an ATX heading (`#` to `######`) whose text starts with "A
 
 After the marker is taken off, and before the body is split into brief and criteria, every `<!--` up to the next `-->` is replaced by the visible text `[comment removed]`, anywhere in the body, code spans and fences included. A `<!--` with no `-->` removes the rest of the body the same way. No parsing of code, links or paragraphs decides it. This loses a comment someone wrote inside code on purpose; the placeholder makes the loss visible.
 
+A block under the criteria heading that holds only placeholders, such as an issue template's hint, is no criterion: its text goes to the brief, so nobody is asked to judge it and the loss stays visible. A removed span can also take the line that opens a code fence with it (`<!--` in the text above the fence, `-->` inside it). The line that closed that fence then opens one, so a criteria heading after it is read as code: the task has no criteria and the heading and its text stay in the brief. This follows from the rule above and is accepted here rather than parsed around.
+
 A deeper heading inside the criteria is one criterion. A closed issue with a `state_reason` outside section 3 fails the call.
 
 ## 5. Shared code

@@ -277,6 +277,18 @@ class Body(Adapter):
             with self.subTest(body=body):
                 self.assertEqual(self.split(body), (brief, [], None))
 
+    def test_a_criteria_block_of_only_removed_comments_is_not_a_criterion_and_stays_in_the_brief(self):
+        one = "[comment removed]"
+        for hint, brief in (("<!-- list them -->", one), ("<!--\nlist\nthem\n-->", one), ("- [ ] <!-- describe -->", one),
+                            ("<!-- a --> <!-- b -->", f"{one} {one}"), ("### <!-- group -->", one)):
+            with self.subTest(hint=hint):
+                self.assertEqual(self.split(f"## Acceptance criteria\n{hint}\n\n- [ ] x"), (brief, ["x"], None))
+        self.assertEqual(self.split("## Acceptance criteria\n- AC1\n\n<!--\n- lost"), ("[comment removed]", ["AC1"], None))
+
+    def test_a_removed_span_that_takes_a_fence_opening_leaves_the_criteria_in_the_brief(self):
+        body = "Strip `<!--` tags.\n```mermaid\nA --> B\n```\n## Acceptance criteria\n- AC1"
+        self.assertEqual(self.split(body), ("Strip `[comment removed] B\n```\n## Acceptance criteria\n- AC1", [], None))
+
     def test_an_indented_fence_ends_with_its_list_item(self):
         brief, criteria, _ = self.split("- a\n  ```\n  cmd\n## Acceptance criteria\n- AC1")
         self.assertEqual((brief, criteria), ("- a\n  ```\n  cmd", ["AC1"]))
@@ -304,6 +316,10 @@ class List(Adapter):
         self.assertEqual([t["key"] for t in out["tasks"]], ["GH-1", "GH-5"])
         self.assertEqual(len(out["states"]), 6)
         self.assertEqual(self.paths(), [REPO, FIRST_OPEN, API + second])
+
+    def test_an_issue_of_another_repository_fails_the_list(self):
+        self.fixtures[FIRST_OPEN] = ok([issue(1), issue(2, home="octo/elsewhere")])
+        self.assertIn("not in this repository", self.refused({"op": "list", "project": PROJECT, "categories": ["unstarted"]}))
 
     def test_closed_categories_read_closed_issues(self):
         self.fixtures[CLOSED_PAGE] = ok([issue(1, "closed"), issue(2, "closed", reason="not_planned")])
@@ -358,6 +374,12 @@ class ListChildren(Adapter):
         out = self.answer({"op": "list_children", "project": PROJECT, "ref": "3"})
         self.assertEqual([(t["ref"], t["parent_ref"]) for t in out["tasks"]], [("5", "3")])
         self.assertEqual(self.paths(), [REPO, f"{REPO}/issues/3", children])
+
+
+    def test_a_sub_issue_of_another_repository_is_refused(self):
+        self.fixtures[f"{REPO}/issues/3"] = ok(issue(3))
+        self.fixtures[f"{REPO}/issues/3/sub_issues?per_page=100"] = ok([issue(5, home="octo/elsewhere")])
+        self.assertIn("not in this repository", self.refused({"op": "list_children", "project": PROJECT, "ref": "3"}))
 
 
 class Projects(Adapter):

@@ -158,9 +158,8 @@ def fence_place(prefix, listed):
     after = prefix.rsplit(">", 1)[-1]
     if depth:
         after = after.removeprefix(" ")
-    if after.strip():                      # the list marker is on this line
-        return depth, len(after)
-    if listed and len(after) >= 2:         # the text of a list item above, or a fence of its own
+    # The list marker is on this line, or this is the text of a list item above, or a fence of its own
+    if after.strip() or (listed and len(after) >= 2):
         return depth, len(after)
     return depth, 0
 
@@ -190,7 +189,8 @@ def fenced(text):
         if what == "text":
             opening = FENCE.match(line)
             if opening:
-                fence = (opening.group("run"), *fence_place(opening.group("prefix"), listed))
+                depth, column = fence_place(opening.group("prefix"), listed)
+                fence = (opening.group("run"), depth, column)
                 what = "open"
         if what != "code":
             if LIST_MARK.match(line):
@@ -217,7 +217,7 @@ def unboxed(text):
 def split_body(lines):
     """(brief, criteria) from `fenced` lines. Every block after a heading that starts with 'Acceptance criteria', up to
     the next heading of the same or a higher level, is criteria; a list item is one criterion with what is nested under
-    it. The rest is the brief, as written."""
+    it. The rest is the brief, as written. A block that holds only removed comments is no criterion and goes to the brief."""
     brief: list[str] = []
     criteria: list[str] = []
     block: list[str] = []          # the criterion being read
@@ -225,11 +225,15 @@ def split_body(lines):
     level = indent = 0             # of the criteria heading (0: outside criteria); of the list item's marker
     blank = False
 
+    def add(text):
+        # Only removed comments, such as a template's hint: nothing to judge, but the loss stays visible in the brief
+        (criteria if text.replace(REMOVED, "").strip() else brief).append(text)
+
     def close():
         nonlocal kind
         text = " ".join(" ".join(block).split())
         if text:
-            criteria.append(text)
+            add(text)
         block.clear()
         kind = ""
 
@@ -243,7 +247,7 @@ def split_body(lines):
                 level = min(level, depth) if level else depth
             elif level and depth > level:
                 if title:
-                    criteria.append(title)
+                    add(title)
             else:
                 level = 0
                 brief.append(line)
