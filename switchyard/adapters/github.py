@@ -32,6 +32,8 @@ READS = ("states", "list", "fetch", "list_children", "projects")
 WRITES = ("comment", "set_state", "mark_ready", "create_child", "update_child")
 WRITE_GAP = 1.0                              # seconds between two writes of one adapter call (section 4)
 LABEL_COLOR = "ededed"                       # of a label the adapter creates
+BODY_LIMIT = 65536                           # characters of an issue's or a comment's body; GitHub refuses a longer one
+SHORTENED = f"*Switchyard shortened this text: it was over GitHub's limit of {BODY_LIMIT} characters.*"
 API = "https://api.github.com/"
 PROJECT = re.compile(r"[A-Za-z0-9_-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+")
 REF = re.compile(r"[0-9]+")
@@ -504,21 +506,60 @@ def in_code(line):
     return out
 
 
+AT = re.compile("@")
+# An address GitHub makes a link of by itself. A zero-width space after an `@` in it would break the link.
+URL = re.compile(r"(?<![^\s*_~(<])(?:(?:https?://(?:[\w.~%!$&'()*+,;=:-]*@)?|www\.)(?:(?:[\w-]+\.)+[\w-]+|localhost(?![\w.-]))"
+                 r"(?:[/?#:][^\s<`]*)?|mailto:[\w.+-]+@[\w-]+(?:\.[\w-]+)+)", re.IGNORECASE)
+# `to`: the destination of an inline link, `[text](to "title")`, and of a link reference definition, `[label]: to`
+INLINE_LINK = re.compile(r"(?<!\\)\[(?:[^\[\]\\]|\\.)*\]\([ \t]*(?P<to><[^<>]*>|(?:[^\s()<>\\]|\\.|\([^\s()<>\\]*\))+)"
+                         r"""(?=(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*\))""")
+REFERENCE = re.compile(r" {0,3}\[(?!\^)(?:[^\[\]\\]|\\.)+\]:[ \t]*(?P<to><[^<>]*>|[^\s<>]+)"       # `[^1]:` is a footnote
+                       r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*""")
+HTML_START = re.compile(r" {0,3}<(?!https?:|mailto:)[A-Za-z!/?]")     # may open an HTML block, where no Markdown link is read
+
+
+def guarded(line, pieces, links, definition):
+    """`line` with a zero-width space after each `@` that may notify. `pieces`: its code spans as `in_code` gives them, or
+    None when they are not sure. `links`: a link's destination is read here; `definition`: the `REFERENCE` match of a line
+    that is one, else None. On a line with a `|` every `@` gets the space: GitHub splits a table's row into cells there
+    before it reads code spans or links."""
+    if "|" in line:
+        return line.replace("@", "@\u200b")
+    keep = bytearray(len(line))           # 1: an `@` here stays as it is
+    masked = line if pieces is None else "".join("`" * len(piece) if code else piece for code, piece in pieces)
+    spans = [found.span() for found in URL.finditer(masked)]
+    if pieces is not None:
+        at = 0
+        for code, piece in pieces:
+            if code:
+                spans.append((at, at + len(piece)))
+            at += len(piece)
+    if links:
+        spans += [found.span("to") for found in INLINE_LINK.finditer(masked)]
+        if definition:
+            spans.append(definition.span("to"))
+    for start, end in spans:
+        keep[start:end] = b"\x01" * (end - start)
+    return AT.sub(lambda found: "@" if keep[found.start()] else "@\u200b", line)
+
+
 def quiet(text):
-    """Markdown with a zero-width space after each `@` outside code spans and fences, so that GitHub notifies nobody. A span
-    may run over lines, and which backticks pair is then not decided here: in a paragraph with a backtick that has no partner
-    on its own line, or with an escaped one, every `@` gets the space."""
+    """Markdown with a zero-width space after each `@` outside code spans, fences, addresses and link destinations, so that
+    GitHub notifies nobody. A span may run over lines, and which backticks pair is then not decided here: in a paragraph with
+    a backtick that has no partner on its own line, or with an escaped one, every `@` outside an address gets the space. A
+    line with a `|` gets it after every `@` (`guarded`)."""
     out: list[str] = []
     paragraph: list[str] = []
 
     def flush():
         lines = [in_code(line) for line in paragraph]
         sure = None not in lines and not any("\\`" in line for line in paragraph)
+        links = sure and not any(HTML_START.match(line) for line in paragraph)
+        defining = True          # a definition cannot interrupt a paragraph, so only lines that open this one are definitions
         for line, pieces in zip(paragraph, lines):
-            if sure and pieces is not None:
-                out.append("".join(piece if code else piece.replace("@", "@\u200b") for code, piece in pieces))
-            else:
-                out.append(line.replace("@", "@\u200b"))
+            definition = REFERENCE.fullmatch(line) if defining else None
+            defining = definition is not None
+            out.append(guarded(line, pieces if sure else None, links, definition))
         paragraph.clear()
 
     # `fenced` reads "\n" line ends only: a "\r" left on a closing fence would keep it open, and the `@` after it would notify
@@ -549,11 +590,56 @@ def undefined(body):
     return body
 
 
+def longest(size, build):
+    """`build(n)` for the largest `n` up to `size` whose text is no longer than `BODY_LIMIT`."""
+    low, high = 0, size
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(build(middle)) <= BODY_LIMIT:
+            low = middle
+        else:
+            high = middle - 1
+    return build(low)
+
+
+def comment_body(text):
+    """A comment as it is written: notifying nobody, and cut at its end when GitHub would refuse its length. The note of the
+    cut comes first, where nothing left open by the cut can hide it."""
+    whole = quiet(text)
+    if len(whole) <= BODY_LIMIT:
+        return whole
+    note(f"a comment of {len(whole)} characters is shortened to {BODY_LIMIT}")
+    # the text is cut before it is quieted: a cut can leave a code span open, and its `@` would then notify
+    return longest(min(len(text), BODY_LIMIT), lambda size: f"{SHORTENED}\n\n{quiet(text[:size])}")
+
+
 def child_body(brief, criteria, marker):
-    """The body of a child: the brief, the criteria as a list under their heading, and the marker as the last line. The
-    brief and criteria are read back from it as they were given, so what the brief holds cannot take the criteria away: a
-    criteria heading of its own is escaped, a fence it leaves open is closed, `<!--` opens no comment and a link reference
-    definition to `#` is none."""
+    """The body of a child (`written_body`). One that GitHub would refuse for its length is shortened and says so: the end of
+    the brief goes first, then the end of the criteria; the marker stays."""
+    listed = [" ".join(criterion.split()) for criterion in scrubbed_criteria(criteria)]
+    whole = written_body(brief, listed, marker)
+    if len(whole) <= BODY_LIMIT:
+        return whole
+    note(f"an issue body of {len(whole)} characters is shortened to {BODY_LIMIT}")
+    total = sum(map(len, listed))
+
+    def shortened(size):
+        left, kept = size, []
+        for criterion in listed:
+            if left <= 0:
+                break
+            kept.append(criterion[:left])
+            left -= len(criterion)
+        return written_body(brief[:max(0, size - total)], kept, marker, cut=True)
+
+    return longest(min(total + len(brief), BODY_LIMIT), shortened)
+
+
+def written_body(brief, listed, marker, cut=False):
+    """The brief, the criteria as a list under their heading, and the marker as the last line. The brief and criteria are
+    read back from it as they were given, so what the brief holds cannot take the criteria away: a criteria heading of its own
+    is escaped, a fence it leaves open is closed, `<!--` opens no comment and a link reference definition to `#` is none.
+    `cut`: they were shortened, which a line after the brief says."""
     lines = []
     for what, line in fenced(scrub(brief)):
         heading = HEADING.fullmatch(line) if what == "text" else None
@@ -567,7 +653,8 @@ def child_body(brief, criteria, marker):
         assert opening          # `fenced` calls a line "open" only when this matches it
         text += "\n" + opening.group("run")
     parts = [text] if text else []
-    listed = [" ".join(criterion.split()) for criterion in scrubbed_criteria(criteria)]
+    if cut:
+        parts.append(SHORTENED)
     if listed:
         parts.append("## Acceptance criteria\n\n" + "\n".join(f"{n}. {criterion}" for n, criterion in enumerate(listed, 1)))
     body = undefined(quiet("\n\n".join(parts)).replace("<!--", "<\u200b!--"))
@@ -644,10 +731,15 @@ def create_child(req, repo_url):
     parent = one_issue(project, req["parent_ref"], repo_url)
     labels = []
     if req["kind"] is not None:
-        name = setting("SWYD_GITHUB_KIND_PREFIX", "kind:") + req["kind"]
+        prefix = setting("SWYD_GITHUB_KIND_PREFIX", "kind:")
+        name = prefix + req["kind"]
         found = find_label(project, name)
         if found is None:       # a task without its kind's label would run as the default kind: not created
             raise Refused(f"create_child: {project} has no label named {name!r}: create it on GitHub, then approve again")
+        # GitHub finds a label whatever its case, but the kind is read as the label writes it, and a pipeline's name is exact
+        if found[len(prefix):] != req["kind"]:
+            raise Refused(f"create_child: the label {found!r} of {project} differs in case from the kind {req['kind']!r}: rename "
+                          f"it to {name!r} on GitHub, then approve again")
         labels = [found]
     made = get_object(f"repos/{project}/issues", "POST", {
         "title": one_line(req["title"]), "body": child_body(req["brief"], req["criteria"], req["marker"]),
@@ -701,7 +793,7 @@ def write(op, req, repo_url):
         mark_ready(project, ref, req["ready"], repo_url)
     else:
         one_issue(project, ref, repo_url)          # not a pull request, and not moved
-        call(f"repos/{project}/issues/{ref}/comments", "POST", {"body": quiet(req["body"])})
+        call(f"repos/{project}/issues/{ref}/comments", "POST", {"body": comment_body(req["body"])})
     return {}
 
 

@@ -201,6 +201,13 @@ class Proposing(Fixture):
             self.assertEqual((r.store.proposal(pid)["status"], r.store.proposal(pid)["task_ref"]), ("proposed", None))
             child = next(t for t in self.tracker_data()["tasks"] if t.get("parent_ref") == "3")
             self.assertIsNone(r.store.approval("ex", child["ref"]))
+            data = self.tracker_data()          # a kind that differs in case names no pipeline: still refused
+            next(t for t in data["tasks"] if t["ref"] == child["ref"])["kind"] = "Investigate"
+            with open(self.tracker_file, "w") as f:
+                json.dump(data, f)
+            status, out = self.call("POST", f"/api/proposals/{pid}/approve", {})
+            self.assertEqual(status, 502, out)
+            self.assertIn("does not have the kind 'investigate'", out["error"])
             data = self.tracker_data()          # the owner sets the kind on the item
             next(t for t in data["tasks"] if t["ref"] == child["ref"])["kind"] = "investigate"
             with open(self.tracker_file, "w") as f:

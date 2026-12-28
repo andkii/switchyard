@@ -52,6 +52,16 @@ class ClosingKeywords(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.created_body(body), sent)
 
+    def test_an_html_comment_or_a_character_reference_between_is_covered(self):
+        for body, sent in (("fixes <!-- x --> #12", f"fixes <!-- x --> {Z}#12"),
+                           ("closes<!--\na > b\n-->#12", f"closes<!--\na > b\n-->{Z}#12"),
+                           ("fixes <!----> GH-12", f"fixes <!----> {Z}GH-12"), ("fixes <!--> #12", f"fixes <!--> {Z}#12"),
+                           ("fixes&nbsp;#12", f"fixes&nbsp;{Z}#12"), ("fixes&#32;#12", f"fixes&#32;{Z}#12"),
+                           ("fixes&#x20;octo/demo#12", f"fixes&#x20;{Z}octo/demo#12"), ("closes &#35;12", f"closes {Z}&#35;12"),
+                           ("closes &#x23;12", f"closes {Z}&#x23;12"), ("closes &num;12", f"closes {Z}&num;12")):
+            with self.subTest(body=body):
+                self.assertEqual(self.created_body(body), sent)
+
     def test_no_keyword_reaches_the_reference_after_it(self):
         for keyword in ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved", "Fixes", "CLOSES"):
             with self.subTest(keyword=keyword):
@@ -70,7 +80,8 @@ class ClosingKeywords(unittest.TestCase):
                 self.assertEqual(self.created_body(body), body)
 
     def test_a_long_body_does_not_stall(self):
-        for body in ("fix" + "_" * 60000, "fix" + "<a>" * 20000, "fix<a " * 10000):
+        for body in ("fix" + "_" * 60000, "fix" + "<a>" * 20000, "fix<a " * 10000, "fix<!--" * 10000, "fix" + "<!---->" * 10000,
+                     "fix" + "&amp;" * 20000):
             with self.subTest(body=body[:12]):
                 self.assertEqual(githost.not_closing(body), body)
 

@@ -303,11 +303,16 @@ def push_branch(repo, branch, default_branch):
 
 
 # A keyword that closes an issue on merge, before a reference to one: `#12`, `GH-12`, `owner/name#12` or the issue's URL. The
-# punctuation between may be a colon, Markdown's or HTML tags. Matching more than GitHub closes costs only a character nobody
-# sees; the names are bounded as GitHub's are and a tag holds no `<`, so a long body cannot make the match slow.
+# punctuation between may be a colon, Markdown's, HTML tags, HTML comments or character references, and the `#` may be written
+# as a reference. Matching more than GitHub closes costs only a character nobody sees; the names are bounded as GitHub's are,
+# a tag holds no `<` and a comment no `<!--`, so a long body cannot make the match slow.
 CLOSING = re.compile(
-    r"(?<![A-Za-z])((?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z])(?:</?[A-Za-z][^<>]*>|[\s:*_~`\[(<])*)"
-    r"(?=(?:(?:[\w.-]{1,39}/[\w.-]{1,100})?#|GH-)\d|https?://(?:www\.)?github\.com/[\w.-]{1,39}/[\w.-]{1,100}/(?:issues|pull)/\d)",
+    r"(?<![A-Za-z])((?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z])(?:</?[A-Za-z][^<>]*>"
+    r"|<!---?>|<!--(?:[^<-]|<(?!!--)|-(?!->))*-->"
+    r"|&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});"
+    r"|[\s:*_~`\[(<])*)"
+    r"(?=(?:(?:[\w.-]{1,39}/[\w.-]{1,100})?(?:#|&#0{0,5}35;|&#[xX]0{0,4}23;|&num;)|GH-)\d"
+    r"|https?://(?:www\.)?github\.com/[\w.-]{1,39}/[\w.-]{1,100}/(?:issues|pull)/\d)",
     re.IGNORECASE)
 
 

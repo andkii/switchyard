@@ -556,6 +556,45 @@ class Comment(Write):
             with self.subTest(body=body):
                 self.assertEqual(self.posted(body), written)
 
+    def test_every_at_sign_of_a_line_with_a_pipe_gets_the_space(self):
+        z = "@\u200b"
+        for body, written in (("| a | b |\n|---|---|\n| `x | @a` | y |", f"| a | b |\n|---|---|\n| `x | {z}a` | y |"),
+                              ("`@a` | b", f"`{z}a` | b"), ("x | https://a.test/@b", f"x | https://a.test/{z}b"),
+                              ("`@a`\n`@b|`", f"`@a`\n`{z}b|`")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_an_at_sign_in_an_address_or_a_link_destination_stays(self):
+        for body in ("see https://a.test/@b/c", "<https://a.test/@b>", "(www.a.test/x@2)", "https://user@a.test/x",
+                     "http://localhost:8080/@fs/x", "mailto:someone@a.test", "[types](node_modules/@types/x)",
+                     '[`x`](./@b "title")', "![i](<img/@2x.png>)", "[a]: ./@b\n[c]: https://a.test/@d", "a ` b https://a.test/@c"):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+
+    def test_an_at_sign_beside_an_address_or_in_what_is_no_link_gets_the_space(self):
+        z = "@\u200b"
+        for body, written in (("https://a.test/x @b", f"https://a.test/x {z}b"),
+                              ("https://a.test/`x`@b", f"https://a.test/`x`{z}b"),
+                              ("](@b)", f"]({z}b)"), ("\\[a](@b)", f"\\[a]({z}b)"), ("[a](x @b)", f"[a](x {z}b)"),
+                              ('[a](x "@b")', f'[a](x "{z}b")'), ("[@b](x)", f"[{z}b](x)"),
+                              ("`[a`](@b)", f"`[a`]({z}b)"), ("`x\n[a`](@b)", f"`x\n[a`]({z}b)"),
+                              ("text\n[a]: @b", f"text\n[a]: {z}b"), ("[^1]: @b", f"[^1]: {z}b"), ("[a]: @b c", f"[a]: {z}b c"),
+                              ("<div>\n[a](@b)\n</div>", f"<div>\n[a]({z}b)\n</div>")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_a_comment_over_the_limit_is_shortened_and_says_so(self):
+        sent = self.posted("start `@a` " + "x" * 70000)
+        self.assertEqual(len(sent), 65536)
+        self.assertTrue(sent.startswith("*Switchyard shortened this text"), sent[:80])
+        self.assertIn("\n\nstart `@a` xxx", sent)
+        # the cut falls inside a code span, whose `@` could then notify
+        sent = self.posted("x" * 65000 + "\n\n`@b " + "y" * 1000 + "`")
+        self.assertLessEqual(len(sent), 65536)
+        self.assertIn("`@\u200bb y", sent)
+        # the zero-width spaces count too
+        self.assertLessEqual(len(self.posted("@" * 40000)), 65536)
+
     def test_a_pull_request_takes_no_comment(self):
         self.fixtures[ISSUE] = ok(pull(7))
         self.assertIn("is a pull request", self.refused_op("comment", body="x"))
@@ -742,6 +781,34 @@ class CreateChild(Write):
         self.repository_has("kind:audit")
         self.answer(dict(self.REQUEST, kind="audit"))
         self.assertEqual(self.writes()[0][2]["labels"], ["kind:audit"])
+
+    def test_a_kind_label_that_differs_in_case_refuses(self):
+        self.made(labels=("Kind:audit",))
+        label = f"{REPO}/labels/kind:audit"
+        self.fixtures[label] = ok({"name": "kind:Audit"})
+        self.assertIn("differs in case from the kind 'audit'", self.refused(dict(self.REQUEST, kind="audit")))
+        self.assertEqual(self.writes(), [])
+        self.fixtures[label] = ok({"name": "Kind:audit"})          # the prefix is matched without case
+        self.answer(dict(self.REQUEST, kind="audit"))
+        self.assertEqual(self.writes()[0][2]["labels"], ["Kind:audit"])
+
+    def test_a_body_over_the_limit_is_shortened_and_keeps_the_criteria_and_the_marker(self):
+        note = "*Switchyard shortened this text: it was over GitHub's limit of 65536 characters.*"
+        self.made()
+        self.answer(dict(self.REQUEST, brief="```\n" + "x" * 70000))          # the cut leaves a fence open
+        sent = self.writes()[-1][2]["body"]
+        self.assertLessEqual(len(sent), 65536)
+        self.assertIn(f"x\n```\n\n{note}\n\n## Acceptance criteria", sent)
+        task = self.fetch(issue(12, body=sent))
+        self.assertEqual((task["criteria"], task["marker"]), (["the deadline is 15 s", "@all pass"], "switchyard-proposal r1/p1"))
+        # criteria that do not fit on their own are shortened too
+        self.made()
+        self.answer(dict(self.REQUEST, criteria=["first", "y" * 70000, "last"]))
+        sent = self.writes()[-1][2]["body"]
+        self.assertEqual(len(sent), 65536)
+        task = self.fetch(issue(12, body=sent))
+        self.assertEqual((task["brief"], task["criteria"][0], len(task["criteria"]), task["marker"]),
+                         (note, "first", 2, "switchyard-proposal r1/p1"))
 
     def test_a_kind_label_that_github_dropped_fails(self):
         self.made()
