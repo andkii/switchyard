@@ -91,6 +91,53 @@ def capture(call):
     return text.splitlines(), text
 
 
+def stuck_stderr(test):
+    """sys.stderr, until `test` ends, is a full pipe that nobody reads. Returns a function that starts reading it, waits for
+    everything logged so far and returns the lines that were written."""
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(write_fd, False)
+    filled = 0
+    for chunk in (b"x" * 4096, b"x"):               # then byte by byte, so that not even a short line fits
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                filled += os.write(write_fd, chunk)
+    os.set_blocking(write_fd, True)
+    stream = os.fdopen(write_fd, "w")
+    redirect = contextlib.redirect_stderr(stream)
+    redirect.__enter__()
+    received = bytearray()
+
+    def drain():
+        while chunk := os.read(read_fd, 65536):
+            received.extend(chunk)
+    reader = threading.Thread(target=drain, daemon=True)
+
+    def lines():
+        if reader.ident is None:
+            reader.start()
+        deadline = time.monotonic() + 10
+        while logs._writer.pending and time.monotonic() < deadline:     # a full queue would drop the end marker
+            time.sleep(0.01)
+        end = f"end-{secrets.token_hex(8)}"
+        logs.logger("web").info(end)
+        while end.encode() not in received and time.monotonic() < deadline:
+            time.sleep(0.01)
+        text = bytes(received[filled:]).decode()
+        test.assertIn(end, text)
+        return text[:text.index(end)].splitlines()[:-1]
+
+    def finish():
+        try:
+            lines()
+        finally:
+            redirect.__exit__(None, None, None)
+            stream.close()
+            reader.join(10)
+            os.close(read_fd)
+    test.addCleanup(finish)
+    return lines
+
+
 class Reset(unittest.TestCase):
     def setUp(self):
         logs.set_secrets(None)
@@ -333,6 +380,68 @@ class NeverRaises(Reset):
         capture(lambda: logs.logger("web").info(Bad()))
 
 
+class Stalled(Reset):
+    """A stderr that takes nothing holds up no caller; what cannot be written is dropped and counted."""
+
+    def test_log_calls_return_while_stderr_is_full_and_the_lines_come_in_order_later(self):
+        lines = stuck_stderr(self)
+        done = threading.Event()
+
+        def work():
+            for n in range(20):
+                logs.logger("web").info(f"line {n}")
+            done.set()
+        threading.Thread(target=work, daemon=True).start()
+        self.assertTrue(done.wait(5))
+        written = lines()
+        self.assertEqual([x.split(" web ")[1] for x in written], [f"line {n}" for n in range(20)])
+
+    def test_lines_beyond_the_queue_are_dropped_and_a_later_line_says_how_many(self):
+        with mock.patch.object(logs, "MAX_PENDING", 2):
+            lines = stuck_stderr(self)
+            for n in range(6):      # the writer holds the first, two wait, three are dropped
+                logs.logger("web").info(f"line {n}")
+            written = lines()
+        for line in written:
+            self.assertRegex(line, LINE)
+        self.assertEqual([x.split(" web ")[1] for x in written],
+                         ["line 0", "line 1", "line 2", "3 log line(s) could not be written and were dropped"])
+
+    def test_lines_whose_write_fails_are_counted_before_the_next_one(self):
+        class Flaky(io.StringIO):
+            broken = True
+
+            def write(self, text):
+                if self.broken:
+                    raise OSError("terminal gone")
+                return super().write(text)
+        stream = Flaky()
+        with contextlib.redirect_stderr(stream):
+            logs.logger("web").info("lost 1")
+            logs.logger("web").info("lost 2")
+            stream.broken = False
+            logs.logger("web").info("back")
+        self.assertEqual([x.split(" web ")[1] for x in stream.getvalue().splitlines()],
+                         ["2 log line(s) could not be written and were dropped", "back"])
+
+
+class StalledRun(Reset):
+    def test_a_run_advances_while_stderr_is_full(self):
+        import test_switchyard_runner as runner_tests      # here: that module imports LINE from this one
+        base = runner_tests.Base("setUp")
+        base.setUp()
+        self.addCleanup(base.tearDown)
+        base.behavior({"review": {"text": runner_tests.PASS}})
+        r = base.make()
+        stuck_stderr(self)
+        ran = []
+        thread = threading.Thread(target=lambda: ran.append(base.run_to_end(r)), daemon=True)
+        thread.start()
+        thread.join(60)
+        self.assertFalse(thread.is_alive(), "the run stopped at a log line")
+        self.assertEqual(ran[0][0]["outcome"], "review_ready")
+
+
 class WebLines(Reset):
     """The handler's and the server's own lines, through a real server (rows A77 and A87)."""
 
@@ -374,6 +483,10 @@ class WebLines(Reset):
                 self.assertRegex(lines[0], LINE)
                 self.assertRegex(lines[0], rf' {level} web "GET \S+ HTTP/1\.1" {wanted} -$')
         self.assertEqual(self.store.events(), [])            # a probe from another program does not fill the store
+
+    def test_the_state_is_answered_while_stderr_is_full(self):
+        stuck_stderr(self)
+        self.assertEqual([self.get("/api/state") for _ in range(3)], [200, 200, 200])
 
     def test_a_routes_own_line_has_the_format_too(self):
         lines, _ = capture(lambda: web.Handler.log_message(None, "run %s: %s", "ab", "ok"))

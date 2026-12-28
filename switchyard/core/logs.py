@@ -1,12 +1,15 @@
 """The one log function (docs/designs/observability.md section 4.1): one line per message on stderr, in a fixed format,
-with the known secrets replaced by `***`. It never raises and never calls the store.
+with the known secrets replaced by `***`. It never raises and never calls the store. One thread writes the lines, so a
+stderr that accepts nothing (a terminal that stopped reading) holds up that thread alone.
 """
 import os
+import select
 import stat
 import sys
 import threading
 import time
 import traceback
+from collections import deque
 from datetime import datetime
 
 from . import credentials
@@ -19,7 +22,9 @@ HOOK_CHAIN = 5              # exceptions of its chain that are logged
 SECRETS_TTL_S = 5           # the provider is called at most this often
 DESTINATION_FILE = "log-destination.json"    # in state_dir: {pid, started_at, kind, path}, where the server logs (observability.md 4.5)
 
-_write_lock = threading.Lock()      # one line at a time, so two threads never interleave
+MAX_PENDING = 1000          # lines that wait for the writer; a line logged while that many wait is dropped and counted
+WRITE_WAIT_S = 0.5          # how long a log call waits for its line to be written before stderr counts as stalled
+
 _secrets_lock = threading.Lock()    # guards the four names below; never held while the provider runs
 _generation = 0                     # moved by forget_secrets and set_secrets
 
@@ -99,6 +104,100 @@ def _word(value, secrets, width=None):
     return _cut("".join(ch if ch.isprintable() and not ch.isspace() else "_" for ch in text))
 
 
+def _format(level, source, context, text):
+    stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S%z")
+    return f"{stamp} {level} {source} {context}{text}\n"
+
+
+def _emit(stream, text):
+    """Write `text` to `stream`, blocking for as long as it takes. A stream with a descriptor is written through the descriptor:
+    a write blocked inside the stream's buffer would hold its lock, and a flush elsewhere (also the one at exit) would hang on it."""
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):       # no descriptor (an in-memory stream), or a closed one: write raises then
+        stream.write(text)
+        stream.flush()
+        return
+    data = text.encode(getattr(stream, "encoding", None) or "utf-8", "backslashreplace")
+    while data:
+        try:
+            data = data[os.write(fd, data):]
+        except BlockingIOError:             # another process made the terminal non-blocking: wait, so no line is left half written
+            select.select([], [fd], [])
+
+
+class _Writer:
+    """The lines on their way to stderr, in order, and the one thread that writes them. A line is dropped when MAX_PENDING
+    wait already or when writing it fails; the next line that can be written is preceded by one that says how many were."""
+
+    def __init__(self):
+        self.ready = threading.Condition()      # guards the names below; never held during a write
+        self.pending = deque()                  # (stream, line, lines dropped just before it, set when it was dealt with)
+        self.overflow = 0                       # dropped since the last line that was queued
+        self.stream: object = None              # the stream the dropped lines were meant for: another one is not told of them
+        self.stalled = False                    # a caller waited in vain: none waits until the queue has run empty
+        self.thread: threading.Thread | None = None
+
+    def put(self, stream, line):
+        done = threading.Event()
+        with self.ready:
+            if self.thread is None or not self.thread.is_alive():      # also in a forked child, which has no writer
+                thread = threading.Thread(target=self.run, name="log-writer", daemon=True)
+                thread.start()
+                self.thread = thread
+            if stream is not self.stream:
+                self.stream, self.overflow = stream, 0
+            if len(self.pending) >= MAX_PENDING:
+                self.overflow += 1
+                return
+            self.pending.append((stream, line, self.overflow, done))
+            self.overflow = 0
+            self.ready.notify()
+            wait = not self.stalled
+        if wait and not done.wait(WRITE_WAIT_S):     # written when the call returns, as long as stderr takes it
+            with self.ready:
+                if not done.is_set():
+                    self.stalled = True
+
+    def run(self):
+        lost, last = 0, None                    # lines not yet told of, and the stream they were meant for
+        while True:
+            with self.ready:
+                while not self.pending:
+                    self.ready.wait()
+                stream, line, gap, done = self.pending.popleft()
+            if stream is not last:
+                lost, last = 0, stream
+            lost = self.report(stream, lost + gap)
+            try:
+                _emit(stream, line)
+            except Exception:                   # closed or gone: nothing to report it to now, so it is counted
+                lost += 1
+            else:
+                with self.ready:
+                    gap = 0
+                    if not self.pending and self.stream is stream:      # nothing follows: say now what did not fit
+                        gap, self.overflow = self.overflow, 0
+                lost = self.report(stream, lost + gap)
+            with self.ready:
+                if not self.pending:
+                    self.stalled = False
+                done.set()                      # under the lock, so a caller that gives up now does not mark a stall
+
+    @staticmethod
+    def report(stream, dropped):
+        """Say that `dropped` lines are missing; returns the number still to be told of."""
+        if dropped:
+            try:
+                _emit(stream, _format("WARN", "web", "", f"{dropped} log line(s) could not be written and were dropped"))
+            except Exception:
+                return dropped
+        return 0
+
+
+_writer = _Writer()
+
+
 class Logger:
     def __init__(self, source):
         self.source = source
@@ -119,12 +218,10 @@ class Logger:
             context = " ".join(f"{name}={_word(value, secrets, width)}" for name, value, width in (("run", run, 8), ("wf", wf, 8),
                                                                                          ("task", task, None))
                                if value)
-            stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S%z")
-            line = f"{stamp} {level} {self.source} {f'[{context}] ' if context else ''}{one_line(text)}\n"
-            with _write_lock:
-                stream = sys.stderr
-                stream.write(line)
-                stream.flush()
+            line = _format(level, self.source, f"[{context}] " if context else "", one_line(text))
+            stream = sys.stderr
+            if stream is not None:
+                _writer.put(stream, line)
         except Exception:           # a closed stderr leaves nothing to report to, and the log must not fail its caller
             pass
 

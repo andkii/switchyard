@@ -1,0 +1,1 @@
+- A terminal or pipe that stops accepting output no longer hangs the server: log lines are written by one thread, lines that cannot be written are dropped, and a later line says how many.
