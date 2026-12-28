@@ -1,4 +1,5 @@
 """Run a tracker command and validate its JSON (design section 6.3)."""
+import hashlib
 import json
 import subprocess
 import time
@@ -73,8 +74,9 @@ def to_task(d):
         marker = d.get("marker")
         if marker is not None and not isinstance(marker, str):
             raise TypeError("marker must be a string or null")
+        digest = content_digest(fields["title"], fields["brief"], criteria) if "brief" in d and "criteria" in d else None
         return Task(**fields, kind=kind, criteria=tuple(criteria), plan_approved=d["plan_approved"],
-                    category=d["category"], parent_ref=parent, marker=marker)
+                    category=d["category"], parent_ref=parent, marker=marker, digest=digest)
     except (KeyError, TypeError, AttributeError) as err:
         raise TrackerError(f"invalid task {d.get('key', d.get('ref')) if isinstance(d, dict) else d!r}: {err}") from None
 
@@ -128,19 +130,41 @@ def list_tasks(command, project, categories, limit=None):
     return [to_task(t) for t in tasks], to_states(out, "list")
 
 
-def ready(plan_approved, category, approval=None):
+def content_digest(title, brief, criteria):
+    """What an approval was given for (workflow.md 5F.1): a digest of the title, brief and criteria."""
+    return hashlib.sha256(json.dumps([title, brief, list(criteria)]).encode()).hexdigest()
+
+
+def lapsed(approval, digest):
+    """Whether an approval was given for another text than the task has now (`digest`). A record without a digest (made before
+    digests were stored) does not lapse, and neither does one judged against a read that left the text out (`digest` None)."""
+    return bool(approval and approval["state"] == "approved" and digest and approval.get("digest") and approval["digest"] != digest)
+
+
+def ready(plan_approved, category, approval=None, digest=None):
     """Ready for an agent (workflow.md 5F.1): a task not yet started that Switchyard's own record approves, or that has no
     record and that the tracker marks (`plan_approved`). A withdrawn record withdraws whatever the tracker's mark says: the
-    mark may be a copy not yet removed, or a read some seconds old. `approval` is the store's row."""
+    mark may be a copy not yet removed, or a read some seconds old. A lapsed one (`lapsed`) does too. `approval` is the
+    store's row."""
     if category not in ("backlog", "unstarted"):
         return False
     if approval:
-        return approval["state"] == "approved"
+        return approval["state"] == "approved" and not lapsed(approval, digest)
     return bool(plan_approved)
 
 
 def is_ready(task, approval=None):
-    return ready(task.plan_approved, task.category, approval)
+    return ready(task.plan_approved, task.category, approval, task.digest)
+
+
+def with_approval(task, row):
+    """A task as the page reads it (a dict) with `ready` decided and `approval` (what of the row the page shows, or null)."""
+    category, digest = task.get("category"), task.get("digest")
+    approval = None
+    if row:
+        approval = {k: row[k] for k in ("state", "by", "mirror", "run_id", "rule", "tries")}
+        approval["lapsed"] = category in ("backlog", "unstarted") and lapsed(row, digest)
+    return dict(task, ready=ready(task.get("plan_approved"), category, row, digest), approval=approval)
 
 
 def create_child(command, project, parent_ref, title, brief, criteria, kind, marker):

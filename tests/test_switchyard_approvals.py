@@ -2,6 +2,7 @@
 
 The runner, the local tracker and the fake `claude` are those of test_switchyard_runner, behind a real `web.Server`."""
 import os
+import sqlite3
 import sys
 import threading
 import unittest
@@ -12,6 +13,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.agents import mcp
 from switchyard.integrations import tracker  # noqa: E402
+from switchyard.runs import runner, store  # noqa: E402
 from test_switchyard_runner import PASS  # noqa: E402
 from test_switchyard_running import Fixture  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
@@ -31,6 +33,14 @@ class Ready(unittest.TestCase):
                 (True, "started", None, False), (True, "completed", row("approved"), False), (False, "cancelled", row("approved"), False)]:
             with self.subTest(plan=plan, category=category, approval=approval):
                 self.assertIs(tracker.ready(plan, category, approval), want)
+
+    def test_a_list_answer_without_the_text_has_no_digest_and_the_approval_stands(self):
+        answer = {"ref": "1", "key": "L-1", "title": "T", "url": "", "state": "Todo", "category": "unstarted", "plan_approved": False}
+        short = tracker.to_task(answer)
+        self.assertIsNone(short.digest)
+        row = {"state": "approved", "digest": tracker.to_task(answer | {"brief": "b", "criteria": ["c"]}).digest}
+        self.assertTrue(tracker.is_ready(short, row))
+        self.assertFalse(tracker.is_ready(tracker.to_task(answer | {"brief": "other", "criteria": ["c"]}), row))
 
 
 class Approving(Fixture):
@@ -135,6 +145,251 @@ class Approving(Fixture):
         self.assertFalse(store.mirror_ok("ex", "1", v1))
         self.assertEqual(store.approval("ex", "1")["mirror"], "pending")
         self.assertTrue(store.mirror_ok("ex", "1", v2))
+
+    def change_task(self, **fields):
+        """Edit task 1 in the tracker, as the owner would, and read the tasks again."""
+        data = self.tracker_data()
+        data["tasks"][0].update(fields)
+        self.write_tracker(data["tasks"])
+        self.collector.run_source("tasks")
+
+    def run_refusal(self):
+        """The gate that refuses a run of task 1. The selftest marker is held back, so `selftest` says `is_ready` was passed."""
+        with mock.patch.object(self.runner, "marker_current", lambda: False):
+            return self.call("POST", "/api/runs", {"project": "ex", "task_ref": "1"})[1]
+
+    def test_a_changed_title_brief_or_criteria_lapses_the_approval_and_approving_again_restores_it(self):
+        self.unapproved()
+        self.serve()
+        for field, value in (("title", "Another title"), ("brief", "Add two files."), ("criteria", ["add a file"])):
+            with self.subTest(field=field):
+                self.approve()
+                self.assertTrue(self.tasks()["1"]["ready"])
+                self.assertFalse(self.tasks()["1"]["approval"]["lapsed"])
+                self.change_task(**{field: value})
+                self.assertTrue(self.tracker_data()["tasks"][0]["plan_approved"])        # the label is still set
+                t = self.tasks()["1"]
+                self.assertEqual((t["ready"], t["approval"]["lapsed"]), (False, True))
+                drawer = self.call("GET", "/api/tasks/ex/1?fresh=1")[1]
+                self.assertEqual((drawer["ready"], drawer["approval"]["lapsed"]), (False, True))
+                refused = self.run_refusal()
+                self.assertEqual(refused["refused"], "is_ready")
+                self.assertIn("changed since it was approved", refused["message"])
+                self.assertEqual(self.approve()[0], 200)
+                t = self.tasks()["1"]
+                self.assertEqual((t["ready"], t["approval"]["lapsed"]), (True, False))
+                self.assertEqual(self.run_refusal()["refused"], "selftest")
+        actions = [e["data"]["action"] for e in self.runner.store.events(kind="owner_action")]
+        self.assertEqual(actions, ["approve"] * 4)                                       # one, then one after each change
+
+    def test_approving_again_shows_at_once_though_the_last_reads_hold_older_text(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        self.call("GET", "/api/tasks/ex/1")                                              # the drawer's cache holds the old text
+        data = self.tracker_data()
+        data["tasks"][0]["brief"] = "Add two files."
+        self.write_tracker(data["tasks"])                                                # the collector has not read it
+        self.approve()
+        for t in (self.tasks()["1"], self.call("GET", "/api/tasks/ex/1")[1]):
+            self.assertEqual((t["ready"], t["approval"]["lapsed"], t["brief"]), (True, False, "Add two files."))
+
+    def edit_brief(self):
+        """Change task 1 in the tracker; nothing reads it."""
+        data = self.tracker_data()
+        data["tasks"][0]["brief"] = "Add two files."
+        self.write_tracker(data["tasks"])
+
+    def assert_new_text_approved(self, t):
+        self.assertEqual((t["ready"], t["approval"]["lapsed"], t["brief"]), (True, False, "Add two files."))
+
+    def test_a_list_read_in_flight_at_an_approval_does_not_put_the_older_text_back(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        read = self.collector.sources["tasks"]
+
+        def slow():
+            older = read()
+            self.edit_brief()
+            self.approve()
+            return older
+
+        with mock.patch.dict(self.collector.sources, {"tasks": slow}):
+            self.collector.run_source("tasks")
+        self.assert_new_text_approved(self.tasks()["1"])
+        data = self.tracker_data()
+        data["tasks"][0]["brief"] = "Add three files."
+        self.write_tracker(data["tasks"])
+        self.collector.run_source("tasks")                  # a read begun after the approval is newer than what it saw
+        self.assertEqual(self.tasks()["1"]["brief"], "Add three files.")
+
+    def test_a_state_read_overlapping_an_approval_does_not_show_it_lapsed(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        rows, done = self.collector.approvals, []
+
+        def during(project_id):
+            if not done:
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return rows(project_id)
+
+        with mock.patch.object(self.collector, "approvals", during):
+            listed = self.collector.snapshot()[1]["tasks"]["ex"]
+        self.assert_new_text_approved(next(t for t in listed if t["ref"] == "1"))
+
+    def test_a_drawer_read_in_flight_at_an_approval_does_not_keep_the_older_text(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        fetch, done = tracker.fetch_task, []
+
+        def slow(*args):
+            got = fetch(*args)
+            if not done:
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return got
+
+        with mock.patch.object(tracker, "fetch_task", slow):
+            self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1?fresh=1")[1])
+        self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1")[1])
+
+    def test_an_approval_landing_after_the_drawer_read_the_text_does_not_show_it_lapsed(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        views, done = self.server.task_views, []
+        read = views.task
+
+        def then_approve(*args):
+            got = read(*args)
+            if not done:
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return got
+
+        with mock.patch.object(views, "task", then_approve):
+            self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1")[1])
+
+    def test_a_drawer_opened_while_the_tracker_is_being_marked_shows_the_new_approval(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        self.call("GET", "/api/tasks/ex/1")                  # the cache holds the old text
+        self.edit_brief()
+        seen = []
+        with mock.patch.object(tracker, "mark_ready", lambda *a: seen.append(self.call("GET", "/api/tasks/ex/1")[1])):
+            self.approve()
+        self.assert_new_text_approved(seen[0])
+
+    def test_the_drawer_shows_a_tracker_copy_made_while_it_read_the_text(self):
+        self.unapproved()
+        self.serve()
+        with mock.patch.object(tracker, "mark_ready", side_effect=tracker.TrackerError("plane is down")):
+            self.approve()
+        views = self.server.task_views
+        read = views.task
+
+        def then_copy(*args):
+            got = read(*args)
+            self.runner.approvals.copy(self.runner.approvals.project("ex"), "1")
+            return got
+
+        with mock.patch.object(views, "task", then_copy):
+            self.assertEqual(self.call("GET", "/api/tasks/ex/1")[1]["approval"]["mirror"], "ok")
+
+    def viewed_brief(self):
+        return self.call("GET", "/api/tasks/ex/1/view")[1]["task"]["brief"]
+
+    def test_an_approval_drops_the_task_view_that_holds_older_text(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        self.assertEqual(self.viewed_brief(), "Add the file.")                          # the view's cache holds the old text
+        self.edit_brief()
+        self.approve()
+        self.assertEqual(self.viewed_brief(), "Add two files.")
+
+    def test_a_task_view_read_in_flight_at_an_approval_is_not_kept(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        children, done = tracker.list_children, []
+
+        def slow(*args):
+            if not done:                                    # the view has read the task's text by now
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return children(*args)
+
+        with mock.patch.object(tracker, "list_children", slow):
+            self.viewed_brief()
+        self.assertEqual(self.viewed_brief(), "Add two files.")
+
+    def test_an_approval_that_read_older_text_does_not_overwrite_a_later_one(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        fetch, later = tracker.fetch_task, []
+
+        def slow(*args):
+            got = fetch(*args)
+            if not later:                                   # the first approval has the old text; a second one starts
+                later.append(threading.Thread(target=self.runner.approvals.approve, args=("ex", "1")))
+                self.edit_brief()
+                later[0].start()
+                later[0].join(2)                            # it waits for the first one, so this times out
+            return got
+
+        with mock.patch.object(tracker, "fetch_task", slow):
+            self.runner.approvals.approve("ex", "1")
+            later[0].join(30)
+        self.assertFalse(later[0].is_alive())
+        self.collector.run_source("tasks")
+        self.assert_new_text_approved(self.tasks()["1"])
+
+    def test_an_unchanged_task_stays_approved_across_a_restart(self):
+        self.unapproved()
+        first = self.serve()
+        self.approve()
+        again = runner.Runner(first.config, store.Store(os.path.join(self.dir, "s0.db")), gh=os.path.join(self.bin, "gh"),
+                              marker_current=lambda: True, usage_wait_s=0.05, poll_s=0.02)
+        self.runners.append(again)
+        self.serve(again)
+        t = self.tasks()["1"]
+        self.assertEqual((t["ready"], t["approval"]["lapsed"]), (True, False))
+        self.assertEqual(self.run_refusal()["refused"], "selftest")
+
+    def test_an_approval_recorded_without_a_digest_stays_valid(self):
+        self.unapproved()
+        self.serve()
+        self.runner.store.put_approval("ex", "1", "approved")
+        self.change_task(brief="Something else.")
+        t = self.tasks()["1"]
+        self.assertEqual((t["ready"], t["approval"]["lapsed"]), (True, False))
+        self.assertEqual(self.run_refusal()["refused"], "selftest")
+
+    def test_a_store_made_before_digests_gains_the_column_and_keeps_its_approvals(self):
+        path = os.path.join(self.dir, "old.db")
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE approvals (project TEXT NOT NULL, task_ref TEXT NOT NULL, state TEXT NOT NULL, by TEXT NOT NULL,"
+                         " at INTEGER NOT NULL, run_id TEXT, rule TEXT, mirror TEXT NOT NULL, version INTEGER NOT NULL,"
+                         " tries INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project, task_ref));"
+                         "INSERT INTO approvals VALUES ('ex', '1', 'approved', 'owner', 1, NULL, NULL, 'ok', 1, 0, 0);")
+        db.commit()
+        db.close()
+        old = store.Store(path)
+        self.addCleanup(old.close)
+        row = old.approval("ex", "1")
+        self.assertIsNone(row["digest"])
+        self.assertTrue(tracker.ready(False, "unstarted", row, "a digest of today's text"))
 
     def test_only_open_tasks_known_projects_and_tasks(self):
         self.unapproved()

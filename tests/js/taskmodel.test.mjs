@@ -1,7 +1,7 @@
 // The rules of taskmodel.js: approval, pieces of a design and their order, the tree of tasks. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {piecesByDependency, afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, parentNote, taskTree} from "../../switchyard/static/js/taskmodel.js";
+import {piecesByDependency, afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, parentNote, taskTree, withdrawable} from "../../switchyard/static/js/taskmodel.js";
 
 const task = (ref, over = {}) => ({ref, key: "K-" + ref, title: ref, state: "Todo", category: "unstarted", ready: false, parent_ref: null, plan_approved: false, approval: null, ...over});
 const child = (plan_id, ref, depends_on = [], dropped = false) => ({plan_id, task_ref: ref, task_key: "K-" + ref, depends_on, dropped});
@@ -29,6 +29,18 @@ test("approval says where it was recorded", () => {
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", mirror: "pending"}})), /not yet marked in the tracker$/);
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", mirror: "pending", tries: 8}})), /gave up copying it/);
   assert.equal(approvalText(task("a", {approval: {state: "withdrawn", by: "owner"}})), "not approved (withdrawn)");
+  assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", lapsed: true}})), /^not approved \(the title, brief or criteria changed/);
+  assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", lapsed: true, mirror: "pending"}})), /^not approved \(the title.*, not yet marked in the tracker$/);
+  assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", lapsed: true, mirror: "pending", tries: 8}})), /^not approved \(the title.*gave up copying it/);
+});
+
+test("a ready task and one whose approval lapsed can be withdrawn while not started", () => {
+  const lapsed = {approval: {state: "approved", by: "owner", lapsed: true}};
+  assert.equal(withdrawable(task("a", {ready: true})), true);
+  assert.equal(withdrawable(task("a", lapsed)), true);
+  assert.equal(withdrawable(task("a")), false);
+  assert.equal(withdrawable(task("a", {approval: {state: "withdrawn", by: "owner", lapsed: false}})), false);
+  assert.equal(withdrawable(task("a", {...lapsed, category: "started"})), false);
 });
 
 test("a piece says what it waits for", () => {

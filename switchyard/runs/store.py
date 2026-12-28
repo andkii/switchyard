@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS approvals (
   version  INTEGER NOT NULL,
   tries    INTEGER NOT NULL DEFAULT 0,
   next_try INTEGER NOT NULL DEFAULT 0,
+  digest   TEXT,
   PRIMARY KEY (project, task_ref)
 );
 CREATE TABLE IF NOT EXISTS proposals (
@@ -332,6 +333,9 @@ class Store:
         """The columns the stages and runs tables have gained, in one transaction: the server and a CLI command may open an older
         store at once, and the second must wait and then read the columns the first one added."""
         with self.transaction():
+            have = {r["name"] for r in self.db.execute("PRAGMA table_info(approvals)")}
+            if "digest" not in have:            # a row written before it stays null: it does not lapse (workflow.md 5F.1)
+                self.db.execute("ALTER TABLE approvals ADD COLUMN digest TEXT")
             have = {r["name"] for r in self.db.execute("PRAGMA table_info(stages)")}
             for column in STAGE_COLUMNS_ADDED:               # a store made before these columns existed gains them (workflow.md 5E.1)
                 if column not in have:
@@ -937,17 +941,18 @@ class Store:
         """{task_ref: row} of one project."""
         return {r["task_ref"]: dict(r) for r in self.db.execute("SELECT * FROM approvals WHERE project = ?", (project,)).rows}
 
-    def put_approval(self, project, task_ref, state, by="owner", run_id=None, rule=None):
+    def put_approval(self, project, task_ref, state, by="owner", run_id=None, rule=None, digest=None):
         """Approve or withdraw (`state`): one row per task, changed in place. The tracker's copy is not yet known to match
-        (`mirror` pending); a later change bumps `version`, so a mirror that finishes late cannot mark a newer state mirrored."""
+        (`mirror` pending); a later change bumps `version`, so a mirror that finishes late cannot mark a newer state mirrored.
+        `digest` is that of the text approved (`tracker.content_digest`)."""
         if state not in APPROVAL_STATES or by not in APPROVAL_BY:
             raise StoreError(f"an approval is {APPROVAL_STATES} by {APPROVAL_BY}, not {state!r} by {by!r}")
         with self.lock:                     # read the version and write the next one as a single step
             old = self.approval(project, task_ref)
             version = (old["version"] if old else 0) + 1
-            self.db.execute("INSERT OR REPLACE INTO approvals (project, task_ref, state, by, at, run_id, rule, mirror, version, tries, next_try) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, 0)",
-                            (project, task_ref, state, by, self.now(), run_id, rule, version))
+            self.db.execute("INSERT OR REPLACE INTO approvals (project, task_ref, state, by, at, run_id, rule, mirror, version, tries, next_try, digest) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, 0, ?)",
+                            (project, task_ref, state, by, self.now(), run_id, rule, version, digest))
         self.changed()
         return version
 

@@ -501,6 +501,11 @@ class Server(ThreadingHTTPServer):
         self.static = load_static()
         self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None,
                                              store=runner.store if runner is not None else None)
+        if runner is not None:
+            def on_read(project_id, task):          # the board and the drawer take the text an approval is about to record
+                collector.saw_task(project_id, task)
+                self.task_views.saw(project_id, task)
+            runner.approvals.on_read = on_read
         config = collector.config
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)

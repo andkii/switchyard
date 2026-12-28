@@ -33,6 +33,7 @@ class TaskViews:
         self.tasks = {}        # (project, ref) -> (time, task): kept when fetch worked, so a failing list_children
                                # does not also repeat fetch on every request
         self.flights = {}      # (project, ref) -> lock held while the tracker is read for it
+        self.sightings = {}    # (project, ref) -> how many times `saw` was told the task: a read that began before the last one is not kept
         self.lock = threading.Lock()
 
     def drop(self, project_id, ref):
@@ -40,6 +41,14 @@ class TaskViews:
         with self.lock:
             self.cache.pop((project_id, ref), None)
             self.tasks.pop((project_id, ref), None)
+
+    def saw(self, project_id, task):
+        """A newer read of a task than what is cached or being read (an approval reads it): it is the cached one now."""
+        key = (project_id, task.ref)
+        with self.lock:
+            self.sightings[key] = self.sightings.get(key, 0) + 1
+            self.cache.pop(key, None)
+            self.tasks[key] = (self.clock(), asdict(task))
 
     def tracker_part(self, project, ref):
         key = (project.id, ref)
@@ -53,12 +62,15 @@ class TaskViews:
         drawer and the view use it both, so opening a task fetches it once."""
         key, now = (project.id, ref), self.clock()
         with self.lock:
-            kept = self.tasks.get(key)
+            kept, sighted = self.tasks.get(key), self.sightings.get(key)
         if kept and now - kept[0] < TTL_S:
             return kept[1]
         command = self.collector.config.trackers[project.tracker]
         task = asdict(tracker.fetch_task(command, project.tracker_project, ref))   # TrackerError: no view
         with self.lock:
+            if self.sightings.get(key) != sighted:          # `saw` came while the tracker was read: what it was told is newer
+                kept = self.tasks.get(key)
+                return kept[1] if kept else task
             self.tasks = {k: v for k, v in self.tasks.items() if now - v[0] < TTL_S}
             self.tasks[key] = (now, task)
         return task
@@ -69,6 +81,7 @@ class TaskViews:
             hit = self.cache.get(key)
             if hit and now - hit[0] < TTL_S:
                 return hit[1]
+            sighted = self.sightings.get(key)
         command = self.collector.config.trackers[project.tracker]
         part = {"task": self.task(project, ref)}
         try:
@@ -81,8 +94,9 @@ class TaskViews:
             part.update(children=None, children_error=str(err))
         if part["children_error"] is None:      # a failed list_children is asked again next time, not cached
             with self.lock:
-                self.cache = {k: v for k, v in self.cache.items() if now - v[0] < TTL_S}
-                self.cache[key] = (now, part)
+                if self.sightings.get(key) == sighted:          # not when `saw` came during these reads
+                    self.cache = {k: v for k, v in self.cache.items() if now - v[0] < TTL_S}
+                    self.cache[key] = (now, part)
         return part
 
     def view(self, project_id, ref):
