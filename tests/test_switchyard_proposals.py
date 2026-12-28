@@ -183,6 +183,31 @@ class Proposing(Fixture):
         self.assertEqual((status, out["task_ref"]), (200, created))
         self.assertEqual(len([t for t in self.tracker_data()["tasks"] if t.get("parent_ref") == "3"]), 1)
 
+    def test_an_item_that_was_made_without_its_kind_is_not_approved_until_it_has_it(self):
+        r, run_id = self.investigate(INVESTIGATE + block([dict(ENTRY, kind="investigate")]))
+        pid = self.proposals()[0]["id"]
+        real = tracker.create_child
+
+        def dropped(command, project, parent_ref, title, brief, criteria, kind, marker):
+            real(command, project, parent_ref, title, brief, criteria, None, marker)          # the item is made, its kind lost
+            raise tracker.TrackerError("made without the label")
+
+        with mock.patch.object(tracker, "create_child", dropped):
+            self.assertEqual(self.call("POST", f"/api/proposals/{pid}/approve", {})[0], 502)
+        with mock.patch.object(tracker, "create_child", side_effect=AssertionError("a second task")):
+            status, out = self.call("POST", f"/api/proposals/{pid}/approve", {})
+            self.assertEqual(status, 502, out)
+            self.assertIn("does not have the kind 'investigate'", out["error"])
+            self.assertEqual((r.store.proposal(pid)["status"], r.store.proposal(pid)["task_ref"]), ("proposed", None))
+            child = next(t for t in self.tracker_data()["tasks"] if t.get("parent_ref") == "3")
+            self.assertIsNone(r.store.approval("ex", child["ref"]))
+            data = self.tracker_data()          # the owner sets the kind on the item
+            next(t for t in data["tasks"] if t["ref"] == child["ref"])["kind"] = "investigate"
+            with open(self.tracker_file, "w") as f:
+                json.dump(data, f)
+            status, out = self.call("POST", f"/api/proposals/{pid}/approve", {})
+        self.assertEqual((status, out["task_ref"]), (200, child["ref"]), out)
+
     def test_a_crash_between_the_tracker_and_the_store_creates_no_duplicate(self):
         r, run_id = self.investigate(INVESTIGATE + block([ENTRY]))
         pid = self.proposals()[0]["id"]

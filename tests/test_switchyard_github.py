@@ -22,7 +22,8 @@ FIRST_OPEN = f"{REPO}/issues?per_page=100&state=open"
 CLOSED_PAGE = f"{REPO}/issues?per_page=100&state=closed&sort=updated&direction=desc"
 
 # A `gh` that logs its arguments and answers `gh api -i ... <path>` from fixtures.json; a path without one is a 404. A write
-# is found under "<METHOD> <path>", and it is also logged to writes.log with what came on stdin.
+# is found under "<METHOD> <path>", and it is also logged to writes.log with what came on stdin. A list of answers is given
+# in turn, the last one from then on.
 FAKE_GH = """#!{python}
 import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +37,13 @@ if method != "GET":
         log.write(json.dumps([method, argv[-1], sent, time.time()]) + "\\n")
 with open(os.path.join(here, "fixtures.json")) as f:
     key = argv[-1] if method == "GET" else method + " " + argv[-1]
-    answer = json.load(f).get(key, {{"status": 404, "body": {{"message": "Not Found"}}}})
+    fixtures = json.load(f)
+answer = fixtures.get(key, {{"status": 404, "body": {{"message": "Not Found"}}}})
+if isinstance(answer, list):
+    answer, rest = answer[0], answer[1:]
+    fixtures[key] = rest or answer
+    with open(os.path.join(here, "fixtures.json"), "w") as f:
+        json.dump(fixtures, f)
 time.sleep(answer.get("sleep", 0))
 if "raw" in answer:
     sys.stdout.write(answer["raw"])
@@ -588,6 +595,24 @@ class SetState(Write):
         self.assertEqual(self.writes(), [("POST", f"{REPO}/labels", {"name": "status:backlog", "color": "ededed"}),
                                          ("POST", f"{ISSUE}/labels", {"labels": ["status:backlog"]})])
 
+    def test_a_label_another_process_created_in_between_is_added_all_the_same(self):
+        self.on()
+        label = f"{REPO}/labels/status:backlog"
+        missing = {"status": 404, "body": {"message": "Not Found"}}
+        exists = {"status": 422, "body": {"message": "Validation Failed"}}
+        self.fixtures[label] = [missing, ok({"name": "status:backlog"})]
+        self.fixtures[f"POST {REPO}/labels"] = exists
+        self.fixtures[ADD] = ok([])
+        self.run_op("set_state", state="Backlog")
+        self.assertEqual(self.writes()[-1], ("POST", f"{ISSUE}/labels", {"labels": ["status:backlog"]}))
+        # a label that is still not there: the failure stands, and nothing is put on the issue
+        self.fixtures[label] = missing
+        os.remove(os.path.join(self.dir, "writes.log"))
+        proc = self.run_adapter({"op": "set_state", "project": PROJECT, "ref": "7", "state": "Backlog"})
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("Validation Failed", proc.stderr)
+        self.assertEqual([path for _, path, _ in self.writes()], [f"{REPO}/labels"])
+
     def test_todo_removes_the_status_labels_and_a_404_on_removal_is_success(self):
         self.on(labels=("status:in-review",))
         self.assertEqual(self.run_op("set_state", state="Todo"), {})          # no fixture for the DELETE: a 404
@@ -694,7 +719,8 @@ class CreateChild(Write):
 
     def test_the_brief_and_criteria_are_read_back_as_written(self):
         for brief in ("Plain.\n\nSecond.", "Strip `<!--` tags.\nAnd <!-- this --> too.", "```\nnot closed", "~~~~\n```\nstill open",
-                      "## Acceptance criteria\n- not one of them", ""):
+                      "## Acceptance criteria\n- not one of them", "", "[//]: # (keep the old flag)",
+                      "Text.\n\n> - [comment]: <#> 'shown'\n[//]: #\n(on the next line)", '[a]: # "\n[b]: #\n"'):
             with self.subTest(brief=brief):
                 self.made()
                 self.answer(dict(self.REQUEST, brief=brief))

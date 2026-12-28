@@ -88,11 +88,16 @@ class Proposals:
                 try:
                     found = next((t for t in tracker.list_children(command, project.tracker_project, origin["task_ref"])
                                   if t.marker == marker), None)
+                    kind = None if p["kind"] == project.default_kind else p["kind"]
                     if found:
+                        # A tracker may have made the item and lost its kind (GitHub drops labels): approved, it would run as the default kind
+                        if kind is not None and (found.kind or "").casefold() != kind.casefold():
+                            raise tracker.TrackerError(f"{found.key} exists but does not have the kind {kind!r}: set it on that item in the "
+                                                       "tracker, then approve again")
                         ref, key = found.ref, found.key
                     else:
                         made = tracker.create_child(command, project.tracker_project, origin["task_ref"], p["title"], p["brief"],
-                                                    p["criteria"], None if p["kind"] == project.default_kind else p["kind"], marker)
+                                                    p["criteria"], kind, marker)
                         ref, key = made["ref"], made["key"]
                 except tracker.TrackerError as err:
                     self.store.failure("tracker_error", {"what": "proposal: create child", "project": project.id, "error": str(err)},

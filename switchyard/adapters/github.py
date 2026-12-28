@@ -162,7 +162,7 @@ TITLE = (rf'(?:"(?:\\(?:[^\n]|(?=\n))|[^"\\\n]|{GOES_ON})*"'
          rf"|\((?:\\(?:[^\n]|(?=\n))|[^()\\\n]|{GOES_ON})*\))")
 DEFINITION = re.compile(
     r"^(?P<prefix>(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]))*[ \t]*)"
-    rf"\[(?:\\(?:[^\n]|(?=\n))|[^\[\]\\\n]|{GOES_ON})+\]:[ \t]*"
+    rf"\[(?:\\(?:[^\n]|(?=\n))|[^\[\]\\\n]|{GOES_ON})+(?P<close>)\]:[ \t]*"        # `close`: where the label ends
     r"""(?:\n[ \t>]*(?=(?:#|<#>)[ \t]*(?:["'(]|$)))?"""       # the `#` on the next line: not a heading that stands there
     r"(?:#|<#>)(?=\s|\Z)"
     rf"(?:[ \t]*\n[ \t>]*{TITLE}[ \t]*$|[ \t]*(?:{TITLE}[ \t]*)?$)", re.MULTILINE)
@@ -347,8 +347,9 @@ def unguard(text):
 
 
 def unhide(text):
-    """Without the zero-width space the adapter writes into `<!--`, so that what it wrote is shown and not a comment."""
-    return text.replace("<\u200b!--", "<!--")
+    """Without the zero-width space the adapter writes into `<!--` and into a definition's `]:`, so that what it wrote is
+    shown and is neither a comment nor a definition."""
+    return text.replace("<\u200b!--", "<!--").replace("]\u200b:", "]:")
 
 
 def label_names(issue):
@@ -536,10 +537,23 @@ def one_line(title):
     return unguard(" ".join(title.split())).replace("@", "@\u200b")
 
 
+def undefined(body):
+    """`body` with a zero-width space between `]` and `:` of each link reference definition to `#`, so that it is shown. One
+    definition may stand inside another's title and matches only once the outer one is broken, hence the loop."""
+    def broken(found):
+        at = found.start("close") + 1 - found.start()
+        return f"{found[0][:at]}\u200b{found[0][at:]}"
+    count = 1
+    while count:
+        body, count = DEFINITION.subn(broken, body)
+    return body
+
+
 def child_body(brief, criteria, marker):
     """The body of a child: the brief, the criteria as a list under their heading, and the marker as the last line. The
     brief and criteria are read back from it as they were given, so what the brief holds cannot take the criteria away: a
-    criteria heading of its own is escaped, a fence it leaves open is closed, and `<!--` opens no comment."""
+    criteria heading of its own is escaped, a fence it leaves open is closed, `<!--` opens no comment and a link reference
+    definition to `#` is none."""
     lines = []
     for what, line in fenced(scrub(brief)):
         heading = HEADING.fullmatch(line) if what == "text" else None
@@ -556,7 +570,7 @@ def child_body(brief, criteria, marker):
     listed = [" ".join(criterion.split()) for criterion in scrubbed_criteria(criteria)]
     if listed:
         parts.append("## Acceptance criteria\n\n" + "\n".join(f"{n}. {criterion}" for n, criterion in enumerate(listed, 1)))
-    body = quiet("\n\n".join(parts)).replace("<!--", "<\u200b!--")
+    body = undefined(quiet("\n\n".join(parts)).replace("<!--", "<\u200b!--"))
     return "\n\n".join([*([body] if body else []), f"<!-- {marker} -->"])
 
 
@@ -574,7 +588,13 @@ def add_label(project, ref, name):
     """Add one label to an issue, creating it in the repository first when it is not there: a new one has neither the ready
     label nor the `status:` labels."""
     if find_label(project, name) is None:
-        call(f"repos/{project}/labels", "POST", {"name": name, "color": LABEL_COLOR})
+        try:
+            call(f"repos/{project}/labels", "POST", {"name": name, "color": LABEL_COLOR})
+        except RuntimeError as err:
+            if find_label(project, name) is None:
+                raise
+            # another process made it between the two calls
+            note(f"the label {name!r} is there although creating it failed: {err}")
     call(f"repos/{project}/issues/{ref}/labels", "POST", {"labels": [name]})
 
 

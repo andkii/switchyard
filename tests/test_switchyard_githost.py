@@ -24,15 +24,33 @@ print("https://github.com/octo/demo/pull/1")
 
 class ClosingKeywords(unittest.TestCase):
     def created_body(self, body):
+        return self.created(body)["--body"]
+
+    def created(self, body, title="title"):
+        """{flag: value} of the title and body `gh pr create` was run with."""
         with tempfile.TemporaryDirectory() as tmp:
             gh = os.path.join(tmp, "gh")
             with open(gh, "w") as f:
                 f.write(FAKE_GH.format(python=sys.executable))
             os.chmod(gh, 0o755)
-            githost.create_pr(tmp, "agent/x", "main", "title", body, command=gh)
+            githost.create_pr(tmp, "agent/x", "main", title, body, command=gh)
             with open(os.path.join(tmp, "argv.json")) as f:
                 argv = json.load(f)
-        return argv[argv.index("--body") + 1]
+        return {flag: argv[argv.index(flag) + 1] for flag in ("--title", "--body")}
+
+    def test_the_title_is_guarded_as_the_body_is(self):
+        for title, sent in (("fix #12 crash [GH-3]", f"fix {Z}#12 crash [GH-3]"), ("fix: #12 crash", f"fix: {Z}#12 crash"),
+                            ("feat: a thing that fixes #12", f"feat: a thing that fixes {Z}#12"),
+                            ("fix(x): y [GH-3]", "fix(x): y [GH-3]")):
+            with self.subTest(title=title):
+                self.assertEqual(self.created("body", title)["--title"], sent)
+
+    def test_an_html_tag_between_the_keyword_and_the_reference_is_covered(self):
+        for body, sent in (("<em>Fixes</em> #12", f"<em>Fixes</em> {Z}#12"), ("fixes <b>#12</b>", f"fixes <b>{Z}#12</b>"),
+                           ('<a href="x">closes</a>\n<br/> GH-12', f'<a href="x">closes</a>\n<br/> {Z}GH-12'),
+                           ("fix <https://github.com/octo/demo/issues/12>", f"fix <{Z}https://github.com/octo/demo/issues/12>")):
+            with self.subTest(body=body):
+                self.assertEqual(self.created_body(body), sent)
 
     def test_no_keyword_reaches_the_reference_after_it(self):
         for keyword in ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved", "Fixes", "CLOSES"):
@@ -52,8 +70,9 @@ class ClosingKeywords(unittest.TestCase):
                 self.assertEqual(self.created_body(body), body)
 
     def test_a_long_body_does_not_stall(self):
-        body = "fix" + "_" * 60000
-        self.assertEqual(githost.not_closing(body), body)
+        for body in ("fix" + "_" * 60000, "fix" + "<a>" * 20000, "fix<a " * 10000):
+            with self.subTest(body=body[:12]):
+                self.assertEqual(githost.not_closing(body), body)
 
 
 if __name__ == "__main__":
