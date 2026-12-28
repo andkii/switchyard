@@ -251,52 +251,35 @@ class Body(Adapter):
         body = ("Before <!-- hidden one --> after.\n\n<!--\n## Acceptance criteria\n- hidden two\n-->\n\n"
                 "inline <!-- hidden\nthree --> end\n\n## Acceptance criteria\n- AC1 <!-- hidden four -->\n\n"
                 "<!-- switchyard-child w1/S1 -->\n")
-        self.assertEqual(self.split(body), ("Before  after.\n\n\n\ninline  end", ["AC1"], "switchyard-child w1/S1"))
+        self.assertEqual(self.split(body), ("Before [comment removed] after.\n\n[comment removed]\n\n"
+                                            "inline [comment removed] end", ["AC1 [comment removed]"], "switchyard-child w1/S1"))
 
     def test_a_marker_that_is_not_the_last_line_is_only_a_comment(self):
-        self.assertEqual(self.split("<!-- switchyard-proposal r1/p1 -->\ntext"), ("text", [], None))
+        self.assertEqual(self.split("<!-- switchyard-proposal r1/p1 -->\ntext"), ("[comment removed]\ntext", [], None))
 
-    def test_a_comment_a_reader_sees_is_kept(self):
-        for body in ("Write `<!-- x -->` there.", "```html\n<!-- x -->\n```", "- ```\n  <!-- x -->\n  ```", "a \\<!-- x", "a <!-- x"):
-            with self.subTest(body=body):
-                self.assertEqual(self.split(body)[0], body)
+    def test_a_backtick_in_a_link_title_does_not_keep_a_comment(self):
+        self.assertEqual(self.split('[a](u "`") <!-- hidden --> `b`')[0], '[a](u "`") [comment removed] `b`')
 
-    def test_what_looks_like_code_but_is_not_does_not_keep_a_comment(self):
-        for body, brief in (("a \\` <!-- hidden --> \\`", "a \\`  \\`"),
-                            ("a `\n<!-- hidden -->\n`", "a `\n\n`"),
-                            ("> ```\n> x\n\n<!-- hidden -->", "> ```\n> x"),
-                            ("- ```\n  x\n  ```\n<!-- hidden -->", "- ```\n  x\n  ```"),
-                            ("shown\n<!-- never closed\nhidden", "shown")):
+    def test_a_comment_closed_past_a_heading_is_removed_before_the_split(self):
+        self.assertEqual(self.split("See <!--\n## Acceptance criteria\n- hidden\n--> end"),
+                         ("See [comment removed] end", [], None))
+
+    def test_a_comment_in_code_is_removed_too_and_the_loss_shows(self):
+        for body, brief in (("```html\n<!-- hidden -->\n```", "```html\n[comment removed]\n```"),
+                            ("Write `<!-- hidden -->` there.", "Write `[comment removed]` there.")):
             with self.subTest(body=body):
                 self.assertEqual(self.split(body)[0], brief)
 
-    def test_a_comment_hidden_by_a_list_raw_html_or_a_table_does_not_reach_the_brief(self):
-        for body in ("- a\n\n  ```\n  x\n\n<!-- hidden -->",             # an indented fence ends with its list item
-                     "  - ```\n   <!-- hidden -->",                        # the item's column counts its indent
-                     "- a\n\n  ```\n  x\n<!-- hidden -->",
-                     "<!-- a --> `<!-- hidden -->`",                       # after a comment that starts a line: HTML
-                     "<!-- a --> \\<!-- hidden -->",
-                     "<div>\n```\n<!-- hidden -->\n```\n</div>",
-                     "<div>\n`<!-- hidden -->`\n</div>",
-                     "<pre>\n\n```\n<!-- hidden -->\n```\n</pre>",
-                     '<a title="`"></a> <!-- hidden --> `',
-                     '<a title="`">x</a> <!-- hidden --> `y`',
-                     "a `\nb` <!-- hidden --> `c`",                        # a code span over two lines
-                     "| a ` | <!-- hidden --> ` |",
-                     "text\n2. ```\n   <!-- hidden -->",                   # not a list: it does not end the paragraph
-                     "-     ```\n  <!-- hidden -->",                       # five spaces: no fence
-                     "a <!--\n```\n-->\n```\n<!-- hidden -->",
-                     "- a\n\n    <!--\n\nhidden\n-->"):                    # indented, but the text of a list item
+    def test_an_unclosed_comment_removes_the_rest_of_the_body(self):
+        for body, brief in (("shown\n<!-- never closed\nhidden", "shown\n[comment removed]"),
+                            ("a <!-- hidden\n\n## Acceptance criteria\n- hidden", "a [comment removed]"),
+                            ("Example:\n\n    <!--\n\nhidden", "Example:\n\n    [comment removed]")):
             with self.subTest(body=body):
-                self.assertNotIn("hidden", self.split(body)[0])
+                self.assertEqual(self.split(body), (brief, [], None))
 
     def test_an_indented_fence_ends_with_its_list_item(self):
         brief, criteria, _ = self.split("- a\n  ```\n  cmd\n## Acceptance criteria\n- AC1")
         self.assertEqual((brief, criteria), ("- a\n  ```\n  cmd", ["AC1"]))
-
-    def test_an_unclosed_comment_in_an_indented_code_block_is_text(self):
-        self.assertEqual(self.split("Example:\n\n    <!--\n\n## Acceptance criteria\n- AC1"),
-                         ("Example:\n\n    <!--", ["AC1"], None))
 
     def test_a_long_quote_or_rule_or_many_blank_lines_do_not_stall(self):
         for body in ("> " * 40 + "x", "-  " * 40 + "x", "x" + "\n" * 60000 + "y"):

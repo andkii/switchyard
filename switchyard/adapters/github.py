@@ -117,18 +117,16 @@ def pages(path):
             raise RuntimeError(f"the next page is not under {API}: {path}")
 
 
-# The body of an issue: what a reader of the rendered issue sees, then brief and criteria (section 4.1)
+# The body of an issue: without its HTML comments, then brief and criteria (section 4.1)
 
 MARKER_LINE = re.compile(rf"(?:\A|\n)[ \t]{{0,3}}<!--[ \t]*({MARKER.pattern})[ \t]*-->\s*\Z")
+# An HTML comment, to its first `-->` or to the end of the body. Wherever it stands: no Markdown decides it.
+COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+REMOVED = "[comment removed]"
 # A code fence, also one that opens inside a quote or a list item. Each repetition starts with a character that is not a
 # space, so a prefix matches in one way only: an issue body cannot make the match backtrack for long.
 FENCE = re.compile(r"(?P<prefix> {0,3}(?:>[ ]{0,4}|(?:[-+*]|[0-9]{1,9}[.)])[ ]{1,4})*)(?P<run>`{3,}(?=[^`]*$)|~{3,})")
-INLINE = re.compile(r"\\[\\`<]|`+|<!--")     # an escaped character, the start of a code span, the start of a comment
-CONTAINERS = re.compile(r"(?:\s*(?:>|(?:[-+*]|[0-9]{1,9}[.)])(?=\s)))*\s*")    # quote and list markers only
 LIST_MARK = re.compile(r"[ \t>]*(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)")          # a line that may open a list item
-LATE_NUMBER = re.compile(r" {0,3}(?!1[.)])[0-9]")     # an ordered item that does not interrupt a paragraph
-RAW_HTML = re.compile(r"<(?:[A-Za-z/?]|!(?!--))")    # anything that may be HTML other than a comment
-BLANK_LINE = re.compile(r"\n[ \t]*\n")
 QUOTE = re.compile(r" {0,3}> ?")
 
 
@@ -138,22 +136,9 @@ def pull_marker(body):
     return (body[:found.start()], found.group(1)) if found else (body, None)
 
 
-def line_end(text, pos):
-    end = text.find("\n", pos)
-    return len(text) if end < 0 else end
-
-
-def comment_end(text, start, block):
-    """Where the HTML comment that starts at `start` ends; None when it is not a comment. One that starts a line (`block`)
-    and is never closed hides the rest of the text; inside a line it needs its end in the same paragraph."""
-    after = start + len("<!--")
-    for short in (">", "->"):
-        if text.startswith(short, after):
-            return after + len(short)
-    close = text.find("-->", after)
-    if close >= 0 and (block or not BLANK_LINE.search(text, start, close)):
-        return close + len("-->")
-    return len(text) if block else None
+def without_comments(body):
+    """The body with each HTML comment, also one in code, replaced by a text that shows the loss."""
+    return COMMENT.sub(REMOVED, body)
 
 
 def unquoted(line, depth):
@@ -168,37 +153,27 @@ def unquoted(line, depth):
 
 
 def fence_place(prefix, listed):
-    """(quote depth, list item's column, whether both are certain) of a fence that opens after `prefix`; `listed`: a list
-    may be open above it."""
+    """(quote depth, list item's column) of a fence that opens after `prefix`; `listed`: a list may be open above it."""
     depth = prefix.count(">")
     after = prefix.rsplit(">", 1)[-1]
     if depth:
         after = after.removeprefix(" ")
-    certain = not (depth and listed)
     if after.strip():                      # the list marker is on this line
-        return depth, len(after), certain
+        return depth, len(after)
     if listed and len(after) >= 2:         # the text of a list item above, or a fence of its own
-        return depth, len(after), False
-    return depth, 0, certain
+        return depth, len(after)
+    return depth, 0
 
 
-def readable(text):
-    """The lines of a Markdown text without its HTML comments, as [(what, line)]: `what` is "open" for the line that opens
-    a code fence, "code" for a line inside one, else "text". A comment inside a fence or a code span is shown to a reader
-    and is kept, but only where it is certainly code: where unsure, text is removed rather than kept."""
+def fenced(text):
+    """The lines of a Markdown text as [(what, line)]: `what` is "open" for the line that opens a code fence, "code" for a
+    line inside one, else "text"."""
     out: list[tuple[str, str]] = []
     fence: tuple[str, int, int] | None = None      # the run that opened it, its quote depth, its list item's column
-    pos = 0
-    sure = True          # False once the text can be read in more than one way: from there on no comment is kept
     listed = False       # a list may be open
     blank = True         # the line above is blank
-    dangling = False     # a backtick run of this paragraph has no end yet: a code span may run over the lines below
-    while pos <= len(text):
-        end = line_end(text, pos)
-        line = text[pos:end]
+    for line in text.split("\n"):
         empty = not line.strip(" \t")
-        if empty:
-            dangling = False
         what = "text"
         if fence:
             run, depth, column = fence
@@ -215,66 +190,15 @@ def readable(text):
         if what == "text":
             opening = FENCE.match(line)
             if opening:
-                prefix = opening.group("prefix")
-                depth, column, certain = fence_place(prefix, listed)
-                sure = sure and certain and (blank or listed or not LATE_NUMBER.match(prefix))
-                fence = (opening.group("run"), depth, column)
-                what, dangling = "open", False
+                fence = (opening.group("run"), *fence_place(opening.group("prefix"), listed))
+                what = "open"
         if what != "code":
             if LIST_MARK.match(line):
                 listed = True
             elif blank and not empty and not line[0].isspace():
                 listed = False
         blank = empty
-        if what != "text" and sure:
-            out.append((what, line))
-            pos = end + 1
-            continue
-        sure = sure and not RAW_HTML.search(line)     # GitHub reads backticks and fences in raw HTML as text
-        kept, i = "", pos
-        raw = False          # what follows a comment that starts a line is HTML, not Markdown
-        while True:
-            token = INLINE.search(text, i, end)
-            if not token:
-                kept += text[i:end]
-                break
-            kept += text[i:token.start()]
-            i = token.end()
-            found = token.group()
-            if found == "<!--":
-                # Indented four spaces outside a list, it is code or the next line of a paragraph: it starts no block
-                indented = sure and not listed and kept.expandtabs(4).startswith("    ")
-                starts = not indented and bool(CONTAINERS.fullmatch(kept))
-                close = comment_end(text, token.start(), starts)
-                if close is None:
-                    kept += found
-                    continue
-                i = close
-                raw = raw or starts
-                if close > end:       # what follows the comment joins this line
-                    passed = text[end:close]
-                    if not starts and ("```" in passed or "~~~" in passed):
-                        sure = False          # the fence ends the paragraph, so this was no comment
-                    if fence and re.search(rf"\n[ >]*{re.escape(fence[0])}", passed):
-                        fence = None
-                    end = line_end(text, close)
-                    sure = sure and not RAW_HTML.search(text, close, end)
-            elif found.startswith("`"):
-                closing = None
-                if sure and not raw and not dangling and "|" not in line:     # `|` may split the line into table cells
-                    closing = re.compile(rf"(?<!`){found}(?!`)").search(text, i, end)
-                if closing:
-                    i = closing.end()
-                else:
-                    dangling = True
-                kept += text[token.start():i]
-            elif raw or not sure:     # HTML has no backslash escapes
-                kept += found[0]
-                i = token.start() + 1
-            else:
-                kept += found
-        out.append((what, kept))
-        pos = end + 1
+        out.append((what, line))
     return out
 
 
@@ -291,7 +215,7 @@ def unboxed(text):
 
 
 def split_body(lines):
-    """(brief, criteria) from `readable` lines. Every block after a heading that starts with 'Acceptance criteria', up to
+    """(brief, criteria) from `fenced` lines. Every block after a heading that starts with 'Acceptance criteria', up to
     the next heading of the same or a higher level, is criteria; a list item is one criterion with what is nested under
     it. The rest is the brief, as written."""
     brief: list[str] = []
@@ -395,7 +319,7 @@ def to_task(issue, repo_url):
     prefix = setting("SWYD_GITHUB_KIND_PREFIX", "kind:")
     kinds = sorted(name[len(prefix):] for name in names if name.startswith(prefix))
     body, marker = pull_marker(unguard(issue.get("body") or "").replace("\r\n", "\n").replace("\r", "\n"))
-    brief, criteria = split_body(readable(body))
+    brief, criteria = split_body(fenced(without_comments(body)))
     parent, under = issue.get("parent_issue_url"), f"{repo_url}/issues/".lower()
     return {
         "ref": str(number),

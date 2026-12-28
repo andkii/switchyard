@@ -87,13 +87,15 @@ A merge closes an issue when the pull request body or a commit message has a clo
 | `state`, `category` | section 3 |
 | `parent_ref` | the last segment of `parent_issue_url` when the parent is in the same repository, else null [U2] |
 | `kind` | the name after the kind prefix; several are joined with `,`, which no pipeline is named |
-| `brief`, `criteria` | the body, after the marker is taken off and every other HTML comment is removed, since a reader of the rendered issue does not see them |
+| `brief`, `criteria` | the body, after the marker is taken off and every other HTML comment is replaced by `[comment removed]`, since a reader of the rendered issue does not see it |
 | `plan_approved` | the ready label, subject to G5 |
 | `marker` | the last line of the body, `<!-- switchyard-child <workflow>/<entry> -->` or the `switchyard-proposal` form |
 
 A criteria heading is an ATX heading (`#` to `######`) whose text starts with "Acceptance criteria", outside a code fence. Every block after it, up to the next heading of the same or a higher level, is criteria: a list item is one criterion with its nested items and continuation lines appended, a task-list box (`[ ]`, `[x]`) is removed, and any other paragraph is one criterion. The rest is the brief. A line shaped like a marker is removed from a brief before the adapter appends its own.
 
-A comment inside a code fence or a code span is shown to a reader and is kept, where the adapter is sure that it is code. It does not parse all of Markdown, so where unsure it removes the comment and does not keep hidden text; a comment a reader does see can be lost that way. From a line with raw HTML outside a fence (GitHub reads backticks and fences there as text), an indented fence that may belong to a list item above it, or an inline comment that runs over a fence line, no comment in the rest of the body is kept. A code span counts only on one line, with no `|` on it (table cells), with no unpaired backtick earlier in its paragraph, and not after a comment that starts its line. A comment that starts a line and is never closed removes the rest of the body; one indented four spaces or more outside a list is text. A deeper heading inside the criteria is one criterion. A closed issue with a `state_reason` outside section 3 fails the call.
+After the marker is taken off, and before the body is split into brief and criteria, every `<!--` up to the next `-->` is replaced by the visible text `[comment removed]`, anywhere in the body, code spans and fences included. A `<!--` with no `-->` removes the rest of the body the same way. No parsing of code, links or paragraphs decides it. This loses a comment someone wrote inside code on purpose; the placeholder makes the loss visible.
+
+A deeper heading inside the criteria is one criterion. A closed issue with a `state_reason` outside section 3 fails the call.
 
 ## 5. Shared code
 
@@ -135,7 +137,7 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 - **U5.** The time one `gh api` process takes, which a `set_state` pays several times.
 - **U6.** What `gh` does with the redirect of a transferred issue.
 - **U7.** That template labels are applied for an author without access, and whether `GH-12` after a closing keyword closes an issue.
-- **U8.** What H1 expects of `gh api`: `-i` prints the status line, the headers and a blank line before the body, also when the call fails; a whole `https://api.github.com/` URL is accepted as the path. H1's test fixtures are written by hand in the documented shapes, not taken from real responses as section 9 asks; H4 settles both.
+- **U8.** H1's test fixtures are written by hand in the documented shapes, not taken from real responses as section 9 asks; H4 settles this. What H1 expects of `gh api` itself was checked by the owner with real `gh` 2.45.0 on 2026-12-28: `-i` prints the status line and the headers before the body, on a 404 too (exit 1), and a full `https://api.github.com/...` URL is accepted as the path.
 
 ## Sources
 
