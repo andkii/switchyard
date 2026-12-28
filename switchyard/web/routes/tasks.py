@@ -33,15 +33,24 @@ class TaskRoutes(RouteBase):
             return self.send_json(404, {"error": f"unknown project {project_id!r}"})
         if "fresh" in self.query:
             self.server.task_views.drop(project_id, ref)       # the drawer's Reload asks for a new read
+        runner = self.server.runner
+
+        def approval_row():
+            return runner.approvals.row(project_id, ref) if runner is not None else None
+
         try:
+            # The row is read before the text, as in /api/state: an approval tells `saw` its text before it writes its record,
+            # so the text read afterwards is never older than the row.
+            row = approval_row()
             task = self.server.task_views.task(project, ref)
+            latest = approval_row()
+            if (latest or {}).get("version") != (row or {}).get("version"):     # an approval landed during the read: pair it with its text
+                row, task = latest, self.server.task_views.task(project, ref)
         except tracker.TrackerError as err:
             self.log_message("task %s/%s: %s", project_id, ref, err)
             self.task_read_failure(project_id, ref, err)
             return self.send_json(502, {"error": str(err)})
-        runner = self.server.runner
         if isinstance(task, dict):     # the approval is Switchyard's, so it is read now, not from the 30 s cache
-            row = runner.approvals.row(project_id, ref) if runner is not None else None
             task = tracker.with_approval(task, row)
         return self.send_json(200, task)
 

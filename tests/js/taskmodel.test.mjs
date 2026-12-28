@@ -30,6 +30,8 @@ test("approval says where it was recorded", () => {
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", mirror: "pending", tries: 8}})), /gave up copying it/);
   assert.equal(approvalText(task("a", {approval: {state: "withdrawn", by: "owner"}})), "not approved (withdrawn)");
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", lapsed: true}})), /^not approved \(the title, brief or criteria changed/);
+  assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", lapsed: true, mirror: "pending"}})), /^not approved \(the title.*, not yet marked in the tracker$/);
+  assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", lapsed: true, mirror: "pending", tries: 8}})), /^not approved \(the title.*gave up copying it/);
 });
 
 test("a ready task and one whose approval lapsed can be withdrawn while not started", () => {

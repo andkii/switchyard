@@ -252,6 +252,24 @@ class Approving(Fixture):
             self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1?fresh=1")[1])
         self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1")[1])
 
+    def test_an_approval_landing_after_the_drawer_read_the_text_does_not_show_it_lapsed(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        views, done = self.server.task_views, []
+        read = views.task
+
+        def then_approve(*args):
+            got = read(*args)
+            if not done:
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return got
+
+        with mock.patch.object(views, "task", then_approve):
+            self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1")[1])
+
     def test_a_drawer_opened_while_the_tracker_is_being_marked_shows_the_new_approval(self):
         self.unapproved()
         self.serve()
