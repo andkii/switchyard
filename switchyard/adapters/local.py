@@ -21,7 +21,7 @@ import tempfile
 if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from switchyard.adapters.common import MARKER, scrub  # noqa: E402
+from switchyard.adapters.common import fields_problem, scrub, scrubbed_criteria  # noqa: E402
 
 DESCRIPTION = {"name": "local", "env": [], "secrets": [],      # what the setup page asks for (workflow.md 5C.3)
                "arguments": [{"name": "file", "kind": "file", "label": "JSON file of tasks and states (the format above)"}]}
@@ -77,15 +77,10 @@ def find(data, ref):
 def create_child(req, data, path):
     """A task under `parent_ref` in the project's first backlog or unstarted state, not marked ready (workflow.md 5F.2)."""
     find(data, req.get("parent_ref"))
+    problem = fields_problem(req)
+    if problem:
+        raise Refused(problem)
     title, brief, criteria, kind, marker = (req.get(k) for k in ("title", "brief", "criteria", "kind", "marker"))
-    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
-        raise Refused("create_child: title and brief must be strings, and the title not empty")
-    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
-        raise Refused("create_child: criteria must be a list of strings")
-    if kind is not None and not isinstance(kind, str):
-        raise Refused("create_child: kind must be a string or null")
-    if not isinstance(marker, str) or not MARKER.fullmatch(marker):
-        raise Refused("create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`")
     start = next((s["name"] for s in data["states"] if s["category"] in ("backlog", "unstarted")), None)
     if start is None:
         raise Refused("create_child: the project has no backlog or unstarted state")
@@ -94,7 +89,7 @@ def create_child(req, data, path):
     while f"c{n}" in refs:
         n += 1
     task = {"ref": f"c{n}", "key": f"L-c{n}", "title": " ".join(title.split()), "state": start, "plan_approved": False,
-            "brief": scrub(brief), "criteria": [scrub(c).strip() for c in criteria if scrub(c).strip()], "parent_ref": req["parent_ref"],
+            "brief": scrub(brief), "criteria": scrubbed_criteria(criteria), "parent_ref": req["parent_ref"],
             "kind": kind, "marker": marker}
     data["tasks"].append(task)
     save(path, data)
@@ -104,14 +99,12 @@ def create_child(req, data, path):
 def update_child(req, data, path):
     """New title, brief and criteria for a task made by `create_child`; its marker and the rest are kept (workflow.md 6.5)."""
     task = find(data, req.get("ref"))
-    title, brief, criteria = (req.get(k) for k in ("title", "brief", "criteria"))
     if not task.get("marker"):
         raise Refused("update_child: that task was not made by Switchyard")
-    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
-        raise Refused("update_child: title and brief must be strings, and the title not empty")
-    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
-        raise Refused("update_child: criteria must be a list of strings")
-    task.update(title=" ".join(title.split()), brief=scrub(brief), criteria=[scrub(c).strip() for c in criteria if scrub(c).strip()])
+    problem = fields_problem(req)
+    if problem:
+        raise Refused(problem)
+    task.update(title=" ".join(req["title"].split()), brief=scrub(req["brief"]), criteria=scrubbed_criteria(req["criteria"]))
     save(path, data)
     return {}
 

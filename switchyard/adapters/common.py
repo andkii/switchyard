@@ -1,6 +1,6 @@
 """What the tracker adapters share (docs/designs/github-tracker.md section 5): the marker a child task carries, the
-test for a criteria heading, and the scrub of marker-shaped lines. It has no `DESCRIPTION`, so the setup page does not
-offer it as a tracker."""
+test for a criteria heading, the scrub of marker-shaped lines and the check of a child's fields. It has no `DESCRIPTION`,
+so the setup page does not offer it as a tracker."""
 import re
 
 MARKER = re.compile(r"switchyard-[a-z]+ [A-Za-z0-9/_-]+")
@@ -14,3 +14,24 @@ def is_criteria_heading(text):
 def scrub(text):
     """Text without any line shaped like a marker, so that a brief written by a model cannot imitate one."""
     return "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))
+
+
+def scrubbed_criteria(criteria):
+    """The criteria without marker-shaped lines; one with nothing left is dropped."""
+    return [c for c in (scrub(c).strip() for c in criteria) if c]
+
+
+def fields_problem(req):
+    """What is wrong with the fields of a `create_child` or `update_child` request, as the message to refuse it with, or
+    None."""
+    op = req.get("op")
+    title, brief, criteria, kind, marker = (req.get(k) for k in ("title", "brief", "criteria", "kind", "marker"))
+    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
+        return f"{op}: title and brief must be strings, and the title not empty"
+    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
+        return f"{op}: criteria must be a list of strings"
+    if op == "create_child" and kind is not None and not isinstance(kind, str):
+        return "create_child: kind must be a string or null"
+    if op == "create_child" and (not isinstance(marker, str) or not MARKER.fullmatch(marker)):
+        return "create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`"
+    return None

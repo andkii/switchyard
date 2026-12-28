@@ -302,10 +302,25 @@ def push_branch(repo, branch, default_branch):
     git(repo, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300, errors="replace")     # a hook may print bytes that are not text
 
 
+# A keyword that closes an issue on merge, before a reference to one: `#12`, `GH-12`, `owner/name#12` or the issue's URL. The
+# punctuation between may be a colon or Markdown's. Matching more than GitHub closes costs only a character nobody sees; the
+# names are bounded as GitHub's are, so a long body cannot make the match slow.
+CLOSING = re.compile(
+    r"(?<![A-Za-z])((?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z])[\s:*_~`\[(<]*)"
+    r"(?=(?:(?:[\w.-]{1,39}/[\w.-]{1,100})?#|GH-)\d|https?://(?:www\.)?github\.com/[\w.-]{1,39}/[\w.-]{1,100}/(?:issues|pull)/\d)",
+    re.IGNORECASE)
+
+
+def not_closing(text):
+    """`text` with a zero-width space between a closing keyword and its issue reference, so that a merge closes no issue: a
+    pull request's body carries model text, and Switchyard never closes a task (docs/designs/github-tracker.md section 3)."""
+    return CLOSING.sub("\\1\u200b", text)
+
+
 def create_pr(repo, branch, base, title, body, command="gh", draft=False):
-    """`gh pr create`; the PR's URL (the last line it prints)."""
+    """`gh pr create`; the PR's URL (the last line it prints). No closing keyword of `body` closes an issue (`not_closing`)."""
     try:
-        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body,
+        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", not_closing(body),
                                *(["--draft"] if draft else [])],
                               cwd=repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as err:

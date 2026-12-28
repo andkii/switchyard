@@ -3,30 +3,35 @@
 Reads one JSON request on stdin, writes one JSON response on stdout. Exit 1 on failure, 2 on a refused request; the
 reason goes to stderr. `gh` holds the login: the adapter reads no credential.
 
-Ops: `states`, `list` (by state category), `fetch`, `list_children`, `projects`. The write ops (`comment`, `set_state`,
-`mark_ready`, `create_child`, `update_child`) are not built yet and are refused.
+Ops: `states`, `list` (by state category), `fetch`, `list_children`, `projects`, `comment`, `set_state`, `mark_ready`,
+`create_child`, `update_child`.
 
 Environment (optional, defaults in brackets): SWYD_GITHUB_READY_LABEL [agent-ready], SWYD_GITHUB_KIND_PREFIX [kind:].
 
-The request's `project` is `owner/name` and its `ref` an issue number. A public repository is refused (section 6). A task
-with two or more kind labels gets `kind` = the names joined by ",", which names no pipeline, so Switchyard refuses it.
+The request's `project` is `owner/name` and its `ref` an issue number. On a repository that is not private the ready
+label does not make a task ready (section 2 G5). A task with two or more kind labels gets `kind` = the names joined by
+",", which names no pipeline, so Switchyard refuses it.
 """
 import json
 import os
 import re
 import subprocess
 import sys
+import time
+import urllib.parse
 from dataclasses import dataclass
 
 if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from switchyard.adapters.common import MARKER, is_criteria_heading  # noqa: E402
+from switchyard.adapters.common import MARKER, fields_problem, is_criteria_heading, scrub, scrubbed_criteria  # noqa: E402
 
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")
 CLOSED = ("completed", "cancelled")
 READS = ("states", "list", "fetch", "list_children", "projects")
 WRITES = ("comment", "set_state", "mark_ready", "create_child", "update_child")
+WRITE_GAP = 1.0                              # seconds between two writes of one adapter call (section 4)
+LABEL_COLOR = "ededed"                       # of a label the adapter creates
 API = "https://api.github.com/"
 PROJECT = re.compile(r"[A-Za-z0-9_-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+")
 REF = re.compile(r"[0-9]+")
@@ -51,6 +56,7 @@ STATES: tuple[State, ...] = (   # in board order (section 3)
     State("Cancelled", "cancelled", "not_planned", None),
 )
 BY_NAME = {state.name: state for state in STATES}
+STATUS_LABELS = {state.label.casefold() for state in STATES if state.label is not None}
 # `state_reason` of a closed issue -> its state
 CLOSED_AS = {None: BY_NAME["Done"], "completed": BY_NAME["Done"], "not_planned": BY_NAME["Cancelled"], "duplicate": BY_NAME["Cancelled"]}
 
@@ -80,28 +86,47 @@ def response(raw):
     return int(lines[0].split()[1]), headers, parts[1]
 
 
-def get(path):
-    """One GET through `gh api`: (the JSON body, the headers). `path` is relative to the API root, or a whole URL under it.
-    Nothing is retried."""
+last_write: float | None = None              # `time.monotonic()` when this process's last write ended
+
+
+def call(path, method="GET", payload=None, missing_ok=False):
+    """One request through `gh api`: (the JSON body, the headers). `path` is relative to the API root, or a whole URL under
+    it. A `payload` goes as JSON on stdin: never `-F`, which reads a file for a value that starts with `@`. An answer
+    without a body gives None, as does a 404 with `missing_ok`. Writes are `WRITE_GAP` apart. Nothing is retried."""
+    global last_write
     env = {**os.environ, "NO_COLOR": "1", "CLICOLOR_FORCE": "0"}      # the headers are parsed, so no colour codes
     env.pop("GH_FORCE_TTY", None)
+    what = f"gh api {path}" if method == "GET" else f"gh api --method {method} {path}"
+    argv = ["gh", "api", "-i", "--hostname", "github.com"]
+    if method != "GET":
+        argv += ["--method", method]
+        if last_write is not None:
+            time.sleep(max(0.0, last_write + WRITE_GAP - time.monotonic()))
+    feed = None if payload is None else json.dumps(payload).encode()
+    if feed is not None:
+        argv += ["--input", "-"]
     try:
-        proc = subprocess.run(["gh", "api", "-i", "--hostname", "github.com", path], capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=TIMEOUT, env=env)
+        proc = subprocess.run([*argv, path], capture_output=True, input=feed,
+                              stdin=subprocess.DEVNULL if feed is None else None, timeout=TIMEOUT, env=env)
     except (OSError, subprocess.TimeoutExpired) as err:
-        raise RuntimeError(f"gh api {path}: {err}") from None
+        raise RuntimeError(f"{what}: {err}") from None
+    finally:
+        if method != "GET":
+            last_write = time.monotonic()
     status, headers, body = response(proc.stdout)
     if proc.returncode != 0:
+        if missing_ok and status == 404:
+            return None, headers
         wait = headers.get("retry-after")
         retry = f" (HTTP {status}, retry-after {wait})" if status in (403, 429) and wait else ""
-        raise RuntimeError(f"gh api {path}: exit {proc.returncode}: {proc.stderr.decode('utf-8', 'replace').strip()[-200:]}{retry}")
+        raise RuntimeError(f"{what}: exit {proc.returncode}: {proc.stderr.decode('utf-8', 'replace').strip()[-200:]}{retry}")
     if status is None:
-        raise RuntimeError(f"gh api {path}: the output has no response headers")
-    return json.loads(body), headers
+        raise RuntimeError(f"{what}: the output has no response headers")
+    return (json.loads(body) if body.strip() else None), headers
 
 
-def get_object(path):
-    body, _ = get(path)
+def get_object(path, method="GET", payload=None):
+    body, _ = call(path, method, payload)
     if not isinstance(body, dict):
         raise RuntimeError(f"gh api {path}: the answer is not an object")
     return body
@@ -110,7 +135,7 @@ def get_object(path):
 def pages(path):
     """The entries of a paged list, one page (one `gh` call) at a time, following the `Link` header's rel="next"."""
     while path:
-        body, headers = get(path)
+        body, headers = call(path)
         if not isinstance(body, list):
             raise RuntimeError(f"gh api {path}: the answer is not a list")
         yield body
@@ -233,6 +258,11 @@ def unboxed(text):
     return text[box.end():] if box else text
 
 
+def heading_title(heading):
+    """The text of a `HEADING` match, without a closing run of `#`."""
+    return re.sub(r"(?:^|[ \t])#+[ \t]*$", "", heading.group(2).strip()).strip()
+
+
 def split_body(lines):
     """(brief, criteria) from `fenced` lines. Every block after a heading that starts with 'Acceptance criteria', up to
     the next heading of the same or a higher level, is criteria; a list item is one criterion with what is nested under
@@ -260,7 +290,7 @@ def split_body(lines):
         heading = HEADING.fullmatch(line) if what == "text" else None
         if heading:
             depth = len(heading.group(1))
-            title = re.sub(r"(?:^|[ \t])#+[ \t]*$", "", heading.group(2).strip()).strip()
+            title = heading_title(heading)
             close()
             if is_criteria_heading(title.replace(REMOVED, "").lstrip("*_ ")):
                 level = min(level, depth) if level else depth
@@ -316,6 +346,11 @@ def unguard(text):
     return text.replace("@\u200b", "@")
 
 
+def unhide(text):
+    """Without the zero-width space the adapter writes into `<!--`, so that what it wrote is shown and not a comment."""
+    return text.replace("<\u200b!--", "<!--")
+
+
 def label_names(issue):
     return [label["name"] for label in issue.get("labels") or []]
 
@@ -339,7 +374,7 @@ def state_of(issue):
     return marked[-1], [str(state.label) for state in marked] if len(marked) > 1 else []
 
 
-def to_task(issue, repo_url):
+def to_task(issue, repo_url, private):
     number = issue["number"]
     state, several = state_of(issue)
     if several:
@@ -358,28 +393,28 @@ def to_task(issue, repo_url):
         "category": state.category,
         "parent_ref": parent.rsplit("/", 1)[-1] if parent and parent.lower().startswith(under) else None,
         "kind": ",".join(kinds) or None,      # two or more kinds: a name no pipeline has
-        "brief": brief,
-        "criteria": criteria,
-        # Section 2 G5: on a public repository the label must not count. One is refused (`repository`), so it counts here;
-        # whoever lifts that refusal (SWYD-98) makes this depend on the repository being private.
-        "plan_approved": setting("SWYD_GITHUB_READY_LABEL", "agent-ready").casefold() in folded_labels(issue),
+        "brief": unhide(brief),
+        "criteria": [unhide(criterion) for criterion in criteria],
+        # Section 2 G5: on a public repository the label does not count, since a template can label a stranger's issue
+        "plan_approved": private and ready_label().casefold() in folded_labels(issue),
         "marker": marker,
     }
+
+
+def ready_label():
+    return setting("SWYD_GITHUB_READY_LABEL", "agent-ready")
 
 
 # The repository and its issues
 
 def repository(project):
-    """The API URL of the project's repository, after checking that it is that repository and is not public."""
+    """(the API URL of the project's repository, whether it is private), after checking that it is that repository. Only an
+    answer that says private counts as private."""
     repo = get_object(f"repos/{project}")
     if str(repo.get("full_name", "")).lower() != project.lower():
         raise Refused(f"{project}: GitHub answers for {repo.get('full_name')!r}; the repository was renamed or moved, so name the project that")
-    if repo.get("private") is not True:
-        raise Refused(f"{project} is a public repository: anyone can open an issue there, and its author can change the text after "
-                      "it is approved. Switchyard uses a private repository only, until an approval lapses when the text changes (SWYD-98)")
-    if repo.get("visibility", "private") != "private":
-        raise Refused(f"{project} has the visibility {repo['visibility']!r}, not 'private': Switchyard uses a private repository only (SWYD-98)")
-    return f"{API}repos/{project}"
+    private = repo.get("private") is True and repo.get("visibility", "private") == "private"
+    return f"{API}repos/{project}", private
 
 
 def check_home(issue, repo_url):
@@ -410,7 +445,7 @@ def issues_of(page, repo_url):
 
 def list_tasks(project, categories, limit):
     """The tasks in `categories`; with `limit`, the newest by update time, reading no further than the page that has them."""
-    repo_url = repository(project)
+    repo_url, private = repository(project)
     chosen = {}       # by number: a list that changes between two pages, or between the two lists, can give an issue twice
     for closed in (False, True):
         wanted = [c for c in categories if (c in CLOSED) == closed]
@@ -432,7 +467,7 @@ def list_tasks(project, categories, limit):
     found = list(chosen.values())
     if limit is not None:
         found = sorted(found, key=lambda issue: (issue["updated_at"], issue["number"]), reverse=True)[:limit]
-    return [to_task(issue, repo_url) for issue in found]
+    return [to_task(issue, repo_url, private) for issue in found]
 
 
 def projects():
@@ -445,13 +480,216 @@ def listed_states():
     return [{"name": state.name, "category": state.category} for state in STATES]
 
 
+# Writing (section 4)
+
+SPAN_RUN = re.compile(r"(`+)")
+
+
+def in_code(line):
+    """[(is code, piece)] of one line by its code spans, or None when a run of backticks has no partner on the line."""
+    parts = SPAN_RUN.split(line)          # text and backtick runs in turn
+    out: list[tuple[bool, str]] = []
+    at = 0
+    while at < len(parts):
+        if at % 2 == 0:
+            out.append((False, parts[at]))
+            at += 1
+            continue
+        end = next((n for n in range(at + 2, len(parts), 2) if parts[n] == parts[at]), None)
+        if end is None:
+            return None
+        out.append((True, "".join(parts[at:end + 1])))
+        at = end + 1
+    return out
+
+
+def quiet(text):
+    """Markdown with a zero-width space after each `@` outside code spans and fences, so that GitHub notifies nobody. A span
+    may run over lines, and which backticks pair is then not decided here: in a paragraph with a backtick that has no partner
+    on its own line, or with an escaped one, every `@` gets the space."""
+    out: list[str] = []
+    paragraph: list[str] = []
+
+    def flush():
+        lines = [in_code(line) for line in paragraph]
+        sure = None not in lines and not any("\\`" in line for line in paragraph)
+        for line, pieces in zip(paragraph, lines):
+            if sure and pieces is not None:
+                out.append("".join(piece if code else piece.replace("@", "@\u200b") for code, piece in pieces))
+            else:
+                out.append(line.replace("@", "@\u200b"))
+        paragraph.clear()
+
+    # `fenced` reads "\n" line ends only: a "\r" left on a closing fence would keep it open, and the `@` after it would notify
+    for what, line in fenced(unguard(text).replace("\r\n", "\n").replace("\r", "\n")):
+        if what == "text" and line.strip():
+            paragraph.append(line)
+        else:
+            flush()
+            out.append(line)
+    flush()
+    return "\n".join(out)
+
+
+def one_line(title):
+    """An issue title as it is written: on one line, and notifying nobody."""
+    return unguard(" ".join(title.split())).replace("@", "@\u200b")
+
+
+def child_body(brief, criteria, marker):
+    """The body of a child: the brief, the criteria as a list under their heading, and the marker as the last line. The
+    brief and criteria are read back from it as they were given, so what the brief holds cannot take the criteria away: a
+    criteria heading of its own is escaped, a fence it leaves open is closed, and `<!--` opens no comment."""
+    lines = []
+    for what, line in fenced(scrub(brief)):
+        heading = HEADING.fullmatch(line) if what == "text" else None
+        if heading and is_criteria_heading(heading_title(heading).lstrip("*_ ")):
+            line = "\\" + line.lstrip(" ")
+        lines.append(line)
+    text = "\n".join(lines).strip("\n")
+    if fenced(f"{text}\n\n## end")[-1][0] == "code":
+        opened = [line for what, line in fenced(text) if what == "open"][-1]
+        opening = FENCE.match(opened)
+        assert opening          # `fenced` calls a line "open" only when this matches it
+        text += "\n" + opening.group("run")
+    parts = [text] if text else []
+    listed = [" ".join(criterion.split()) for criterion in scrubbed_criteria(criteria)]
+    if listed:
+        parts.append("## Acceptance criteria\n\n" + "\n".join(f"{n}. {criterion}" for n, criterion in enumerate(listed, 1)))
+    body = quiet("\n\n".join(parts)).replace("<!--", "<\u200b!--")
+    return "\n\n".join([*([body] if body else []), f"<!-- {marker} -->"])
+
+
+def label_path(project, name):
+    return f"repos/{project}/labels/{urllib.parse.quote(name, safe=':')}"
+
+
+def find_label(project, name):
+    """The repository's label of that name as GitHub writes it, or None."""
+    label, _ = call(label_path(project, name), missing_ok=True)
+    return label["name"] if label else None
+
+
+def add_label(project, ref, name):
+    """Add one label to an issue, creating it in the repository first when it is not there: a new one has neither the ready
+    label nor the `status:` labels."""
+    if find_label(project, name) is None:
+        call(f"repos/{project}/labels", "POST", {"name": name, "color": LABEL_COLOR})
+    call(f"repos/{project}/issues/{ref}/labels", "POST", {"labels": [name]})
+
+
+def remove_label(project, ref, name):
+    """Take off a label the issue has; a 404 says it is gone already."""
+    call(f"repos/{project}/issues/{ref}/labels/{urllib.parse.quote(name, safe=':')}", "DELETE", missing_ok=True)
+
+
+def set_state(project, ref, state, repo_url):
+    """The issue in `state` (section 3). A closed `state` reaches this only with `allow_closed`; nothing here reopens."""
+    issue = one_issue(project, ref, repo_url)
+    if issue["state"] == "closed":
+        if state.closed_as is None:
+            raise Refused(f"set_state: #{ref} is closed, and {state.name!r} would reopen it")
+        raise Refused(f"set_state: #{ref} is already closed")
+    keep = state.label.casefold() if state.label is not None else None
+    if state.closed_as is not None:
+        check_home(get_object(f"repos/{project}/issues/{ref}", "PATCH", {"state": "closed", "state_reason": state.closed_as}), repo_url)
+    elif state.label is not None and keep not in folded_labels(issue):
+        add_label(project, ref, state.label)
+    for name in label_names(issue):
+        if name.casefold() in STATUS_LABELS and name.casefold() != keep:
+            try:
+                remove_label(project, ref, name)
+            except RuntimeError as err:
+                if state.closed_as is None:
+                    raise
+                # the issue is closed, which is the state asked for; a closed issue's status labels are not read
+                note(f"issue #{ref} is closed, but its label {name!r} stays: {err}")
+
+
+def mark_ready(project, ref, ready, repo_url):
+    """Add or remove the ready label (workflow.md 5F.1), one label and not the list, so another's edit is kept."""
+    name = ready_label()
+    had = [label for label in label_names(one_issue(project, ref, repo_url)) if label.casefold() == name.casefold()]
+    if ready and not had:
+        add_label(project, ref, name)
+    elif not ready:
+        for label in had:
+            remove_label(project, ref, label)
+
+
+def create_child(req, repo_url):
+    """A sub-issue of `parent_ref`, made in one call with its parent, with the kind's label and not the ready label (workflow.md
+    5F.2). {ref, key, url}."""
+    project = req["project"]
+    parent = one_issue(project, req["parent_ref"], repo_url)
+    labels = []
+    if req["kind"] is not None:
+        name = setting("SWYD_GITHUB_KIND_PREFIX", "kind:") + req["kind"]
+        found = find_label(project, name)
+        if found is None:       # a task without its kind's label would run as the default kind: not created
+            raise Refused(f"create_child: {project} has no label named {name!r}: create it on GitHub, then approve again")
+        labels = [found]
+    made = get_object(f"repos/{project}/issues", "POST", {
+        "title": one_line(req["title"]), "body": child_body(req["brief"], req["criteria"], req["marker"]),
+        "parent_issue_id": parent["id"], "labels": labels})
+    check_home(made, repo_url)
+    number = made["number"]
+    if labels and labels[0].casefold() not in folded_labels(made):
+        raise RuntimeError(f"create_child: #{number} was made without the label {labels[0]!r}: GitHub drops labels for a login "
+                           "without push access")
+    return {"ref": str(number), "key": f"GH-{number}", "url": made["html_url"]}
+
+
+def update_child(req, repo_url):
+    """New title, brief and criteria for an issue that carries a marker (one `create_child` made); the marker is kept."""
+    issue = one_issue(req["project"], req["ref"], repo_url)
+    marker = pull_marker((issue.get("body") or "").replace("\r\n", "\n").replace("\r", "\n"))[1]
+    if not marker:
+        raise Refused("update_child: that issue was not made by Switchyard")
+    check_home(get_object(f"repos/{req['project']}/issues/{req['ref']}", "PATCH", {
+        "title": one_line(req["title"]), "body": child_body(req["brief"], req["criteria"], marker)}), repo_url)
+    return {}
+
+
+def check_write(op, req):
+    """Refuse a write request whose fields are wrong, before any call."""
+    if op == "comment" and not isinstance(req.get("body"), str):
+        raise Refused("comment: body must be a string")
+    if op == "mark_ready" and not isinstance(req.get("ready"), bool):
+        raise Refused("mark_ready: ready must be true or false")
+    if op in ("create_child", "update_child"):
+        problem = fields_problem(req)
+        if problem:
+            raise Refused(problem)
+    if op == "set_state":
+        name = req.get("state")
+        if not isinstance(name, str) or name not in BY_NAME:
+            raise Refused(f"set_state: {name!r} is not a state of this project")
+        if BY_NAME[name].closed_as is not None and req.get("allow_closed") is not True:
+            raise Refused(f"set_state: {name!r} is a {BY_NAME[name].category} state; Switchyard never closes a task")
+
+
+def write(op, req, repo_url):
+    project, ref = req["project"], req.get("ref")
+    if op == "create_child":
+        return create_child(req, repo_url)
+    if op == "update_child":
+        return update_child(req, repo_url)
+    if op == "set_state":
+        set_state(project, ref, BY_NAME[req["state"]], repo_url)
+    elif op == "mark_ready":
+        mark_ready(project, ref, req["ready"], repo_url)
+    else:
+        one_issue(project, ref, repo_url)          # not a pull request, and not moved
+        call(f"repos/{project}/issues/{ref}/comments", "POST", {"body": quiet(req["body"])})
+    return {}
+
+
 def handle(req):
     if not isinstance(req, dict):
         raise Refused("request must be a JSON object")
     op = req.get("op")
-    if op in WRITES:
-        raise Refused(f"{op}: the GitHub adapter does not write yet")
-    if op not in READS:
+    if op not in READS and op not in WRITES:
         raise Refused(f"unknown op {op!r}")
     if op == "projects":
         return {"projects": projects()}
@@ -464,18 +702,23 @@ def handle(req):
     project, ref = req.get("project"), req.get("ref")     # both checked before either reaches a URL path
     if not isinstance(project, str) or not PROJECT.fullmatch(project):
         raise Refused(f"project must be a repository as owner/name, not {project!r}")
-    if op in ("fetch", "list_children") and (not isinstance(ref, str) or not REF.fullmatch(ref)):
-        raise Refused(f"ref must be an issue number, not {ref!r}")
+    named = "parent_ref" if op == "create_child" else "ref"      # the issue the request is about
+    if op not in ("states", "list") and (not isinstance(req.get(named), str) or not REF.fullmatch(req[named])):
+        raise Refused(f"{named} must be an issue number, not {req.get(named)!r}")
+    if op in WRITES:
+        check_write(op, req)
     if op == "list":
         return {"tasks": list_tasks(project, categories, limit), "states": listed_states()}
-    repo_url = repository(project)
+    repo_url, private = repository(project)
     if op == "states":
         return {"states": listed_states()}
+    if op in WRITES:
+        return write(op, req, repo_url)
     issue = one_issue(project, ref, repo_url)
     if op == "fetch":
-        return to_task(issue, repo_url)
+        return to_task(issue, repo_url, private)
     children = pages(f"repos/{project}/issues/{ref}/sub_issues?per_page=100")
-    return {"tasks": [to_task(child, repo_url) for page in children for child in issues_of(page, repo_url)]}
+    return {"tasks": [to_task(child, repo_url, private) for page in children for child in issues_of(page, repo_url)]}
 
 
 def main():
