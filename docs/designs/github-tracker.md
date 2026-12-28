@@ -1,6 +1,6 @@
 # GitHub Issues as a tracker
 
-Status: accepted, not built. Tracked as SWYD-96.
+Status: accepted; slice H1 (section 9) is built. Tracked as SWYD-96.
 
 ## 1. Problem and scope
 
@@ -42,6 +42,7 @@ class State:
 STATES: tuple[State, ...]       # the table above, in board order
 ```
 
+- The `status:`, ready and kind labels are matched casefolded. The name after the kind prefix is kept as written.
 - An open issue with two or more `status:` labels of the table reads as the one latest in the table, and the adapter writes a line naming the issue to stderr. A `status:` label that is not in the table is ignored.
 - `set_state` to an open state adds the new label and then removes the other `status:` labels of the table, one call each. It never sends the whole label list, so a label added by someone else in between is kept. A crash between the calls leaves two labels, which reads as above.
 - `set_state` to an open state on a closed issue is refused: it would reopen it.
@@ -52,14 +53,14 @@ A merge closes an issue when the pull request body or a commit message has a clo
 
 ## 4. Operations
 
-`{r}` is `repos/<owner>/<name>`. The repository's issue list also returns pull requests; an entry with a `pull_request` key is dropped everywhere, and a `ref` that names one is refused.
+`{r}` is `repos/<owner>/<name>`. The repository's issue list also returns pull requests; an entry with a `pull_request` key is dropped everywhere, and a `ref` that names one is refused. Every op that names a project first does `GET {r}`, and refuses a repository that is public (section 6), whose `visibility` is present and is not `private`, or whose `full_name` is no longer the project (renamed or moved). Every call is `gh api -i --hostname github.com`.
 
 | `op` | GitHub calls |
 |---|---|
 | `states` | `GET {r}`, so that a missing login or a wrong repository fails; answers `STATES` |
-| `list` | `GET {r}` and `GET {r}/issues?per_page=100&state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, stops at the page that reaches it. Answers `states` with the tasks (5B.2) |
-| `fetch` | `GET {r}/issues/{n}` |
-| `list_children` | `GET {r}/issues/{n}/sub_issues` |
+| `list` | `GET {r}` and `GET {r}/issues?per_page=100&state=open` for open categories, `state=closed&sort=updated&direction=desc` for closed ones; with `limit`, open ones are sorted the same way, each list stops at the page that reaches it, and the newest of both are kept; an issue that both give (closed between the two) is taken from the closed list. Answers `states` with the tasks (5B.2) |
+| `fetch` | `GET {r}` and `GET {r}/issues/{n}` |
+| `list_children` | `GET {r}`, `GET {r}/issues/{n}` (a pull request is refused), then `GET {r}/issues/{n}/sub_issues?per_page=100` |
 | `comment` | `POST {r}/issues/{n}/comments` |
 | `set_state` | `GET` the issue, then the label calls or `PATCH` of section 3 |
 | `mark_ready` | `POST {r}/issues/{n}/labels` or `DELETE {r}/issues/{n}/labels/agent-ready` |
@@ -74,7 +75,7 @@ A merge closes an issue when the pull request body or a commit message has a clo
 - **Removing a label** is done only for a label the issue has, and a 404 on the removal is success.
 - **Paging.** `gh api -i`, one page a call, following the `Link` header's `rel="next"`. `--paginate` cannot stop early, and `gh` 2.45.0 has no `--slurp`.
 - **Arguments.** `project` must match `owner/name` of GitHub's characters and `ref` must be digits, checked before either reaches a URL path.
-- **Moved issues.** An answer whose `repository_url` is not the project's repository is refused, for reads and writes [U6].
+- **Moved issues.** An answer whose `repository_url` is not the project's repository is refused, for reads and writes [U6]. One sub-issue in another repository refuses the whole `list_children` call.
 - **Errors.** Exit 1 on failure with the end of `gh`'s stderr, 2 on a refused request, as S§6.3. Writes are at least one second apart within one adapter call. A 403 or 429 is reported with its `retry-after`; nothing retries inside the adapter.
 
 ### 4.1 From issue to task
@@ -85,19 +86,27 @@ A merge closes an issue when the pull request body or a commit message has a clo
 | `key` | `GH-<number>` |
 | `title`, `url` | `title`, `html_url` |
 | `state`, `category` | section 3 |
-| `parent_ref` | the last segment of `parent_issue_url`, else null [U2] |
+| `parent_ref` | the last segment of `parent_issue_url` when the parent is in the same repository, else null [U2] |
 | `kind` | the name after the kind prefix; several are joined with `,`, which no pipeline is named |
-| `brief`, `criteria` | the body, after the marker is taken off and every other HTML comment is removed, since a reader of the rendered issue does not see them |
+| `brief`, `criteria` | the body, after the marker is taken off and every other HTML comment is replaced by `[comment removed]`, since a reader of the rendered issue does not see it |
 | `plan_approved` | the ready label, subject to G5 |
 | `marker` | the last line of the body, `<!-- switchyard-child <workflow>/<entry> -->` or the `switchyard-proposal` form |
 
 A criteria heading is an ATX heading (`#` to `######`) whose text starts with "Acceptance criteria", outside a code fence. Every block after it, up to the next heading of the same or a higher level, is criteria: a list item is one criterion with its nested items and continuation lines appended, a task-list box (`[ ]`, `[x]`) is removed, and any other paragraph is one criterion. The rest is the brief. A line shaped like a marker is removed from a brief before the adapter appends its own.
 
+After the marker is taken off, and before the body is split into brief and criteria, every `<!--` up to the next `-->` is replaced by the visible text `[comment removed]`, anywhere in the body, code spans and fences included. A `<!--` with no `-->` removes the rest of the body the same way. No parsing of code, links or paragraphs decides it. This loses a comment someone wrote inside code on purpose; the placeholder makes the loss visible.
+
+A link reference definition whose destination is `#` or `<#>` (the `[//]: # (text)` comment idiom) is not rendered either. It is replaced by `[comment removed]` in the same way, with its title; quote and list marks before it stay. Its label and title may run over lines, but not into a line that ends the paragraph: a blank line, a heading or its underline, a list item, a code fence or a rule. A line with other text after the destination or the title, an unclosed title included, is no definition: GitHub shows it, so it stays. Here too no other parsing decides, so such a line inside code or a paragraph is also removed.
+
+A block under the criteria heading that holds only placeholders, such as an issue template's hint, is no criterion: its text goes to the brief, so nobody is asked to judge it and the loss stays visible. A removed span can also take the line that opens a code fence with it (`<!--` in the text above the fence, `-->` inside it). The line that closed that fence then opens one, so a criteria heading after it is read as code: the task has no criteria and the heading and its text stay in the brief. This follows from the rule above and is accepted here rather than parsed around.
+
+A deeper heading inside the criteria is one criterion. A closed issue with a `state_reason` outside section 3 fails the call.
+
 ## 5. Shared code
 
 The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER`, the criteria-heading test and the marker scrub move to `switchyard/adapters/common.py`. It has no `DESCRIPTION`, so the setup page does not offer it.
 
-`DESCRIPTION = {"name": "github", "env": [], "secrets": []}`. The setup page's adapter list, project list and state list then work as they are. `doctor`'s tracker hint and the service file's comment name Plane only and gain GitHub's `gh auth login`.
+`DESCRIPTION = {"name": "github", "env": [], "secrets": []}`, added in H3: until the write operations exist, the setup page does not offer the adapter. The setup page's adapter list, project list and state list then work as they are. `doctor`'s tracker hint and the service file's comment name Plane only and gain GitHub's `gh auth login`.
 
 ## 6. Who can do what, on a public repository
 
@@ -121,7 +130,7 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 |---|---|---|
 | H1 | `common.py`; `github.py` read ops: `states`, `list`, `fetch`, `list_children`, `projects` | A test per op; pull requests never appear as tasks; `plane` and `local` tests pass unchanged except imports. |
 | H2 | Write ops: `comment`, `set_state`, `mark_ready`, `create_child`, `update_child`; the closing-keyword guard in `githost` | A test per op; no request closes or reopens an issue without `allow_closed`. |
-| H3 | Setup, doctor and service wording; README | The setup page adds a GitHub project; checked in a browser on a scratch server. |
+| H3 | `DESCRIPTION`; setup, doctor and service wording; README | The setup page adds a GitHub project; checked in a browser on a scratch server. |
 | H4 | Trial on a scratch repository | One task from approval to a pull request, and one design split into sub-issues. Settles section 10. |
 
 ## 10. Not verified
@@ -133,6 +142,9 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 - **U5.** The time one `gh api` process takes, which a `set_state` pays several times.
 - **U6.** What `gh` does with the redirect of a transferred issue.
 - **U7.** That template labels are applied for an author without access, and whether `GH-12` after a closing keyword closes an issue.
+- **U8.** H1's test fixtures are written by hand in the documented shapes, not taken from real responses as section 9 asks; H4 settles this. What H1 expects of `gh api` itself was checked by the owner with real `gh` 2.45.0 on 2026-12-28: `-i` prints the status line and the headers before the body, on a 404 too (exit 1), and a full `https://api.github.com/...` URL is accepted as the path.
+
+Not detected: constructs GitHub does not render other than HTML comments and link reference definitions to `#` (section 4.1). Their text reaches the brief and the criteria.
 
 ## Sources
 

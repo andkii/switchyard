@@ -40,7 +40,7 @@ TOKEN = "test-token-0123456789"
 PACKAGE = os.path.join(ROOT, "switchyard")
 # The foreground commands, the adapters and mcp.py (their own processes): their stderr is their report, not the server's log.
 MAY_WRITE_STDERR = {"__main__.py", "configuration/init.py", "cli/service.py", "cli/history.py", "adapters/local.py", "adapters/plane.py",
-                    "agents/mcp.py"}
+                    "adapters/github.py", "agents/mcp.py"}
 
 
 def restore_globals(test):

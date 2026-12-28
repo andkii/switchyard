@@ -340,7 +340,7 @@ Every file of this branch that has an `except` (a search of `switchyard/` for `^
 | File | Accounted by |
 |---|---|
 | `__main__.py`, `init.py`, `service.py`, `doctor.py` | F (A96); the page's checks show doctor's text |
-| `adapters/local.py`, `adapters/plane.py` | O: stderr is read by `tracker.run` (A72, A73) |
+| `adapters/local.py`, `adapters/plane.py`, `adapters/github.py` | O: stderr is read by `tracker.run` (A72, A73) |
 | `approvals.py` | A67 to A69 |
 | `ask.py`, `term.py` | A85, A86 |
 | `collector.py` | A1 to A5 |

@@ -14,10 +14,14 @@ A task needs `ref`, `key`, `title` and `state`; `url`, `kind`, `brief`, `criteri
 import fcntl
 import json
 import os
-import re
 import stat
 import sys
 import tempfile
+
+if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from switchyard.adapters.common import MARKER, scrub  # noqa: E402
 
 DESCRIPTION = {"name": "local", "env": [], "secrets": [],      # what the setup page asks for (workflow.md 5C.3)
                "arguments": [{"name": "file", "kind": "file", "label": "JSON file of tasks and states (the format above)"}]}
@@ -70,9 +74,6 @@ def find(data, ref):
     raise Refused(f"no task {ref!r}")
 
 
-MARKER = re.compile(r"switchyard-[a-z]+ [A-Za-z0-9/_-]+")
-
-
 def create_child(req, data, path):
     """A task under `parent_ref` in the project's first backlog or unstarted state, not marked ready (workflow.md 5F.2)."""
     find(data, req.get("parent_ref"))
@@ -92,7 +93,6 @@ def create_child(req, data, path):
     n = len(refs) + 1
     while f"c{n}" in refs:
         n += 1
-    scrub = lambda text: "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))     # noqa: E731
     task = {"ref": f"c{n}", "key": f"L-c{n}", "title": " ".join(title.split()), "state": start, "plan_approved": False,
             "brief": scrub(brief), "criteria": [scrub(c).strip() for c in criteria if scrub(c).strip()], "parent_ref": req["parent_ref"],
             "kind": kind, "marker": marker}
@@ -111,7 +111,6 @@ def update_child(req, data, path):
         raise Refused("update_child: title and brief must be strings, and the title not empty")
     if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
         raise Refused("update_child: criteria must be a list of strings")
-    scrub = lambda text: "\n".join(line for line in text.splitlines() if not MARKER.fullmatch(line.strip()))     # noqa: E731
     task.update(title=" ".join(title.split()), brief=scrub(brief), criteria=[scrub(c).strip() for c in criteria if scrub(c).strip()])
     save(path, data)
     return {}
