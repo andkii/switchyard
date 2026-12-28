@@ -187,6 +187,82 @@ class Approving(Fixture):
         for t in (self.tasks()["1"], self.call("GET", "/api/tasks/ex/1")[1]):
             self.assertEqual((t["ready"], t["approval"]["lapsed"], t["brief"]), (True, False, "Add two files."))
 
+    def edit_brief(self):
+        """Change task 1 in the tracker; nothing reads it."""
+        data = self.tracker_data()
+        data["tasks"][0]["brief"] = "Add two files."
+        self.write_tracker(data["tasks"])
+
+    def assert_new_text_approved(self, t):
+        self.assertEqual((t["ready"], t["approval"]["lapsed"], t["brief"]), (True, False, "Add two files."))
+
+    def test_a_list_read_in_flight_at_an_approval_does_not_put_the_older_text_back(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        read = self.collector.sources["tasks"]
+
+        def slow():
+            older = read()
+            self.edit_brief()
+            self.approve()
+            return older
+
+        with mock.patch.dict(self.collector.sources, {"tasks": slow}):
+            self.collector.run_source("tasks")
+        self.assert_new_text_approved(self.tasks()["1"])
+        data = self.tracker_data()
+        data["tasks"][0]["brief"] = "Add three files."
+        self.write_tracker(data["tasks"])
+        self.collector.run_source("tasks")                  # a read begun after the approval is newer than what it saw
+        self.assertEqual(self.tasks()["1"]["brief"], "Add three files.")
+
+    def test_a_state_read_overlapping_an_approval_does_not_show_it_lapsed(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        rows, done = self.collector.approvals, []
+
+        def during(project_id):
+            if not done:
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return rows(project_id)
+
+        with mock.patch.object(self.collector, "approvals", during):
+            listed = self.collector.snapshot()[1]["tasks"]["ex"]
+        self.assert_new_text_approved(next(t for t in listed if t["ref"] == "1"))
+
+    def test_a_drawer_read_in_flight_at_an_approval_does_not_keep_the_older_text(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        fetch, done = tracker.fetch_task, []
+
+        def slow(*args):
+            got = fetch(*args)
+            if not done:
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return got
+
+        with mock.patch.object(tracker, "fetch_task", slow):
+            self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1?fresh=1")[1])
+        self.assert_new_text_approved(self.call("GET", "/api/tasks/ex/1")[1])
+
+    def test_a_drawer_opened_while_the_tracker_is_being_marked_shows_the_new_approval(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        self.call("GET", "/api/tasks/ex/1")                  # the cache holds the old text
+        self.edit_brief()
+        seen = []
+        with mock.patch.object(tracker, "mark_ready", lambda *a: seen.append(self.call("GET", "/api/tasks/ex/1")[1])):
+            self.approve()
+        self.assert_new_text_approved(seen[0])
+
     def test_an_unchanged_task_stays_approved_across_a_restart(self):
         self.unapproved()
         first = self.serve()

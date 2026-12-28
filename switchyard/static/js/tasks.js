@@ -5,7 +5,7 @@ import {openDrawer} from "./drawer.js";
 import {act, notice} from "./notice.js";
 import {redraw} from "./redraw.js";
 import {now, show, state} from "./state.js";
-import {afterText, approvable, approvalText, groupOf, parentNote, taskTree} from "./taskmodel.js";
+import {afterText, approvable, approvalText, groupOf, parentNote, taskTree, withdrawable} from "./taskmodel.js";
 import {openTaskView} from "./taskview.js";
 
 function startRun(project, task) {
@@ -151,7 +151,7 @@ function openTask(projectId, t) {
          state.snapshot && state.snapshot.runner && task.ready ? el("button", {type: "button", onclick: () => startRun(projectId, task)}, "Run") : null, " ",
          state.snapshot && state.snapshot.runner && approvable(state.snapshot, projectId, task) ? [el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, false)) openTask(projectId, t); }}, "Approve"), " ",
                                                     el("button", {type: "button", onclick: async () => { if (await approveTask(projectId, task, true)) openTask(projectId, t); }}, "Approve and run")] : null,
-         state.snapshot && state.snapshot.runner && task.ready && ["backlog", "unstarted"].includes(task.category)
+         state.snapshot && state.snapshot.runner && withdrawable(task)
            ? el("button", {type: "button", onclick: async () => { if (await withdrawTask(projectId, task)) openTask(projectId, t); }}, "Withdraw") : null),
       el("h3", null, "Brief"), el("p", {class: "brief"}, task.brief || "No brief."),
       el("h3", null, "Acceptance criteria"),

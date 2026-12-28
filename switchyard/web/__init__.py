@@ -310,7 +310,6 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
             out = runner.approvals.approve(project, ref) if what == "approve" else runner.approvals.withdraw(project, ref)
         except ApprovalError as err:
             return self.send_json(err.status, {"error": str(err)})
-        self.server.task_views.drop(project, ref)       # the drawer reads the text again, not a cached one older than the approval
         self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else f"not yet mirrored: {out['mirror_error']}")
         if run and what == "approve":
             out["run"] = runner.dispatch(project, ref)      # every gate is checked, as for a Run click; the approval stands either way
@@ -485,7 +484,6 @@ class Server(ThreadingHTTPServer):
         if runner is not None:
             collector.approvals = runner.approvals.rows
             collector.after_tasks = runner.approvals.retry_async
-            runner.approvals.on_read = collector.saw_task
         collector.extras["proposals"] = runner.proposals.listing if runner is not None else (lambda: [])
         collector.extras["kinds"] = (lambda: sorted(runner.config.pipelines)) if runner is not None else (lambda: [])
         collector.extras["runs"] = runner.runs_state if runner is not None else (lambda: [])
@@ -503,6 +501,11 @@ class Server(ThreadingHTTPServer):
         self.static = load_static()
         self.task_views = taskview.TaskViews(collector, runs=runner.runs_of_task if runner is not None else None,
                                              store=runner.store if runner is not None else None)
+        if runner is not None:
+            def on_read(project_id, task):          # the board and the drawer take the text an approval is about to record
+                collector.saw_task(project_id, task)
+                self.task_views.saw(project_id, task)
+            runner.approvals.on_read = on_read
         config = collector.config
         self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
                                     f"http://127.0.0.1:{self.server_address[1]}", self.token)

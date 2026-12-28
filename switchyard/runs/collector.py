@@ -59,6 +59,8 @@ class Collector:
         self.version = 0
         self.cond = threading.Condition()
         self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
+        self.sightings = 0                # how many tasks `saw_task` has been told of
+        self.seen: dict[tuple[str, str], tuple[int, dict]] = {}   # (project id, task ref) -> (its sighting, the task), until a later read of the tasks
         self.after_tasks = None           # called after a read of the tasks (the approvals' tracker copies are retried there)
         self.extras = {}                  # name -> callable: parts of the state that live outside the sources (runs, pending actions)
         # A key is in here while it fails: a source name, or "<source>:<project id>" for tasks and prs. Its value is the last error
@@ -174,6 +176,8 @@ class Collector:
         return out
 
     def run_source(self, name):
+        with self.cond:
+            sighted = self.sightings          # what `saw_task` is told from here on may be newer than this read
         try:
             value, error = self.sources[name](), None
         except Exception as err:
@@ -181,6 +185,10 @@ class Collector:
             value = None if name in CLEARED_ON_ERROR else self.values.get(name)
             log(f"{name}: {error}")
         with self.cond:
+            if name == "tasks":
+                self.seen = {key: kept for key, kept in self.seen.items() if kept[0] > sighted}
+                for (project_id, _), (_, task) in self.seen.items():
+                    value = self.with_task(value, project_id, task)
             changed = (json.dumps(value, sort_keys=True) != json.dumps(self.values.get(name), sort_keys=True)
                        or error != self.errors.get(name))
             self.values[name] = value
@@ -240,7 +248,9 @@ class Collector:
 
     def base_state(self):
         """The sources' state. `cond` is held only to copy the values: the approvals are read from the store afterwards, because a store
-        write holds the store's lock and calls `poke`, which takes `cond` (holding both here in the other order is a deadlock)."""
+        write holds the store's lock and calls `poke`, which takes `cond` (holding both here in the other order is a deadlock).
+        The approvals are read before the values are copied: `saw_task` comes before an approval's record, so the copy is never older than a row."""
+        approvals = {p.id: self.approvals(p.id) for p in self.config.projects}
         with self.cond:
             values, errors, refreshed = dict(self.values), dict(self.errors), dict(self.refreshed_at)
             good_prs = self.good_prs or {}
@@ -251,7 +261,7 @@ class Collector:
                           "state_in_progress": p.state_in_progress, "state_in_review": p.state_in_review, "state_done": p.state_done, "default_kind": p.default_kind}
                          for p in self.config.projects],
             "hand_sessions": values.get("hand_sessions") or [],
-            "tasks": {pid: self.with_approvals(pid, v.get("tasks", v)) for pid, v in (values.get("tasks") or {}).items()},
+            "tasks": {pid: self.with_approvals(approvals.get(pid, {}), v.get("tasks", v)) for pid, v in (values.get("tasks") or {}).items()},
             "task_states": {pid: v["states"] for pid, v in (values.get("tasks") or {}).items() if "states" in v},
             "prs": values.get("prs") or {},
             # {project id: {PR number: names of its failing checks}}, from the last read that worked: `prs` holds {error} after a failed one
@@ -262,26 +272,36 @@ class Collector:
             "refreshed_at": refreshed,
         }
 
-    def with_approvals(self, project_id, tasks):
-        """Each task with `ready` decided by Switchyard's approvals as well as the tracker's mark, and `approval` (the row, or null)."""
+    def with_approvals(self, rows, tasks):
+        """Each task with `ready` decided by Switchyard's approvals (`rows`, by task ref) as well as the tracker's mark, and `approval`
+        (the row, or null)."""
         if not isinstance(tasks, list):
             return tasks
-        rows = self.approvals(project_id)
         return [tracker.with_approval(t, rows.get(t.get("ref"))) for t in tasks]
 
     def saw_task(self, project_id, task):
         """A newer read of one listed task than the last `list` (an approval reads it): the list takes it, so that the page does
-        not judge the new approval against the older text and call it lapsed."""
+        not judge the new approval against the older text and call it lapsed. A read of the tasks that is in flight now takes it too
+        (`run_source`): it may have read the older text."""
         with self.cond:
-            values = self.values.get("tasks") or {}
-            listed = (values.get(project_id) or {}).get("tasks")
-            if listed is None:          # no list of this project is held: the next read brings the task
-                return
             fresh = dict(asdict(task), ready=tracker.is_ready(task))
-            self.values["tasks"] = {**values, project_id: {**values[project_id],
-                                                           "tasks": [fresh if t["ref"] == task.ref else t for t in listed]}}
+            self.sightings += 1
+            self.seen[(project_id, task.ref)] = (self.sightings, fresh)
+            values = self.values.get("tasks")
+            updated = self.with_task(values, project_id, fresh)
+            if updated is values:       # no list of this project is held: the next read brings the task
+                return
+            self.values["tasks"] = updated
             self.version += 1
             self.cond.notify_all()
+
+    @staticmethod
+    def with_task(values, project_id, task):
+        """The value of the `tasks` source with `task` in place of the listed one of its ref; `values` itself when no list of the project is held."""
+        listed = ((values or {}).get(project_id) or {}).get("tasks")
+        if listed is None:
+            return values
+        return {**values, project_id: {**values[project_id], "tasks": [task if t["ref"] == task["ref"] else t for t in listed]}}
 
     def wait(self, version, timeout):
         """Block until the state changes past `version` or `timeout` passes; return the current state."""

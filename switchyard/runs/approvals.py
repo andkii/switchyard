@@ -28,7 +28,7 @@ class Approvals:
         self.projects = {p.id: p for p in config.projects}
         self.lock = threading.RLock()       # a change and its tracker copy, or a retry, one at a time: copies cannot land out of order
         self.retrying = threading.Lock()
-        self.on_read = lambda project_id, task: None     # told the task as an approval read it; the collector's `saw_task` when served
+        self.on_read = lambda project_id, task: None     # told the task as an approval read it; the collector's `saw_task` and the drawer's `saw` when served
 
     def rows(self, project_id):
         """{task_ref: row} for the page's state and the runner's gate."""

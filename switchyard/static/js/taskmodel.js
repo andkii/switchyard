@@ -17,6 +17,10 @@ const isDesignChild = (snap, projectId, t) => !!t && !!t.parent_ref && ((snap &&
  */
 export const approvable = (snap, projectId, t) => !!t && !t.ready && ["backlog", "unstarted"].includes(t.category) && !isDesignChild(snap, projectId, t);
 
+// A lapsed approval is still on record, and its mark in the tracker: withdrawing it keeps the text put back from approving the task again.
+/** @param {Task} t */
+export const withdrawable = t => (t.ready || !!(t.approval && t.approval.lapsed)) && ["backlog", "unstarted"].includes(t.category);
+
 /** What the approval of a task says, from Switchyard's record when there is one and from the tracker's mark otherwise. @param {Task} t */
 export function approvalText(t) {
   const a = t.approval;
