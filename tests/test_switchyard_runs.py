@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -290,6 +291,36 @@ def raw_config(repo):
                  "caps": {"turns": 50, "seconds": 2700}, "asks": True}]},
         },
     }
+
+
+class CloseWaitsForAStatement(unittest.TestCase):
+    """Closing the connection while another thread runs a statement on it crashed the interpreter (the approval retry thread,
+    as a test closed the store), so close takes the lock every statement holds."""
+
+    def test_close_does_not_close_the_connection_under_a_running_statement(self):
+        running, release, order = threading.Event(), threading.Event(), []
+
+        class Raw:
+            def execute(self, sql, args):
+                running.set()
+                release.wait(10)
+                order.append("statement ended")
+                return type("Cursor", (), {"description": None, "rowcount": 0})()
+
+            def close(self):
+                order.append("closed")
+
+        db = store.Locked(Raw(), threading.RLock())
+        statement = threading.Thread(target=db.execute, args=("UPDATE x",))
+        statement.start()
+        self.assertTrue(running.wait(10))
+        closing = threading.Thread(target=db.close)
+        closing.start()
+        closing.join(0.3)
+        release.set()
+        statement.join(10)
+        closing.join(10)
+        self.assertEqual(order, ["statement ended", "closed"])
 
 
 class PipelineConfig(unittest.TestCase):
