@@ -1,6 +1,6 @@
 # GitHub Issues as a tracker
 
-Status: draft, not built. Tracked as SWYD-96.
+Status: accepted, not built. Tracked as SWYD-96.
 
 ## 1. Problem and scope
 
@@ -18,7 +18,7 @@ Not in scope: GitHub Projects (section 8), GitHub Enterprise hosts, issue depend
 | G2 | Workflow state is carried by the issue's open or closed state and at most one `status:` label. | Owner decision, 2026-12-28. |
 | G3 | `ref` is the issue number, `project` is `owner/name`, `key` is `GH-<number>`. | A key goes into branch names (`agent/{key}-{run8}`) and is matched as a word (`workflow.md` 5A.1), so it has no `#`. Matching is per project, so two repositories may both have `GH-1`. |
 | G4 | Criteria are read from the body, under a heading that starts with "Acceptance criteria". | The same rule as Plane, in Markdown. |
-| G5 | On a public repository the `agent-ready` label does not by itself make a task ready: `plan_approved` is false, and approval is given on the page. On a private repository the label counts, as in Plane. The page still copies an approval to the label on both. **Proposed; the owner decides.** | An issue template can label a stranger's issue (section 6). |
+| G5 | On a public repository the `agent-ready` label does not by itself make a task ready: `plan_approved` is false, and approval is given on the page. On a private repository the label counts, as in Plane. The page still copies an approval to the label on both. Owner decision, 2026-12-28. | An issue template can label a stranger's issue (section 6). |
 
 ## 3. States
 
