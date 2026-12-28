@@ -1,7 +1,9 @@
 """The one log function (docs/designs/observability.md section 4.1): one line per message on stderr, in a fixed format,
 with the known secrets replaced by `***`. It never raises and never calls the store. One thread writes the lines, so a
-stderr that accepts nothing (a terminal that stopped reading) holds up that thread alone.
+stderr that accepts nothing (a terminal that stopped reading) holds up that thread alone. `tell_owner` writes the instruction
+lines of `serve` to stdout the same way, with a thread of its own; `drain` waits, for a limited time, for both.
 """
+import atexit
 import os
 import select
 import stat
@@ -24,6 +26,7 @@ DESTINATION_FILE = "log-destination.json"    # in state_dir: {pid, started_at, k
 
 MAX_PENDING = 1000          # lines that wait for the writer; a line logged while that many wait is dropped and counted
 WRITE_WAIT_S = 0.5          # how long a log call waits for its line to be written before stderr counts as stalled
+DRAIN_S = 2.0               # how long the end of the process and a restart wait for the lines still to be written
 
 _secrets_lock = threading.Lock()    # guards the four names below; never held while the provider runs
 _generation = 0                     # moved by forget_secrets and set_secrets
@@ -138,7 +141,8 @@ def _emit(stream, text):
 
 
 class _Writer:
-    """The lines on their way to stderr, in order, and the one thread that writes them. A line is dropped when MAX_PENDING
+    """The lines on their way to one stream (stderr; stdout has a writer of its own), in order, and the one thread that writes
+    them. A line is dropped when MAX_PENDING
     wait already, when there is no writer thread and none can be started, or when writing it fails; the next line that can be
     written is preceded by one that says how many were."""
 
@@ -149,7 +153,8 @@ class _Writer:
         self.stream: object = None              # the stream the dropped lines were meant for: another one is not told of them
         self.stalled = False                    # a caller waited in vain: none waits until the queue has run empty
         self.thread: threading.Thread | None = None
-        self.cut: object = None                 # the stream that ends in half a line; the writer thread's alone
+        self.busy = False                       # the thread has taken a line and has not finished with it
+        self.cut: object = None                # the stream that ends in half a line; the writer thread's alone
 
     def put(self, stream, line):
         done = threading.Event()
@@ -169,7 +174,7 @@ class _Writer:
                 return
             self.pending.append((stream, line, self.overflow, done))
             self.overflow = 0
-            self.ready.notify()
+            self.ready.notify_all()             # a `drain` may wait on the same condition
             wait = not self.stalled
         if wait and not done.wait(WRITE_WAIT_S):     # written when the call returns, as long as stderr takes it
             with self.ready:
@@ -183,6 +188,7 @@ class _Writer:
                 while not self.pending:
                     self.ready.wait()
                 stream, line, gap, done = self.pending.popleft()
+                self.busy = True
             if stream is not last:
                 lost, last = 0, stream
             lost = self.report(stream, lost + gap)
@@ -200,6 +206,14 @@ class _Writer:
                 if not self.pending:
                     self.stalled = False
                 done.set()                      # under the lock, so a caller that gives up now does not mark a stall
+                self.busy = False
+                self.ready.notify_all()
+
+    def drain(self, timeout):
+        """Wait until every line that was queued has been dealt with, `timeout` seconds at most."""
+        with self.ready:
+            if self.thread is not None and self.thread.is_alive():
+                self.ready.wait_for(lambda: not self.pending and not self.busy, timeout)
 
     def emit(self, stream, text):
         """`_emit`, after ending the half line a failed write left on `stream`, so that `text` is not joined to it."""
@@ -222,7 +236,30 @@ class _Writer:
         return 0
 
 
-_writer = _Writer()
+_writer = _Writer()             # stderr: the log
+_owner = _Writer()              # stdout: apart, so that a stdout nobody reads does not hold up the log
+
+
+def tell_owner(text):
+    """One instruction line of `serve` on stdout, as it is: no log line, and nothing replaced by `***`, since the URL carries the
+    token on purpose. It holds up the caller as little as a log call does, and like one it never raises."""
+    try:
+        stream = sys.stdout
+        if stream is not None:
+            _owner.put(stream, f"{text}\n")
+    except Exception:           # a closed stdout leaves nobody to tell
+        pass
+
+
+def drain():
+    """Wait until the lines for stderr and stdout are written, DRAIN_S in all at most: the writer threads end with the process,
+    and their lines with them. Run at exit, and by the restart before it replaces the process, which runs no exit handler."""
+    deadline = time.monotonic() + DRAIN_S
+    for writer in (_writer, _owner):
+        writer.drain(max(0.0, deadline - time.monotonic()))
+
+
+atexit.register(drain)          # after the excepthook has logged a crash, while daemon threads still run
 
 
 class Logger:

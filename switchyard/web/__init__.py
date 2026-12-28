@@ -436,6 +436,7 @@ class Server(ThreadingHTTPServer):
         if self.terminals is not None:
             self.terminals.close_all(term.CLOSE_GOING_AWAY, "the server restarts")
         self.server_close()
+        logs.drain()        # the exec replaces the process without running exit handlers: the writer threads' lines go now or never
         sys.stdout.flush()
         sys.stderr.flush()
         self.execv(sys.executable, sys.orig_argv)
@@ -586,14 +587,13 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
     logs.install_hooks(store)
     note_destination(config.server.state_dir, store)      # after the port is ours: a second serve leaves the first one's file
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
-    print(f"switchyard listening on 127.0.0.1:{port}", flush=True)
+    logs.tell_owner(f"switchyard listening on 127.0.0.1:{port}")        # not `print`: a stdout nobody reads would stop the server here
     # The token is stable, so it is printed only when new: the output of a service goes to the journal.
     if kept:
-        print(f"open: http://127.0.0.1:{port}/  (a new browser needs the URL with the token: switchyard url)", flush=True)
+        logs.tell_owner(f"open: http://127.0.0.1:{port}/  (a new browser needs the URL with the token: switchyard url)")
     else:
-        print(f"open: http://127.0.0.1:{port}/#{server.token}  (once per browser; then http://127.0.0.1:{port}/)",
-              flush=True)
-    print(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above", flush=True)
+        logs.tell_owner(f"open: http://127.0.0.1:{port}/#{server.token}  (once per browser; then http://127.0.0.1:{port}/)")
+    logs.tell_owner(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above")
     collector.start()
     if scheduler is not None:
         scheduler.start()

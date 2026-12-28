@@ -14,6 +14,8 @@ import json
 import os
 import re
 import secrets
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -561,6 +563,126 @@ class StalledRun(Reset):
         thread.join(60)
         self.assertFalse(thread.is_alive(), "the run stopped at a log line")
         self.assertEqual(ran[0][0]["outcome"], "review_ready")
+
+
+def full_pipe(test):
+    """A pipe that takes nothing more until it is read: its ends, and how many filler bytes are in it."""
+    read_fd, write_fd = os.pipe()
+    test.addCleanup(os.close, read_fd)
+    test.addCleanup(os.close, write_fd)
+    os.set_blocking(write_fd, False)
+    filled = 0
+    for chunk in (b"x" * 4096, b"x"):
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                filled += os.write(write_fd, chunk)
+    os.set_blocking(write_fd, True)
+    return read_fd, write_fd, filled
+
+
+class Drain(Reset):
+    """The lines still waiting when the process ends or restarts are written first, for a limited time."""
+
+    # A process whose log is read late: it says on stdout that it is about to end, with lines still waiting for stderr.
+    CRASH = """
+import sys
+from switchyard.core import logs
+logs.DRAIN_S = float(sys.argv[1])
+logs.install_hooks(None)
+print("ending", flush=True)
+raise RuntimeError("boom")
+"""
+
+    def crash(self, drain_s):
+        read_fd, write_fd, filled = full_pipe(self)
+        proc = subprocess.Popen([sys.executable, "-c", self.CRASH, str(drain_s)], cwd=ROOT, stdout=subprocess.PIPE, stderr=write_fd)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline(), b"ending\n")
+        return proc, read_fd, filled
+
+    def test_the_traceback_of_a_crash_is_written_when_stderr_is_read_only_after_the_crash(self):
+        proc, read_fd, filled = self.crash(30)
+        time.sleep(2)               # without a drain the process is long gone, and its lines with it
+        received = bytearray()
+
+        def read():
+            while b"raised at" not in received:
+                received.extend(os.read(read_fd, 65536))
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(10)
+        text = bytes(received[filled:]).decode()
+        self.assertIn("uncaught exception in main: RuntimeError: boom", text)
+        self.assertIn("uncaught exception in main: RuntimeError raised at", text)
+        self.assertEqual(proc.wait(10), 1)
+
+    def test_the_exit_does_not_hang_when_nobody_reads(self):
+        proc, _, _ = self.crash(0.5)
+        self.assertEqual(proc.wait(30), 1)
+
+    def held(self):
+        """A stderr that takes its line only once `gate` is set, with a line waiting for it."""
+        patch = mock.patch.object(logs, "_writer", logs._Writer())
+        patch.start()
+        self.addCleanup(patch.stop)
+        stream = Gated()
+        self.addCleanup(stream.gate.set)
+        redirect = contextlib.redirect_stderr(stream)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+        with mock.patch.object(logs, "WRITE_WAIT_S", 0.05):
+            logs.logger("web").info("last words")
+        return stream
+
+    def test_a_drain_gives_up_after_its_time_limit(self):
+        stream = self.held()
+        with mock.patch.object(logs, "DRAIN_S", 0.2):
+            started = time.monotonic()
+            logs.drain()
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(stream.getvalue(), "")
+
+    def test_a_restart_writes_the_waiting_lines_before_it_replaces_the_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = web_config(tmp)
+            seen = []
+            server = web.Server(0, collector.Collector(cfg, sources={}), token=TOKEN,
+                                execv=lambda *args: seen.append(stream.getvalue()))
+            stream = self.held()
+            timer = threading.Timer(0.3, stream.gate.set)
+            timer.start()
+            self.addCleanup(timer.cancel)
+            with mock.patch.object(logs, "DRAIN_S", 10):
+                server.exec_self()
+        self.assertEqual(len(seen), 1)
+        self.assertIn(" web last words\n", seen[0])
+
+
+class StalledStdout(unittest.TestCase):
+    def test_serve_answers_and_stops_while_nobody_reads_its_stdout(self):
+        _, write_fd, _ = full_pipe(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "c.toml")
+            state_dir = os.path.join(tmp, "state")
+            with open(path, "w") as f:      # no projects yet: setup mode, which needs no agent and no tracker
+                f.write(f'[server]\nport = 0\nstate_dir = "{state_dir}"\n')
+            proc = subprocess.Popen([sys.executable, "-m", "switchyard", "serve", "--config", path], cwd=ROOT,
+                                    stdout=write_fd, stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(until(lambda: endpoint.read(state_dir) is not None), "serve did not start")
+                kept = endpoint.read(state_dir)
+                port = int(kept["url"].rsplit(":", 1)[1])
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", "/api/state", headers={web.TOKEN_HEADER: kept["token"]})
+                self.assertEqual(conn.getresponse().status, 200)
+                conn.close()
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(30), 0)
+            finally:
+                proc.kill()
+                proc.wait()
 
 
 class WebLines(Reset):
