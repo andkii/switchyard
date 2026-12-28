@@ -28,6 +28,7 @@ class Approvals:
         self.projects = {p.id: p for p in config.projects}
         self.lock = threading.RLock()       # a change and its tracker copy, or a retry, one at a time: copies cannot land out of order
         self.retrying = threading.Lock()
+        self.on_read = lambda project_id, task: None     # told the task as an approval read it; the collector's `saw_task` when served
 
     def rows(self, project_id):
         """{task_ref: row} for the page's state and the runner's gate."""
@@ -61,6 +62,7 @@ class Approvals:
         """Approve a task: the record first, then the tracker's copy. {key, mirrored, mirror_error?}."""
         project = self.project(project_id)
         task = self.open_task(project, task_ref, "approve")
+        self.on_read(project.id, task)          # before the record, so the page never sees the new record beside the older text
         return self.change(project, task, "approved", by, run_id, rule)
 
     def withdraw(self, project_id, task_ref):
@@ -71,10 +73,11 @@ class Approvals:
     def change(self, project, task, state, by, run_id, rule):
         with self.lock:
             row = self.store.approval(project.id, task.ref)
-            if row and row["state"] == state and row["by"] == by:      # a second click: no new version, no new event, no reset backoff
+            # a second click: no new version, no new event, no reset backoff. An approval that has lapsed is made anew.
+            if row and row["state"] == state and row["by"] == by and not tracker.lapsed(row, task.digest):
                 error = None if row["mirror"] == "ok" else self.copy(project, task.ref)      # a pending copy is tried again at once
             else:
-                self.store.put_approval(project.id, task.ref, state, by, run_id, rule)
+                self.store.put_approval(project.id, task.ref, state, by, run_id, rule, task.digest if state == "approved" else None)
                 self.store.event("owner_action", {"action": "approve" if state == "approved" else "withdraw", "project": project.id,
                                                   "task_ref": task.ref, "key": task.key, "by": by}, None)
                 error = self.copy(project, task.ref)

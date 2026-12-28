@@ -29,6 +29,7 @@ test("approval says where it was recorded", () => {
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", mirror: "pending"}})), /not yet marked in the tracker$/);
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", mirror: "pending", tries: 8}})), /gave up copying it/);
   assert.equal(approvalText(task("a", {approval: {state: "withdrawn", by: "owner"}})), "not approved (withdrawn)");
+  assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", lapsed: true}})), /^not approved \(the title, brief or criteria changed/);
 });
 
 test("a piece says what it waits for", () => {

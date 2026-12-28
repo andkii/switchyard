@@ -42,8 +42,7 @@ class TaskRoutes(RouteBase):
         runner = self.server.runner
         if isinstance(task, dict):     # the approval is Switchyard's, so it is read now, not from the 30 s cache
             row = runner.approvals.row(project_id, ref) if runner is not None else None
-            task = dict(task, ready=tracker.ready(task.get("plan_approved"), task.get("category"), row),
-                        approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule", "tries")} if row else None)
+            task = tracker.with_approval(task, row)
         return self.send_json(200, task)
 
     def closed_tasks(self, project_id):

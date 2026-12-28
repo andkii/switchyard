@@ -267,12 +267,21 @@ class Collector:
         if not isinstance(tasks, list):
             return tasks
         rows = self.approvals(project_id)
-        out = []
-        for t in tasks:
-            row = rows.get(t.get("ref"))
-            out.append(dict(t, ready=tracker.ready(t.get("plan_approved"), t.get("category"), row),
-                            approval={k: row[k] for k in ("state", "by", "mirror", "run_id", "rule", "tries")} if row else None))
-        return out
+        return [tracker.with_approval(t, rows.get(t.get("ref"))) for t in tasks]
+
+    def saw_task(self, project_id, task):
+        """A newer read of one listed task than the last `list` (an approval reads it): the list takes it, so that the page does
+        not judge the new approval against the older text and call it lapsed."""
+        with self.cond:
+            values = self.values.get("tasks") or {}
+            listed = (values.get(project_id) or {}).get("tasks")
+            if listed is None:          # no list of this project is held: the next read brings the task
+                return
+            fresh = dict(asdict(task), ready=tracker.is_ready(task))
+            self.values["tasks"] = {**values, project_id: {**values[project_id],
+                                                           "tasks": [fresh if t["ref"] == task.ref else t for t in listed]}}
+            self.version += 1
+            self.cond.notify_all()
 
     def wait(self, version, timeout):
         """Block until the state changes past `version` or `timeout` passes; return the current state."""

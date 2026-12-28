@@ -64,6 +64,7 @@ function taskBranch(projectId, t, kids, extra, seen = new Set()) {
 const taskRow = (projectId, t, extra) => row(null, [link(t.url, t.key, "key"),
   el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openTask(projectId, t); }}, t.title)],
   [...(extra || []), t.kind ? el("span", {class: "tag"}, t.kind) : null,
+   t.approval && t.approval.lapsed ? el("span", {class: "muted", title: approvalText(t)}, "changed since approval") : null,
    waitingReason(projectId, t) ? el("span", {class: "muted", title: waitingReason(projectId, t)}, "waits: " + waitingReason(projectId, t).slice(0, 60)) : null,
    t.ready && state.snapshot && state.snapshot.runner && !hasWorkflow(projectId, t) ? el("button", {type: "button", title: "Start an agent run", onclick: () => startRun(projectId, t)}, "Run") : null,
    approvable(state.snapshot, projectId, t) && state.snapshot && state.snapshot.runner ? el("button", {type: "button", title: "Approve this task: it can then run", onclick: () => approveTask(projectId, t, false)}, "Approve") : null,

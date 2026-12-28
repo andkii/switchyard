@@ -231,8 +231,11 @@ class Gates(RunnerBase):
             raise Refused("is_ready", f"{task.key} is in a {task.category} state: its design cannot go on", task.key)
         if unstarted and task.category not in ("backlog", "unstarted"):         # a child: the owner's Approve is its approval, the tracker's state says whether it was taken
             raise Refused("is_ready", f"{task.key} is in state {task.state!r} (category {task.category}): only a child in a backlog or unstarted state runs", task.key)
-        if ready and not tracker.is_ready(task, self.approvals.row(project.id, task.ref)):
+        row = self.approvals.row(project.id, task.ref) if ready else None
+        if ready and not tracker.is_ready(task, row):
             why = (f"is in state {task.state!r} (category {task.category})" if task.category not in ("backlog", "unstarted")
+                   else "is not approved: its title, brief or criteria changed since it was approved (approve it again on the page)"
+                   if tracker.lapsed(row, task.digest)
                    else "is not approved (approve it on the page, or mark it ready in the tracker)")
             raise Refused("is_ready", f"{task.key} {why}: only an approved task in a backlog or unstarted state can run", task.key)
         if not self.marker_current():

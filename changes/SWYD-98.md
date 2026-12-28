@@ -1,0 +1,1 @@
+- An approval now lapses when the task's title, brief or acceptance criteria change: the task is no longer ready, a run is refused and the page says why, until you approve it again. Approvals recorded before this change, and tasks marked ready only by the tracker's label, are not affected.

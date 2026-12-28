@@ -158,6 +158,7 @@ class Task:                        # from the tracker command, section 6.3
     category: StateCategory                  # of `state` (section 5B.1); every tracker answer carries it
     parent_ref: str | None = None            # the ref of the parent task, when it has one
     marker: str | None = None                # the idempotence marker Switchyard wrote when it created the task (workflow.md 5F.2)
+    digest: str | None = None                # of the title, brief and criteria (5F.1); None when the answer left the brief or criteria out
 
 
 @dataclass(frozen=True)

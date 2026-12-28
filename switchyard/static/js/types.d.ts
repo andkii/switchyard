@@ -8,7 +8,7 @@ declare const markdown: (text: string) => Node[];
 interface Project { id: string; repo: string; default_branch: string; tracker: string; default_kind: string;
                     state_in_progress: string | null; state_in_review: string | null; state_done: string | null }
 
-interface Approval { state: "approved" | "withdrawn"; by: string; mirror?: string; tries?: number }
+interface Approval { state: "approved" | "withdrawn"; by: string; mirror?: string; tries?: number; lapsed?: boolean }
 
 interface Task { ref: string; key: string; title: string; url: string; state: string; kind: string | null; brief: string; criteria: string[];
                  plan_approved: boolean; category: string; parent_ref: string | null; marker: string | null; ready: boolean; approval: Approval | null }
