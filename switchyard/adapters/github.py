@@ -127,16 +127,20 @@ MARKER_LINE = re.compile(rf"(?:\A|\n)[ \t]{{0,3}}<!--[ \t]*({MARKER.pattern})[ \
 COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 REMOVED = "[comment removed]"
 # A link reference definition to `#`, the `[//]: # (text)` comment idiom, which GitHub does not render; also behind quote
-# and list marks. Its title may run over lines, not over a blank one. Each repetition matches in one way only.
-TITLE = (r'(?:"(?:\\(?:[^\n]|(?=\n))|[^"\\\n]|\n(?![ \t>]*\n))*"'
-         r"|'(?:\\(?:[^\n]|(?=\n))|[^'\\\n]|\n(?![ \t>]*\n))*'"
-         r"|\((?:\\(?:[^\n]|(?=\n))|[^()\\\n]|\n(?![ \t>]*\n))*\))")
+# and list marks. Its label and title may run over lines, not into a line that ends the paragraph. With other text after
+# it on its last line it is no definition, and GitHub shows it. Each repetition matches in one way only.
+# A line ending inside a label or a title: the next line is not blank, a heading, a list item, a fence or a rule
+GOES_ON = (r"\n(?![ \t>]*(?:$|#{1,6}(?:[ \t]|$)|(?:[-+*]|0{0,8}1[.)])[ \t]+\S|```[^`\n]*$|~~~"
+           r"|=+[ \t]*$|-+[ \t]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$))")
+TITLE = (rf'(?:"(?:\\(?:[^\n]|(?=\n))|[^"\\\n]|{GOES_ON})*"'
+         rf"|'(?:\\(?:[^\n]|(?=\n))|[^'\\\n]|{GOES_ON})*'"
+         rf"|\((?:\\(?:[^\n]|(?=\n))|[^()\\\n]|{GOES_ON})*\))")
 DEFINITION = re.compile(
     r"^(?P<prefix>(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]))*[ \t]*)"
-    r"\[(?:\\.|[^\[\]\\\n])+\]:[ \t]*"
+    rf"\[(?:\\(?:[^\n]|(?=\n))|[^\[\]\\\n]|{GOES_ON})+\]:[ \t]*"
     r"""(?:\n[ \t>]*(?=(?:#|<#>)[ \t]*(?:["'(]|$)))?"""       # the `#` on the next line: not a heading that stands there
     r"(?:#|<#>)(?=\s|\Z)"
-    rf"(?:[ \t]*\n[ \t>]*{TITLE}[ \t]*$|[ \t]*(?:{TITLE})?[^\n]*)", re.MULTILINE)
+    rf"(?:[ \t]*\n[ \t>]*{TITLE}[ \t]*$|[ \t]*(?:{TITLE}[ \t]*)?$)", re.MULTILINE)
 # A code fence, also one that opens inside a quote or a list item. Each repetition starts with a character that is not a
 # space, so a prefix matches in one way only: an issue body cannot make the match backtrack for long.
 FENCE = re.compile(r"(?P<prefix> {0,3}(?:>[ ]{0,4}|(?:[-+*]|[0-9]{1,9}[.)])[ ]{1,4})*)(?P<run>`{3,}(?=[^`]*$)|~{3,})")

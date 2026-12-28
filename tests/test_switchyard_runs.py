@@ -57,7 +57,8 @@ class LocalTracker(unittest.TestCase):
 
     def test_the_adapter_runs_by_its_file_path(self):
         adapter = os.path.abspath(os.path.join(ROOT, "switchyard", "adapters", "local.py"))
-        proc = subprocess.run([sys.executable, "-I", adapter, self.path], input=json.dumps({"op": "states"}),
+        # -S: without site-packages, where an editable install would make `switchyard` importable anyway
+        proc = subprocess.run([sys.executable, "-I", "-S", adapter, self.path], input=json.dumps({"op": "states"}),
                               capture_output=True, text=True, cwd=self.tmp.name)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(len(json.loads(proc.stdout)["states"]), 6)

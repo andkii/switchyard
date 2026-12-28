@@ -135,7 +135,8 @@ class States(Adapter):
     def test_the_adapter_runs_by_its_file_path(self):
         with open(os.path.join(self.dir, "fixtures.json"), "w") as f:
             json.dump(self.fixtures, f)
-        proc = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "switchyard", "adapters", "github.py")],
+        # -S: without site-packages, where an editable install would make `switchyard` importable anyway
+        proc = subprocess.run([sys.executable, "-I", "-S", os.path.join(ROOT, "switchyard", "adapters", "github.py")],
                               input=json.dumps({"op": "states", "project": PROJECT}), capture_output=True, text=True,
                               env={"PATH": self.dir + os.pathsep + os.environ["PATH"]}, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -178,6 +179,18 @@ class States(Adapter):
     def test_an_answer_without_response_headers_exits_1(self):
         self.fixtures[REPO] = {"raw": json.dumps(repo())}
         self.assertIn("no response headers", self.failed(self.run_adapter({"op": "states", "project": PROJECT})))
+
+    def test_an_answer_that_cannot_be_parsed_exits_1(self):
+        req = {"op": "fetch", "project": PROJECT, "ref": "1"}
+        for body in ('{"full_name": "octo', "<html></html>"):
+            with self.subTest(body=body):
+                self.fixtures[REPO] = {"raw": f"HTTP/2.0 200 OK\r\n\r\n{body}"}
+                self.assertIn("github adapter: failed: JSONDecodeError", self.failed(self.run_adapter(req)))
+        self.fixtures[REPO] = ok(repo())
+        without_title = issue(1)
+        del without_title["title"]
+        self.fixtures[f"{REPO}/issues/1"] = ok(without_title)
+        self.assertIn("github adapter: failed: KeyError('title')", self.failed(self.run_adapter(req)))
 
     def test_bad_arguments_never_reach_gh_and_write_ops_are_refused(self):
         cases = [["not", "an", "object"], {"op": "delete", "project": PROJECT}, {"op": "states", "project": "../x"},
@@ -291,6 +304,35 @@ class Body(Adapter):
             with self.subTest(body=body):
                 self.assertEqual(self.split(body)[0], body)
         self.assertEqual(self.split("[a]:\n# Acceptance criteria\n- AC1"), ("[a]:", ["AC1"], None))
+
+    def test_an_unclosed_title_does_not_run_into_a_heading_or_a_list(self):
+        for opened, closed in (('"', '"'), ("'", "'"), ("(", ")")):
+            for first in (f"[//]: # {opened}TODO", f"[//]: #\n{opened}TODO"):
+                with self.subTest(first=first):
+                    brief = first if "#\n" not in first else f"[comment removed]\n{opened}TODO"
+                    self.assertEqual(self.split(f"{first}\n## Acceptance criteria\n- AC1 works{closed}")[:2],
+                                     (brief, [f"AC1 works{closed}"]))
+                    self.assertEqual(self.split(f"## Acceptance criteria\n{first}\n- AC1 works{closed}")[1][-1],
+                                     f"AC1 works{closed}")
+        for line in ("***", "___", "===", "---", "```", "~~~", "1. one", "* one", "+ one", "> ## A"):
+            body = f"[//]: # (TODO\n{line}\nend)"
+            with self.subTest(line=line):
+                self.assertEqual(self.split(body)[0], body)
+
+    def test_a_definition_followed_by_other_text_is_shown_and_kept(self):
+        for body in ("[//]: # (TODO", "[//]: # (a) shown", "[//]: # shown", "[//]: # (a (b) c)"):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body)[0], body)
+
+    def test_a_definition_label_may_run_over_lines(self):
+        one = "[comment removed]"
+        for body, brief in (("[hidden\ntext]: #", one), ("[//\n]: # (hidden)", one), ("> [hidden\n> text]: #", f"> {one}"),
+                            ("[hidden\\\ntext]: #", one)):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body)[0], brief)
+        for body in ("[shown\n\ntext]: #", "[shown\n## Head\ntext]: #", "[shown\n- item\ntext]: #"):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body)[0], body)
 
     def test_a_criteria_heading_that_begins_with_a_comment_is_recognised(self):
         for heading in ("## <!-- hint --> Acceptance criteria", "## **<!-- hint -->Acceptance criteria**"):
