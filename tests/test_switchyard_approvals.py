@@ -281,6 +281,73 @@ class Approving(Fixture):
             self.approve()
         self.assert_new_text_approved(seen[0])
 
+    def test_the_drawer_shows_a_tracker_copy_made_while_it_read_the_text(self):
+        self.unapproved()
+        self.serve()
+        with mock.patch.object(tracker, "mark_ready", side_effect=tracker.TrackerError("plane is down")):
+            self.approve()
+        views = self.server.task_views
+        read = views.task
+
+        def then_copy(*args):
+            got = read(*args)
+            self.runner.approvals.copy(self.runner.approvals.project("ex"), "1")
+            return got
+
+        with mock.patch.object(views, "task", then_copy):
+            self.assertEqual(self.call("GET", "/api/tasks/ex/1")[1]["approval"]["mirror"], "ok")
+
+    def viewed_brief(self):
+        return self.call("GET", "/api/tasks/ex/1/view")[1]["task"]["brief"]
+
+    def test_an_approval_drops_the_task_view_that_holds_older_text(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        self.assertEqual(self.viewed_brief(), "Add the file.")                          # the view's cache holds the old text
+        self.edit_brief()
+        self.approve()
+        self.assertEqual(self.viewed_brief(), "Add two files.")
+
+    def test_a_task_view_read_in_flight_at_an_approval_is_not_kept(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        children, done = tracker.list_children, []
+
+        def slow(*args):
+            if not done:                                    # the view has read the task's text by now
+                done.append(True)
+                self.edit_brief()
+                self.approve()
+            return children(*args)
+
+        with mock.patch.object(tracker, "list_children", slow):
+            self.viewed_brief()
+        self.assertEqual(self.viewed_brief(), "Add two files.")
+
+    def test_an_approval_that_read_older_text_does_not_overwrite_a_later_one(self):
+        self.unapproved()
+        self.serve()
+        self.approve()
+        fetch, later = tracker.fetch_task, []
+
+        def slow(*args):
+            got = fetch(*args)
+            if not later:                                   # the first approval has the old text; a second one starts
+                later.append(threading.Thread(target=self.runner.approvals.approve, args=("ex", "1")))
+                self.edit_brief()
+                later[0].start()
+                later[0].join(2)                            # it waits for the first one, so this times out
+            return got
+
+        with mock.patch.object(tracker, "fetch_task", slow):
+            self.runner.approvals.approve("ex", "1")
+            later[0].join(30)
+        self.assertFalse(later[0].is_alive())
+        self.collector.run_source("tasks")
+        self.assert_new_text_approved(self.tasks()["1"])
+
     def test_an_unchanged_task_stays_approved_across_a_restart(self):
         self.unapproved()
         first = self.serve()

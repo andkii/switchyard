@@ -45,7 +45,8 @@ class TaskRoutes(RouteBase):
             task = self.server.task_views.task(project, ref)
             latest = approval_row()
             if (latest or {}).get("version") != (row or {}).get("version"):     # an approval landed during the read: pair it with its text
-                row, task = latest, self.server.task_views.task(project, ref)
+                task = self.server.task_views.task(project, ref)
+            row = latest      # the same version can still have changed: a tracker copy sets `mirror` and `tries`
         except tracker.TrackerError as err:
             self.log_message("task %s/%s: %s", project_id, ref, err)
             self.task_read_failure(project_id, ref, err)

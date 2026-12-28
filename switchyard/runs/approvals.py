@@ -28,6 +28,7 @@ class Approvals:
         self.projects = {p.id: p for p in config.projects}
         self.lock = threading.RLock()       # a change and its tracker copy, or a retry, one at a time: copies cannot land out of order
         self.retrying = threading.Lock()
+        self.approving = {}       # (project, task ref) -> lock held from an approval's read of the task to its record
         self.on_read = lambda project_id, task: None     # told the task as an approval read it; the collector's `saw_task` and the drawer's `saw` when served
 
     def rows(self, project_id):
@@ -61,9 +62,11 @@ class Approvals:
     def approve(self, project_id, task_ref, by="owner", run_id=None, rule=None):
         """Approve a task: the record first, then the tracker's copy. {key, mirrored, mirror_error?}."""
         project = self.project(project_id)
-        task = self.open_task(project, task_ref, "approve")
-        self.on_read(project.id, task)          # before the record, so the page never sees the new record beside the older text
-        return self.change(project, task, "approved", by, run_id, rule)
+        # one approval of a task at a time: one that read the text before an edit cannot record it over a later one's
+        with self.approving.setdefault((project.id, task_ref), threading.Lock()):
+            task = self.open_task(project, task_ref, "approve")
+            self.on_read(project.id, task)          # before the record, so the page never sees the new record beside the older text
+            return self.change(project, task, "approved", by, run_id, rule)
 
     def withdraw(self, project_id, task_ref):
         project = self.project(project_id)
