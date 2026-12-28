@@ -126,6 +126,21 @@ class States(Adapter):
                 self.assertIn("change the text after it is approved", said)
         self.assertEqual(set(self.paths()), {REPO})          # no issue of it is read
 
+    def test_a_repository_whose_visibility_is_not_private_is_refused(self):
+        self.fixtures[REPO] = ok(repo(visibility="internal"))
+        self.assertIn("has the visibility 'internal'", self.refused({"op": "states", "project": PROJECT}))
+        self.fixtures[REPO] = ok(repo(visibility="private"))
+        self.answer({"op": "states", "project": PROJECT})
+
+    def test_the_adapter_runs_by_its_file_path(self):
+        with open(os.path.join(self.dir, "fixtures.json"), "w") as f:
+            json.dump(self.fixtures, f)
+        proc = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "switchyard", "adapters", "github.py")],
+                              input=json.dumps({"op": "states", "project": PROJECT}), capture_output=True, text=True,
+                              env={"PATH": self.dir + os.pathsep + os.environ["PATH"]}, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(json.loads(proc.stdout)["states"]), 6)
+
     def test_a_renamed_repository_is_refused(self):
         self.fixtures[REPO] = ok(repo(full_name="octo/other"))
         self.assertIn("renamed or moved", self.refused({"op": "states", "project": PROJECT}))
@@ -207,6 +222,12 @@ class Fetch(Adapter):
             with self.subTest(state=state, reason=reason, labels=labels):
                 self.assertEqual(self.fetch(issue(1, state, labels, reason=reason))["state"], name)
 
+    def test_labels_are_compared_without_case(self):
+        task = self.fetch(issue(1, labels=("Status:In-Progress", "Agent-Ready", "KIND:investigate")))
+        self.assertEqual((task["state"], task["plan_approved"], task["kind"]), ("In Progress", True, "investigate"))
+        task = self.fetch(issue(1, labels=("go", "type/a")), SWYD_GITHUB_READY_LABEL="Go", SWYD_GITHUB_KIND_PREFIX="Type/")
+        self.assertEqual((task["plan_approved"], task["kind"]), (True, "a"))
+
     def test_two_status_labels_read_as_the_later_one_and_are_reported(self):
         self.fixtures[f"{REPO}/issues/4"] = ok(issue(4, labels=("status:in-review", "status:backlog")))
         proc = self.run_adapter({"op": "fetch", "project": PROJECT, "ref": "4"})
@@ -253,6 +274,32 @@ class Body(Adapter):
                 "<!-- switchyard-child w1/S1 -->\n")
         self.assertEqual(self.split(body), ("Before [comment removed] after.\n\n[comment removed]\n\n"
                                             "inline [comment removed] end", ["AC1 [comment removed]"], "switchyard-child w1/S1"))
+
+    def test_a_link_reference_definition_to_a_bare_hash_is_removed(self):
+        one = "[comment removed]"
+        for body, brief in (("[//]: # (hidden)", one), ('[//]: # "hidden"', one), ("[comment]: <#> 'hidden'", one),
+                            ("[//]:# (hidden)", one), ("[//]: #", one), ("   [//]: # (hidden)", f"   {one}"),
+                            ("> - [//]: # (hidden)", f"> - {one}"), ("[//]: # (hidden\nhidden too)\nshown", f"{one}\nshown"),
+                            ("[//]: #\n(hidden)\nshown", f"{one}\nshown"), ("[//]:\n# (hidden)\nshown", f"{one}\nshown")):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body)[0], brief)
+        self.assertEqual(self.split("## Acceptance criteria\n[//]: # (hidden)\n\n- [//]: # (hidden)\n- AC1"),
+                         (f"{one}\n{one}", ["AC1"], None))
+
+    def test_other_definitions_and_the_heading_after_a_label_are_kept(self):
+        for body in ('[a]: #section "shown"', "[a]: https://example.test/#x", "see [a]: # (shown)"):
+            with self.subTest(body=body):
+                self.assertEqual(self.split(body)[0], body)
+        self.assertEqual(self.split("[a]:\n# Acceptance criteria\n- AC1"), ("[a]:", ["AC1"], None))
+
+    def test_a_criteria_heading_that_begins_with_a_comment_is_recognised(self):
+        for heading in ("## <!-- hint --> Acceptance criteria", "## **<!-- hint -->Acceptance criteria**"):
+            with self.subTest(heading=heading):
+                self.assertEqual(self.split(f"{heading}\n- AC1"), ("", ["AC1"], None))
+
+    def test_tabs_nest_in_a_criteria_list(self):
+        body = "## Acceptance criteria\n- AC1\n\t- [ ] sub\n\n\tmore\n- AC2"
+        self.assertEqual(self.split(body)[1], ["AC1 sub more", "AC2"])
 
     def test_a_marker_that_is_not_the_last_line_is_only_a_comment(self):
         self.assertEqual(self.split("<!-- switchyard-proposal r1/p1 -->\ntext"), ("[comment removed]\ntext", [], None))

@@ -18,7 +18,10 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-from .common import MARKER, is_criteria_heading
+if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from switchyard.adapters.common import MARKER, is_criteria_heading  # noqa: E402
 
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")
 CLOSED = ("completed", "cancelled")
@@ -123,6 +126,17 @@ MARKER_LINE = re.compile(rf"(?:\A|\n)[ \t]{{0,3}}<!--[ \t]*({MARKER.pattern})[ \
 # An HTML comment, to its first `-->` or to the end of the body. Wherever it stands: no Markdown decides it.
 COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 REMOVED = "[comment removed]"
+# A link reference definition to `#`, the `[//]: # (text)` comment idiom, which GitHub does not render; also behind quote
+# and list marks. Its title may run over lines, not over a blank one. Each repetition matches in one way only.
+TITLE = (r'(?:"(?:\\(?:[^\n]|(?=\n))|[^"\\\n]|\n(?![ \t>]*\n))*"'
+         r"|'(?:\\(?:[^\n]|(?=\n))|[^'\\\n]|\n(?![ \t>]*\n))*'"
+         r"|\((?:\\(?:[^\n]|(?=\n))|[^()\\\n]|\n(?![ \t>]*\n))*\))")
+DEFINITION = re.compile(
+    r"^(?P<prefix>(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]))*[ \t]*)"
+    r"\[(?:\\.|[^\[\]\\\n])+\]:[ \t]*"
+    r"""(?:\n[ \t>]*(?=(?:#|<#>)[ \t]*(?:["'(]|$)))?"""       # the `#` on the next line: not a heading that stands there
+    r"(?:#|<#>)(?=\s|\Z)"
+    rf"(?:[ \t]*\n[ \t>]*{TITLE}[ \t]*$|[ \t]*(?:{TITLE})?[^\n]*)", re.MULTILINE)
 # A code fence, also one that opens inside a quote or a list item. Each repetition starts with a character that is not a
 # space, so a prefix matches in one way only: an issue body cannot make the match backtrack for long.
 FENCE = re.compile(r"(?P<prefix> {0,3}(?:>[ ]{0,4}|(?:[-+*]|[0-9]{1,9}[.)])[ ]{1,4})*)(?P<run>`{3,}(?=[^`]*$)|~{3,})")
@@ -137,8 +151,9 @@ def pull_marker(body):
 
 
 def without_comments(body):
-    """The body with each HTML comment, also one in code, replaced by a text that shows the loss."""
-    return COMMENT.sub(REMOVED, body)
+    """The body with each HTML comment, also one in code, replaced by a text that shows the loss; so is each link reference
+    definition to `#`."""
+    return DEFINITION.sub(rf"\g<prefix>{REMOVED}", COMMENT.sub(REMOVED, body))
 
 
 def unquoted(line, depth):
@@ -243,7 +258,7 @@ def split_body(lines):
             depth = len(heading.group(1))
             title = re.sub(r"(?:^|[ \t])#+[ \t]*$", "", heading.group(2).strip()).strip()
             close()
-            if is_criteria_heading(title.lstrip("*_ ")):
+            if is_criteria_heading(title.replace(REMOVED, "").lstrip("*_ ")):
                 level = min(level, depth) if level else depth
             elif level and depth > level:
                 if title:
@@ -258,16 +273,17 @@ def split_body(lines):
         if not line.strip():
             blank = True
             continue
-        item = ITEM.fullmatch(line) if what != "code" else None
-        underline = UNDERLINE.fullmatch(line) if what == "text" and kind == "paragraph" and not blank else None
-        nested = kind == "item" and len(line) - len(line.lstrip(" ")) > indent
+        wide = line.expandtabs(4)       # a tab indents to the next multiple of four
+        item = ITEM.fullmatch(wide) if what != "code" else None
+        underline = UNDERLINE.fullmatch(wide) if what == "text" and kind == "paragraph" and not blank else None
+        nested = kind == "item" and len(wide) - len(wide.lstrip(" ")) > indent
         if underline:
             if (1 if underline.group(1).startswith("=") else 2) <= level:
                 brief.extend([*block, line])
                 block.clear()
                 level = 0
             close()
-        elif what == "text" and RULE.fullmatch(line):
+        elif what == "text" and RULE.fullmatch(wide):
             close()
         elif item and kind == "item" and len(item.group(1)) > indent:
             block.append(unboxed(item.group(2)))
@@ -300,6 +316,11 @@ def label_names(issue):
     return [label["name"] for label in issue.get("labels") or []]
 
 
+def folded_labels(issue):
+    """The label names to compare with: GitHub's label names differ by more than case."""
+    return {name.casefold() for name in label_names(issue)}
+
+
 def state_of(issue):
     """(the issue's state, its status labels when it has more than one of them, else [])."""
     if issue["state"] == "closed":
@@ -307,8 +328,8 @@ def state_of(issue):
         if reason not in CLOSED_AS:
             raise RuntimeError(f"issue #{issue['number']} is closed with the reason {reason!r}, which is not known")
         return CLOSED_AS[reason], []
-    names = label_names(issue)
-    marked = [state for state in STATES if state.label in names and state.label is not None]
+    names = folded_labels(issue)
+    marked = [state for state in STATES if state.label is not None and state.label.casefold() in names]
     if not marked:
         return BY_NAME["Todo"], []
     return marked[-1], [str(state.label) for state in marked] if len(marked) > 1 else []
@@ -319,9 +340,8 @@ def to_task(issue, repo_url):
     state, several = state_of(issue)
     if several:
         note(f"issue #{number} has the status labels {', '.join(several)}: read as {state.name!r}")
-    names = label_names(issue)
     prefix = setting("SWYD_GITHUB_KIND_PREFIX", "kind:")
-    kinds = sorted(name[len(prefix):] for name in names if name.startswith(prefix))
+    kinds = sorted(name[len(prefix):] for name in label_names(issue) if name[:len(prefix)].casefold() == prefix.casefold())
     body, marker = pull_marker(unguard(issue.get("body") or "").replace("\r\n", "\n").replace("\r", "\n"))
     brief, criteria = split_body(fenced(without_comments(body)))
     parent, under = issue.get("parent_issue_url"), f"{repo_url}/issues/".lower()
@@ -338,7 +358,7 @@ def to_task(issue, repo_url):
         "criteria": criteria,
         # Section 2 G5: on a public repository the label must not count. One is refused (`repository`), so it counts here;
         # whoever lifts that refusal (SWYD-98) makes this depend on the repository being private.
-        "plan_approved": setting("SWYD_GITHUB_READY_LABEL", "agent-ready") in names,
+        "plan_approved": setting("SWYD_GITHUB_READY_LABEL", "agent-ready").casefold() in folded_labels(issue),
         "marker": marker,
     }
 
@@ -353,6 +373,8 @@ def repository(project):
     if repo.get("private") is not True:
         raise Refused(f"{project} is a public repository: anyone can open an issue there, and its author can change the text after "
                       "it is approved. Switchyard uses a private repository only, until an approval lapses when the text changes (SWYD-98)")
+    if repo.get("visibility", "private") != "private":
+        raise Refused(f"{project} has the visibility {repo['visibility']!r}, not 'private': Switchyard uses a private repository only (SWYD-98)")
     return f"{API}repos/{project}"
 
 
