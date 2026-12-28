@@ -6,6 +6,7 @@ Run: python3 -m unittest tests.test_switchyard_logs
 """
 import ast
 import contextlib
+import errno
 import glob
 import http.client
 import io
@@ -91,9 +92,31 @@ def capture(call):
     return text.splitlines(), text
 
 
-def stuck_stderr(test):
+class Gated(io.StringIO):
+    """A stream whose writes wait until `gate` is set, then take `delay` seconds."""
+
+    def __init__(self):
+        super().__init__()
+        self.inside, self.gate, self.delay = threading.Event(), threading.Event(), 0.0
+
+    def write(self, text):
+        self.inside.set()
+        self.gate.wait(10)
+        time.sleep(self.delay)
+        return super().write(text)
+
+
+def until(condition):
+    """Whether `condition()` became true within 10 seconds."""
+    deadline = time.monotonic() + 10
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
+def stuck_stderr(test, blocking=True):
     """sys.stderr, until `test` ends, is a full pipe that nobody reads. Returns a function that starts reading it, waits for
-    everything logged so far and returns the lines that were written."""
+    everything logged so far and returns the lines that were written. `blocking` False: its descriptor stays non-blocking."""
     read_fd, write_fd = os.pipe()
     os.set_blocking(write_fd, False)
     filled = 0
@@ -101,7 +124,7 @@ def stuck_stderr(test):
         with contextlib.suppress(BlockingIOError):
             while True:
                 filled += os.write(write_fd, chunk)
-    os.set_blocking(write_fd, True)
+    os.set_blocking(write_fd, blocking)
     stream = os.fdopen(write_fd, "w")
     redirect = contextlib.redirect_stderr(stream)
     redirect.__enter__()
@@ -423,6 +446,104 @@ class Stalled(Reset):
             logs.logger("web").info("back")
         self.assertEqual([x.split(" web ")[1] for x in stream.getvalue().splitlines()],
                          ["2 log line(s) could not be written and were dropped", "back"])
+
+    def fresh_writer(self):
+        patch = mock.patch.object(logs, "_writer", logs._Writer())
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_line_that_finds_no_writer_thread_is_counted(self):
+        self.fresh_writer()
+        stream = io.StringIO()
+        with contextlib.redirect_stderr(stream):
+            with mock.patch.object(logs.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+                logs.logger("web").info("lost")
+            logs.logger("web").info("back")
+        self.assertEqual([x.split(" web ")[1] for x in stream.getvalue().splitlines()],
+                         ["1 log line(s) could not be written and were dropped", "back"])
+
+    def test_a_line_cut_off_by_a_failed_write_is_not_joined_to_the_next(self):
+        self.fresh_writer()
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        real, calls = os.write, []
+
+        def write(fd, data):
+            if fd != write_fd:
+                return real(fd, data)
+            calls.append(data)
+            if len(calls) == 1:
+                return real(fd, data[:10])
+            if len(calls) == 2:
+                raise OSError(errno.ENOSPC, "no space left")
+            return real(fd, data)
+        with os.fdopen(write_fd, "w") as stream, contextlib.redirect_stderr(stream), \
+                mock.patch.object(logs.os, "write", write), mock.patch.object(logs, "WRITE_WAIT_S", 10):
+            logs.logger("web").info("cut")
+            logs.logger("web").info("next")
+        written = os.read(read_fd, 65536).decode().split("\n")
+        self.assertEqual((len(written), len(written[0]), written[-1]), (4, 10, ""), written)
+        self.assertRegex(written[1], LINE)
+        self.assertEqual([x.split(" web ")[1] for x in written[1:3]],
+                         ["1 log line(s) could not be written and were dropped", "next"])
+
+    def test_a_non_blocking_descriptor_is_waited_for_and_loses_nothing(self):
+        self.fresh_writer()
+        lines = stuck_stderr(self, blocking=False)
+        for n in range(3):
+            logs.logger("web").info(f"line {n}")
+        self.assertEqual([x.split(" web ")[1] for x in lines()], [f"line {n}" for n in range(3)])
+
+    def test_a_line_that_a_non_blocking_descriptor_takes_in_parts_is_written_whole(self):
+        self.fresh_writer()
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        real, calls = os.write, []
+
+        def write(fd, data):
+            if fd != write_fd:
+                return real(fd, data)
+            calls.append(data)
+            if len(calls) == 1:
+                return real(fd, data[:10])
+            if len(calls) == 2:
+                raise BlockingIOError(errno.EAGAIN, "would block")
+            return real(fd, data)
+        with os.fdopen(write_fd, "w") as stream, contextlib.redirect_stderr(stream), \
+                mock.patch.object(logs.os, "write", write), mock.patch.object(logs, "WRITE_WAIT_S", 10):
+            logs.logger("web").info("whole")
+        written = os.read(read_fd, 65536).decode()
+        self.assertEqual((len(calls), written.count("\n")), (3, 1), written)
+        self.assertRegex(written.rstrip("\n"), LINE)
+        self.assertTrue(written.endswith(" web whole\n"), written)
+
+    def test_calls_wait_for_their_line_again_once_the_queue_has_run_empty(self):
+        self.fresh_writer()
+        stream = Gated()
+        with contextlib.redirect_stderr(stream):
+            with mock.patch.object(logs, "WRITE_WAIT_S", 0.05):
+                logs.logger("web").info("held")             # waits in vain
+            self.assertTrue(logs._writer.stalled)
+            stream.gate.set()
+            self.assertTrue(until(lambda: not logs._writer.stalled), "still stalled with nothing left to write")
+            stream.delay = 0.2                              # a call that does not wait would return before its line is there
+            with mock.patch.object(logs, "WRITE_WAIT_S", 10):
+                logs.logger("web").info("waited for")
+            self.assertIn(" web waited for\n", stream.getvalue())
+
+    def test_dropped_lines_are_told_of_when_nothing_follows(self):
+        self.fresh_writer()
+        stream = Gated()
+        with contextlib.redirect_stderr(stream), mock.patch.object(logs, "MAX_PENDING", 2), \
+                mock.patch.object(logs, "WRITE_WAIT_S", 0.05):
+            logs.logger("web").info("line 0")
+            self.assertTrue(stream.inside.wait(10))         # the writer holds it: the queue is empty
+            for n in range(1, 6):
+                logs.logger("web").info(f"line {n}")
+            stream.gate.set()                               # nothing is logged from here on
+            self.assertTrue(until(lambda: stream.getvalue().count("\n") == 4), stream.getvalue())
+        self.assertEqual([x.split(" web ")[1] for x in stream.getvalue().splitlines()],
+                         ["line 0", "line 1", "line 2", "3 log line(s) could not be written and were dropped"])
 
 
 class StalledRun(Reset):

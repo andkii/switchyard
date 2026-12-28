@@ -109,9 +109,14 @@ def _format(level, source, context, text):
     return f"{stamp} {level} {source} {context}{text}\n"
 
 
+class _HalfLine(Exception):
+    """A write failed after part of its text was taken: the stream now ends in the middle of a line."""
+
+
 def _emit(stream, text):
     """Write `text` to `stream`, blocking for as long as it takes. A stream with a descriptor is written through the descriptor:
-    a write blocked inside the stream's buffer would hold its lock, and a flush elsewhere (also the one at exit) would hang on it."""
+    a write blocked inside the stream's buffer would hold its lock, and a flush elsewhere (also the one at exit) would hang on it.
+    Raises `_HalfLine` when the descriptor took part of `text` before the write failed."""
     try:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):       # no descriptor (an in-memory stream), or a closed one: write raises then
@@ -119,16 +124,23 @@ def _emit(stream, text):
         stream.flush()
         return
     data = text.encode(getattr(stream, "encoding", None) or "utf-8", "backslashreplace")
-    while data:
-        try:
-            data = data[os.write(fd, data):]
-        except BlockingIOError:             # another process made the terminal non-blocking: wait, so no line is left half written
-            select.select([], [fd], [])
+    size = len(data)
+    try:
+        while data:
+            try:
+                data = data[os.write(fd, data):]
+            except BlockingIOError:         # another process made the terminal non-blocking: wait, so no line is left half written
+                select.select([], [fd], [])
+    except Exception as err:
+        if len(data) < size:
+            raise _HalfLine from err
+        raise
 
 
 class _Writer:
     """The lines on their way to stderr, in order, and the one thread that writes them. A line is dropped when MAX_PENDING
-    wait already or when writing it fails; the next line that can be written is preceded by one that says how many were."""
+    wait already, when there is no writer thread and none can be started, or when writing it fails; the next line that can be
+    written is preceded by one that says how many were."""
 
     def __init__(self):
         self.ready = threading.Condition()      # guards the names below; never held during a write
@@ -137,16 +149,21 @@ class _Writer:
         self.stream: object = None              # the stream the dropped lines were meant for: another one is not told of them
         self.stalled = False                    # a caller waited in vain: none waits until the queue has run empty
         self.thread: threading.Thread | None = None
+        self.cut: object = None                 # the stream that ends in half a line; the writer thread's alone
 
     def put(self, stream, line):
         done = threading.Event()
         with self.ready:
-            if self.thread is None or not self.thread.is_alive():      # also in a forked child, which has no writer
-                thread = threading.Thread(target=self.run, name="log-writer", daemon=True)
-                thread.start()
-                self.thread = thread
             if stream is not self.stream:
                 self.stream, self.overflow = stream, 0
+            if self.thread is None or not self.thread.is_alive():      # also in a forked child, which has no writer
+                thread = threading.Thread(target=self.run, name="log-writer", daemon=True)
+                try:
+                    thread.start()
+                except Exception:       # no thread to be had: counted, not written here, where a stalled stderr would hold the caller
+                    self.overflow += 1
+                    return
+                self.thread = thread
             if len(self.pending) >= MAX_PENDING:
                 self.overflow += 1
                 return
@@ -170,7 +187,7 @@ class _Writer:
                 lost, last = 0, stream
             lost = self.report(stream, lost + gap)
             try:
-                _emit(stream, line)
+                self.emit(stream, line)
             except Exception:                   # closed or gone: nothing to report it to now, so it is counted
                 lost += 1
             else:
@@ -184,12 +201,22 @@ class _Writer:
                     self.stalled = False
                 done.set()                      # under the lock, so a caller that gives up now does not mark a stall
 
-    @staticmethod
-    def report(stream, dropped):
+    def emit(self, stream, text):
+        """`_emit`, after ending the half line a failed write left on `stream`, so that `text` is not joined to it."""
+        if stream is self.cut:
+            _emit(stream, "\n")
+            self.cut = None
+        try:
+            _emit(stream, text)
+        except _HalfLine:
+            self.cut = stream
+            raise
+
+    def report(self, stream, dropped):
         """Say that `dropped` lines are missing; returns the number still to be told of."""
         if dropped:
             try:
-                _emit(stream, _format("WARN", "web", "", f"{dropped} log line(s) could not be written and were dropped"))
+                self.emit(stream, _format("WARN", "web", "", f"{dropped} log line(s) could not be written and were dropped"))
             except Exception:
                 return dropped
         return 0
