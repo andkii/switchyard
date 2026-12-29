@@ -1,6 +1,6 @@
 # Automation: what runs without a click
 
-Status: proposed. Nothing here is built except `auto_dispatch`.
+Status: proposed. Nothing here is built except `auto_dispatch` and `auto_done` (M1, SWYD-109).
 
 ## 1. What the owner asked for
 
@@ -56,9 +56,19 @@ It never passes `--admin`. Whether that is enough when the owner's `gh` login ma
 
 When the observer records a merge into the default branch (`workflow.md` 5D.4), Switchyard does what Mark done does (5D.7). A design's own pull request never counts: the parent of a workflow is done only when the workflow is `ready` (every piece merged).
 
+`auto_done` needs `state_done`; a config that turns it on without one is refused. The scheduler does this at its tick, after the observer (`runs/autodone.py`), and only while it is not paused. The checks are Mark done's: the task is not closed already, the run's branch has a pull request merged into the default branch, read again now, and for a design's piece none that is open. The run read is the one Mark done reads; a task with an active run waits for its end.
+
+**Only merges recorded while the setting was on.** What counts is when the observer recorded the merge, not when it was merged. `state_dir/auto_done.json` holds for each project with the setting on the newest `pr_closed` event there was when the setting was first seen on, at the server's start before the observer looks at anything; only later ones are acted on. The entry stays across restarts and is removed at a start with the setting off, so turning it on moves no older merged task, also across a restart. A missing or malformed file starts again from now. A file that cannot be read is left as it is: the failure is recorded, and nothing is moved until it can be read. A merge recorded while the scheduler was paused is acted on after Resume. A merge that happened before the setting was on and that the observer had not yet recorded counts as recorded while on.
+
+**Once per merge.** The same file holds, per task, the newest merge record that was answered and every pull request answered so far, all the merged ones of a branch. A task the owner reopens is not closed again by any of them, whether this setting or the owner's Mark done closed it. A task that is found closed already, by hand or by the tracker, is answered the same way, with no event and no comment. An answer the file cannot take is held in memory, counts, and is written at a later tick; a restart before then loses it.
+
+**Answers.** A move writes `policy_action {action: "mark done", ref, run_id, reason}` and a ticket comment that says the project's setting did it, not the owner. A check that fails is a refusal: `policy_action {action: "refuse mark done", ...}` and a comment with the reason, once; the task stays for Mark done. A tracker or `gh` failure answers nothing: it is tried again at a later tick, and its event is throttled to one in 5 minutes. When the move was made and only its comment failed, the file keeps the comment and it is posted at a later tick, while the scheduler is not paused and the setting is still on.
+
+**A design's parent** is moved when its newest workflow is `ready`, every piece that is not dropped has a recorded merge into the default branch, at least one of them recorded while the setting was on, and each is read again. `ready` alone is not enough, since it also covers a piece whose run ended `review_ready` and is not merged (`workflow.md` 6.3). While a task has a workflow that is not `stopped` or `failed`, no other merge of the task moves it.
+
 ## 6. What this changes in the rules
 
-`switchyard.md` section 1 and `workflow.md` 5B.3, 5D.7 and 5F.4 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
+`switchyard.md` section 1 and `workflow.md` 5B.3, 5D.7 and 5F.4 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. M1 changes what they say about Done; merging changes with M3. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
 
 ## 7. Risk
 

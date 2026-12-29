@@ -58,7 +58,7 @@ Deployment, monitoring and what sits between them are the direction of the proje
 
 In the order planned:
 
-1. ✅ Unattended dispatch and pilot measures (scheduler, pause, limits, a "Mark done" button that is yours alone).
+1. ✅ Unattended dispatch and pilot measures (scheduler, pause, limits, a "Mark done" button that is yours alone, unless you turn a project's `auto_done` setting on).
 2. 🚧 The design phase with owner review, then child tasks and the flow view: the full path from an idea to reviewed pull requests. The design phase, children, rework and the ready state are built; the flow view is next.
 3. Automation you choose per project: approve, merge and close tasks without a click ([`automation.md`](docs/designs/automation.md)).
 4. An assistant in the dashboard that sets up projects and drives Switchyard for you ([`assistant.md`](docs/designs/assistant.md)).

@@ -280,6 +280,7 @@ class Project(Model):
     state_done: Filled | None = Field(None, title="State after a merge", description="What Mark done sets; with no name there is no button.")
     worktree_setup: list[Annotated[list[NonEmpty], Field(min_length=1)]] = Field([], title="Worktree setup", description="Commands (argument lists) run in a run's worktree, for example an install. They must be repeatable, since a send back, and a design revision or retry, run them again in the same worktree, and so does a restart during this step: use python3 -m venv --clear .venv, not python3 -m venv .venv.")
     auto_dispatch: bool = Field(False, title="Auto dispatch", description="On: the scheduler starts ready, approved tasks without a click.")
+    auto_done: bool = Field(False, title="Auto done", description="On: after a merge into the default branch the scheduler moves the task to the state after a merge, without a click, while it is not paused. Merges recorded before this was on are left alone.")
     default_kind: Annotated[str, Field(pattern=NAME_PATTERN)] = Field(_PROJECT["default_kind"], title="Default kind", description="The pipeline for tasks the tracker does not tag with a kind.",
                                                                                  json_schema_extra=refers_to("pipelines"))
     worktree_dir: Annotated[NonEmpty, AfterValidator(_inside_the_repository)] = Field(_PROJECT["worktree_dir"], title="Worktree directory", description="Relative to the repository.")
@@ -292,6 +293,8 @@ class Project(Model):
     def states_are_consistent(self) -> "Project":
         if self.auto_dispatch and not (self.state_in_progress and self.state_in_review):
             raise ValueError("auto_dispatch needs state_in_progress and state_in_review, or an unattended run is invisible in the tracker")
+        if self.auto_done and self.state_done is None:
+            raise ValueError("auto_done needs state_done, the state a merged task is moved to")
         if self.state_in_progress is not None and self.state_in_progress == self.state_in_review:
             raise ValueError("state_in_progress and state_in_review must be different states")
         if self.state_done is not None and self.state_done in (self.state_in_progress, self.state_in_review):

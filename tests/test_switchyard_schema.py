@@ -341,6 +341,7 @@ class ProjectsAgentsTrackers(unittest.TestCase):
         self.refused(r": state_in_progress and state_in_review must be different states", state_in_progress="Doing", state_in_review="Doing")
         self.refused(r": state_done must differ", state_in_progress="Doing", state_in_review="Review", state_done="Review")
         self.refused(r"\.state_done: must not be empty", state_done="  ")
+        self.refused(r"auto_done needs state_done", auto_done=True)
 
     def test_a_tool_of_the_fixed_forbidden_set_is_refused_with_its_position(self):
         with self.assertRaisesRegex(config.ConfigError, r"^\[agents\.claude\]\.roles\.write\.allow\[1\]: 'Bash' .*fixed forbidden set"):

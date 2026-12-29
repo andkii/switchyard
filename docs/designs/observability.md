@@ -146,6 +146,7 @@ EVENT_KINDS: dict[str, EventKind] = {...}      # the table below
 | `proposal_approved`, `proposal_dismissed` | info | yes | | audit of an owner decision |
 | `task_rearmed` | info | yes | run | the loop guard reads it for as long as the run row exists (`scheduler.py:153`) |
 | `pr_closed` | info | yes | state | the observer and Mark done read it |
+| `policy_action` | info | yes | action, ref, reason | added by SWYD-109: what a project's setting did without a click, or refused to do (`docs/designs/automation.md`) |
 | `run_resumed` | info | yes | stage | added by SWYD-37; the run drawer counts them |
 | `orphan_killed` | warn | no | seq, pid, gone | added by SWYD-38: Switchyard killed a process by itself |
 | `stage_finalised_from_log` | info | no | name, status | added by SWYD-38 |

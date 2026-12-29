@@ -211,6 +211,7 @@ EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
     "source_error": EventKind("error", False, ("source", "error")),
     "scheduler_paused": EventKind("warn", True, ("reason",)),
     "retention": EventKind("info", False, ("run_files", "events")),
+    "policy_action": EventKind("info", True, ("action", "ref", "reason")),       # what a project's setting did without a click (automation.md)
 }
 THROTTLE_S = 300            # Store.failure(throttle=True): one event per key in this many seconds
 THROTTLE_KEYS_MAX = 500     # the throttle's dict drops the entries older than THROTTLE_S when it passes this (entries all inside the window stay)
