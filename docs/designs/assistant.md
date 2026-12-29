@@ -19,6 +19,8 @@ An interactive Claude session inside Switchyard that answers questions, sets up 
 
 Switchyard starts `claude --bg` and the page shows it in the existing terminal. The conversation persists and permission prompts are answered there.
 
+It runs on the owner's subscription, so starting it is refused above the usage ceiling, as the Ask box is now. A new `[assistant] model` setting names its model. It has no turn or time cap, like a session the owner starts by hand.
+
 ### 3.2 How it is started
 
 ```
@@ -29,6 +31,8 @@ claude --bg --restricted --permission-mode manual
        --add-dir <each granted folder> --settings <deny rules>
        --append-system-prompt <prompts/assistant.md> --name switchyard-assistant
 ```
+
+Its working directory is an empty directory of its own, `<state_dir>/assistant`, as the Ask box uses `<state_dir>/ask`. `--restricted` lets it read that directory and the granted folders only. The MCP server is `python -m switchyard --config <the server's config> mcp`, which reads the URL and token from the endpoint file, so no token is on a command line. A1 checks that Claude Code accepts this directory without a trust prompt and that the MCP server finds the running serve.
 
 Probed on Claude Code 2.1.358 on 2026-12-28, in background sessions:
 
@@ -43,6 +47,8 @@ Probed on Claude Code 2.1.358 on 2026-12-28, in background sessions:
 
 So both `--permission-mode manual` and `--tools` are required, and a test reads the argument list for them.
 
+**What a write prompt does not guarantee.** The prompt offers to allow edits for the rest of the session, and Switchyard cannot remove that choice from the terminal. If the owner takes it, later writes in the granted folders are not asked about. `claude --help` states that `--restricted` ignores user, project and local settings files, so an allow rule there does not apply; A1 checks it. The deny rules of `--settings` also cover writes to `.git/`, `.claude/`, `.githooks/` and `.github/workflows/` in every grant, which hold whatever the mode; A1 checks that too.
+
 ### 3.3 No shell, no web (owner's decision, section 7)
 
 A session with a shell runs as the owner. It can read the page's token (`switchyard url`) and call the API as the page, so it could confirm its own proposals. Without `Bash` and web tools it can change things in two ways only: a file write the owner approves at the prompt, and a proposal the owner confirms on the page.
@@ -51,7 +57,7 @@ What this costs: it cannot run tests, `git` or `gh` itself. Code changes are tas
 
 ### 3.4 Folders
 
-The owner grants folders on the page (page only). Switchyard refuses a folder that is, contains, or lies inside the state directory, the configuration directory or `~/.claude`, and refuses the home directory itself. Claude Code must already trust the folder; if not, the page says to run `claude` there once. Switchyard never sets that trust. The deny rules of `--settings` keep `Read` from `.env` files and the other names in the registry below.
+The owner grants folders on the page (page only). Switchyard refuses the home directory itself, and a folder that is, contains, or lies inside one in `REFUSED_FOLDERS`. Claude Code must already trust the folder; if not, the page says to run `claude` there once. Switchyard never sets that trust. The deny rules of `--settings` keep `Read` from the files in `SECRET_FILES`. The documentation calls the effect of a `Read` rule on `Grep` and `Glob` best-effort (<https://code.claude.com/docs/en/permissions>), so A1 probes that neither returns a denied file's contents; if one does, that tool is dropped. A secret kept in a file with another name is readable: grant folders with that in mind.
 
 ```python
 @dataclass(frozen=True)
@@ -59,12 +65,15 @@ class Grant:
     path: str              # resolved, absolute
     granted_at: float
 
-SECRET_FILES: tuple[str, ...]      # patterns turned into Read deny rules for every grant
+REFUSED_FOLDERS = (state_dir, config_dir, "~/.claude", "~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", switchyard_install)
+SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*credentials*.json")     # Read deny rules in every grant
 ```
 
 ### 3.5 Tools, as data
 
-Today `Handler.action_for` is an `if` chain for five actions. It is replaced by a field of the route, so that one entry says what a model may propose:
+Today the actions a model may propose are not in the route table: `post_action` answers them when no route matches, from the `if` chain `Handler.action_for` (five proposable actions, and worktree removal, which is page only). `dispatch` refuses a model on every `only=` route. So those actions move into `ROUTES` with their Origin check, `dispatch` changes to let a model through to a `Proposal`, and worktree removal stays without one.
+
+A route whose path captures a verb (`approve|withdraw|done`, the design actions, a proposal's `approve|dismiss`, a setup step) has one `Proposal` for each verb that a model may propose, and no other verb is open:
 
 ```python
 @dataclass(frozen=True)
@@ -74,10 +83,10 @@ class Proposal:
     summary: str                   # Handler method: what the card shows, built by the server
     pin: str | None = None         # Handler method: what must still be true at Confirm (a head sha, a digest)
 
-Route(..., only=OWNER, proposal=Proposal("approve_task", ...))
+Route(..., only=OWNER, proposals={"approve": Proposal("approve_task", ...), "withdraw": Proposal("withdraw_task", ...)})
 ```
 
-A route with `only=` and no `proposal` stays closed to a model.
+A verb or route with no `Proposal` stays closed to a model. Which setup steps are proposable is written here before A3 is built.
 
 | Proposable | Never proposable |
 |---|---|
@@ -91,7 +100,7 @@ New read tools: a pull request's diff, checks and review text; settings; the eve
 
 ### 3.6 What this changes in the rules
 
-The rule that no agent has a path to push, merge or reach the tracker (`CLAUDE.md`, `workflow.md`) stays for stage agents. For the assistant it becomes: it proposes, and only the owner's click on the page performs. The same holds for approval (`workflow.md` 5F.1). Both documents change in the slice that adds the tool.
+The rule that no agent has a path to push, merge or reach the tracker (`CLAUDE.md`, `workflow.md`) stays for stage agents. For the assistant it becomes: it proposes, and only the owner's click on the page performs. The same holds for approval (`workflow.md` 5F.1). `CLAUDE.md`, `workflow.md` and `switchyard.md` (sections 1 and 9) change in the slice that adds the tool.
 
 ### 3.7 Untrusted text
 
@@ -109,7 +118,7 @@ Proposed: Tailscale Serve, which gives the local port an HTTPS address that only
 - `switchyard url` prints the remote address too.
 - The token stays the login. A device that holds it is the owner: a lost device means a new token (S§9.2).
 
-The computer running Switchyard must be on and awake.
+The computer running Switchyard must be on and awake. R1 also updates `switchyard.md` S§9.2 and D13, which say remote use is `ssh -L` and only the loopback `Host` is accepted.
 
 ## 5. Not known yet
 
@@ -130,7 +139,7 @@ The computer running Switchyard must be on and awake.
 | A2 | `Proposal` in the route table; task, run and design actions | each has a test that a model gets a card and the page's request performs it |
 | A3 | Settings and project setup | on a new install it sets up a project, with cards only |
 | A4 | Tracker and pull request tools, merge | a merge is refused if the head moved after the proposal |
-| A5 | Remove the Ask box | its route, module and prompt are gone |
+| A5 | Remove the Ask box; an existing `[ask]` section is still accepted, ignored and warned about | its route, module and prompt are gone, and a config with `[ask]` still loads |
 
 ## 7. For the owner to decide
 
