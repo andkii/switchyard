@@ -106,7 +106,7 @@ A deeper heading inside the criteria is one criterion. A closed issue with a `st
 
 ## 5. Shared code
 
-The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER`, the criteria-heading test and the marker scrub move to `switchyard/adapters/common.py`, and with H2 the check of a `create_child` or `update_child` request's fields. It has no `DESCRIPTION`, so the setup page does not offer it.
+The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER`, the criteria-heading test and the marker scrub move to `switchyard/adapters/common.py`, and with H2 the check of a `create_child` or `update_child` request's fields.
 
 `DESCRIPTION = {"name": "github", "env": [], "secrets": []}`, so the setup page offers the adapter and asks for no key; its adapter list, project list and state list work as they are. A missing or signed-out `gh` is reported by `doctor`'s `gh`, `gh auth` and `tracker` checks. `doctor`'s tracker hint, the service file's comment and the message of `service install` say that GitHub Issues needs no key, only `gh auth login`.
 

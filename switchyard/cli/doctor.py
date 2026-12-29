@@ -243,7 +243,7 @@ CHECKS: tuple[Check, ...] = (
           needs="codex"),
     Check("credentials", (), False, "enter the values on the Settings page, or set them in the environment of `switchyard serve`",
           test=credentials_status, needs_config=True, applies=lambda c: bool(credentials.declared(c))),
-    Check("tracker", (), True, "GitHub Issues needs no key: install `gh` and run `gh auth login`. Plane: set PLANE_API_KEY, "
+    Check("tracker", (), True, "check the adapter's environment. GitHub Issues needs no key: install `gh` and run `gh auth login`. Plane: set PLANE_API_KEY, "
           "PLANE_BASE_URL and PLANE_WORKSPACE_SLUG (for the service, ~/.config/switchyard/env)", test=trackers_answer, needs_config=True),
     Check("gh repository", (), True, "point a remote of the repository at a host gh knows, or run `gh auth login --hostname <host>` for its host; "
           "if the network is down, run the checks again when it is back", test=gh_reads_repositories, needs_config=True, applies=opens_prs),

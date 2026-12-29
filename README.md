@@ -4,7 +4,7 @@
 
 Switchyard is a local orchestrator and manager with a dashboard on top: it does not only show the work, it starts it, steers it and gates it. Your tracker keeps the tasks; Switchyard connects them to the agents (Claude Code today, Codex next) and to git and your pull requests, so a piece of work can be investigated, designed, planned, implemented, reviewed and handed to you for merging without you leaving one page, and so you can see, at every step, what is happening, what it cost and what is waiting for you.
 
-It runs on your own machine, uses your existing Claude and Codex subscriptions (no API keys; it never reads your logins), and is plain Python with no dependencies. Plane and GitHub Issues are the supported trackers; others can be added with a small adapter.
+It runs on your own machine, uses your existing Claude and Codex subscriptions (no API keys; it never reads your logins), and is plain Python with one dependency (pydantic). Plane and GitHub Issues are the supported trackers; others can be added with a small adapter.
 
 ![The Switchyard dashboard](https://i.imgur.com/ZtuLaQA.png)
 
@@ -140,7 +140,7 @@ An open issue with two or more of these labels reads as the one lowest in the ta
 
 **Approval.** On a private repository the `agent-ready` label approves a task. **On a public repository the label does not approve**, since an issue template can label a stranger's issue: approve the task on the page. The page copies the approval to the label.
 
-**Comments on a public repository are limited**, because anyone can read them: a run's outcome and pull request link, that it waits or is paused, and the step of a design workflow, with no reports, findings, questions, errors, paths or your own texts. The project setting `public_comments = "full"` gives the whole comments; changing it on the page asks you to confirm. The limit covers issue comments only, not the text of pull requests or the comments on them.
+**Comments on a public repository are limited**, because anyone can read them: a run's outcome and pull request link, that it waits or is paused, and the step of a design workflow, with no reports, findings, questions, errors, paths or your own texts. The project setting `public_comments = "full"` gives the whole comments; changing it on the page asks you to confirm. The limit covers issue comments only, not the text of pull requests or the comments on them, nor the issues Switchyard creates: a design's sub-issues and approved follow-ups carry their title, brief and criteria in full.
 
 ## 📚 More
 
