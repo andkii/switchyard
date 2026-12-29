@@ -10,6 +10,7 @@ import os
 import shutil
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -255,6 +256,85 @@ class Terminal(unittest.TestCase):
         c = self.connect(origin=f"http://localhost:{port}")
         self.assertEqual(c.status, 101)
         c.close()
+
+    # Remote access (S§9.2): [server] public_origin adds one Host and one Origin
+    PUBLIC_HOST = "box.tailnet.example"
+
+    def restart_with_public_origin(self, host=PUBLIC_HOST):
+        self.server.shutdown()
+        self.server.server_close()
+        state_dir = os.path.join(self.tmp.name, "state")
+        os.makedirs(state_dir, exist_ok=True)
+        self.start_server(server={"state_dir": state_dir, "public_origin": f"https://{host}"})
+
+    def status_of(self, method, path, host, origin=None, token=TOKEN):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Host": host, web.TOKEN_HEADER: token, **({"Origin": origin} if origin else {})}
+        conn.request(method, path, headers=headers)
+        res = conn.getresponse()
+        res.read()
+        conn.close()
+        return res.status
+
+    def test_the_public_origin_is_accepted_with_the_token_the_terminal_included(self):
+        for host in (self.PUBLIC_HOST, self.PUBLIC_HOST + ":8443"):
+            with self.subTest(host=host):
+                self.restart_with_public_origin(host)
+                origin = f"https://{host}"
+                self.assertEqual(self.status_of("GET", "/", host), 200)
+                self.assertEqual(self.status_of("GET", "/api/state", host, origin), 200)
+                self.assertEqual(self.status_of("POST", "/api/layout/reset", host, origin), 200)      # a route of the page's own
+                self.assertEqual(self.status_of("GET", "/api/state", host, origin, token="wrong-token"), 401)
+                self.assertEqual(self.status_of("GET", "/api/state", f"127.0.0.1:{self.port}"), 200)       # loopback as before
+                c = self.connect(host=host, origin=origin)
+                self.assertEqual(c.status, 101)
+                c.text(TOKEN)
+                c.output_until(b"attached live1")
+                c.close()
+
+    def test_any_other_host_or_origin_is_refused_with_the_public_origin_set_or_not(self):
+        public = f"https://{self.PUBLIC_HOST}"
+        others = ["example.test", self.PUBLIC_HOST + ".example.test", self.PUBLIC_HOST + ":8443", "box", ""]
+
+        def refused(hosts):
+            for host in hosts:
+                with self.subTest(host=host):
+                    self.assertEqual(self.status_of("GET", "/", host), 403)
+                    self.assertEqual(self.status_of("GET", "/api/state", host), 403)
+                    c = Client(self.port, "/api/sessions/live1/term", host=host or "other.test")
+                    self.assertEqual(c.status, 403)
+                    c.close()
+
+        refused(others + [self.PUBLIC_HOST])          # not set: the public host is any other host
+        self.assertEqual(self.status_of("POST", "/api/layout/reset", f"127.0.0.1:{self.port}", public), 403)
+        self.restart_with_public_origin()
+        refused(others)
+        for origin in (f"http://{self.PUBLIC_HOST}", public + ":8443", "https://example.test"):
+            with self.subTest(origin=origin):
+                self.assertEqual(self.status_of("POST", "/api/layout/reset", self.PUBLIC_HOST, origin), 403)
+                c = self.connect(host=self.PUBLIC_HOST, origin=origin)
+                self.assertEqual(c.status, 403)
+                c.close()
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_page_opens_wss_on_an_https_page_and_ws_on_an_http_one(self):
+        script = """
+            const fs = require("fs"), vm = require("vm"), opened = [];
+            for (const [protocol, host] of [["https:", "box.tailnet.example"], ["http:", "127.0.0.1:8790"]]) {
+              vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
+                Terminal: class { loadAddon() {} open() {} onData() {} onBinary() {} onResize() {} },
+                FitAddon: {FitAddon: class { fit() {} }}, TextEncoder: class {},
+                WebSocket: class { constructor(url) { opened.push(url); } },
+                localStorage: {getItem: () => "t"}, document: {getElementById: () => ({})}, window: {addEventListener() {}},
+                location: {protocol, host, pathname: "/term/live1"}});
+            }
+            console.log(JSON.stringify(opened));
+        """
+        page = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "term.js")
+        done = subprocess.run(["node", "-e", script, os.path.abspath(page)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), ["wss://box.tailnet.example/api/sessions/live1/term",
+                                                   "ws://127.0.0.1:8790/api/sessions/live1/term"])
 
     # AC3
     def test_echo_resize_close(self):

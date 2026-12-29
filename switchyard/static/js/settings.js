@@ -2,7 +2,7 @@
 import {api} from "./api.js";
 import {el, empty, fold, openFolds} from "./dom.js";
 import {openDrawer, reloadDrawer} from "./drawer.js";
-import {WORK_KINDS, changeCount, deleteIn, editSetting, isGuarded, keyOfList, leaves, sameJson, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
+import {WORK_KINDS, changeCount, deleteIn, editSetting, isGuarded, keyOfList, leaves, onPage, sameJson, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText, withEntry, withTableEntry, withoutEntry, withoutTableEntry} from "./configmodel.js";
 import {entryHolding, entryOf, entryReady, fieldAt, fileValueOf, newEntryFields, orderOf, referrers, unsetProjectValues, violation, widgetFor} from "./schemamodel.js";
 import {commandList, stringList} from "./listedit.js";
 import {tableList} from "./tablelist.js";
@@ -278,7 +278,8 @@ function configNodes(data) {
   const parts = el("div", {class: "settings-parts"});
   const drawParts = () => {
     counters.length = 0;
-    const all = leaves(merged).filter(([path]) => path[0] !== "server");
+    const all = leaves(merged).filter(([path]) => onPage(path));
+    if (!all.some(([path]) => path[0] === "server")) all.push([["server", "public_origin"], null]);          // offered while nothing sets it
     for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
       if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
     all.push(...unsetRetention(all, data.schema), ...unsetProjectValues(all, data.schema));
@@ -292,7 +293,7 @@ function configNodes(data) {
     refreshCount();
   };
   drawParts();
-  const server = leaves(merged).filter(([path]) => path[0] === "server");
+  const server = leaves(merged).filter(([path]) => !onPage(path));
 
   /** Marks each setting a refused save names (`problems`: [{path, message}] from the server) with what is wrong; a mark goes when the value is edited. Returns how many were found on the page. */
   function markProblems(problems) {

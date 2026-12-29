@@ -106,6 +106,23 @@ class Endpoint(Temp):
         self.assertEqual(endpoint.read(self.state)["url"], f"http://127.0.0.1:{port}")
 
 
+class Url(Temp):
+    def printed(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(cli.main(["url", "--config", self.config]), 0)
+        return out.getvalue().splitlines()
+
+    def test_both_addresses_when_the_public_origin_is_set_and_one_when_not(self):
+        self.write_config()
+        endpoint.write(self.state, "http://127.0.0.1:8790", "t1")
+        self.assertEqual(self.printed(), ["http://127.0.0.1:8790/#t1"])
+        with open(self.config) as f:
+            text = f.read().replace("[server]\n", '[server]\npublic_origin = "https://box.tailnet.example"\n')
+        with open(self.config, "w") as f:
+            f.write(text)
+        self.assertEqual(self.printed(), ["http://127.0.0.1:8790/#t1", "https://box.tailnet.example/#t1"])
+
+
 class McpLocate(Temp):
     def setUp(self):
         super().setUp()

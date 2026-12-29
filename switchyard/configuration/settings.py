@@ -16,6 +16,7 @@ KEYED = {("projects",): "id", ("pipelines", "*", "stages"): "name"}        # lis
 FREE_TOP = {"usage", "limits", "ask", "term", "work", "retention"}                     # free to change without confirmation
 GUARDED_UNDER_FREE = {("usage", "claude_snapshot"), ("work", "review"), ("work", "check")}   # a file the server reads: a path, so guarded; work.review and work.check: the models of the quality gates
 FREE_PROJECT = {"tracker_project", "state_in_progress", "state_in_review", "default_kind"}
+OVERLAY_SERVER = {"public_origin"}          # the only [server] setting the overlay may hold (guarded, as everything under `server` is)
 LIVE_USAGE = ("ceiling_pct", "max_age_s")          # the [usage] settings the usage gate reads: a save applies them to the running server (S§6.1); every other setting applies at a restart
 
 
@@ -44,7 +45,10 @@ def check(overlay):
     if not isinstance(overlay, dict):
         raise ConfigError("the settings overlay must be a JSON object")
     if "server" in overlay:
-        raise ConfigError("`server` is set in the config file only: it holds the state_dir where the overlay is found")
+        server = overlay["server"]
+        if not isinstance(server, dict) or set(server) != OVERLAY_SERVER:
+            raise ConfigError("of `server` only `public_origin` is set on the page: the rest is set in the config file only, "
+                              "since it holds the state_dir where the overlay is found")
 
 
 def key_of(where):
