@@ -1,6 +1,6 @@
 # <img src="docs/assets/logo.png" alt="" height="80" align="absbottom"> Switchyard
 
-**One place to manage the whole engineering lifecycle, from the first question to the merged pull request and on, with coding agents doing the work, you holding the gates, and every step in view.**
+**Hand a task to coding agents and get back a reviewed pull request, on your own machine, with every step in view.**
 
 Switchyard is a local orchestrator and manager with a dashboard on top: it does not only show the work, it starts it, steers it and gates it. Your tracker keeps the tasks; Switchyard connects them to the agents (Claude Code today, Codex next) and to git and your pull requests, so a piece of work can be investigated, designed, planned, implemented, reviewed and handed to you for merging without you leaving one page, and so you can see, at every step, what is happening, what it cost and what is waiting for you.
 
@@ -14,7 +14,7 @@ Coding agents are good at a step of the work and bad at owning all of it. The re
 
 Three rules shape everything:
 
-- **You hold the gates.** You approve work before it runs (in Switchyard; the approval is mirrored to the tracker). You review and merge what comes out. Agents never merge, never push the default branch, never mark a task done, and never touch your tracker or remote directly: Switchyard does the push, the pull request and the comments.
+- **Approve once, and the work runs.** Switchyard gives the agent its own worktree, has fresh agents review the result, pushes the branch, opens the pull request and keeps your tracker up to date. With unattended running on, approved tasks start by themselves.
 - **Everything is observable.** Every run, stage, model, plugin set, usage reading, decision and refusal is recorded and shown on the page. If an agent did it, you can see when, with what, and what it said.
 - **The tracker stays the source of truth.** Switchyard does not replace it. It reads tasks, writes back state, comments and approvals, and creates follow-up tasks you approved.
 
@@ -31,7 +31,7 @@ Where each part of an engineering lifecycle stands. ✅ built is in the reposito
 | 🧩 Plan | An approved design becomes child tasks with dependencies, shown as a flow | ✅ children built, 📐 flow view designed |
 | 🛠️ Implement | An agent works in its own worktree and branch inside a guard; Switchyard pushes the branch and opens the pull request | ✅ built |
 | 👀 Review | Fresh agent sessions review the diff and check each acceptance criterion; you review the pull request | ✅ built |
-| 🔀 Merge | You merge. Switchyard never does | 🔒 by design |
+| 🔀 Merge | You merge the pull request. Merging automatically when tests and reviews pass is a per-project setting in design ([`automation.md`](docs/designs/automation.md)) | 📐 designed |
 | ⏱️ Unattended running | A scheduler starts approved tasks on its own within limits (daily cap, backlog gate, usage ceiling, a pause switch), and measures how well that works | ✅ built |
 | 🔗 Chains | Investigations and designs that propose work can approve it automatically within limits; code-writing work always waits for you | 🗺️ planned |
 | ⚙️ Model and plugins per kind of work | Choose the model, effort and plugins for design, investigation, implementation, review and checks, with an optional rule-based automatic choice | ✅ built |
@@ -50,6 +50,8 @@ Deployment, monitoring and what sits between them are the direction of the proje
 - **Approval and proposals** from the page, mirrored to the tracker, with finished runs waiting in Needs you until you mark them reviewed.
 - **Per-kind settings**: model, effort and plugins for each kind of work, shown per stage in the run detail.
 - **Settings and credentials from the page**, including a guarded-change confirmation for anything that affects what agents may do.
+- **GitHub Issues or Plane** as the tracker; with GitHub, a repository is all you need.
+- **Other devices**: the dashboard on your phone or laptop, on your own network with a short login code, or through Tailscale.
 - **Ask**: ask a question about your tasks, sessions and pull requests in plain language. An MCP server (`claude mcp add switchyard -- switchyard mcp`) gives your own Claude Code the same data; it can propose actions, and nothing happens until you confirm on the page.
 
 ## 🗺️ Roadmap
@@ -58,9 +60,11 @@ In the order planned:
 
 1. ✅ Unattended dispatch and pilot measures (scheduler, pause, limits, a "Mark done" button that is yours alone).
 2. 🚧 The design phase with owner review, then child tasks and the flow view: the full path from an idea to reviewed pull requests. The design phase, children, rework and the ready state are built; the flow view is next.
-3. Chains: approved-by-policy follow-up work for investigations and designs, with depth and usage limits.
-4. Codex as a stage agent next to Claude.
-5. Deployment and monitoring, and the loop that feeds what they find back into the tracker. These need their own design first.
+3. Automation you choose per project: approve, merge and close tasks without a click ([`automation.md`](docs/designs/automation.md)).
+4. An assistant in the dashboard that sets up projects and drives Switchyard for you ([`assistant.md`](docs/designs/assistant.md)).
+5. Chains: approved-by-policy follow-up work for investigations and designs, with depth and usage limits.
+6. Codex as a stage agent next to Claude.
+7. Deployment and monitoring, and the loop that feeds what they find back into the tracker. These need their own design first.
 
 The details, the decisions behind them and the open questions are in [`docs/designs/switchyard.md`](docs/designs/switchyard.md) and [`docs/designs/workflow.md`](docs/designs/workflow.md).
 
