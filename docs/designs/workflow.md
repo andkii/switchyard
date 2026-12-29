@@ -24,7 +24,7 @@ Decided 2026-12-15:
 
 ## 2. Non-goals
 
-- **Merging.** Switchyard never merges a PR, never approves one on GitHub, and never sets Done (S§1).
+- **Merging.** Switchyard never merges a PR, never approves one on GitHub, and sets Done without the owner's click only under the project's setting (S§1, `automation.md`).
 - **Editing.** No editor for designs in the page. Changes come from an agent revision or from the owner's own commits.
 - **Interactive sessions.** No terminal for sessions started interactively in the owner's own terminal. Claude Code cannot attach to them (section 4.1).
 
@@ -244,7 +244,7 @@ class TrackerState:        # one workflow state of one tracker project
 
 ### 5B.3 What Switchyard sets
 
-Switchyard sets only two states, from P2c: when it starts work, and when a run ends (S§7.4; for a `pr` pipeline that is when its PR is open). Their names are per project, in `switchyard.toml`:
+Switchyard sets only two states of its own accord, from P2c: when it starts work, and when a run ends (S§7.4; for a `pr` pipeline that is when its PR is open). A third, `state_done`, it sets after a merge on the owner's Mark done (5D.7), and without a click only under the project's setting `auto_done` (`automation.md` section 5). Their names are per project, in `switchyard.toml`:
 
 ```toml
 [[projects]]
@@ -357,7 +357,7 @@ The scheduler's own filters (loop guard, backlog, daily cap) skip the task or th
 - `state_dir/scheduler.json` holds `{"paused": bool, "reason": str, "crossings_seen": int}`, written with the atomic 0600 writer of the settings. A missing, unreadable or malformed file, or a non-boolean `paused`, means paused. The initial state is paused, so switching `auto_dispatch` on (a guarded change) starts nothing until the owner presses Resume. The state persists across restarts, including after a crash or reboot: an unpaused scheduler resumes unattended starts without anyone present. That is what unattended means; an owner who does not want it leaves it paused or switches `auto_dispatch` off.
 - **A gate crossing pauses it.** Each tick, before dispatching, the observer step looks at `run_audit` events beyond `crossings_seen`; if one has `crossing: true` the scheduler writes `paused: true` with the reason ("run <id> crossed a gate: …") and advances `crossings_seen`. Resume does not rewrite `crossings_seen`, so the same crossing does not pause it again.
 - `POST /api/scheduler {paused}` is the page's only (403 for the MCP header or a cross Origin, 401 and 403 as every POST, 409 while `Server.restarting`); no MCP tool maps to it and it has no pending-action form, so a model cannot start unattended work. It writes the file and an `owner_action`.
-- `/api/state` carries `scheduler`: `{enabled: [project ids], paused, reason, last_tick, last_error, observer_error, waiting: {"<project>/<ref>": {gate, message}}}`. The page shows an Auto lamp in the header (off, paused, running) with Pause or Resume, and on a ready task the reason the scheduler is not starting it.
+- `/api/state` carries `scheduler`: `{enabled: [project ids], paused, reason, last_tick, last_error, observer_error, waiting: {"<project>/<ref>": {gate, message}}}`. `enabled` names the projects with `auto_dispatch` or `auto_done`; the pause holds both. The page shows an Auto lamp in the header (off, paused, running) with Pause or Resume, and on a ready task the reason the scheduler is not starting it.
 - A restart (5C.2) is refused while a run is active (one that waits at the usage gate does not count: docs/designs/usage-limit.md U8), and an unattended scheduler keeps runs active; the refusal text then says "pause auto-dispatch first", and Pause plus waiting for the runs in flight is the way to restart.
 
 ### 5D.4 Reviews awaiting the owner and the PR observer
@@ -392,12 +392,12 @@ The one human decision before an unattended run is the mark that makes a task `r
 
 ### 5D.7 Mark done (the owner's click)
 
-Agents and Switchyard's runs never set a closed state (the law "no Done by agents", 5B.3); after a merge the owner moves the ticket by hand. P3 gives the page a button for it, so that the click is the owner's and nothing else is needed:
+Agents and Switchyard's runs never set a closed state (the law "no Done by agents", 5B.3); Switchyard sets one without a click only under the project's setting `auto_done`, which makes the same checks (`automation.md` section 5). Without it, after a merge the owner moves the ticket by hand. P3 gives the page a button for it, so that the click is the owner's and nothing else is needed:
 
 - A task shows **Mark done** when the observer has written `pr_closed` with `state: MERGED` for its latest run (Switchyard's pull request, or for a design's piece one the owner opened: 5D.4), or, for a design's piece whose latest run has ended (in both, the latest run that was not left out of a merge: 5D.4), for any run of the piece with a merge into the default branch (the branch Mark done then checks again; for a design's piece only a merge into the default branch counts, here and where the page says the piece is merged; a merge of the latest run that was recorded without `base`, from before it was stored, still counts, and Mark done reads the base again), and the task is not already in a `completed` or `cancelled` category.
 - `POST /api/tasks/<project>/<ref>/done` is the page's only (403 for the MCP header or a cross Origin, 401 and 403 as every POST, 409 while restarting); no MCP tool maps to it and it has no pending-action form, so a model cannot reach it. It checks the merge again with `gh pr list --head <branch> --state all` at click time (the stored event can be old) and answers 409 when no PR of the branch is merged, or, for a design's piece, while one of them is open (5D.4).
-- The project names the state in `state_done` (a guarded setting, like `state_in_review`); without it the button is absent. `tracker.set_state` and the adapters keep refusing closed states, except for a request that carries `allow_closed: true`, which only this route sends; an adapter refuses a closed name without it as before.
-- The route comments on the ticket ("Marked done by the owner: PR #n merged"), writes `owner_action {action: "mark done"}` and leaves the run as it was. It is not a gate crossing: the audit looks at runs, and the owner made the move.
+- The project names the state in `state_done` (a guarded setting, like `state_in_review`); without it the button is absent. `tracker.set_state` and the adapters keep refusing closed states, except for a request that carries `allow_closed: true`, which only this route sends, and `auto_done` only under the project's setting; an adapter refuses a closed name without it as before.
+- The route comments on the ticket ("Marked done by the owner: PR #n merged"), writes `owner_action {action: "mark done", ref, pr}` and leaves the run as it was. It is not a gate crossing: the audit looks at runs, and the owner made the move.
 
 ### 5D.8 Not in P3
 
@@ -475,7 +475,7 @@ A chain is a task, the work it proposed, the work those proposed, and so on. Own
 - A project, and optionally a kind, may set `approval = "auto"` (default `"owner"`). Under it Switchyard records the approval itself: an `approvals` row with `by = "policy"` and the rule that applied, a `proposal_approved` event naming the policy, and the tracker mirror, exactly as a click would.
 - `auto` never approves a task whose pipeline output is `pr` (one that writes code) until P3 decides otherwise: a proposal's text comes from a run that read repository content, so an auto-approved chain could otherwise turn text an attacker planted in a file into a code-writing run with no one reading it. It may approve report pipelines (`investigate`, `design`). This is a deliberate narrowing of "an agent never marks work ready": the approval is the owner's standing policy, set in a guarded setting, and each auto-approved child records and shows its originating run and rule.
 - Limits that must exist before `auto` can be switched on, all checked at each approval: `max_chain_depth` (generations from the root task), `max_chain_runs` (runs for the chain) and a daily usage ceiling that is P3's (5D); a chain that reaches one stops and the next proposal waits for the owner. A chain is identified by its root task: children carry it through `parent_ref`.
-- The pause switch of P3 stops auto approval too. Switchyard never merges, never marks a task done and never closes a tracker item, in a chain or outside one: the autonomy law ends at the PR, so a chain ends with PRs and reports for the owner. P3's loop guard and backlog gate apply to every link.
+- The pause switch of P3 stops auto approval too. Switchyard never merges, and marks a task done or closes a tracker item without the owner's click only under the project's setting `auto_done`, in a chain or outside one: the autonomy law ends at the PR, so a chain ends with PRs and reports for the owner. P3's loop guard and backlog gate apply to every link.
 - Not built or specified further here: the limits' defaults and the page's chain view. They are decided with P3, which supplies the scheduler this needs.
 
 ### 5F.5 Not in this section

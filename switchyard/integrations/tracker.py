@@ -201,7 +201,8 @@ def comment(command, project, ref, body, public_body=None):
 def set_state(command, project, ref, state, allow_closed=False):
     """Set a task's state by the tracker's name for it. Refuses a name that is not among the project's states and
     one whose category is closed, so Switchyard cannot send Done or cancelled (S§1), whatever the adapter does.
-    `allow_closed` is sent only by the owner's Mark done route (workflow.md 5D.7)."""
+    `allow_closed` is sent only by the owner's Mark done route (workflow.md 5D.7) and, only under the project's `auto_done` setting, after
+    a merge (docs/designs/automation.md section 5)."""
     states = list_states(command, project)
     named = {s.name: s for s in states}
     if len(named) != len(states):

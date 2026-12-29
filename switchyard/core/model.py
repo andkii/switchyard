@@ -55,6 +55,7 @@ class Project:
     state_done: str | None = None           # the state the owner's Mark done sets after a merge (workflow.md 5D.7); no name, no button
     worktree_setup: tuple[tuple[str, ...], ...] = ()
     auto_dispatch: bool = False
+    auto_done: bool = False                 # after a merge the task is moved to `state_done` without a click (docs/designs/automation.md)
     default_kind: str = "deliver"           # pipeline for tasks the tracker does not tag with a kind
     worktree_dir: str = ".claude/worktrees"  # relative to repo
     branch: str = "agent/{key}-{run8}"       # must contain {run8}: every run, re-runs included, gets a new branch

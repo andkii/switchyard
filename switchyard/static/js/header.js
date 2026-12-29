@@ -68,7 +68,7 @@ export function renderEventCount(st) {
 }
 
 export function renderAuto(st) {
-  // The Auto lamp (workflow.md 5D.3): shown only when a project has auto_dispatch; the button pauses or resumes, and says why it is paused.
+  // The Auto lamp (workflow.md 5D.3): shown only when a project has auto_dispatch or auto_done; the button pauses or resumes, and says why it is paused.
   const button = document.getElementById("auto"), auto = st.scheduler;
   button.hidden = !auto || !auto.enabled.length;
   if (button.hidden) return;
