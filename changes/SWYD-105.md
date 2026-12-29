@@ -1,0 +1,1 @@
+- The setup page offers GitHub Issues as a tracker and asks for no key: the adapter uses the login of `gh`. `doctor`, `service install` and the service file say that GitHub Issues needs `gh auth login` and no key, and the Settings page no longer asks for `env` and `secrets` when no tracker declares any. The README says how to use GitHub Issues as the tracker.

@@ -38,7 +38,7 @@ function projectsButton(tracker) {
     try {
       const r = await api("/api/setup/projects", "POST", {tracker});
       out.className = "note " + (r.ok ? "good" : "bad");
-      out.textContent = r.ok ? (r.projects.length ? "Connected. Projects: " + r.projects.map(p => `${p.name} (${p.id})`).join(", ") : "Connected, and no project is visible to these credentials.")
+      out.textContent = r.ok ? (r.projects.length ? "Connected. Projects: " + r.projects.map(p => `${p.name} (${p.id})`).join(", ") : "Connected, and the tracker shows no project.")
                              : "Failed: " + r.error;
     } catch (err) { out.textContent = err.message; out.className = "note bad"; }
   }}, "Check connection and list projects");

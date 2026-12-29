@@ -26,6 +26,7 @@ if not __package__:     # run or imported as a file: the directory that holds th
 
 from switchyard.adapters.common import MARKER, fields_problem, is_criteria_heading, scrub, scrubbed_criteria  # noqa: E402
 
+DESCRIPTION = {"name": "github", "env": [], "secrets": []}   # for the setup page: `gh` holds the login, so nothing to enter
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")
 CLOSED = ("completed", "cancelled")
 READS = ("states", "list", "fetch", "list_children", "projects")

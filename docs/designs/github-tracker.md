@@ -1,6 +1,6 @@
 # GitHub Issues as a tracker
 
-Status: accepted; slices H1 and H2 (section 9) are built. Tracked as SWYD-96.
+Status: accepted; slices H1, H2 and H3 (section 9) are built, except that H3's browser check on a scratch server has not been run. Tracked as SWYD-96.
 
 ## 1. Problem and scope
 
@@ -106,9 +106,9 @@ A deeper heading inside the criteria is one criterion. A closed issue with a `st
 
 ## 5. Shared code
 
-The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER`, the criteria-heading test and the marker scrub move to `switchyard/adapters/common.py`, and with H2 the check of a `create_child` or `update_child` request's fields. It has no `DESCRIPTION`, so the setup page does not offer it.
+The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER`, the criteria-heading test and the marker scrub move to `switchyard/adapters/common.py`, and with H2 the check of a `create_child` or `update_child` request's fields.
 
-`DESCRIPTION = {"name": "github", "env": [], "secrets": []}`, added in H3: until the write operations exist, the setup page does not offer the adapter. The setup page's adapter list, project list and state list then work as they are. `doctor`'s tracker hint and the service file's comment name Plane only and gain GitHub's `gh auth login`.
+`DESCRIPTION = {"name": "github", "env": [], "secrets": []}`, so the setup page offers the adapter and asks for no key; its adapter list, project list and state list work as they are. A missing or signed-out `gh` is reported by `doctor`'s `gh`, `gh auth` and `tracker` checks. `doctor`'s tracker hint, the service file's comment and the message of `service install` say that GitHub Issues needs no key, only `gh auth login`.
 
 ## 6. Who can do what, on a public repository
 

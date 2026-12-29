@@ -44,6 +44,7 @@ Restart=on-failure
 # The user manager's own PATH usually lacks ~/.local/bin, where claude and switchyard often live.
 Environment={quoted("PATH=" + path_env)}
 {pythonpath}# Tracker adapter variables (Plane: PLANE_API_KEY, PLANE_BASE_URL, PLANE_WORKSPACE_SLUG); keep it mode 0600.
+# GitHub Issues needs none: it uses the login of `gh auth login`.
 EnvironmentFile=-{os.path.expanduser(ENV_FILE)}
 
 [Install]
@@ -72,5 +73,6 @@ def install(config_path, comm_path="/proc/1/comm"):
           "  journalctl --user -u switchyard     # its output, including the URL to open once\n"
           "To keep it running while you are logged out:\n"
           "  loginctl enable-linger\n"
-          f"Tracker variables go in {os.path.expanduser(ENV_FILE)} (KEY=value lines, chmod 600).")
+          f"Tracker variables, if the tracker has any, go in {os.path.expanduser(ENV_FILE)} (KEY=value lines, chmod 600).\n"
+          "GitHub Issues has none: sign in with `gh auth login` as the user who runs the service.")
     return 0
