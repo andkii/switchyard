@@ -301,7 +301,10 @@ class Gates(RunnerBase):
                     except githost.GitHostError:
                         base = githost.rev(project.repo, f"refs/heads/{reuse}")
                     last = self.store.runs_of(project.id, task.ref)
-                    prior = next((r["worktree"] for r in last if r["workflow_id"] == workflow_id and os.path.isdir(r["worktree"])), None)
+                    # only a worktree that is on the design branch: one of before a send-back is on the branch it replaced, and a commit made there
+                    # is not in what is pushed. The order of the runs does not tell them apart, since two can start in one second.
+                    prior = next((r["worktree"] for r in last if r["workflow_id"] == workflow_id and os.path.isdir(r["worktree"])
+                                  and githost.current_branch(r["worktree"]) == reuse), None)
                     worktree = prior or worktree
                 else:
                     base = githost.rev(project.repo, f"origin/{project.default_branch}")

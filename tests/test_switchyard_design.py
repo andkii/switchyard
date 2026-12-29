@@ -1520,6 +1520,26 @@ class Rework(DesignBase):
         self.view(sha=sha)
         return sha
 
+    def test_a_revision_after_a_send_back_commits_on_the_new_design_branch_whichever_design_run_sorts_first(self):
+        wid, _ = self.approved()
+        first = self.r.store.runs_of_workflow(wid)[0]
+        self.publish_design(wid)
+        self.run_change(wid)
+        sent_back = self.reapprove(wid, PLAN)
+        # The runs are listed by the second they started in, then by a random id: the first design run can sort before the send-back's.
+        self.r.store.db.execute("UPDATE runs SET started_at = started_at + 60 WHERE id = ?", (first["id"],))
+        s3 = {"id": "S3", "title": "Third", "brief": "Also.", "criteria": ["c"], "depends_on": []}
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: "# D\n\n```switchyard-plan\n" + json.dumps([*PLAN, s3]) + "\n```\n"}},
+                       "review": {"text": PASS + SCORES}})
+        again = self.flows.request_changes(wid, "Add S3.")
+        self.r.join(again["run_id"], 60)
+        run = self.r.store.run(again["run_id"])
+        self.assertNotEqual(run["worktree"], first["worktree"])
+        sha = self.head(wid)
+        self.assertNotEqual(sha, sent_back)                    # the revision is on the branch the pull request holds
+        self.view(sha=sha)
+        self.assertEqual(self.flows.approve(wid, sha)["entries"], ["S1", "S2", "S3"])
+
     def test_a_reapproval_updates_adds_and_drops_children_and_refuses_a_change_to_one_that_ran(self):
         wid, _ = self.approved()
         self.publish_design(wid)
