@@ -26,13 +26,15 @@ The scheduler records an `approvals` row with `by = "policy"` (the table has the
 - is open in an **unstarted** state, not the backlog, which stays the place for work that waits;
 - has acceptance criteria;
 - has no approval row: a withdrawn task stays withdrawn, and an owner's approval that lapsed stays lapsed. A policy approval that lapsed is recorded again;
-- is not **untrusted**: the adapter says whether a stranger may have written it.
+- is **trusted**: the adapter says so. The default is not, so an adapter that says nothing never gets automatic approval.
 
 ```python
-Task.untrusted: bool = False   # set by the adapter; GitHub: every task of a public repository
+Task.trusted: bool = False   # set by the adapter. GitHub: only in a repository known to be private (rule G5's test)
 ```
 
-A task Switchyard created from a proposal or a design is out of scope here: the owner approved it when it was created, and chains are `workflow.md` 5F.4.
+For Plane, `local` or a custom adapter, "trusted" means only the owner's people can write tasks there; slice M2 says for each adapter whether it sets it.
+
+A task Switchyard created from a proposal or a design is never approved by this setting, also when its own approval failed at creation: it is recognised by the `task_ref` the store holds for proposals and workflow children. Approving those without a click is `workflow.md` 5F.4, which keeps code-writing work with the owner.
 
 ## 4. Merge
 
@@ -40,21 +42,23 @@ After a run ends, Switchyard merges its pull request when all hold:
 
 | Condition | Source |
 |---|---|
-| the outcome is `review_ready`: every verdict passed, the project's tests did not fail | the run |
-| no open finding and no warning that the diff touches hooks, `.claude/` or workflow files | the run's summary |
+| the outcome is `review_ready` and the last verdict has no failing line | the run |
+| a project with `tests` has a `passed` test row for the head commit; no row is not a pass | `test_runs` |
+| the diff touches nothing in `.claude/`, the hooks directory (relative or absolute) or `.github/`, and that check itself ran | a new check: today's warning does not cover workflow files |
+| no open finding | the run's summary |
 | the pull request's head is the commit the reviews saw | `gh pr merge --match-head-commit` |
-| its checks are passing | `gh pr list`, `statusCheckRollup` |
+| its checks are passing, 10 minutes or more after the push, so that late checks have appeared; every check the branch requires is among them | `gh pr view`, `statusCheckRollup` and `mergeStateStatus` `CLEAN` |
 | it is not a design's pull request | the owner's design approval stays |
 
-It never passes `--admin`, so branch protection holds. A repository with no checks qualifies only if the project has `tests` that passed and no check has appeared for 10 minutes. A condition that does not hold leaves the pull request for the owner, with the reason on the run's card. Agents still hold no credential: Switchyard merges.
+It never passes `--admin`. Whether that is enough when the owner's `gh` login may bypass protection is not verified; M3 settles it in a scratch repository before anything merges, and reads the protection itself if it is not. A repository with no checks qualifies only if the project has `tests` that passed and no check has appeared for 10 minutes. A condition that does not hold leaves the pull request for the owner, with the reason on the run's card. Agents still hold no credential: Switchyard merges.
 
 ## 5. Done
 
-When the observer records a merge into the default branch (`workflow.md` 5D.4), Switchyard does what Mark done does (5D.7).
+When the observer records a merge into the default branch (`workflow.md` 5D.4), Switchyard does what Mark done does (5D.7). A design's own pull request never counts: the parent of a workflow is done only when the workflow is `ready` (every piece merged).
 
 ## 6. What this changes in the rules
 
-`switchyard.md` section 1 and `workflow.md` 5B.3 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
+`switchyard.md` section 1 and `workflow.md` 5B.3, 5D.7 and 5F.4 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
 
 ## 7. Risk
 
