@@ -1520,6 +1520,61 @@ class Rework(DesignBase):
         self.view(sha=sha)
         return sha
 
+    def sent_back_design(self):
+        """A workflow whose approved and merged design was sent back and written again: the first design run's worktree is still on the replaced branch."""
+        wid, _ = self.approved()
+        first = self.r.store.runs_of_workflow(wid)[0]
+        self.publish_design(wid)
+        self.run_change(wid)
+        return wid, first, self.reapprove(wid, PLAN)
+
+    def revise_with_a_third_entry(self, wid):
+        """Request changes, adding S3; the revision's run."""
+        s3 = {"id": "S3", "title": "Third", "brief": "Also.", "criteria": ["c"], "depends_on": []}
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: "# D\n\n```switchyard-plan\n" + json.dumps([*PLAN, s3]) + "\n```\n"}},
+                       "review": {"text": PASS + SCORES}})
+        again = self.flows.request_changes(wid, "Add S3.")
+        self.r.join(again["run_id"], 60)
+        return self.r.store.run(again["run_id"])
+
+    def test_a_revision_after_a_send_back_commits_on_the_new_design_branch_whichever_design_run_sorts_first(self):
+        wid, first, sent_back = self.sent_back_design()
+        # The runs are listed by the second they started in, then by a random id: the first design run can sort before the send-back's.
+        self.r.store.db.execute("UPDATE runs SET started_at = started_at + 60 WHERE id = ?", (first["id"],))
+        run = self.revise_with_a_third_entry(wid)
+        self.assertNotEqual(run["worktree"], first["worktree"])
+        sha = self.head(wid)
+        self.assertNotEqual(sha, sent_back)                    # the revision is on the branch the pull request holds
+        self.view(sha=sha)
+        self.assertEqual(self.flows.approve(wid, sha)["entries"], ["S1", "S2", "S3"])
+
+    def test_a_revision_makes_a_worktree_on_the_design_branch_when_only_replaced_branches_have_one(self):
+        wid, first, sent_back = self.sent_back_design()
+        branch = self.state(wid)["design_branch"]
+        earlier = self.r.store.runs_of_workflow(wid)
+        on_branch = next(r for r in earlier if not r["plan_id"] and r["branch"] == branch)
+        self.assertIn("removed", self.r.remove_worktree(on_branch["id"]))
+        self.assertTrue(os.path.isdir(first["worktree"]))
+        run = self.revise_with_a_third_entry(wid)
+        self.assertNotIn(run["worktree"], [r["worktree"] for r in earlier])
+        self.assertEqual(githost.current_branch(run["worktree"]), branch)
+        self.assertNotEqual(self.head(wid), sent_back)
+
+    def test_a_revision_never_takes_a_leftover_directory_that_git_answers_for_with_the_main_checkout(self):
+        wid = self.start()["workflow_id"]
+        earlier = self.r.store.runs_of_workflow(wid)[0]
+        branch = self.state(wid)["design_branch"]
+        repo = self.r.config.projects[0].repo
+        self.assertIn("removed", self.r.remove_worktree(earlier["id"]))
+        os.makedirs(earlier["worktree"])                                        # a leftover directory, not a worktree
+        githost.git(repo, "checkout", "-q", branch)                             # the owner is on the design branch
+        with open(os.path.join(repo, "mine.txt"), "w") as f:
+            f.write("unsaved")
+        githost.git(repo, "add", "mine.txt")
+        run = self.flows.request_changes(wid, "Again.")
+        self.r.join(run["run_id"], 60)                  # git refuses a second checkout of the branch, so the run fails: nothing is reset
+        self.assertTrue(os.path.exists(os.path.join(repo, "mine.txt")), "the main checkout was reset")
+
     def test_a_reapproval_updates_adds_and_drops_children_and_refuses_a_change_to_one_that_ran(self):
         wid, _ = self.approved()
         self.publish_design(wid)

@@ -583,7 +583,7 @@ Notes:
 - **Switchyard's own comments.** Switchyard posts with the owner's `gh` login, so each of its comments (reviews, scores, transition records) begins with the line `<!-- switchyard -->` and the visible prefix `Switchyard:`. Comments with that first line never count toward Request changes' one-comment gate, and never go into `{owner_comments}`.
 - **New outcome.** S§6.5 gains the outcome `design_change`, with precedence after `failed`. An implement-stage prompt may end with the heading `## Design change needed`. Its text is posted to the ticket and the design PR.
 - **Revision runs.**
-  - While the design PR is open, a revision reuses its branch and worktree, unlike S§7.1's new branch per run, so the PR keeps one history.
+  - While the design PR is open, a revision reuses its branch and worktree, unlike S§7.1's new branch per run, so the PR keeps one history. The worktree it reuses is one of a design run that is on that branch, never one of a branch a send-back replaced; when there is none, one is made on the branch.
   - Once the PR is merged (a send-back from `rework`), the revision runs on a new branch from `origin/<default_branch>` and opens a new draft PR. `design_branch` and `design_pr` then name the new ones, and the `transitions` row names the old PR.
   - The author prompt gets `{owner_comments}`: the PR's review and issue comments since the last revision, without Switchyard's own, fetched with `gh api`.
 

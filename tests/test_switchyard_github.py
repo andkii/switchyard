@@ -34,7 +34,7 @@ method = argv[argv.index("--method") + 1] if "--method" in argv else "GET"
 if method != "GET":
     sent = json.loads(sys.stdin.read()) if "--input" in argv else None
     with open(os.path.join(here, "writes.log"), "a") as log:
-        log.write(json.dumps([method, argv[-1], sent, time.time()]) + "\\n")
+        log.write(json.dumps([method, argv[-1], sent, time.monotonic()]) + "\\n")     # the adapter's clock: the wall clock can step
 with open(os.path.join(here, "fixtures.json")) as f:
     key = argv[-1] if method == "GET" else method + " " + argv[-1]
     fixtures = json.load(f)
