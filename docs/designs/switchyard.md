@@ -143,6 +143,7 @@ author = "claude"
 worktree_setup = []               # argv lists run in a run's worktree, e.g. [["npm", "ci"]]; they must be repeatable (7.1, step 4)
 auto_dispatch = false             # true: the scheduler pulls ready + approved tasks without a click
 default_kind = "deliver"          # pipeline for tasks the tracker does not tag with a kind
+public_comments = "limited"       # or "full": what ticket comments say on a public GitHub repository (github-tracker.md section 6)
 worktree_dir = ".claude/worktrees" # relative to repo
 branch = "agent/{key}-{run8}"      # placeholders {key}, {run8}; must contain {run8} so every run gets a new branch
 extra_allow = { write = [], read = [] }   # project tools added to the agent's role lists, e.g. ["Bash(npm test)"]; see section 10
@@ -220,6 +221,7 @@ class Project:
     worktree_setup: tuple[tuple[str, ...], ...] = ()
     auto_dispatch: bool = False
     default_kind: str = "deliver"
+    public_comments: Literal["limited", "full"] = "limited"
     worktree_dir: str = ".claude/worktrees"
     branch: str = "agent/{key}-{run8}"
     extra_allow: dict[Role, tuple[str, ...]] = field(default_factory=dict)
@@ -298,7 +300,7 @@ One executable per tracker. It reads one JSON object on stdin and writes one JSO
 |---|---|---|
 | `list` | `project`, `states` (non-empty list of `ready` \| `in_progress` \| `in_review`, mapped by the adapter) | `{"tasks": {<state>: [Task, ...]}}`, one entry per requested state (tasks without `brief` and `criteria` if the tracker makes them expensive) |
 | `fetch` | `project`, `ref` | `Task` |
-| `comment` | `project`, `ref`, `body` (plain text; an adapter may render it) | `{}` |
+| `comment` | `project`, `ref`, `body` (plain text; an adapter may render it), optionally `public_body`: posted instead of `body` where anyone can read the task (`github-tracker.md` section 6) | `{}` |
 | `set_state` | `project`, `ref`, `state` (`in_progress` \| `in_review`) | `{}` |
 | `projects` (P2m-3) | none | `{"projects": [{"id", "name"}]}`: the tracker projects the credentials can see |
 

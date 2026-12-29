@@ -9,7 +9,7 @@ Ops: `states`, `list` (by state category), `fetch`, `list_children`, `projects`,
 Environment (optional, defaults in brackets): SWYD_GITHUB_READY_LABEL [agent-ready], SWYD_GITHUB_KIND_PREFIX [kind:].
 
 The request's `project` is `owner/name` and its `ref` an issue number. On a repository that is not private the ready
-label does not make a task ready (section 2 G5). A task with two or more kind labels gets `kind` = the names joined by
+label does not make a task ready (section 2 G5), and a `comment` with a `public_body` posts that instead of `body`. A task with two or more kind labels gets `kind` = the names joined by
 ",", which names no pipeline, so Switchyard refuses it.
 """
 import json
@@ -34,6 +34,7 @@ WRITE_GAP = 1.0                              # seconds between two writes of one
 LABEL_COLOR = "ededed"                       # of a label the adapter creates
 BODY_LIMIT = 65536                           # characters of an issue's or a comment's body; GitHub refuses a longer one
 SHORTENED = f"*Switchyard shortened this text: it was over GitHub's limit of {BODY_LIMIT} characters.*"
+LEFT_OUT = "*[…] Switchyard left out the middle of this text.*"          # stands where a comment was cut
 API = "https://api.github.com/"
 PROJECT = re.compile(r"[A-Za-z0-9_-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+")
 REF = re.compile(r"[0-9]+")
@@ -220,9 +221,14 @@ HTML_BLOCKS = tuple((re.compile(opens, re.IGNORECASE), re.compile(closes, re.IGN
 BLANK_LINE = re.compile(r"\A[ \t>]*\Z")
 
 
-def fenced(text, html=False):
+ORDERED = re.compile(r"([0-9]{1,9})[.)]")
+
+
+def fenced(text, html=False, interrupting=False):
     """The lines of a Markdown text as [(what, line)]: `what` is "open" for the line that opens a code fence, "code" for a
-    line inside one, else "text". With `html`, a line of an HTML block is "html", and no fence opens there."""
+    line inside one, else "text". With `html`, a line of an HTML block is "html", and no fence opens there. With
+    `interrupting`, none opens after an ordered list mark other than 1 under a line that is not blank: there the mark may be
+    paragraph text, since only a list that starts at 1 interrupts a paragraph."""
     out: list[tuple[str, str]] = []
     block = None         # what ends the HTML block that is open
     fence: tuple[str, int, int] | None = None      # the run that opened it, its quote depth, its list item's column
@@ -254,6 +260,8 @@ def fenced(text, html=False):
                     block = None
         if what == "text":
             opening = FENCE.match(line)
+            if opening and interrupting and not blank and any(int(n) != 1 for n in ORDERED.findall(opening.group("prefix"))):
+                opening = None
             if opening:
                 depth, column = fence_place(opening.group("prefix"), listed)
                 fence = (opening.group("run"), depth, column)
@@ -374,6 +382,17 @@ def unhide(text):
     return text.replace("<\u200b!--", "<!--").replace("]\u200b:", "]:")
 
 
+def unboxable(criterion):
+    """A criterion as it is written: one that begins like a task-list box gets a zero-width space before it, so that reading
+    the body does not take it off as one."""
+    return f"\u200b{criterion}" if BOX.match(criterion) else criterion
+
+
+def reboxed(criterion):
+    """Without the zero-width space `unboxable` wrote."""
+    return criterion[1:] if criterion.startswith("\u200b") and BOX.match(criterion, 1) else criterion
+
+
 def label_names(issue):
     return [label["name"] for label in issue.get("labels") or []]
 
@@ -417,7 +436,7 @@ def to_task(issue, repo_url, private):
         "parent_ref": parent.rsplit("/", 1)[-1] if parent and parent.lower().startswith(under) else None,
         "kind": ",".join(kinds) or None,      # two or more kinds: a name no pipeline has
         "brief": unhide(brief),
-        "criteria": [unhide(criterion) for criterion in criteria],
+        "criteria": [reboxed(unhide(criterion)) for criterion in criteria],
         # Section 2 G5: on a public repository the label does not count, since a template can label a stranger's issue
         "plan_approved": private and ready_label().casefold() in folded_labels(issue),
         "marker": marker,
@@ -582,12 +601,39 @@ def guarded(line, pieces, links, definition, whole=""):
     return AT.sub(lambda found: "@" if keep[found.start()] else "@\u200b", line)
 
 
+ANGLE = re.compile(r"(`+)|<(?=[A-Za-z!/?])|\]\(")          # a backtick run, or what may open a tag, an autolink or a destination
+
+
+def backtick_in_angle(text):
+    """Whether a backtick of a paragraph may stand inside an HTML tag, an autolink or a link's destination or title, where it
+    opens no code span. Read from the left, as whichever starts first holds the other. When unsure, True."""
+    at, last = 0, text.rfind("`")
+    while found := ANGLE.search(text, at):
+        at = found.end()
+        if found[1]:          # skip the code span it opens, if it opens one
+            closing = re.compile(rf"(?<!`){found[1]}(?!`)").search(text, at)
+            at = closing.end() if closing else at
+            continue
+        end = text.find(")" if found[0] == "](" else ">", at)
+        if end < 0:
+            continue
+        inside = text[found.start():end]
+        # a quoted value left open, an HTML comment or the like may hold the `>` or `)` found, and so end further on
+        cut_short = inside.count('"') % 2 or inside.count("'") % 2 or inside.startswith(("<!", "<?"))
+        if "`" in inside or (last > end and cut_short):
+            return True
+        at = end + 1
+    return False
+
+
 def quiet(text):
     """Markdown with a zero-width space after each `@` outside code spans, fences, addresses and link destinations, so that
     GitHub notifies nobody. A span may run over lines, and which backticks pair is then not decided here: in a paragraph with
-    a backtick that has no partner on its own line, or with an escaped one, every `@` outside an address gets the space. A
-    line with a `|` gets it after every `@` (`guarded`). In what may be an HTML block no code and no link is read, and a line
-    is left as code only when it is code both with and without the HTML blocks."""
+    a backtick that has no partner on its own line, with an escaped one, or with one that may stand in a tag or an address
+    (`backtick_in_angle`), every `@` outside an address gets the space. A line with a `|` gets it after every `@`
+    (`guarded`). In what may be an HTML block no code and no link is read. A line is left as code only when it is code in
+    every reading of `fenced`: with and without the HTML blocks, and with and without the fences an ordered list mark may
+    not open."""
     # `fenced` reads "\n" line ends only: a "\r" left on a closing fence would keep it open, and the `@` after it would notify
     text = unguard(text).replace("\r\n", "\n").replace("\r", "\n")
     whole = folded(text)
@@ -596,7 +642,7 @@ def quiet(text):
 
     def flush():
         lines = [in_code(line) for line in paragraph]
-        sure = None not in lines and not any("\\`" in line for line in paragraph)
+        sure = None not in lines and not any("\\`" in line for line in paragraph) and not backtick_in_angle("\n".join(paragraph))
         defining = True          # a definition cannot interrupt a paragraph, so only lines that open this one are definitions
         for line, pieces in zip(paragraph, lines):
             definition = REFERENCE.fullmatch(line) if defining else None
@@ -604,13 +650,14 @@ def quiet(text):
             out.append(guarded(line, pieces if sure else None, sure, definition, whole))
         paragraph.clear()
 
-    for (what, line), (seen, _) in zip(fenced(text), fenced(text, html=True)):
-        if what == seen == "text" and line.strip():
+    readings = [fenced(text, html, interrupting) for html in (False, True) for interrupting in (False, True)]
+    for read in zip(*readings):
+        line, seen = read[0][1], {what for what, _ in read}
+        if seen == {"text"} and line.strip():
             paragraph.append(line)
         else:
             flush()
-            code = what in ("open", "code") and seen in ("open", "code")
-            out.append(line if code else guarded(line, None, False, None))
+            out.append(line if seen <= {"open", "code"} else guarded(line, None, False, None))
     flush()
     return "\n".join(out)
 
@@ -644,15 +691,32 @@ def longest(size, build):
     return build(low)
 
 
+def closed(text):
+    """`text` with the code fence it leaves open closed, so that what follows it is not read as code."""
+    if fenced(f"{text}\n\n## end")[-1][0] != "code":
+        return text
+    opened = [line for what, line in fenced(text) if what == "open"][-1]
+    opening = FENCE.match(opened)
+    assert opening          # `fenced` calls a line "open" only when this matches it
+    return text + "\n" + opening.group("run")
+
+
 def comment_body(text):
-    """A comment as it is written: notifying nobody, and cut at its end when GitHub would refuse its length. The note of the
-    cut comes first, where nothing left open by the cut can hide it."""
+    """A comment as it is written: notifying nobody, and with its middle cut out when GitHub would refuse its length, so that
+    its end, where the errors and warnings are, stays. The note of the cut comes first."""
     whole = quiet(text)
     if len(whole) <= BODY_LIMIT:
         return whole
     note(f"a comment of {len(whole)} characters is shortened to {BODY_LIMIT}")
-    # the text is cut before it is quieted: a cut can leave a code span open, and its `@` would then notify
-    return longest(min(len(text), BODY_LIMIT), lambda size: f"{SHORTENED}\n\n{quiet(text[:size])}")
+
+    def shortened(size):
+        head = size // 2
+        # no fence or HTML comment that the first part leaves open may take in the end
+        start = closed(text[:head].replace("<!--", "<\u200b!--"))
+        # the parts are joined before they are quieted: a cut can leave a code span or a fence open, and its `@` would notify
+        return f"{SHORTENED}\n\n" + quiet(f"{start}\n\n{LEFT_OUT}\n\n{text[len(text) - (size - head):]}")
+
+    return longest(min(len(text), BODY_LIMIT), shortened)
 
 
 def child_body(brief, criteria, marker):
@@ -688,17 +752,12 @@ def written_body(brief, listed, marker, cut=False):
         if heading and is_criteria_heading(heading_title(heading).lstrip("*_ ")):
             line = "\\" + line.lstrip(" ")
         lines.append(line)
-    text = "\n".join(lines).strip("\n")
-    if fenced(f"{text}\n\n## end")[-1][0] == "code":
-        opened = [line for what, line in fenced(text) if what == "open"][-1]
-        opening = FENCE.match(opened)
-        assert opening          # `fenced` calls a line "open" only when this matches it
-        text += "\n" + opening.group("run")
+    text = closed("\n".join(lines).strip("\n"))
     parts = [text] if text else []
     if cut:
         parts.append(SHORTENED)
     if listed:
-        parts.append("## Acceptance criteria\n\n" + "\n".join(f"{n}. {criterion}" for n, criterion in enumerate(listed, 1)))
+        parts.append("## Acceptance criteria\n\n" + "\n".join(f"{n}. {unboxable(criterion)}" for n, criterion in enumerate(listed, 1)))
     body = undefined(quiet("\n\n".join(parts)).replace("<!--", "<\u200b!--"))
     return "\n\n".join([*([body] if body else []), f"<!-- {marker} -->"])
 
@@ -809,6 +868,8 @@ def check_write(op, req):
     """Refuse a write request whose fields are wrong, before any call."""
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
+    if op == "comment" and not isinstance(req.get("public_body", ""), str):
+        raise Refused("comment: public_body must be a string")
     if op == "mark_ready" and not isinstance(req.get("ready"), bool):
         raise Refused("mark_ready: ready must be true or false")
     if op in ("create_child", "update_child"):
@@ -823,7 +884,7 @@ def check_write(op, req):
             raise Refused(f"set_state: {name!r} is a {BY_NAME[name].category} state; Switchyard never closes a task")
 
 
-def write(op, req, repo_url):
+def write(op, req, repo_url, private):
     project, ref = req["project"], req.get("ref")
     if op == "create_child":
         return create_child(req, repo_url)
@@ -835,7 +896,9 @@ def write(op, req, repo_url):
         mark_ready(project, ref, req["ready"], repo_url)
     else:
         one_issue(project, ref, repo_url)          # not a pull request, and not moved
-        call(f"repos/{project}/issues/{ref}/comments", "POST", {"body": comment_body(req["body"])})
+        # only a repository that is known to be private gets the whole text when the request has a shorter one
+        body = req["body"] if private else req.get("public_body", req["body"])
+        call(f"repos/{project}/issues/{ref}/comments", "POST", {"body": comment_body(body)})
     return {}
 
 
@@ -867,7 +930,7 @@ def handle(req):
     if op == "states":
         return {"states": listed_states()}
     if op in WRITES:
-        return write(op, req, repo_url)
+        return write(op, req, repo_url, private)
     issue = one_issue(project, ref, repo_url)
     if op == "fetch":
         return to_task(issue, repo_url, private)

@@ -92,7 +92,7 @@ class GuardMarks(unittest.TestCase):
     PATHS = [("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"), ("ask", "model"),
              ("term", "max_open"), ("work", "design", "model"), ("work", "review", "model"), ("work", "check", "effort"), ("work", "fix", "plugins", "a@b"),
              ("projects", "a", "repo"), ("projects", "a", "tracker_project"), ("projects", "a", "state_in_progress"), ("projects", "a", "state_in_review"),
-             ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a"), ("agents", "claude", "command"),
+             ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a", "public_comments"), ("projects", "a"), ("agents", "claude", "command"),
              ("pipelines", "deliver", "output"), ("pipelines", "deliver", "stages", "author", "caps", "turns"), ("trackers", "plane", "command"),
              ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port"), ("retention", "log_max_mb")]
 
@@ -136,7 +136,8 @@ class UnsetProjectValues(unittest.TestCase):
                       "console.log(JSON.stringify({offered, draft}));")
             out = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, json.dumps(schema.json_schema()), json.dumps(raw)],
                                             capture_output=True, text=True, check=True).stdout)
-            for key in ("auto_dispatch", "default_kind", "author", "worktree_setup", "tests.command", "tests.sandbox", "state_in_progress", "state_in_review"):
+            for key in ("auto_dispatch", "default_kind", "author", "worktree_setup", "tests.command", "tests.sandbox", "state_in_progress", "state_in_review",
+                        "public_comments"):
                 self.assertIn(f"projects.ex.{key}", out["offered"])
             for key in ("id", "repo", "tracker", "tests.kind"):          # set already, or with one possible value
                 self.assertNotIn(f"projects.ex.{key}", out["offered"])

@@ -306,14 +306,24 @@ def push_branch(repo, branch, default_branch):
 # punctuation between may be a colon, Markdown's, HTML tags, HTML comments or character references, and the `#` may be written
 # as a reference. Matching more than GitHub closes costs only a character nobody sees; the names are bounded as GitHub's are,
 # a tag holds no `<` and a comment no `<!--` (`not_closing` hides one that does), so a long body cannot make the match slow.
+_KEYWORD = (r"(?<![A-Za-z])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z])(?:</?[A-Za-z][^<>]*>"
+            r"|<!---?>|<!--(?:[^<-]|<(?!!--)|-(?!->))*-->"
+            r"|&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});"
+            r"|[\s:*_~`\[(<])*")
+# A link destination that may be an issue or a pull request: an address on GitHub, or a relative one.
+_DESTINATION = (r"(?=(?:(?:https?:)?//(?:www\.)?github\.com/[\w.-]{1,39}/[\w.-]{1,100}/|(?![a-z][a-z0-9+.-]*:|//)[^\s()<>\"']*?)"
+                r"(?:issues|pull)/\d)")
+# What may stand between a keyword and the destination of its link: a link's text and `(`, or an HTML link up to its `href`.
+_LINK = r"(?:\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\]\([ \t\n]*<?|<a\s[^<>]*?href\s*=\s*[\"']?)"
 CLOSING = re.compile(
-    r"(?<![A-Za-z])((?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z])(?:</?[A-Za-z][^<>]*>"
-    r"|<!---?>|<!--(?:[^<-]|<(?!!--)|-(?!->))*-->"
-    r"|&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});"
-    r"|[\s:*_~`\[(<])*)"
-    r"(?=(?:(?:[\w.-]{1,39}/[\w.-]{1,100})?(?:#|&#0{0,5}35;|&#[xX]0{0,4}23;|&num;)|GH-)\d"
+    rf"{_KEYWORD}(?=(?:(?:[\w.-]{{1,39}}/[\w.-]{{1,100}})?(?:#|&#0{{0,5}}35;|&#[xX]0{{0,4}}23;|&num;)|GH-)\d"
     r"|https?://(?:www\.)?github\.com/[\w.-]{1,39}/[\w.-]{1,100}/(?:issues|pull)/\d)",
     re.IGNORECASE)
+# A link after a keyword, up to its destination: found apart from `CLOSING`, since the link's text may be a reference too.
+LINKED = re.compile(rf"{_KEYWORD}{_LINK}{_DESTINATION}", re.IGNORECASE)
+# A reference link after a keyword, `[text][label]`, `[label][]` or `[label]`, and a definition with an issue's destination.
+REFERRED = re.compile(rf"{_KEYWORD}\[(?P<text>(?:[^\[\]\\]|\\.)*)\](?:\[(?P<label>(?:[^\[\]\\]|\\.)*)\])?(?!\()", re.IGNORECASE)
+DEFINED = re.compile(rf"^[ \t>]*(?:[-+*][ \t]+)?\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:[ \t]*\n?[ \t]*<?{_DESTINATION}", re.IGNORECASE | re.MULTILINE)
 
 
 def unnested(text):
@@ -334,9 +344,18 @@ def unnested(text):
 def not_closing(text):
     """`text` with a zero-width space between a closing keyword and its issue reference, so that a merge closes no issue: a
     pull request's title and body carry model text, and Switchyard never closes a task (docs/designs/github-tracker.md
-    section 3)."""
-    cuts = [0, *(found.end() for found in CLOSING.finditer(unnested(text))), len(text)]
-    return "\u200b".join(text[start:end] for start, end in zip(cuts, cuts[1:]))
+    section 3). In a link after a keyword the space goes into the destination, so that it names no issue."""
+    seen = unnested(text)
+    cuts = {found.end() for pattern in (CLOSING, LINKED) for found in pattern.finditer(seen)}
+    labels = {_label(found["label"] or found["text"]) for found in REFERRED.finditer(seen)}
+    cuts.update(found.end() for found in DEFINED.finditer(seen) if _label(found["label"]) in labels)
+    ends = [0, *sorted(cuts), len(text)]
+    return "\u200b".join(text[start:end] for start, end in zip(ends, ends[1:]))
+
+
+def _label(text):
+    """A link label as it is matched: without regard to case or the amount of space."""
+    return " ".join(text.split()).casefold()
 
 
 def create_pr(repo, branch, base, title, body, command="gh", draft=False):

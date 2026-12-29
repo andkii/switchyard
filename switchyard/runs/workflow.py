@@ -130,15 +130,17 @@ class Workflows:
     def project_of(self, row):
         return self.runner.projects[row["project"]]
 
-    def record(self, row, text, run_id=None):
-        """Every owner transition is posted to the design PR and to the ticket (6.3, Records). A failure to post is an event."""
+    def record(self, row, step, text, run_id=None):
+        """Every owner transition is posted to the design PR and to the ticket (6.3, Records). A failure to post is an event.
+        `step` names the transition with no free text: it is all a ticket anyone can read says (github-tracker.md section 6)."""
         project = self.project_of(row)
         if row["design_pr"]:
             try:
                 githost.pr_comment(project.repo, row["design_pr"], text, command=self.runner.gh)
             except githost.GitHostError as err:
                 self.git_failed(row["id"], "workflow record on the pr", err, run_id)
-        self.runner.tracker_step(project, run_id, "workflow record", tracker.comment, row["task_ref"], f"Switchyard: {text}")
+        self.runner.tracker_step(project, run_id, "workflow record", tracker.comment, row["task_ref"], f"Switchyard: {text}",
+                                 project.public_text(f"Switchyard: {step}."))
 
     def comments_since_last_revision(self, row, current=False, view=None):
         """The owner's comments on the design PR since the last revision started (Switchyard's own never count), oldest first.
@@ -280,7 +282,8 @@ class Workflows:
             except StoreError as err:
                 self.not_moved("request changes", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
-            self.record(self.get(workflow_id), f"changes requested (revision {row['revisions'] + 1}): {text or 'see the pull request comments'}")
+            self.record(self.get(workflow_id), "changes requested",
+                        f"changes requested (revision {row['revisions'] + 1}): {text or 'see the pull request comments'}")
             return self.launch(workflow_id, skip_approval=True)
 
     def approve(self, workflow_id, head_sha):
@@ -310,7 +313,8 @@ class Workflows:
             except StoreError as err:
                 self.not_moved("approve", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
-            self.record(self.get(workflow_id), f"design approved at {head_sha[:8]}: {len(entries)} plan entries ({', '.join(e.id for e in entries)})")
+            self.record(self.get(workflow_id), "design approved",
+                        f"design approved at {head_sha[:8]}: {len(entries)} plan entries ({', '.join(e.id for e in entries)})")
             error = self.create_children(self.get(workflow_id), entries)
         return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"], "entries": [e.id for e in entries], "children_error": error}
 
@@ -409,7 +413,8 @@ class Workflows:
         except StoreError as err:
             self.not_moved("children made", err, wf=row["id"])
             return str(err)
-        self.record(self.get(row["id"]), f"{len(entries)} child tasks match the plan; run them from the design page once the design is merged")
+        self.record(self.get(row["id"]), "child tasks created",
+                    f"{len(entries)} child tasks match the plan; run them from the design page once the design is merged")
         self.check_ready(self.get(row["id"]))          # every child that is left may already be ready
         return None
 
@@ -495,9 +500,10 @@ class Workflows:
                 with self.rework_lock:
                     self.store.transition(row["id"], "rework", "switchyard", f"{key}: {change}", run["id"], expect=("implementing", "rework"))
             except StoreError:           # the workflow has moved on (sent back, stopped): the change is still said, where the owner reads it
-                self.record(self.get(row["id"]), f"{key} needs a design change (the workflow was already {self.get(row['id'])['state']}):\n{change}", run["id"])
+                self.record(self.get(row["id"]), "a design change is needed",
+                            f"{key} needs a design change (the workflow was already {self.get(row['id'])['state']}):\n{change}", run["id"])
                 return
-            self.record(self.get(row["id"]), f"{key} needs a design change:\n{change}", run["id"])
+            self.record(self.get(row["id"]), "a design change is needed", f"{key} needs a design change:\n{change}", run["id"])
         elif outcome == "review_ready":
             self.check_ready(row, run["id"])
 
@@ -523,7 +529,8 @@ class Workflows:
         except StoreError as err:
             self.not_moved("ready", err, wf=row["id"])
             return
-        self.record(self.get(row["id"]), f"every child is ready for review or merged ({', '.join(c['task_key'] for c in children)})", run_id)
+        self.record(self.get(row["id"]), "every child is ready for review or merged",
+                    f"every child is ready for review or merged ({', '.join(c['task_key'] for c in children)})", run_id)
 
     def seen_merged(self, run_id, project):
         """Whether the observer saw the run's pull request merged into the default branch (`pr_closed`; one written before it had `base` does not
@@ -574,7 +581,7 @@ class Workflows:
             except StoreError as err:
                 self.not_moved("send back", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
-            self.record(row, f"sent back to design (revision {row['revisions'] + 1}); a new pull request replaces #{old}:\n{reason}")
+            self.record(row, "sent back to design", f"sent back to design (revision {row['revisions'] + 1}); a new pull request replaces #{old}:\n{reason}")
             return self.launch(workflow_id, skip_approval=True, back_to={"design_branch": row["design_branch"], "design_pr": old})
 
     def dismiss(self, workflow_id, reason):
@@ -590,7 +597,7 @@ class Workflows:
             except StoreError as err:
                 self.not_moved("dismiss", err, wf=workflow_id)
                 raise WorkflowError(str(err)) from None
-            self.record(row, f"design changes dismissed: {reason.strip()}")
+            self.record(row, "design changes dismissed", f"design changes dismissed: {reason.strip()}")
             self.check_ready(self.get(workflow_id))
         return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}
 
@@ -615,7 +622,7 @@ class Workflows:
                 self.not_moved("stop", err, wf=workflow_id)
                 if not self.get(workflow_id)["ended_at"]:      # the stopped run's own end ended it first: the stop took effect
                     raise WorkflowError(str(err)) from None
-            self.record(self.get(workflow_id), f"workflow stopped: {reason.strip() or 'by the owner'}")
+            self.record(self.get(workflow_id), "workflow stopped", f"workflow stopped: {reason.strip() or 'by the owner'}")
         return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}
 
     def retry(self, workflow_id):

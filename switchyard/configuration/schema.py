@@ -244,6 +244,7 @@ class Project(Model):
     worktree_dir: Annotated[NonEmpty, AfterValidator(_inside_the_repository)] = Field(_PROJECT["worktree_dir"], title="Worktree directory", description="Relative to the repository.")
     branch: Annotated[NonEmpty, AfterValidator(_branch_template)] = Field(_PROJECT["branch"], title="Branch name", description="Placeholders {key} and {run8}; it must contain {run8} so every run gets a new branch.")
     extra_allow: ExtraAllow | None = Field(None, title="Extra tools", description="Added to the agent's tool list for each role.")
+    public_comments: Literal["limited", "full"] = Field(_PROJECT["public_comments"], title="Ticket comments on a public repository", description="GitHub Issues only; a private repository and other trackers always get the whole comment. limited: the outcome and the pull request link of a run, that it waits or is paused, and the step of a design workflow. full: also reports, findings, questions, errors, paths and your own texts, which anyone can then read.")
     tests: TestCommand | None = Field(None, title="Tests", description="How Switchyard runs this project's tests. None: it runs no tests and tells the stages so.")
 
     @model_validator(mode="after")

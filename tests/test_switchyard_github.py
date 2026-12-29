@@ -545,6 +545,42 @@ class Comment(Write):
         self.run_op("comment", body=body)
         return self.writes()[-1][2]["body"]
 
+    def test_a_repository_that_is_not_known_to_be_private_gets_the_public_body(self):
+        self.on()
+        self.fixtures[f"POST {ISSUE}/comments"] = {"status": 201, "body": {"id": 1}}
+        for known, written in ((repo(), "all"), (repo(private=False), "short"), (repo(visibility="internal"), "short"),
+                               ({"full_name": PROJECT}, "short")):
+            with self.subTest(repository=known):
+                self.fixtures[REPO] = ok(known)
+                self.run_op("comment", body="all", public_body="short")
+                self.assertEqual(self.writes()[-1][2], {"body": written})
+        self.run_op("comment", body="all")          # no shorter text: the comment is one anyone may read
+        self.assertEqual(self.writes()[-1][2], {"body": "all"})
+        self.assertIn("public_body must be a string", self.refused_op("comment", body="all", public_body=1))
+
+    def test_a_fence_mark_that_paragraph_text_may_hold_opens_no_code(self):
+        z = "@\u200b"
+        for body, written in (("text\n2. ```\n   @bob", f"text\n2. ```\n   {z}bob"), ("text\n10) ~~~\n    @bob", f"text\n10) ~~~\n    {z}bob"),
+                              ("text\n2. ```\n@a\n```\n@b", f"text\n2. ```\n{z}a\n```\n{z}b")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+        for body in ("text\n1. ```\n   @a\n   ```", "\n2. ```\n   @a\n   ```\nx", "text\n- ```\n  @a\n  ```"):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+
+    def test_a_backtick_inside_a_tag_or_an_address_makes_no_code(self):
+        z = "@\u200b"
+        for body, written in (('x <a title="`">@bob`', f'x <a title="`">{z}bob`'),
+                              ("<https://a.test/`>@bob`", f"<https://a.test/`>{z}bob`"),
+                              ('x <a title=">`">@bob`', f'x <a title=">`">{z}bob`'),
+                              ('x <a\ntitle="`">@bob `y`\n`', f'x <a\ntitle="`">{z}bob `y`\n`'),
+                              ('[l](u "`") @bob`', f'[l](u "`") {z}bob`')):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+        for body in ("`<a>` and `@a`", "x <em>y</em> `@a`", '[`x`](./@b "title") `@a`'):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+
     def test_only_an_at_sign_that_is_surely_code_can_notify(self):
         z = "@\u200b"
         for body, written in (("ask @a, not `@b` or ``x ` @c``", f"ask {z}a, not `@b` or ``x ` @c``"),
@@ -626,11 +662,23 @@ class Comment(Write):
         self.assertTrue(sent.startswith("*Switchyard shortened this text"), sent[:80])
         self.assertIn("\n\nstart `@a` xxx", sent)
         # the cut falls inside a code span, whose `@` could then notify
-        sent = self.posted("x" * 65000 + "\n\n`@b " + "y" * 1000 + "`")
+        sent = self.posted("x" * 40000 + "\n\n`" + "y" * 40000 + " @b`")
         self.assertLessEqual(len(sent), 65536)
-        self.assertIn("`@\u200bb y", sent)
+        self.assertTrue(sent.endswith(" @\u200bb`"), sent[-80:])
         # the zero-width spaces count too
         self.assertLessEqual(len(self.posted("@" * 40000)), 65536)
+
+    def test_the_middle_of_a_long_comment_is_cut_and_its_end_stays(self):
+        end = "Error: it broke.\nWARNING: look at the diff."
+        for start in ("", "```\n", "<!-- "):          # what the first part leaves open does not take in the end
+            with self.subTest(start=start):
+                sent = self.posted(start + "x" * 70000 + "\n\n" + end)
+                self.assertLessEqual(len(sent), 65536)
+                self.assertTrue(sent.endswith("\n\n" + end), sent[-80:])
+                self.assertIn("left out the middle", sent)
+                self.assertNotIn("<!--", sent)
+                if start == "```\n":
+                    self.assertIn("x\n```\n\n*[…]", sent)
 
     def test_a_pull_request_takes_no_comment(self):
         self.fixtures[ISSUE] = ok(pull(7))
@@ -810,6 +858,12 @@ class CreateChild(Write):
                     self.assertEqual(task["brief"], f"{brief}\n{brief.split(chr(10))[0].split()[0]}")
                 else:
                     self.assertEqual(task["brief"], brief)
+
+    def test_a_criterion_that_begins_like_a_task_list_box_is_read_back_as_given(self):
+        given = ["[x] is shown for a done one", "[ ] is shown for an open one", "[X]", "a [x] in the middle"]
+        self.made()
+        self.answer(dict(self.REQUEST, criteria=given))
+        self.assertEqual(self.fetch(issue(12, body=self.writes()[-1][2]["body"]))["criteria"], given)
 
     def test_the_kind_label_goes_with_it_and_a_missing_one_refuses(self):
         self.made(labels=("kind:audit",))

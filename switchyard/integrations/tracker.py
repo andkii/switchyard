@@ -189,9 +189,13 @@ def mark_ready(command, project, ref, is_ready_now):
     call(command, {"op": "mark_ready", "project": project, "ref": ref, "ready": is_ready_now})
 
 
-def comment(command, project, ref, body):
-    """Post a plain-text comment on a task."""
-    call(command, {"op": "comment", "project": project, "ref": ref, "body": body})
+def comment(command, project, ref, body, public_body=None):
+    """Post a plain-text comment on a task. `public_body`: the text an adapter posts instead where anyone can read the task
+    (docs/designs/github-tracker.md section 6); None: `body` everywhere."""
+    request = {"op": "comment", "project": project, "ref": ref, "body": body}
+    if public_body is not None:
+        request["public_body"] = public_body
+    call(command, request)
 
 
 def set_state(command, project, ref, state, allow_closed=False):

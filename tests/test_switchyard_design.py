@@ -272,6 +272,17 @@ class Design(DesignBase):
         self.assertEqual(out["refused"], "pipeline")
         self.assertIn("design phase of a workflow", out["message"])
 
+    def test_the_public_text_of_a_workflow_record_is_the_step_only(self):
+        wid = self.start()["workflow_id"]
+        self.view()
+        self.behavior({"author": {"touch": [PATH], "content": {PATH: DOC + "\nRevised.\n"}}, "review": {"text": PASS + SCORES}})
+        with self.said() as said:
+            again = self.flows.request_changes(wid, "Cut the secret part.")
+            self.r.join(again["run_id"], 60)
+            self.flows.stop(wid, "The secret reason.")
+        records = [(body, public) for body, public in said if "secret" in body]
+        self.assertEqual([public for _, public in records], ["Switchyard: changes requested.", "Switchyard: workflow stopped."])
+
     def test_request_changes_needs_a_comment_and_runs_a_revision_on_the_same_branch_and_pr(self):
         out = self.start()
         wid = out["workflow_id"]

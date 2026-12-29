@@ -76,6 +76,22 @@ class ClosingKeywords(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.created_body(body), sent)
 
+    def test_the_destination_of_a_link_after_a_keyword_is_covered(self):
+        url = "https://github.com/o/r/issues/12"
+        for body, sent in ((f"closes [text]({url})", f"closes [text]({Z}{url})"),
+                           (f"Fixes: **[a [b] c](<{url}> \"t\")**", f"Fixes: **[a [b] c](<{Z}{url}> \"t\")**"),
+                           (f"closes [#12]({url})", f"closes [{Z}#12]({Z}{url})"),
+                           ("closes [t](../issues/12)", f"closes [t]({Z}../issues/12)"),
+                           (f'fixes <a href="{url}">this</a>', f'fixes <a href="{Z}{url}">this</a>'),
+                           (f"closes [text][1]\n\n[1]: {url}", f"closes [text][1]\n\n[1]: {Z}{url}"),
+                           (f"closes [Text]\n\n[text]: <{url}>", f"closes [Text]\n\n[text]: <{Z}{url}>")):
+            with self.subTest(body=body):
+                self.assertEqual(self.created_body(body), sent)
+        for body in (f"see [text]({url})", "fixes [the docs](https://a.test/issues/12)", f"see [text][1]\n\n[1]: {url}",
+                     "fixes [the file](docs/readme.md)"):
+            with self.subTest(body=body):
+                self.assertEqual(self.created_body(body), body)
+
     def test_other_text_is_left_as_it_is(self):
         for body in ("See #12.", "prefix #12", "fixture #12", "This fixes the bug in #12.", "Closes [GH] nothing", "fixes 12",
                      "Delegation record"):
@@ -84,7 +100,8 @@ class ClosingKeywords(unittest.TestCase):
 
     def test_a_long_body_does_not_stall(self):
         for body in ("fix" + "_" * 60000, "fix" + "<a>" * 20000, "fix<a " * 10000, "fix<!--" * 10000, "fix" + "<!---->" * 10000,
-                     "fix" + "&amp;" * 20000, "fix<!--" * 10000 + "-->"):
+                     "fix" + "&amp;" * 20000, "fix<!--" * 10000 + "-->", "fix[" * 15000, "fix [](" * 8000, "fix<a href=" * 5000,
+                     "[a\n" * 20000):
             with self.subTest(body=body[:12]):
                 self.assertEqual(githost.not_closing(body), body)
 
