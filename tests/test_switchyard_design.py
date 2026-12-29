@@ -1560,6 +1560,21 @@ class Rework(DesignBase):
         self.assertEqual(githost.current_branch(run["worktree"]), branch)
         self.assertNotEqual(self.head(wid), sent_back)
 
+    def test_a_revision_never_takes_a_leftover_directory_that_git_answers_for_with_the_main_checkout(self):
+        wid = self.start()["workflow_id"]
+        earlier = self.r.store.runs_of_workflow(wid)[0]
+        branch = self.state(wid)["design_branch"]
+        repo = self.r.config.projects[0].repo
+        self.assertIn("removed", self.r.remove_worktree(earlier["id"]))
+        os.makedirs(earlier["worktree"])                                        # a leftover directory, not a worktree
+        githost.git(repo, "checkout", "-q", branch)                             # the owner is on the design branch
+        with open(os.path.join(repo, "mine.txt"), "w") as f:
+            f.write("unsaved")
+        githost.git(repo, "add", "mine.txt")
+        run = self.flows.request_changes(wid, "Again.")
+        self.r.join(run["run_id"], 60)                  # git refuses a second checkout of the branch, so the run fails: nothing is reset
+        self.assertTrue(os.path.exists(os.path.join(repo, "mine.txt")), "the main checkout was reset")
+
     def test_a_reapproval_updates_adds_and_drops_children_and_refuses_a_change_to_one_that_ran(self):
         wid, _ = self.approved()
         self.publish_design(wid)

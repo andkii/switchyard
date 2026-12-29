@@ -303,8 +303,10 @@ class Gates(RunnerBase):
                     last = self.store.runs_of(project.id, task.ref)
                     # only a worktree that is on the design branch: one of before a send-back is on the branch it replaced, and a commit made there
                     # is not in what is pushed. The order of the runs does not tell them apart, since two can start in one second.
+                    # and git must list it: in a leftover directory that is no worktree, git answers for the checkout around it
+                    listed = {path for path, on in githost.worktrees(project.repo) if on == reuse}
                     prior = next((r["worktree"] for r in last if r["workflow_id"] == workflow_id and os.path.isdir(r["worktree"])
-                                  and githost.current_branch(r["worktree"]) == reuse), None)
+                                  and os.path.realpath(r["worktree"]) in listed and githost.current_branch(r["worktree"]) == reuse), None)
                     worktree = prior or worktree
                 else:
                     base = githost.rev(project.repo, f"origin/{project.default_branch}")
