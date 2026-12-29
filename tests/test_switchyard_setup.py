@@ -193,7 +193,15 @@ class Adapters(unittest.TestCase):
         code = ("import sys; sys.path.insert(0, %r)\nfrom switchyard.configuration import setup\n"
                 "print([d['name'] for d in setup.shipped()], 'switchyard.adapters.plane' in sys.modules)" % ROOT)
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
-        self.assertEqual(out.stdout.strip(), "['local', 'plane'] False", out.stderr)
+        self.assertEqual(out.stdout.strip(), "['github', 'local', 'plane'] False", out.stderr)
+
+    def test_the_github_adapter_is_offered_and_asks_for_no_key(self):
+        github = next(d for d in setup.shipped() if d["name"] == "github")
+        self.assertEqual(github, {"name": "github", "env": [], "secrets": [], "arguments": []})
+        with tempfile.TemporaryDirectory() as d:
+            table = setup.tracker_table("github", {})
+            self.assertEqual(table, {"command": [sys.executable, "-m", "switchyard.adapters.github"]})
+            self.assertIn("github", config.parse_trackers({"github": table}, d))
 
     def test_a_table_is_the_adapters_command_and_declared_names_and_passes_the_config_checks(self):
         with tempfile.TemporaryDirectory() as d:
@@ -278,7 +286,13 @@ class Api(unittest.TestCase):
         status, body = self.call("GET", "/api/setup")
         self.assertEqual(status, 200)
         self.assertEqual(body["missing"], ["a tracker", "the Claude agent", "a project", "the standard pipelines"])
-        self.assertEqual([a["name"] for a in body["adapters"]], ["local", "plane"])
+        self.assertEqual([a["name"] for a in body["adapters"]], ["github", "local", "plane"])
+        self.assertEqual(body["adapters"][0], {"name": "github", "env": [], "secrets": [], "arguments": []})
+
+    def test_adding_github_declares_no_credential(self):
+        status, body = self.call("POST", "/api/setup/tracker", {"adapter": "github"})
+        self.assertEqual((status, body["declared"]), (200, []))
+        self.assertEqual(self.call("GET", "/api/credentials")[1]["credentials"], [])
 
     def test_a_tracker_in_the_draft_declares_its_credentials_at_once_without_a_restart(self):
         self.assertEqual(self.call("POST", "/api/credentials", {"name": "PLANE_API_KEY", "value": "abcdefghijkl"})[0], 400)

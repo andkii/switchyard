@@ -375,7 +375,7 @@ export function openSettings() {
     if (config.merged) config.file_leaves = new Map(leaves(config.file).map(([p, v]) => [p.join("\u0000"), v]));
     const configPart = config.unavailable ? [el("h3", null, "Configuration"), empty(config.unavailable)] : configNodes(config);
     const data = creds;
-    if (!data.credentials.length) return [...configPart, el("h3", null, "Credentials"), empty("No tracker declares credentials. Add env and secrets to a [trackers.<id>] table.")];
+    if (!data.credentials.length) return [...configPart, el("h3", null, "Credentials"), empty("No tracker declares credentials, so there is nothing to enter here. A tracker that reads some names them in env and secrets of its [trackers.<id>] table.")];
     const trackers = [...new Set(data.credentials.flatMap(c => c.trackers))];
     const rows = new Map();
     // Only the row that changed is replaced: what is typed in the others and a Check result stay.

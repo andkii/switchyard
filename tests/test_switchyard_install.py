@@ -33,7 +33,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-def config_text(port, repo, state_dir, tracker='["true"]', extra="", project_extra=""):
+def config_text(port, repo, state_dir, tracker='["true"]', extra="", project_extra="", tracker_project="P"):
     return f"""
 [server]
 port = {port}
@@ -51,7 +51,7 @@ id = "ex"
 repo = "{repo}"
 default_branch = "main"
 tracker = "t"
-tracker_project = "P"
+tracker_project = "{tracker_project}"
 {project_extra}
 """
 
@@ -289,6 +289,34 @@ class Doctor(Temp):
         self.assertIn("fix: run `gh auth login`", text)
         self.assertIn("FAIL  tracker: t for ex: states: exit 1: PLANE_API_KEY is not set", text)
 
+    def github_doctor(self):
+        """`doctor` with the shipped GitHub adapter as the tracker; `gh` is whatever `self.bin` holds."""
+        adapter = os.path.abspath(os.path.join(ROOT, "switchyard", "adapters", "github.py"))
+        self.tracker = json.dumps([sys.executable, adapter])
+        code, lines, _ = self.run_doctor(tracker_project="owner/name")
+        return code, "\n".join(lines)
+
+    def test_github_tracker_without_gh_says_gh_is_missing(self):
+        os.unlink(os.path.join(self.bin, "gh"))
+        code, text = self.github_doctor()
+        self.assertEqual(code, 1)
+        self.assertRegex(text, r"FAIL  gh: .*No such file or directory: 'gh'\n      fix: install the GitHub CLI")
+        self.assertRegex(text, r"FAIL  tracker: t for ex: .*gh api repos/owner/name.*No such file or directory")
+        self.assertIn("fix: GitHub Issues needs no key: install `gh` and run `gh auth login`", text)
+
+    def test_github_tracker_with_gh_signed_out_says_to_sign_in(self):
+        write_exe(self.bin, "gh", """
+            import sys
+            sys.stderr.write("To get started with GitHub CLI, please run:  gh auth login")
+            sys.exit(1 if sys.argv[1] == "auth" else 4 if sys.argv[1] == "api" else 0)
+            """)
+        # this fake records nothing; git and claude still do
+        code, text = self.github_doctor()
+        self.assertEqual(code, 1)
+        self.assertRegex(text, r"FAIL  gh auth: exit 1: .*gh auth login\n      fix: run `gh auth login`")
+        self.assertRegex(text, r"FAIL  tracker: t for ex: .*exit 4: To get started with GitHub CLI")
+        self.assertIn("fix: GitHub Issues needs no key", text)
+
     def test_configured_state_names_must_be_open_states_of_the_tracker(self):
         code, lines, _ = self.run_doctor(project_extra='state_in_progress = "Doing"\nstate_in_review = "Review"')
         self.assertEqual(code, 0, lines)
@@ -503,6 +531,9 @@ class Service(Temp):
         self.assertIn('Environment="PATH=/usr/bin:/mnt/c/Program Files/A"', unit)
         self.assertIn(f"EnvironmentFile=-{self.dir}/.config/switchyard/env", unit)
         self.assertIn("systemctl --user enable --now switchyard", text)
+        self.assertIn("# GitHub Issues needs none: it uses the login of `gh auth login`.", unit)
+        self.assertIn("Tracker variables, if the tracker has any, go in", text)
+        self.assertIn("GitHub Issues has none: sign in with `gh auth login`", text)
         code, text = self.install("systemd")
         self.assertEqual(code, 1)
         self.assertIn("not overwritten", text)

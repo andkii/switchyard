@@ -4,7 +4,7 @@
 
 Switchyard is a local orchestrator and manager with a dashboard on top: it does not only show the work, it starts it, steers it and gates it. Your tracker keeps the tasks; Switchyard connects them to the agents (Claude Code today, Codex next) and to git and your pull requests, so a piece of work can be investigated, designed, planned, implemented, reviewed and handed to you for merging without you leaving one page, and so you can see, at every step, what is happening, what it cost and what is waiting for you.
 
-It runs on your own machine, uses your existing Claude and Codex subscriptions (no API keys; it never reads your logins), and is plain Python with no dependencies. Plane is the supported tracker; others can be added with a small adapter.
+It runs on your own machine, uses your existing Claude and Codex subscriptions (no API keys; it never reads your logins), and is plain Python with no dependencies. Plane and GitHub Issues are the supported trackers; others can be added with a small adapter.
 
 ![The Switchyard dashboard](https://i.imgur.com/ZtuLaQA.png)
 
@@ -77,9 +77,11 @@ switchyard doctor    # checks the setup and says what to fix
 switchyard serve     # starts the dashboard
 ```
 
-`init` asks for a port and, for each project, its repository, its Plane project and which of its states mean "work started" and "in review". It never overwrites an existing file. Open the link `serve` prints once; after that `http://127.0.0.1:8790/` is enough, and `switchyard url` prints the full link for another browser. To keep it running in the background, `switchyard service install` (needs systemd).
+`init` writes a config for Plane. **For GitHub Issues, skip `init`:** `switchyard serve` without a config file starts in setup mode, and the page does the setup.
 
-**2. Connect your tracker, in the page.** Open Settings and enter your Plane address, workspace and API key under Credentials, then press Check connection. The values are stored in the state directory (`~/.local/state/switchyard`, file mode 0600) and the key is never shown again. You can also set them as environment variables where `serve` runs; a value entered on the page wins.
+For Plane, `init` asks for a port and, for each project, its repository, its Plane project and which of its states mean "work started" and "in review". It never overwrites an existing file. Open the link `serve` prints once; after that `http://127.0.0.1:8790/` is enough, and `switchyard url` prints the full link for another browser. To keep it running in the background, `switchyard service install` (needs systemd).
+
+**2. Connect your tracker, in the page.** GitHub Issues needs no address and no key: it uses the login of `gh auth login` (see [GitHub Issues as the tracker](#-github-issues-as-the-tracker)). For Plane, open Settings and enter your Plane address, workspace and API key under Credentials, then press Check connection. The values are stored in the state directory (`~/.local/state/switchyard`, file mode 0600) and the key is never shown again. You can also set them as environment variables where `serve` runs; a value entered on the page wins.
 
 **3. Change settings, in the page.** The rest of the configuration (limits, usage ceilings, the model, effort and plugins for each kind of work, pipelines and more) is edited in the same Settings drawer. Your `switchyard.toml` is never written: changes go to an overlay beside the state, and anything that affects what agents may do shows its old and new value and waits for your confirmation. A saved change applies when you press Restart now, except the usage ceilings and the oldest usage reading used, which apply as soon as they are saved.
 
@@ -95,6 +97,31 @@ A project's `worktree_setup` commands (an install, for example) must be repeatab
 Then approve a task in the page and press Run.
 
 **Use it from your own Claude Code.** `claude mcp add switchyard -- switchyard mcp` gives it your tasks, sessions, pull requests and runs. It can propose actions; nothing happens until you confirm on the page.
+
+## 🐙 GitHub Issues as the tracker
+
+A repository on github.com is enough: its issues are the tasks. There is no key to enter; sign in with `gh auth login`.
+
+**Set it up.** Start `switchyard serve` and open Set up. Choose `github` under Tracker and press Add tracker. Under Project, give the repository's checkout, list the tracker's projects and pick the repository (`owner/name`), then choose In Progress for work started and In Review for an open pull request. Do the remaining steps on the same page and press Finish.
+
+**States.** An issue's state is whether it is open or closed, plus at most one `status:` label:
+
+| State | On the issue |
+|---|---|
+| Backlog | open, label `status:backlog` |
+| Todo | open, no `status:` label |
+| In Progress | open, label `status:in-progress` |
+| In Review | open, label `status:in-review` |
+| Done | closed as completed |
+| Cancelled | closed as not planned or as a duplicate |
+
+An open issue with two or more of these labels reads as the one lowest in the table. Switchyard creates a `status:` label and the `agent-ready` label when it first needs one.
+
+**Tasks.** Acceptance criteria are read from the issue's body, under a heading that starts with "Acceptance criteria". A `kind:<name>` label sets the kind of work. Switchyard creates no `kind:` label: create those yourself, since approving a follow-up is refused while its label is missing.
+
+**Approval.** On a private repository the `agent-ready` label approves a task. **On a public repository the label does not approve**, since an issue template can label a stranger's issue: approve the task on the page. The page copies the approval to the label.
+
+**Comments on a public repository are limited**, because anyone can read them: a run's outcome and pull request link, that it waits or is paused, and the step of a design workflow, with no reports, findings, questions, errors, paths or your own texts. The project setting `public_comments = "full"` gives the whole comments; changing it on the page asks you to confirm. The limit covers issue comments only, not the text of pull requests or the comments on them.
 
 ## 📚 More
 
