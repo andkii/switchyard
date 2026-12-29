@@ -57,7 +57,11 @@ function loginCode(data) {
   }}, "Set");
   const clear = el("button", {type: "button", onclick: () => send(null, "Remove the login code? The page will accept no code.")}, "Clear");
   show(data.set);
-  if (data.error) note.textContent = data.error;
+  if (data.error) {                          // a code may be stored: say so, and leave it removable
+    state.textContent = "cannot be read";
+    clear.disabled = false;
+    note.textContent = data.error;
+  }
   return [el("h3", null, "Login code"),
           el("div", {class: "muted"}, "Guarded. A device that reaches the dashboard without a link logs in with it. Over the local network it travels in plain http."),
           el("div", {class: "cred-edit"}, input, save, clear, state), note];

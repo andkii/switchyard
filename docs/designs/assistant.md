@@ -120,7 +120,7 @@ Proposed: Tailscale Serve, which gives the local port an HTTPS address that only
 
 **On the local network, without Tailscale** (owner, 2026-12-28; the contract is S§9.2). Without a proxy the other device got a 403, its `Host` not being allowed, and the owner wants nothing to type that changes, such as an IP address:
 
-- A guarded switch `[server] local_network` (default off) makes the server listen on every interface and accept this computer's private and link-local addresses and its host name, with or without `.local`. No other domain name is accepted.
+- A guarded switch `[server] local_network` (default off) makes the server listen on every interface and accept this computer's private and link-local addresses and its host name or that name's first label, with or without `.local`. No other domain name is accepted.
 - A 6-character login code, stored hashed, is exchanged at the page for the token, with a growing wait after 5 wrong codes.
 - This is **plain http**: anyone on the network who can capture traffic can read the code and the token. The owner was told and chose to have it; the proxy above remains the encrypted way.
 

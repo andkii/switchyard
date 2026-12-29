@@ -261,7 +261,9 @@ class LoginOnThePage(unittest.TestCase):
             answers["POST /api/login_code"] = [200, {set: false}]; await step("", b.clear);
             answers["POST /api/login_code"] = [500, {error: "disk full"}]; await step("Ne9#cd", b.set);
             answers["GET /api/login_code"] = [500, {error: "cannot read the code"}];
-            seen.push(block(await open()).show());
+            b = block(await open());
+            seen.push(b.show());
+            answers["POST /api/login_code"] = [200, {set: false}]; await step("", b.clear);          // an unreadable file can be removed
             console.log(JSON.stringify({offered, seen, sent}));
         """, json.dumps(schema.json_schema()))
         unset = "not set: the page accepts no code"
@@ -273,8 +275,9 @@ class LoginOnThePage(unittest.TestCase):
             ["", "set", False, "Done.", 1, 2],
             ["", unset, True, "Done.", 2, 3],
             ["", unset, True, "disk full", 3, 4],
-            ["", unset, True, "cannot read the code", 3, 4]])
-        self.assertEqual(out["sent"], [["/api/login_code", {"code": code, "confirm": True}] for code in ("Zq7!pk", None, "Ne9#cd")])
+            ["", "cannot be read", False, "cannot read the code", 3, 4],
+            ["", unset, True, "Done.", 4, 5]])
+        self.assertEqual(out["sent"], [["/api/login_code", {"code": code, "confirm": True}] for code in ("Zq7!pk", None, "Ne9#cd", None)])
 
     def test_a_rejected_token_brings_the_login_form(self):
         out = self.run_page(self.module("stream", "stream") + self.module("state", "state") + """
@@ -291,6 +294,8 @@ class LoginOnThePage(unittest.TestCase):
             const row = sessionRow({id: "ab12", session_id: "s-ab12", status: "idle", started_at: 1});
             const attach = all(row, "button").find(x => x.textContent === "ab12");
             attach.on.click({currentTarget: attach});
+            await settle();
+            const tapped = byId.notice?.textContent;
             answers["GET /api/setup"] = [200, {setup: false}];
             answers["GET /api/setup/selftest"] = [200, {lines: [], running: false, code: null}];
             answers["GET /api/setup/checks"] = [200, {checks: [], hooks: [], guard_plugin: "g@m", plugins: [], guard_install: "claude plugin install g@m"}];
@@ -298,9 +303,9 @@ class LoginOnThePage(unittest.TestCase):
             await press(byId["drawer-body"], "Run the checks");
             await press(byId["drawer-body"], "Copy");
             await settle();
-            console.log(JSON.stringify([attach.title, byId.notice.textContent]));
+            console.log(JSON.stringify([attach.title, tapped, byId.notice.textContent]));
         """)
-        self.assertEqual(out, ["claude attach ab12", "Copy it by hand: claude plugin install g@m"])
+        self.assertEqual(out, ["claude attach ab12", "Copy it by hand: claude attach ab12", "Copy it by hand: claude plugin install g@m"])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

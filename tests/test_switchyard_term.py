@@ -386,13 +386,66 @@ class Terminal(unittest.TestCase):
             def get_request(server, peer=peer):
                 return real(server)[0], (peer, 4000)
             with self.subTest(peer=peer), mock.patch.object(web.Server, "get_request", get_request):
+                if status == 403:           # closed before a thread starts: nothing was sent, so no thread could answer or wait
+                    with mock.patch.object(web.Server, "process_request") as started, \
+                            socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+                        self.assertEqual(sock.recv(1), b"")
+                    started.assert_not_called()
+                    continue
                 for sent in (host, f"127.0.0.1:{self.port}"):
                     self.assertEqual(self.status_of("GET", "/", sent), status)
                     self.assertEqual(self.status_of("GET", "/api/state", sent), status)
-                self.assertEqual(self.status_of("POST", "/api/login", host), 403 if status == 403 else 413)      # an empty body
+                self.assertEqual(self.status_of("POST", "/api/login", host), 413)      # an empty body
                 c = self.connect(host=host, origin=f"http://{host}")
-                self.assertEqual(c.status, 101 if status == 200 else 403)
+                self.assertEqual(c.status, 101)
                 c.close()
+
+    # A read deadline: a client that sends too little does not hold its thread, and what stays open is not cut off
+    def answer_to(self, sent, trickle=b""):
+        """What the server sends back to `sent`, then a byte of `trickle` every 0.1 s, until it closes."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(sent)
+            got = b""
+            try:
+                for byte in trickle:
+                    sock.settimeout(0.1)
+                    try:
+                        sock.recv(1, socket.MSG_PEEK)          # returns once the server answered or closed
+                        break
+                    except TimeoutError:
+                        sock.sendall(bytes((byte,)))
+                sock.settimeout(10)
+                while chunk := sock.recv(4096):
+                    got += chunk
+            except ConnectionError:             # closed with a byte of ours unread: a reset, not an end
+                pass
+            return got
+
+    def test_a_request_that_does_not_arrive_in_time_is_dropped(self):
+        head = f"Host: 127.0.0.1:{self.port}\r\n".encode()
+        with mock.patch.object(web, "REQUEST_WAIT_S", 0.5):
+            for name, sent in (("nothing", b""), ("request line", b"GET / HT"), ("headers", b"GET / HTTP/1.1\r\n" + head)):
+                with self.subTest(part=name):
+                    self.assertEqual(self.answer_to(sent), b"")
+            post = b"POST /api/login HTTP/1.1\r\n" + head + b"Content-Length: 100\r\n\r\n"
+            self.assertIn(b" 408 ", self.answer_to(post).split(b"\r\n")[0])
+            started = time.monotonic()          # a byte now and then does not extend it: 60 of them would take 6 s
+            self.assertEqual(self.answer_to(b"GET / HTTP/1.1\r\nX: ", trickle=b"a" * 60), b"")
+            self.assertLess(time.monotonic() - started, 4)
+
+    def test_the_event_stream_and_the_terminal_outlast_the_read_deadline(self):
+        with mock.patch.object(web, "REQUEST_WAIT_S", 0.3), mock.patch.object(web, "KEEPALIVE_S", 0.2):
+            c = self.opened()
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/api/events", headers={web.TOKEN_HEADER: TOKEN})
+            res = conn.getresponse()
+            until = time.monotonic() + 1
+            while time.monotonic() < until:
+                self.assertTrue(res.readline())
+            c.binary(b"still here\n")
+            c.output_until(b"got:still here")
+            c.close()
 
     def test_with_the_switch_on_and_no_dual_stack_the_server_binds_every_ipv4_interface(self):
         with mock.patch.object(socket, "has_dualstack_ipv6", return_value=False):

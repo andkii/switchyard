@@ -1,7 +1,7 @@
 """Which `Host` the server accepts besides its loopback ones and public_origin while [server] local_network is on, and from which
 client addresses (S§9.2).
 
-A private or link-local IP address literal, or this computer's own name with or without `.local`, at any port. No other domain name
+A private or link-local IP address literal, or this computer's own name or its first label, each with or without `.local`, at any port. No other domain name
 is accepted, so a page that rebinds its own name to this computer's address is still refused. The client writes `Host`, so its
 address is checked too: the server listens on every interface, one that the internet reaches included.
 """
@@ -16,7 +16,7 @@ HOST = re.compile(r"(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9_.-]+))(?::([0-9]{1,5}))?
 def names(hostname):
     """The names this computer answers to, in lower case as a browser writes them."""
     base = hostname.lower().removesuffix(".local")
-    return frozenset((base, base + ".local")) if base else frozenset()
+    return frozenset(name for label in (base, base.partition(".")[0]) if label for name in (label, label + ".local"))
 
 
 def accepts_peer(peer, reached):

@@ -3,6 +3,7 @@ import {api} from "./api.js";
 import {ENDED, OTHER} from "./constants.js";
 import {ago, el, empty, fold, lamp, row} from "./dom.js";
 import {openDrawer} from "./drawer.js";
+import {notice} from "./notice.js";
 import {runOfSession} from "./runmodel.js";
 import {openRun} from "./runs.js";
 import {now, show, state} from "./state.js";
@@ -32,10 +33,10 @@ function sessionState(s) {
 
 function copyAttach(button, id) {
   const command = "claude attach " + id;
-  if (!navigator.clipboard) { button.title = command; return; }          // a plain http page on the local network has none
-  navigator.clipboard.writeText(command).then(
+  // a plain http page on the local network has no clipboard
+  (navigator.clipboard ? navigator.clipboard.writeText(command) : Promise.reject(new Error("no clipboard on plain http"))).then(
     () => { button.textContent = "copied"; setTimeout(() => { button.textContent = id; }, 1200); },
-    () => { button.title = command; });
+    () => { button.title = command; notice("Copy it by hand: " + command, true); });          // a tap shows no title
 }
 
 // The run a session is: the session of a run's stage works in the run's worktree, which is its cwd.

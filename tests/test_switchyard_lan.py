@@ -45,6 +45,15 @@ class Accepts(unittest.TestCase):
         self.assertEqual(lan.names("Mac.local"), frozenset(("mac", "mac.local")))
         self.assertEqual(lan.names(""), frozenset())
 
+    def test_a_dotted_host_name_answers_to_its_first_label_too(self):
+        own = lan.names("Box.lan")
+        for host in ("box.lan", "box", "box.local", "box:8790"):
+            with self.subTest(host=host):
+                self.assertTrue(lan.accepts(host, own))
+        for host in ("lan", "lan.local", "box.example.test"):
+            with self.subTest(host=host):
+                self.assertFalse(lan.accepts(host, own))
+
 
 class Peers(unittest.TestCase):
     def test_a_client_on_the_local_network_or_this_computer_is_accepted(self):

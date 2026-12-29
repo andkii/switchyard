@@ -9,6 +9,7 @@ Every response is logged: send_response calls log_request, which writes through 
 """
 import dataclasses
 import hmac
+import io
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from http.server import ThreadingHTTPServer
 from ..configuration import config as config_module
 from ..core import credentials, endpoint, logs
 from . import lan, layout, taskview
+from .reader import RequestReader
 from ..configuration import settings
 from ..agents import term
 from ..cli import preflight
@@ -71,6 +73,7 @@ TERM_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
 TOKEN_HEADER = "X-Switchyard-Token"
 KEEPALIVE_S = 15
 MAX_BODY = 262144          # 20,000 characters of a send-back or a design change, 12 bytes each at most in JSON's escapes, and room for the rest
+REQUEST_WAIT_S = 30        # for the request line with the headers, and again for a body
 LOG = logs.logger("web")
 
 
@@ -88,6 +91,22 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes
     server_version = "switchyard"
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
+    reader: RequestReader      # what `rfile` reads through, set by `setup`
+
+    def setup(self):
+        super().setup()
+        self.rfile.close()                              # replaced by one whose reads have a deadline
+        self.reader = RequestReader(self.connection)
+        self.rfile = io.BufferedReader(self.reader)
+
+    def handle_one_request(self):
+        self.reader.expect(REQUEST_WAIT_S)              # a TimeoutError is caught, logged and ends the connection there
+        super().handle_one_request()
+
+    def parse_request(self):
+        parsed = super().parse_request()
+        self.reader.done()                              # the event stream and the terminal stay open from here on
+        return parsed
 
     def log_message(self, format, *args):
         """The standard library's lines and the routes' own, in Switchyard's format; its default writes to stderr itself."""
@@ -138,10 +157,6 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes
     def host_ok(self):
         return self.own_host() or self.lan_host()
 
-    def peer_ok(self):
-        """With [server] local_network the client is on the local network, whatever `Host` it sends; without it the bind sees to that."""
-        return self.server.lan_names is None or lan.accepts_peer(self.client_address[0], self.connection.getsockname()[0])
-
     def token_ok(self):
         given = self.headers.get(TOKEN_HEADER, "")
         return hmac.compare_digest(given.encode(), self.server.token.encode())
@@ -163,9 +178,7 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes
         self.dispatch("POST")
 
     def dispatch(self, method):
-        """The peer and Host checks, then the route table (router.py): the token, the route's own gate, its handler with the path's segments."""
-        if not self.peer_ok():
-            return self.send_error(403, "Client address not allowed")
+        """The Host check, then the route table (router.py): the token, the route's own gate, its handler with the path's segments."""
         if not self.host_ok():
             return self.send_error(403, "Host not allowed")
         path, _, query = self.path.partition("?")
@@ -274,10 +287,15 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes
             return None, (411, "Content-Length required")
         if not 0 < length <= limit:
             return None, (413, f"body must be 1 to {limit} bytes")
+        self.reader.expect(REQUEST_WAIT_S)
         try:
             return json.loads(self.rfile.read(length)), None
+        except TimeoutError:
+            return None, (408, "the body did not arrive in time")
         except (ValueError, RecursionError):          # RecursionError: nested deeper than the parser goes
             return None, (400, "body is not JSON")
+        finally:
+            self.reader.done()
 
     def owner_body(self):
         """The runner and the JSON object body of one of the owner's own decisions (workflow.md 5F.1): page only, no MCP tool maps to
@@ -415,6 +433,15 @@ class Server(ThreadingHTTPServer):
     def server_bind(self):
         endpoint.dual_stack(self.socket)
         super().server_bind()
+
+    def verify_request(self, request, client_address):
+        """With [server] local_network the client is on the local network, whatever `Host` it would send; without it the bind sees
+        to that. Asked before a thread starts: any other client is closed unread."""
+        if self.lan_names is None or (isinstance(request, socket.socket)
+                                      and lan.accepts_peer(client_address[0], request.getsockname()[0])):
+            return True
+        LOG.warn("connection refused: the client's address is not on the local network")
+        return False
 
     def request_stop(self, *_signal):
         """The SIGTERM handler. It only sets a flag: a handler runs between any two bytecodes of the main thread, also inside
