@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: proposed (SWYD-97). Nothing here is built.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). Nothing here is built. R1 is built first.
 
 ## 1. What the owner asked for
 
@@ -49,7 +49,7 @@ So both `--permission-mode manual` and `--tools` are required, and a test reads 
 
 **What a write prompt does not guarantee.** The prompt offers to allow edits for the rest of the session, and Switchyard cannot remove that choice from the terminal. If the owner takes it, later writes in the granted folders are not asked about. `claude --help` states that `--restricted` ignores user, project and local settings files, so an allow rule there does not apply; A1 checks it. The deny rules of `--settings` also cover writes to `.git/`, `.claude/`, `.githooks/` and `.github/workflows/` in every grant, which hold whatever the mode; A1 checks that too.
 
-### 3.3 No shell, no web (owner's decision, section 7)
+### 3.3 No shell, no web (section 7)
 
 A session with a shell runs as the owner. It can read the page's token (`switchyard url`) and call the API as the page, so it could confirm its own proposals. Without `Bash` and web tools it can change things in two ways only: a file write the owner approves at the prompt, and a proposal the owner confirms on the page.
 
@@ -141,9 +141,9 @@ The computer running Switchyard must be on and awake. R1 also updates `switchyar
 | A4 | Tracker and pull request tools, merge | a merge is refused if the head moved after the proposal |
 | A5 | Remove the Ask box; an existing `[ask]` section is still accepted, ignored and warned about | its route, module and prompt are gone, and a config with `[ask]` still loads |
 
-## 7. For the owner to decide
+## 7. Decided by the owner, 2026-12-28
 
-1. No shell (3.3). Recommended.
-2. The assistant may propose a merge and an approval, which you confirm (3.5, 3.6). Recommended.
-3. Tailscale for remote access (section 4). Recommended.
-4. The assistant replaces the Ask box (A5). Recommended.
+1. No shell (3.3).
+2. The assistant may propose a merge and an approval, which the owner confirms (3.5, 3.6).
+3. Tailscale for remote access (section 4).
+4. The assistant replaces the Ask box (A5).
