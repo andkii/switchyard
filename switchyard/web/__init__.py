@@ -3,8 +3,8 @@
 Binds 127.0.0.1 only, or every interface while [server] local_network is on. Every /api/ request needs the token header,
 except the login code exchange, which gives it, and the terminal WebSocket, which takes the token as its first message
 (workflow.md section 4.2); every request needs a Host of 127.0.0.1:<port>, localhost:<port> or the host of [server]
-public_origin, or with local_network a local address (web/lan.py); a POST or WebSocket upgrade whose Origin is present
-must be this server's own (section 9.2).
+public_origin, or with local_network a local address (web/lan.py), and then a client on the local network too; a POST or
+WebSocket upgrade whose Origin is present must be this server's own (section 9.2).
 Every response is logged: send_response calls log_request, which writes through `core.logs` (source web).
 """
 import dataclasses
@@ -84,7 +84,7 @@ def load_static():
     return out
 
 
-class Handler(EventRoutes, LoginRoutes, RunRoutes,SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(EventRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
@@ -138,6 +138,10 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes,SessionRoutes, SettingsRoutes,
     def host_ok(self):
         return self.own_host() or self.lan_host()
 
+    def peer_ok(self):
+        """With [server] local_network the client is on the local network, whatever `Host` it sends; without it the bind sees to that."""
+        return self.server.lan_names is None or lan.accepts_peer(self.client_address[0], self.connection.getsockname()[0])
+
     def token_ok(self):
         given = self.headers.get(TOKEN_HEADER, "")
         return hmac.compare_digest(given.encode(), self.server.token.encode())
@@ -159,7 +163,9 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes,SessionRoutes, SettingsRoutes,
         self.dispatch("POST")
 
     def dispatch(self, method):
-        """The Host check, then the route table (router.py): the token, the route's own gate, its handler with the path's segments."""
+        """The peer and Host checks, then the route table (router.py): the token, the route's own gate, its handler with the path's segments."""
+        if not self.peer_ok():
+            return self.send_error(403, "Client address not allowed")
         if not self.host_ok():
             return self.send_error(403, "Host not allowed")
         path, _, query = self.path.partition("?")
@@ -261,16 +267,16 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes,SessionRoutes, SettingsRoutes,
                     "summary": lambda b: f"Stop the session {(self.session(lambda s: s.get('id') == parts[0]) or {}).get('name') or parts[0]}"}
         return None
 
-    def read_json_body(self):
+    def read_json_body(self, limit=MAX_BODY):
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return None, (411, "Content-Length required")
-        if not 0 < length <= MAX_BODY:
-            return None, (413, f"body must be 1 to {MAX_BODY} bytes")
+        if not 0 < length <= limit:
+            return None, (413, f"body must be 1 to {limit} bytes")
         try:
             return json.loads(self.rfile.read(length)), None
-        except ValueError:
+        except (ValueError, RecursionError):          # RecursionError: nested deeper than the parser goes
             return None, (400, "body is not JSON")
 
     def owner_body(self):
@@ -407,8 +413,7 @@ class Server(ThreadingHTTPServer):
     stop_requested = False         # set by SIGTERM, acted on by the serve loop
 
     def server_bind(self):
-        if self.address_family == socket.AF_INET6:
-            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)      # IPv4 clients reach the same socket
+        endpoint.dual_stack(self.socket)
         super().server_bind()
 
     def request_stop(self, *_signal):
@@ -492,11 +497,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
         # [server] local_network: every interface, IPv6 and IPv4 on one socket where the system can; else the loopback address only
         local = collector.config.server.local_network
-        address = "127.0.0.1"
-        if local and socket.has_dualstack_ipv6():
-            self.address_family, address = socket.AF_INET6, "::"
-        elif local:
-            address = "0.0.0.0"
+        self.address_family, address = endpoint.listen_address(local)
         self.lan_names = lan.names(socket.gethostname()) if local else None       # None: no local address is accepted
         super().__init__((address, port), Handler)
         self.selftest_job = preflight.SelftestJob()
@@ -618,7 +619,7 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
     logs.install_hooks(store)
     note_destination(config.server.state_dir, store)      # after the port is ours: a second serve leaves the first one's file
     endpoint.write(config.server.state_dir, f"http://127.0.0.1:{port}", server.token)
-    logs.tell_owner(f"switchyard listening on 127.0.0.1:{port}")        # not `print`: a stdout nobody reads would stop the server here
+    logs.tell_owner(f"switchyard listening on {endpoint.listens_on(config.server.local_network, port)}")        # not `print`: a stdout nobody reads would stop the server here
     # The token is stable, so it is printed only when new: the output of a service goes to the journal.
     if kept:
         logs.tell_owner(f"open: http://127.0.0.1:{port}/  (a new browser needs the URL with the token: switchyard url)")
@@ -629,7 +630,7 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
     else:
         logs.tell_owner(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above")
     if config.server.local_network:
-        logs.tell_owner(f"local network: listening on all interfaces, plain http: http://{socket.gethostname()}:{port}/  (log in with the login code set in Settings)")
+        logs.tell_owner(f"local network, plain http: http://{socket.gethostname()}:{port}/  (log in with the login code set in Settings)")
     collector.start()
     if scheduler is not None:
         scheduler.start()

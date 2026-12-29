@@ -1,7 +1,9 @@
-"""Which `Host` the server accepts besides its loopback ones and public_origin while [server] local_network is on (S§9.2).
+"""Which `Host` the server accepts besides its loopback ones and public_origin while [server] local_network is on, and from which
+client addresses (S§9.2).
 
 A private or link-local IP address literal, or this computer's own name with or without `.local`, at any port. No other domain name
-is accepted, so a page that rebinds its own name to this computer's address is still refused.
+is accepted, so a page that rebinds its own name to this computer's address is still refused. The client writes `Host`, so its
+address is checked too: the server listens on every interface, one that the internet reaches included.
 """
 import ipaddress
 import re
@@ -15,6 +17,17 @@ def names(hostname):
     """The names this computer answers to, in lower case as a browser writes them."""
     base = hostname.lower().removesuffix(".local")
     return frozenset((base, base + ".local")) if base else frozenset()
+
+
+def accepts_peer(peer, reached):
+    """Whether a client at the address `peer`, which reached this computer at its address `reached`, is on the local network:
+    a loopback, private or link-local one, or an IPv6 one in the same /64 as `reached` (a home network with global IPv6 addresses)."""
+    address = ipaddress.ip_address(peer.partition("%")[0])
+    if address.version == 6 and address.ipv4_mapped:          # an IPv4 client of the dual-stack socket
+        address = address.ipv4_mapped
+    if address.is_loopback or any(address in network for network in NETWORKS):
+        return True
+    return address.version == 6 and address in ipaddress.ip_network(reached.partition("%")[0] + "/64", strict=False)
 
 
 def accepts(host, own_names):

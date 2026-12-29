@@ -3,12 +3,15 @@ wrong tries, and that the code is written nowhere.
 Run: python3 -m unittest discover -s tests -v
 """
 import contextlib
+import http.client
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -16,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
+from switchyard import web  # noqa: E402
 from switchyard.core import logs  # noqa: E402
 from switchyard.runs import records  # noqa: E402
 from switchyard.web import login  # noqa: E402
@@ -116,6 +120,79 @@ class Login(Fixture):
                 self.assertNotIn("token", out)
         self.set_code()
         self.assertEqual(self.exchange(CODE)[0], 200)
+
+    def test_wrong_codes_sent_in_parallel_do_not_outrun_the_count(self):
+        login.set_code(self.state_dir, CODE)
+        real, start, outcomes = login.digest, threading.Barrier(12), []
+
+        def slow(*args):
+            time.sleep(0.05)                                                 # every try is still hashing when the others read the count
+            return real(*args)
+
+        def one():
+            start.wait()
+            outcomes.append(login.attempt(self.state_dir, WRONG)[0])
+
+        with mock.patch.object(login, "digest", slow):
+            threads = [threading.Thread(target=one) for _ in range(12)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+        self.assertEqual(sorted(outcomes), ["locked"] * 7 + ["wrong"] * 5)
+
+    def test_a_try_whose_count_cannot_be_stored_is_not_answered(self):
+        self.serve()
+        self.set_code()
+        full = mock.patch.object(login, "write", side_effect=OSError(28, "No space left on device"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            with full:
+                with self.assertRaises(OSError):
+                    login.attempt(self.state_dir, WRONG)
+                status, out = self.exchange(WRONG)
+                self.assertEqual((status, out), (500, {"error": "the login code cannot be checked: see the log"}))
+            self.assertEqual(self.exchange(WRONG)[0], 403)                   # one wrong try is counted now
+            with full:
+                status, out = self.exchange(CODE)                            # the right code, with a count to reset
+                self.assertEqual(status, 500)
+                self.assertNotIn("token", out)
+
+    def test_a_code_that_cannot_be_written_or_removed_is_a_500_and_the_old_one_stays(self):
+        self.serve()
+        self.set_code()
+
+        def denied(*_args):
+            raise PermissionError(13, "Permission denied")
+
+        for new, patched in (("Ne9#cd", mock.patch.object(login, "write", denied)),
+                             (None, mock.patch.object(login, "os", SimpleNamespace(unlink=denied, path=os.path)))):
+            with self.subTest(code=new), contextlib.redirect_stderr(io.StringIO()):
+                with patched:
+                    status, out = self.set_code(new)
+                self.assertEqual(status, 500)
+                self.assertIn("Permission denied", out["error"])
+                self.assertEqual(self.exchange(CODE), (200, {"token": TOKEN}))
+
+    def post_raw(self, path, data, length=None, token=None):
+        """A POST whose body is `data` as it is; `length` alone announces a body and sends none."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(conn.close)
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Length", str(len(data) if length is None else length))
+        if token:
+            conn.putheader(web.TOKEN_HEADER, token)
+        conn.endheaders(data or None)
+        res = conn.getresponse()
+        return res.status, json.loads(res.read())
+
+    def test_a_large_or_deeply_nested_body_is_answered_and_is_no_error_event(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.serve()
+            self.assertEqual(self.post_raw("/api/login", b"", length=1025)[0], 413)
+            self.assertEqual(self.post_raw("/api/login", b"[" * 1024), (400, {"error": "body is not JSON"}))
+            # deeper than any parser goes: the other routes read their bodies the same way, with the larger limit
+            self.assertEqual(self.post_raw("/api/layout", b"[" * 200_000, token=TOKEN), (400, {"error": "body is not JSON"}))
+        self.assertNotIn("background_error", [e["kind"] for e in records.query(self.runner.store, limit=500)])
 
     def test_setting_the_code_is_the_pages_own_guarded_action(self):
         self.serve()

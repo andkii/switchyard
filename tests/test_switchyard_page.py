@@ -205,6 +205,104 @@ const proposal = {id: "p1", tool: "send_back_run", summary: "Send back", expires
 """
 
 
+# Besides FAKE_DOM: one element per id, classList, `confirm`, a navigator with no clipboard (a plain http page), and a `fetch` answered by path.
+FAKE_LOGIN_PAGE = r"""
+N.prototype.classList = {add() {}, remove() {}, toggle() {}};
+const byId = {};
+document.getElementById = id => byId[id] ||= new N("div");
+const asked = [], answers = {};
+let agree = true;
+Object.defineProperty(globalThis, "confirm", {value: q => { asked.push(q); return agree; }, configurable: true});
+Object.defineProperty(globalThis, "navigator", {value: {}, configurable: true});
+globalThis.fetch = async (path, options) => {
+  const method = options.method || "GET";
+  if (method !== "GET") sent.push([path, JSON.parse(options.body)]);
+  const [status, body] = answers[method + " " + path];
+  return {ok: status < 400, status, json: async () => body};
+};
+const settle = () => new Promise(r => setImmediate(r));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class LoginOnThePage(unittest.TestCase):
+    """What the login code and plain http change on the page (S§9.2), run in node."""
+
+    def run_page(self, body, *args):
+        script = FAKE_DOM + FAKE_LOGIN_PAGE + body
+        done = subprocess.run(["node", "--input-type=module", "-e", script, *args], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def module(self, name, *names):
+        return f'const {{{", ".join(names)}}} = await import("{os.path.abspath(os.path.join(JS, name + ".js"))}");'
+
+    def test_the_settings_block_sends_a_confirmed_code_and_empties_the_field_and_the_switch_is_offered(self):
+        out = self.run_page(self.module("settings", "openSettings") + """
+            answers["GET /api/credentials"] = [200, {credentials: []}];
+            answers["GET /api/settings"] = [200, {merged: {}, file: {}, overlay: {}, from_overlay: [], schema: JSON.parse(process.argv[1]),
+                                                  restart_possible: false, restart_blocker: null, restart_pending: false}];
+            answers["GET /api/login_code"] = [200, {set: false}];
+            const open = async () => { openSettings(); await settle(); await settle(); return byId["drawer-body"]; };
+            const block = body => {
+              const at = body.children.findIndex(c => c.tag === "h3" && c.textContent === "Login code");
+              const edit = body.children[at + 2], note = body.children[at + 3];
+              const [input] = all(edit, "input"), [set, clear] = all(edit, "button"), [state] = all(edit, "span");
+              return {input, set, clear, show: () => [input.value, state.textContent, clear.disabled, note.textContent, sent.length, asked.length]};
+            };
+            let body = await open();
+            const offered = all(body, "input").filter(i => i.attrs["aria-label"] === "server.local_network").map(i => i.attrs.type);
+            let b = block(body);
+            const seen = [b.show()];
+            const step = async (typed, button) => { b.input.value = typed; button.on.click(); await settle(); await settle(); seen.push(b.show()); };
+            await step("", b.set);
+            agree = false; await step("Zq7!pk", b.set);
+            agree = true; answers["POST /api/login_code"] = [200, {set: true}]; await step("Zq7!pk", b.set);
+            answers["POST /api/login_code"] = [200, {set: false}]; await step("", b.clear);
+            answers["POST /api/login_code"] = [500, {error: "disk full"}]; await step("Ne9#cd", b.set);
+            answers["GET /api/login_code"] = [500, {error: "cannot read the code"}];
+            seen.push(block(await open()).show());
+            console.log(JSON.stringify({offered, seen, sent}));
+        """, json.dumps(schema.json_schema()))
+        unset = "not set: the page accepts no code"
+        self.assertEqual(out["offered"], ["checkbox"])
+        self.assertEqual(out["seen"], [
+            ["", unset, True, "", 0, 0],
+            ["", unset, True, "Type a code first.", 0, 0],
+            ["", unset, True, "Type a code first.", 0, 1],          # not confirmed: nothing sent, the field emptied all the same
+            ["", "set", False, "Done.", 1, 2],
+            ["", unset, True, "Done.", 2, 3],
+            ["", unset, True, "disk full", 3, 4],
+            ["", unset, True, "cannot read the code", 3, 4]])
+        self.assertEqual(out["sent"], [["/api/login_code", {"code": code, "confirm": True}] for code in ("Zq7!pk", None, "Ne9#cd")])
+
+    def test_a_rejected_token_brings_the_login_form(self):
+        out = self.run_page(self.module("stream", "stream") + self.module("state", "state") + """
+            state.token = "rotated";
+            byId.login = new N("form"); byId.login.hidden = true;
+            answers["GET /api/events"] = [401, {}];
+            await stream();
+            console.log(JSON.stringify([byId.login.hidden, typeof byId.login.onsubmit]));
+        """)
+        self.assertEqual(out, [False, "function"])
+
+    def test_without_a_clipboard_the_command_is_shown_to_copy_by_hand(self):
+        out = self.run_page(self.module("sessions", "sessionRow") + self.module("setup", "openSetup") + """
+            const row = sessionRow({id: "ab12", session_id: "s-ab12", status: "idle", started_at: 1});
+            const attach = all(row, "button").find(x => x.textContent === "ab12");
+            attach.on.click({currentTarget: attach});
+            answers["GET /api/setup"] = [200, {setup: false}];
+            answers["GET /api/setup/selftest"] = [200, {lines: [], running: false, code: null}];
+            answers["GET /api/setup/checks"] = [200, {checks: [], hooks: [], guard_plugin: "g@m", plugins: [], guard_install: "claude plugin install g@m"}];
+            openSetup(); await settle(); await settle();
+            await press(byId["drawer-body"], "Run the checks");
+            await press(byId["drawer-body"], "Copy");
+            await settle();
+            console.log(JSON.stringify([attach.title, byId.notice.textContent]));
+        """)
+        self.assertEqual(out, ["claude attach ab12", "Copy it by hand: claude plugin install g@m"])
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class SendBackOnThePage(unittest.TestCase):
     """The Send back field of an ended run and the drawer lines of a sent-back one (send-back.md section 5), run in node."""
@@ -1021,7 +1119,7 @@ class RunningRowAndRunView(unittest.TestCase):
 
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
-    LEAVES = [("server", "port"), ("server", "public_origin"), ("server", "local_network"), ("usage","ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
+    LEAVES = [("server", "port"), ("server", "public_origin"), ("server", "local_network"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
               ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("term", "max_open"),
               ("agents", "claude", "command"), ("agents", "claude", "roles", "write", "allow"), ("agents", "claude", "plugins", "a@b"), ("trackers", "plane", "command"),
               ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write"),

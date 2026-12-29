@@ -6,11 +6,13 @@ from ...core import credentials
 from .. import login
 from .base import RouteBase
 
+MAX_LOGIN_BODY = 1024          # {code} with room to spare: whoever reaches the server can send this body, without a token
+
 
 class LoginRoutes(RouteBase):
     def login(self):
         """POST /api/login {code}: {token} for the right code. The one /api/ route with a body that needs no token."""
-        body, problem = self.read_json_body()
+        body, problem = self.read_json_body(MAX_LOGIN_BODY)
         if problem:
             return self.send_json(problem[0], {"error": problem[1]})
         if not isinstance(body, dict) or not isinstance(body.get("code"), str):

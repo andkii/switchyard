@@ -378,6 +378,28 @@ class Terminal(unittest.TestCase):
         for host in (f"127.0.0.1:{port}", f"localhost:{port}"):
             self.assertEqual(self.status_of("GET", "/api/state", host, f"http://{host}"), 200)
 
+    def test_with_the_switch_on_a_client_from_elsewhere_is_refused_whatever_host_it_sends(self):
+        self.restart_with_local_network()
+        real = web.Server.get_request
+        host = f"192.168.1.5:{self.port}"
+        for peer, status in (("8.8.8.8", 403), ("::ffff:8.8.8.8", 403), ("::ffff:192.168.1.9", 200)):
+            def get_request(server, peer=peer):
+                return real(server)[0], (peer, 4000)
+            with self.subTest(peer=peer), mock.patch.object(web.Server, "get_request", get_request):
+                for sent in (host, f"127.0.0.1:{self.port}"):
+                    self.assertEqual(self.status_of("GET", "/", sent), status)
+                    self.assertEqual(self.status_of("GET", "/api/state", sent), status)
+                self.assertEqual(self.status_of("POST", "/api/login", host), 403 if status == 403 else 413)      # an empty body
+                c = self.connect(host=host, origin=f"http://{host}")
+                self.assertEqual(c.status, 101 if status == 200 else 403)
+                c.close()
+
+    def test_with_the_switch_on_and_no_dual_stack_the_server_binds_every_ipv4_interface(self):
+        with mock.patch.object(socket, "has_dualstack_ipv6", return_value=False):
+            self.restart_with_local_network()
+        self.assertEqual(self.server.socket.getsockname()[0], "0.0.0.0")
+        self.assertEqual(self.status_of("GET", "/api/state", f"192.168.1.5:{self.port}"), 200)
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_page_opens_wss_on_an_https_page_and_ws_on_an_http_one(self):
         script = """
