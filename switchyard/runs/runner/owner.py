@@ -67,14 +67,18 @@ class OwnerActions(RunnerBase):
         except tracker.TrackerError as err:
             self.store.failure("tracker_error", {"what": what, "error": str(err)}, run["id"], throttle=throttle)
             return [], {"error": f"the task could not be read from the tracker: {err}", "code": 502}
+        closed = task.category in ("completed", "cancelled") or task.state == project.state_done
+        already = {"error": f"{task.key} is already closed", "code": 409, "closed": True}
+        if closed and what == "mark done":        # the click is refused without asking `gh`; `auto_done` records the pull requests
+            return [], already
         try:
             prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": what, "error": str(err)}, run["id"], throttle=throttle)
             return [], {"error": f"the pull request could not be read: {err}", "code": 502}
         merged = [p for p in prs if (p.get("state") == "MERGED" or p.get("mergedAt")) and p.get("baseRefName") == project.default_branch]
-        if task.category in ("completed", "cancelled") or task.state == project.state_done:
-            return merged, {"error": f"{task.key} is already closed", "code": 409, "closed": True}
+        if closed:
+            return merged, already
         if not merged:
             return [], {"error": f"no pull request of the branch is merged into {project.default_branch}", "code": 409}
         if run["plan_id"] and githost.any_open(prs):          # a design's piece is not merged yet then (workflow.md 5D.4)

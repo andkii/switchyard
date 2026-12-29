@@ -99,7 +99,10 @@ class AutoDone:
                 kept[project_id] = {"since": since, "done": {}}
                 LOG.info(f"auto_done of {project_id}: merges recorded from now on are acted on")
         if kept != data:
-            self.write(kept)
+            try:
+                self.write(kept)
+            except (OSError, credentials.CredentialsError) as err:       # the scheduler starts and ticks without it
+                self.sched.failed("auto_done.write", err)
 
     def answered(self, key, done, record, prs, owed=None):
         """Store that the merge record `record` of the task is answered, with its pull requests beside those of `done`, the answer before.
@@ -200,8 +203,10 @@ class AutoDone:
         due = []
         for key, record, runs, row in self.candidates(data):
             done = data[key[0]]["done"].get(key[1], {"record": 0, "prs": []})
+            if record <= done["record"]:
+                continue
             clicked, prs = self.marked_by_owner(key)
-            if record > done["record"] and record > clicked:
+            if record > clicked:
                 due.append((key, record, runs, row, done, set(done["prs"]) | prs))
         due.sort(key=lambda c: self.attempted.get(c[0], 0))             # least recently attempted first: a failing one starves no other
         for key, record, runs, row, done, acted in due[:PER_TICK]:
@@ -255,7 +260,7 @@ class AutoDone:
             elif err:
                 refusal = refusal or err["error"]
         fresh = [n for n in dict.fromkeys(merged) if n not in acted]
-        if closed or (refusal is None and not fresh):
+        if closed or (not fresh and (merged or refusal is None)):      # pull requests answered before are not refused now
             LOG.info(f"auto_done of {key[0]}/{key[1]}: {'the task is closed already' if closed else 'this merge was acted on already'}")
             self.answered(key, done, record, merged)
             return

@@ -156,6 +156,31 @@ class AutoDone(Base):
         self.move()
         self.assertEqual(self.task_state("1"), "Shipped")
 
+    def test_the_scheduler_starts_when_the_state_file_cannot_be_written(self):
+        self.setup_auto()
+        os.remove(self.state_file())
+        with mock.patch.object(credentials, "write_private", side_effect=OSError("disk full")):
+            self.sched.auto_done.ensure()
+        self.assertFalse(os.path.exists(self.state_file()))
+
+    def test_an_answered_pull_request_is_not_refused_when_its_merge_is_recorded_again(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.seen("r1")
+        self.move()
+        self.reopen()
+        self.ended("r2")
+        self.seen("r1")
+        self.move()
+        self.assertEqual((self.task_state("1"), self.said(), len(self.actions())), ("Todo", [SAID], 1))
+
+    def test_the_owners_click_on_a_closed_task_says_so_also_when_gh_fails(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.move_by_hand("Shipped")
+        with mock.patch.object(githost, "prs_of_branch", side_effect=githost.GitHostError("logged out")):
+            self.assertEqual(self.r.mark_done("ex", "1")["code"], 409)
+
     def test_a_malformed_state_file_starts_again_from_now(self):
         self.setup_auto()
         self.ended("r1")
