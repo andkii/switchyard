@@ -4,7 +4,7 @@ import sys
 
 from .configuration import config as config_module
 from .cli import doctor, history, service
-from .core import endpoint
+from .core import endpoint, logs
 from .configuration import init, settings, setup
 from .agents import mcp, selftest
 from .runs.collector import Collector
@@ -72,7 +72,10 @@ def main(argv=None):
                 print(f"switchyard {args.command}: not set up yet: run `switchyard serve` and open the page", file=sys.stderr)
                 return 1
     except config_module.ConfigError as err:
-        print(f"switchyard: invalid config: {err}", file=sys.stderr)
+        if args.command == "serve":
+            logs.logger("web").error(f"switchyard: invalid config: {err}")     # not `print`, as for an OSError below
+        else:
+            print(f"switchyard: invalid config: {err}", file=sys.stderr)
         return 2
     if args.command == "selftest":
         return selftest.run(config)
@@ -91,7 +94,7 @@ def main(argv=None):
     try:
         serve(config, Collector(config), args.config, merged, setup=setup_mode, draft_error=draft_error)
     except OSError as err:
-        print(f"switchyard: {err}", file=sys.stderr)
+        logs.logger("web").error(f"switchyard: {err}")     # not `print`: a full stderr nobody reads would keep the process
         return 1
     return 0
 

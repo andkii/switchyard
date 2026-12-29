@@ -9,6 +9,10 @@ import tempfile
 import unittest
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from test_switchyard_logs import full_pipe  # noqa: E402
 
 CONFIG = """
 [server]
@@ -64,6 +68,17 @@ class Main(unittest.TestCase):
             proc = self.serve()
         self.assertEqual(proc.returncode, 1)
         self.assertIn("switchyard:", proc.stderr)
+
+    def test_port_in_use_exits_1_while_nobody_reads_a_full_stderr(self):
+        _, write_fd, _ = full_pipe(self)
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            with open(self.path, "w") as f:
+                f.write(CONFIG.format(port=taken.getsockname()[1], repo=self.tmp.name))
+            proc = subprocess.run([sys.executable, "-m", "switchyard", "serve", "--config", self.path], cwd=ROOT,
+                                  stdout=subprocess.DEVNULL, stderr=write_fd, timeout=30)      # a hang raises TimeoutExpired
+        self.assertEqual(proc.returncode, 1)
 
 
 if __name__ == "__main__":
