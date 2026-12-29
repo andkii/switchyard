@@ -598,7 +598,10 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
         logs.tell_owner(f"open: http://127.0.0.1:{port}/  (a new browser needs the URL with the token: switchyard url)")
     else:
         logs.tell_owner(f"open: http://127.0.0.1:{port}/#{server.token}  (once per browser; then http://127.0.0.1:{port}/)")
-    logs.tell_owner(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above")
+    if config.server.public_origin:
+        logs.tell_owner(f"remote: {config.server.public_origin}/  (the URL with the token: switchyard url)")
+    else:
+        logs.tell_owner(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above")
     collector.start()
     if scheduler is not None:
         scheduler.start()

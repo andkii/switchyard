@@ -97,7 +97,8 @@ class Config(unittest.TestCase):
                       "https://a.example,https://b.example", 8790, ["https://box.tailnet.example"],
                       "https://[:]", "https://[....]", "https://[fd00::1::2]", "https://[127.0.0.1]",          # not IPv6 addresses
                       "https://[fd00:0:0::1]", "https://[fd00::0001]", "https://[::0.0.0.1]",          # a browser writes these shorter
-                      "https://[::ffff:127.0.0.1]"):
+                      "https://[::ffff:127.0.0.1]",
+                      "https://127.1", "https://010.0.0.1", "https://0x7f.0.0.1", "https://box.tailnet.7"):     # a browser rewrites or refuses these
             with self.subTest(value=value), self.assertRaisesRegex(config.ConfigError, r"\[server\]\.public_origin"):
                 config.parse(self.changed(lambda r: r.update(server={"public_origin": value})))
 

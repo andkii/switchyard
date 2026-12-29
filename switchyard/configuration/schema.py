@@ -80,12 +80,24 @@ def _design_dir(path: str) -> str:
 
 def _https_origin(value: str) -> str:
     """An origin as a browser writes it in `Origin`, and its host in `Host`: both are compared as text (web/__init__.py)."""
-    found = re.fullmatch(r"https://(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[([0-9a-f:.]+)\])(?::([1-9][0-9]{0,4}))?", value)
-    port = int(found[2]) if found and found[2] else None
-    if not found or (port is not None and (port == 443 or port > 65535)) or (found[1] and not _browser_ipv6(found[1])):
+    found = re.fullmatch(r"https://(?:([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)|\[([0-9a-f:.]+)\])(?::([1-9][0-9]{0,4}))?", value)
+    port = int(found[3]) if found and found[3] else None
+    if (not found or (port is not None and (port == 443 or port > 65535)) or (found[1] and not _browser_name(found[1]))
+            or (found[2] and not _browser_ipv6(found[2]))):
         raise ValueError("must be an https origin as the browser writes it: https://host or https://host:port, in lower case, "
                          "with no path (not even a final /), without the default port 443, and an IPv6 address in its shortest form")
     return value
+
+
+def _browser_name(host: str) -> bool:
+    """Whether a browser leaves `host` as it is. One whose last label is a number is read as an IPv4 address and rewritten unless it
+    is already four decimal parts."""
+    if not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1]):
+        return True
+    try:
+        return str(ipaddress.IPv4Address(host)) == host
+    except ValueError:
+        return False
 
 
 def _browser_ipv6(host: str) -> bool:
