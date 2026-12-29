@@ -8,6 +8,8 @@ Checked: the flow graph for one design with two children and a node click, Desig
 
 | Not checked | What settles it |
 |---|---|
+| Reaching the dashboard and a terminal from a second device on the local network, by computer name and `.local`, and the WSL steps of the README | Turn on `[server] local_network`, set a login code, forward the port under WSL, open `http://<name>:<port>/` on the second device |
+| The login form, the Login code block in Settings, in a browser | Set a code, open the page in a private window, log in |
 | Auto lamp (the scheduler on and off) | A scratch config with `[scheduler]`, click the lamp, see the state change |
 | Mark done | A merged pull request in the observer and a project done state; click it, see the ticket move |
 | Pilot block in a run drawer | Open a finished run's drawer |

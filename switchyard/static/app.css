@@ -158,6 +158,8 @@ details > summary { color: var(--muted); cursor: pointer; padding: .15rem 0; }
 .ask input:focus { outline: 2px solid var(--rail); outline-offset: -1px; }
 .ask.follow { margin-top: .6rem; }
 .ask.follow input { width: 100%; }
+.login { display: flex; gap: .5rem; flex-wrap: wrap; align-items: baseline; padding: .4rem 0; }
+.login[hidden] { display: none; }
 .ask-log .q { font-weight: 600; margin-top: .7rem; }
 .ask-log .q:first-child { margin-top: 0; }
 .ask-log .tools { color: var(--muted); font-size: 12px; }

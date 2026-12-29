@@ -112,6 +112,15 @@ class Url(Temp):
             self.assertEqual(cli.main(["url", "--config", self.config]), 0)
         return out.getvalue().splitlines()
 
+    def test_the_computers_address_is_printed_too_when_the_local_network_is_on(self):
+        self.write_config()
+        endpoint.write(self.state, "http://127.0.0.1:8790", "t1")
+        with open(self.config) as f:
+            text = f.read().replace("[server]\n", "[server]\nlocal_network = true\n")
+        with open(self.config, "w") as f:
+            f.write(text)
+        self.assertEqual(self.printed(), ["http://127.0.0.1:8790/#t1", f"http://{socket.gethostname()}:8790/#t1"])
+
     def test_both_addresses_when_the_public_origin_is_set_and_one_when_not(self):
         self.write_config()
         endpoint.write(self.state, "http://127.0.0.1:8790", "t1")

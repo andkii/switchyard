@@ -53,6 +53,7 @@ class ServerConfig:
     port: int
     state_dir: str                 # absolute; the Ask box runs in <state_dir>/ask
     public_origin: str | None = None      # the https origin of remote access, accepted beside the loopback ones (S§9.2)
+    local_network: bool = False           # listen on all interfaces and accept local network addresses (S§9.2)
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,7 @@ def parse_server(raw):
     state_dir = os.path.realpath(os.path.expanduser(table.state_dir))        # the deny rule for agents must name the real path
     if "," in state_dir:
         raise ConfigError("[server].state_dir must not contain a comma (it is part of a comma-joined tool rule)")
-    return ServerConfig(port=table.port, state_dir=state_dir, public_origin=table.public_origin)
+    return ServerConfig(port=table.port, state_dir=state_dir, public_origin=table.public_origin, local_network=table.local_network)
 
 
 def parse_ask(raw):

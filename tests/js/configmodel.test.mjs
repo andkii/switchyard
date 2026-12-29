@@ -44,10 +44,11 @@ test("what the server asks to confirm is marked", () => {
                    ["projects", "a", "auto_dispatch".replace("auto_dispatch", "default_kind")], ["projects", "a", "tracker_project"]]) assert.equal(isGuarded(p), false, p.join("."));
 });
 
-test("of [server] the drawer edits the public origin only, guarded, in its own section", () => {
-  const all = leaves({server: {port: 8790, state_dir: "/s", public_origin: "https://a.example"}, usage: {max_age_s: 900}}).filter(([p]) => onPage(p));
-  assert.deepEqual(all.map(([p]) => p.join(".")), ["server.public_origin", "usage.max_age_s"]);
+test("of [server] the drawer edits the public origin and the local network switch only, guarded, in their own section", () => {
+  const all = leaves({server: {port: 8790, state_dir: "/s", public_origin: "https://a.example", local_network: true}, usage: {max_age_s: 900}}).filter(([p]) => onPage(p));
+  assert.deepEqual(all.map(([p]) => p.join(".")), ["server.public_origin", "server.local_network", "usage.max_age_s"]);
   assert.equal(isGuarded(["server", "public_origin"]), true);
+  assert.equal(isGuarded(["server", "local_network"]), true);
   assert.equal(sectionsOf(all).find(s => s.id === "server").title, "Remote access");
 });
 

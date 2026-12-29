@@ -102,6 +102,13 @@ class Config(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(config.ConfigError, r"\[server\]\.public_origin"):
                 config.parse(self.changed(lambda r: r.update(server={"public_origin": value})))
 
+    def test_the_local_network_switch_is_off_unless_it_is_a_true_boolean(self):
+        self.assertFalse(config.parse(self.raw).server.local_network)
+        self.assertTrue(config.parse(self.changed(lambda r: r.update(server={"local_network": True}))).server.local_network)
+        for value in ("true", 1):
+            with self.subTest(value=value), self.assertRaisesRegex(config.ConfigError, r"\[server\]\.local_network"):
+                config.parse(self.changed(lambda r: r.update(server={"local_network": value})))
+
     def test_rejected(self):
         cases = {
             r"unknown key\(s\) servr": lambda r: r.update(servr={}),

@@ -144,17 +144,20 @@ def selftest_marker(config):
 
 def port_free(config):
     """Free, or held by this Switchyard's own serve (it answers with the endpoint file's token)."""
-    port = config.server.port
-    with socket.socket() as s:
+    port, local = config.server.port, config.server.local_network
+    family, address = endpoint.listen_address(local)
+    where = endpoint.listens_on(local, port)
+    with socket.socket(family) as s:
         # as serve binds: http.server.HTTPServer sets allow_reuse_address, so a port whose old connections are
         # in TIME_WAIT after a restart is free for serve and must count as free here
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        endpoint.dual_stack(s)
         try:
-            s.bind(("127.0.0.1", port))
+            s.bind((address, port))
             return None
         except OSError as err:
             if err.errno != errno.EADDRINUSE:
-                return f"127.0.0.1:{port}: {err}"
+                return f"{where}: {err}"
     kept = endpoint.read(config.server.state_dir)
     if kept:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/state", headers={"X-Switchyard-Token": kept["token"]})
@@ -164,7 +167,7 @@ def port_free(config):
             return None
         except (OSError, ValueError):
             pass
-    return f"127.0.0.1:{port} is used by another program"
+    return f"{where} is used by another program"
 
 
 def credentials_status(config):

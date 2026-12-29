@@ -322,6 +322,16 @@ class SettingsRoutes(Fixture):
         self.assertEqual((status, [p["path"] for p in out["problems"]]), (400, [["server", "public_origin"]]))
         self.assertEqual(self.overlay_on_disk(), overlay)
 
+    def test_the_local_network_switch_is_a_guarded_setting_of_the_page(self):
+        self.serve()
+        overlay = {"server": {"local_network": True}}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        self.assertEqual([(c["path"], c["old"], c["new"]) for c in out["guarded"]], [(["server", "local_network"], None, True)])
+        status, saved = self.save(overlay, out["digest"])
+        self.assertEqual((status, saved["restart_pending"]), (200, True))
+        self.assertTrue(config.load(self.path).server.local_network)
+
     def test_a_new_agent_and_a_new_tracker_are_guarded_with_their_commands_shown_and_saved_once_confirmed(self):
         self.serve()
         overlay = {"agents": {"codex": {"command": "/usr/bin/codex"}}, "trackers": {"extra": {"command": ["/usr/bin/adapter", "--flag"]}}}

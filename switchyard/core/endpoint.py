@@ -2,11 +2,33 @@
 
 `serve` keeps its stable token here and reuses it on every start (section 9.2); `switchyard mcp` finds the
 running server through it. To rotate the token, stop `serve` and delete the file.
+
+The address `serve` listens on is here too, since `doctor` probes the same one (section 9.2).
 """
 import json
 import os
+import socket
 
 NAME = "endpoint"
+
+
+def listen_address(local_network):
+    """(address family, address) that `serve` binds, and `doctor` probes: the loopback address, or with [server] local_network every
+    interface, IPv6 and IPv4 on one socket where the system can (`dual_stack`)."""
+    if not local_network:
+        return socket.AF_INET, "127.0.0.1"
+    return (socket.AF_INET6, "::") if socket.has_dualstack_ipv6() else (socket.AF_INET, "0.0.0.0")
+
+
+def dual_stack(sock):
+    """Before the bind: an IPv6 socket takes IPv4 clients too."""
+    if sock.family == socket.AF_INET6:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+
+
+def listens_on(local_network, port):
+    """Where `serve` listens, as a message says it."""
+    return f"all interfaces, port {port}" if local_network else f"127.0.0.1:{port}"
 
 
 def path(state_dir):

@@ -36,7 +36,7 @@ def unit_text(config_path, path_env):
     exec_start = " ".join(quoted(a) for a in argv + ["serve", "--config", config_path])
     pythonpath = "" if len(argv) == 1 else f"Environment={quoted('PYTHONPATH=' + PACKAGE_PARENT)}\n"
     return f"""[Unit]
-Description=Switchyard dashboard (127.0.0.1 only)
+Description=Switchyard dashboard
 
 [Service]
 ExecStart={exec_start}

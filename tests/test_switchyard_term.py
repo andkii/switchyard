@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -315,6 +316,163 @@ class Terminal(unittest.TestCase):
                 c = self.connect(host=self.PUBLIC_HOST, origin=origin)
                 self.assertEqual(c.status, 403)
                 c.close()
+
+    # Local network (S§9.2): [server] local_network listens on every interface and accepts this computer's local addresses
+    def restart_with_local_network(self, on=True):
+        self.server.shutdown()
+        self.server.server_close()
+        state_dir = os.path.join(self.tmp.name, "state")
+        os.makedirs(state_dir, exist_ok=True)
+        with mock.patch.object(socket, "gethostname", return_value="Box-1"):
+            self.start_server(server={"state_dir": state_dir, "local_network": on})
+
+    def test_with_the_switch_on_a_local_address_is_accepted_with_the_token_the_terminal_included(self):
+        self.restart_with_local_network()
+        self.assertIn(self.server.socket.getsockname()[0], ("::", "0.0.0.0"))
+        port = self.port
+        for host in (f"192.168.1.5:{port}", "10.1.2.3:9000", "[fd00::5]:8790", "[fe80::1]", f"box-1:{port}", f"box-1.local:{port}"):
+            with self.subTest(host=host):
+                origin = f"http://{host}"
+                self.assertEqual(self.status_of("GET", "/", host), 200)
+                self.assertEqual(self.status_of("GET", "/api/state", host, origin), 200)
+                self.assertEqual(self.status_of("POST", "/api/layout/reset", host, origin), 200)      # a route of the page's own
+                self.assertEqual(self.status_of("GET", "/api/state", host, origin, token="wrong-token"), 401)
+                c = self.connect(host=host, origin=origin)
+                self.assertEqual(c.status, 101)
+                c.text(TOKEN)
+                c.output_until(b"attached live1")
+                c.close()
+        self.assertEqual(self.status_of("GET", "/api/state", f"127.0.0.1:{port}", f"http://localhost:{port}"), 200)      # loopback as before
+
+    def test_with_the_switch_on_other_hosts_and_other_origins_are_refused(self):
+        self.restart_with_local_network()
+        port = self.port
+        for host in ("8.8.8.8", f"8.8.8.8:{port}", "[2001:db8::1]", "example.test", f"box-1.example.test:{port}", ""):
+            with self.subTest(host=host):
+                self.assertEqual(self.status_of("GET", "/", host), 403)
+                self.assertEqual(self.status_of("GET", "/api/state", host), 403)
+                c = Client(port, "/api/sessions/live1/term", host=host or "other.test")
+                self.assertEqual(c.status, 403)
+                c.close()
+        host = f"192.168.1.5:{port}"
+        for origin in (f"http://192.168.1.6:{port}", f"https://{host}", "http://192.168.1.5", f"http://box-1:{port}",
+                       f"http://127.0.0.1:{port}", "http://example.test", "null"):
+            with self.subTest(origin=origin):
+                self.assertEqual(self.status_of("POST", "/api/layout/reset", host, origin), 403)
+                c = self.connect(host=host, origin=origin)
+                self.assertEqual(c.status, 403)
+                c.close()
+        self.assertEqual(self.status_of("POST", "/api/layout/reset", f"127.0.0.1:{port}", f"http://{host}"), 403)
+
+    def test_with_the_switch_off_the_server_binds_loopback_and_accepts_no_local_address(self):
+        self.restart_with_local_network(on=False)
+        self.assertEqual(self.server.socket.getsockname()[0], "127.0.0.1")
+        port = self.port
+        for host in (f"192.168.1.5:{port}", "10.1.2.3", "[fd00::5]:8790", f"box-1:{port}", f"box-1.local:{port}"):
+            with self.subTest(host=host):
+                self.assertEqual(self.status_of("GET", "/", host), 403)
+                self.assertEqual(self.status_of("GET", "/api/state", host), 403)
+                c = self.connect(host=host)
+                self.assertEqual(c.status, 403)
+                c.close()
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            self.assertEqual(self.status_of("GET", "/api/state", host, f"http://{host}"), 200)
+
+    def test_with_the_switch_on_a_client_from_elsewhere_is_refused_whatever_host_it_sends(self):
+        self.restart_with_local_network()
+        real = web.Server.get_request
+        host = f"192.168.1.5:{self.port}"
+        for peer, status in (("8.8.8.8", 403), ("::ffff:8.8.8.8", 403), ("::ffff:192.168.1.9", 200)):
+            def get_request(server, peer=peer):
+                return real(server)[0], (peer, 4000)
+            with self.subTest(peer=peer), mock.patch.object(web.Server, "get_request", get_request):
+                if status == 403:           # closed before a thread starts: nothing was sent, so no thread could answer or wait
+                    with mock.patch.object(web.Server, "process_request") as started, \
+                            socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+                        self.assertEqual(sock.recv(1), b"")
+                    started.assert_not_called()
+                    continue
+                for sent in (host, f"127.0.0.1:{self.port}"):
+                    self.assertEqual(self.status_of("GET", "/", sent), status)
+                    self.assertEqual(self.status_of("GET", "/api/state", sent), status)
+                self.assertEqual(self.status_of("POST", "/api/login", host), 413)      # an empty body
+                c = self.connect(host=host, origin=f"http://{host}")
+                self.assertEqual(c.status, 101)
+                c.close()
+
+    # A read deadline: a client that sends too little does not hold its thread, and what stays open is not cut off
+    def answer_to(self, sent, trickle=b""):
+        """What the server sends back to `sent`, then a byte of `trickle` every 0.1 s, until it closes."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(sent)
+            got = b""
+            try:
+                for byte in trickle:
+                    sock.settimeout(0.1)
+                    try:
+                        sock.recv(1, socket.MSG_PEEK)          # returns once the server answered or closed
+                        break
+                    except TimeoutError:
+                        sock.sendall(bytes((byte,)))
+                sock.settimeout(10)
+                while chunk := sock.recv(4096):
+                    got += chunk
+            except ConnectionError:             # closed with a byte of ours unread: a reset, not an end
+                pass
+            return got
+
+    def test_a_request_that_does_not_arrive_in_time_is_dropped(self):
+        head = f"Host: 127.0.0.1:{self.port}\r\n".encode()
+        with mock.patch.object(web, "REQUEST_WAIT_S", 0.5):
+            for name, sent in (("nothing", b""), ("request line", b"GET / HT"), ("headers", b"GET / HTTP/1.1\r\n" + head)):
+                with self.subTest(part=name):
+                    self.assertEqual(self.answer_to(sent), b"")
+            post = b"POST /api/login HTTP/1.1\r\n" + head + b"Content-Length: 100\r\n\r\n"
+            self.assertIn(b" 408 ", self.answer_to(post).split(b"\r\n")[0])
+            started = time.monotonic()          # a byte now and then does not extend it: 60 of them would take 6 s
+            self.assertEqual(self.answer_to(b"GET / HTTP/1.1\r\nX: ", trickle=b"a" * 60), b"")
+            self.assertLess(time.monotonic() - started, 4)
+
+    def test_a_response_the_client_does_not_take_is_given_up(self):
+        body = b"x" * (16 << 20)          # more than the socket buffers of both ends hold
+        self.server.static["/app.css"] = (body, "text/css")
+        gave_up = threading.Event()
+
+        def log_error(_handler, format, *_args):
+            if format.startswith("Request timed out"):
+                gave_up.set()
+
+        with mock.patch.object(web, "RESPONSE_WAIT_S", 0.5), mock.patch.object(web.Handler, "log_error", log_error), \
+                socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(f"GET /app.css HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n".encode())
+            self.assertTrue(gave_up.wait(10))          # nothing was read up to here
+            got = 0
+            try:
+                while chunk := sock.recv(1 << 16):
+                    got += len(chunk)
+            except ConnectionError:
+                pass
+        self.assertLess(got, len(body))
+
+    def test_the_event_stream_and_the_terminal_outlast_the_read_deadline(self):
+        with mock.patch.object(web, "REQUEST_WAIT_S", 0.3), mock.patch.object(web, "KEEPALIVE_S", 0.2):
+            c = self.opened()
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/api/events", headers={web.TOKEN_HEADER: TOKEN})
+            res = conn.getresponse()
+            until = time.monotonic() + 1
+            while time.monotonic() < until:
+                self.assertTrue(res.readline())
+            c.binary(b"still here\n")
+            c.output_until(b"got:still here")
+            c.close()
+
+    def test_with_the_switch_on_and_no_dual_stack_the_server_binds_every_ipv4_interface(self):
+        with mock.patch.object(socket, "has_dualstack_ipv6", return_value=False):
+            self.restart_with_local_network()
+        self.assertEqual(self.server.socket.getsockname()[0], "0.0.0.0")
+        self.assertEqual(self.status_of("GET", "/api/state", f"192.168.1.5:{self.port}"), 200)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_page_opens_wss_on_an_https_page_and_ws_on_an_http_one(self):

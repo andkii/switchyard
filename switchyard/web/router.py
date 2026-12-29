@@ -17,7 +17,7 @@ class Route:
     handler: str                # the name of a Handler method
     only: str | None = None     # set: the page's own request only. Over MCP or from another Origin the answer is 403 with this text.
     origin: bool = False        # a request with a foreign Origin is refused (`only` implies it)
-    token: bool = True          # False: the handler takes the token another way (the terminal's first message)
+    token: bool = True          # False: the handler takes the token another way (the terminal's first message), or gives it (login)
 
 
 def route(method, path, handler, only=None, origin=False, token=True):
@@ -50,6 +50,9 @@ ROUTES = [
     route("GET", "/api/sessions/{}/transcript", "show_transcript"),
     route("GET", "/api/sessions/{}/term", "terminal", token=False),
     route("GET", "/api/settings", "show_settings", only=SETTINGS),
+    route("GET", "/api/login_code", "show_login_code", only=SETTINGS),
+    route("POST", "/api/login_code", "set_login_code", only=SETTINGS),
+    route("POST", "/api/login", "login", origin=True, token=False),
     route("GET", "/api/credentials", "show_credentials", only=SETTINGS),
     route("GET", "/api/setup", "show_setup", only=SETUP),
     route("GET", "/api/setup/checks", "show_checks", only=SETUP),

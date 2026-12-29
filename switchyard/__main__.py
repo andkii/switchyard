@@ -1,5 +1,6 @@
 """switchyard serve | mcp | init | doctor | selftest | url | events | runs | service install   (design section 9.6, 10)"""
 import argparse
+import socket
 import sys
 
 from .configuration import config as config_module
@@ -16,7 +17,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="switchyard")
     commands = parser.add_subparsers(dest="command", required=True)
     config_help = f"path of switchyard.toml (default {config_module.DEFAULT_PATH})"
-    for name, text in (("serve", "run the dashboard on 127.0.0.1"),
+    for name, text in (("serve", "run the dashboard (127.0.0.1 unless [server] local_network is on)"),
                        ("mcp", "MCP server on stdio for a running serve"),
                        ("init", "write a new config from a few questions"),
                        ("doctor", "check what Switchyard needs, one line each"),
@@ -92,6 +93,9 @@ def main(argv=None):
         print(f"{kept['url']}/#{kept['token']}")
         if config.server.public_origin:
             print(f"{config.server.public_origin}/#{kept['token']}")
+        if config.server.local_network:          # the loopback link above is no use on another device
+            port = kept["url"].rsplit(":", 1)[1]
+            print(f"http://{socket.gethostname()}:{port}/#{kept['token']}")
         return 0
     try:
         serve(config, Collector(config), args.config, merged, setup=setup_mode, draft_error=draft_error)
