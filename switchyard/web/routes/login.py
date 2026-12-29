@@ -17,6 +17,8 @@ class LoginRoutes(RouteBase):
             return self.send_json(problem[0], {"error": problem[1]})
         if not isinstance(body, dict) or not isinstance(body.get("code"), str):
             return self.send_json(400, {"error": "body must be {code}"})
+        if not login.CODE.fullmatch(body["code"]):      # a slip of the finger that no code could be: it costs no try
+            return self.send_json(400, {"error": "a login code is 6 characters"})
         try:
             outcome, wait = login.attempt(self.server.collector.config.server.state_dir, body["code"])
         except (login.LoginError, credentials.CredentialsError, OSError) as err:

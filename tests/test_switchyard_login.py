@@ -66,6 +66,13 @@ class Login(Fixture):
             self.assertEqual(self.call("POST", "/api/login", body, token=None)[0], 400)
         self.assertEqual(self.exchange(CODE)[0], 200)
 
+    def test_an_entry_that_could_be_no_code_costs_no_try(self):
+        self.serve()
+        self.set_code()
+        for _ in range(8):
+            self.assertEqual(self.exchange(CODE[:5])[0], 400)
+        self.assertEqual(self.exchange(CODE)[0], 200)
+
     def test_five_wrong_codes_lock_every_client_for_a_growing_time_also_after_a_restart(self):
         self.serve()
         self.set_code()
@@ -100,7 +107,7 @@ class Login(Fixture):
 
     def test_with_no_code_the_exchange_is_closed(self):
         self.serve()
-        for code in ("", CODE):
+        for code in (WRONG, CODE):
             status, out = self.exchange(code)
             self.assertEqual(status, 403)
             self.assertIn("no login code is set", out["error"])
