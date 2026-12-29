@@ -1,6 +1,6 @@
 # GitHub Issues as a tracker
 
-Status: accepted; slices H1, H2 and H3 (section 9) are built. Tracked as SWYD-96.
+Status: accepted; slices H1, H2 and H3 (section 9) are built, except that H3's browser check on a scratch server has not been run. Tracked as SWYD-96.
 
 ## 1. Problem and scope
 

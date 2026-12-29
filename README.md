@@ -68,18 +68,31 @@ The details, the decisions behind them and the open questions are in [`docs/desi
 
 You need Linux or WSL, Python 3.11 or later, `git`, and `gh` and `claude` signed in.
 
-**1. Install and write a config.**
+**1. Install and start.**
 
 ```bash
 pipx install "git+https://github.com/andkii/switchyard@main"
+```
+
+**For GitHub Issues, skip `init`** (it writes a config for Plane). `switchyard serve` without a config file starts in setup mode, and the page does the setup:
+
+```bash
+switchyard serve     # starts the dashboard; set it up in the page
+```
+
+Run `switchyard doctor` after you have finished the setup.
+
+For Plane, write a config first:
+
+```bash
 switchyard init      # asks a few questions and writes ~/.config/switchyard/switchyard.toml
 switchyard doctor    # checks the setup and says what to fix
 switchyard serve     # starts the dashboard
 ```
 
-`init` writes a config for Plane. **For GitHub Issues, skip `init`:** `switchyard serve` without a config file starts in setup mode, and the page does the setup.
+`init` asks for a port and, for each project, its repository, its Plane project and which of its states mean "work started" and "in review". It never overwrites an existing file.
 
-For Plane, `init` asks for a port and, for each project, its repository, its Plane project and which of its states mean "work started" and "in review". It never overwrites an existing file. Open the link `serve` prints once; after that `http://127.0.0.1:8790/` is enough, and `switchyard url` prints the full link for another browser. To keep it running in the background, `switchyard service install` (needs systemd).
+With either tracker, open the link `serve` prints once; after that `http://127.0.0.1:8790/` is enough (with the default port), and `switchyard url` prints the full link for another browser. To keep it running in the background, `switchyard service install` (needs systemd).
 
 **2. Connect your tracker, in the page.** GitHub Issues needs no address and no key: it uses the login of `gh auth login` (see [GitHub Issues as the tracker](#-github-issues-as-the-tracker)). For Plane, open Settings and enter your Plane address, workspace and API key under Credentials, then press Check connection. The values are stored in the state directory (`~/.local/state/switchyard`, file mode 0600) and the key is never shown again. You can also set them as environment variables where `serve` runs; a value entered on the page wins.
 
@@ -102,7 +115,13 @@ Then approve a task in the page and press Run.
 
 A repository on github.com is enough: its issues are the tasks. There is no key to enter; sign in with `gh auth login`.
 
-**Set it up.** Start `switchyard serve` and open Set up. Choose `github` under Tracker and press Add tracker. Under Project, give the repository's checkout, list the tracker's projects and pick the repository (`owner/name`), then choose In Progress for work started and In Review for an open pull request. Do the remaining steps on the same page and press Finish.
+**Set it up.** Start `switchyard serve`, open the link it prints and open Set up. Then, on that page:
+
+1. Under Tracker, choose `github` and press Add tracker.
+2. Under Agent, press Use next to `claude`.
+3. Under Project, enter a project id (a short name of your choice) and the path of the repository's main checkout. Press "List the tracker's projects" and pick the repository (`owner/name`), choose In Progress for work started and In Review for an open pull request, and press Add project.
+4. Press "Add the standard pipelines".
+5. Press Finish, check the listed settings, press "Confirm and save", then Restart now.
 
 **States.** An issue's state is whether it is open or closed, plus at most one `status:` label:
 
