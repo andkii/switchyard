@@ -649,6 +649,12 @@ class Instructions(Reset):
         self.assertRegex(lines[0], self.LOST.format("ValueError"))
         self.assertNotIn(TOKEN, lines[0])
 
+    def test_a_line_with_no_stdout_at_all_is_logged_on_stderr(self):
+        lines = self.tell(None, f"open: http://127.0.0.1:1/#{TOKEN}")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], self.LOST.format("no stdout"))
+        self.assertNotIn(TOKEN, lines[0])
+
     def test_a_line_that_finds_no_writer_thread_is_logged_on_stderr(self):
         stdout = io.StringIO()
         capture(lambda: logs.logger("web").info("starts the thread of stderr"))     # its stream is gone after this
@@ -818,6 +824,20 @@ raise RuntimeError("boom")
 
 
 class StalledStdout(unittest.TestCase):
+    def test_serve_with_an_invalid_config_exits_while_nobody_reads_its_stderr(self):
+        _, write_fd, _ = full_pipe(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "c.toml")
+            with open(path, "w") as f:
+                f.write("[servr]\n")
+            proc = subprocess.Popen([sys.executable, "-m", "switchyard", "serve", "--config", path], cwd=ROOT,
+                                    stdout=subprocess.DEVNULL, stderr=write_fd)
+            try:
+                self.assertEqual(proc.wait(30), 2)
+            finally:
+                proc.kill()
+                proc.wait()
+
     def test_serve_answers_and_stops_while_nobody_reads_its_stdout(self):
         _, write_fd, _ = full_pipe(self)
         with tempfile.TemporaryDirectory() as tmp:

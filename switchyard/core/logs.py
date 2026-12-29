@@ -264,7 +264,9 @@ def tell_owner(text):
     token on purpose. It holds up the caller as little as a log call does, and like one it never raises."""
     try:
         stream = sys.stdout
-        if stream is not None:
+        if stream is None:
+            _owner_line_lost("no stdout")
+        else:
             _owner.put(stream, f"{text}\n")
     except Exception:           # a closed stdout leaves nobody to tell
         pass

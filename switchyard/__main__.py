@@ -72,7 +72,10 @@ def main(argv=None):
                 print(f"switchyard {args.command}: not set up yet: run `switchyard serve` and open the page", file=sys.stderr)
                 return 1
     except config_module.ConfigError as err:
-        print(f"switchyard: invalid config: {err}", file=sys.stderr)
+        if args.command == "serve":
+            logs.logger("web").error(f"switchyard: invalid config: {err}")     # not `print`, as for an OSError below
+        else:
+            print(f"switchyard: invalid config: {err}", file=sys.stderr)
         return 2
     if args.command == "selftest":
         return selftest.run(config)
