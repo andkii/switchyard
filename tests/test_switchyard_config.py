@@ -94,7 +94,10 @@ class Config(unittest.TestCase):
                       "https://box.tailnet.example#t", "https://user@box.tailnet.example", "https://Box.tailnet.example",
                       "https://box.tailnet.example:443", "https://box.tailnet.example:0", "https://box.tailnet.example:65536",
                       "https://*.tailnet.example", "https://box.tailnet.example\n", " https://box.tailnet.example",
-                      "https://a.example,https://b.example", 8790, ["https://box.tailnet.example"]):
+                      "https://a.example,https://b.example", 8790, ["https://box.tailnet.example"],
+                      "https://[:]", "https://[....]", "https://[fd00::1::2]", "https://[127.0.0.1]",          # not IPv6 addresses
+                      "https://[fd00:0:0::1]", "https://[fd00::0001]", "https://[::0.0.0.1]",          # a browser writes these shorter
+                      "https://[::ffff:127.0.0.1]"):
             with self.subTest(value=value), self.assertRaisesRegex(config.ConfigError, r"\[server\]\.public_origin"):
                 config.parse(self.changed(lambda r: r.update(server={"public_origin": value})))
 

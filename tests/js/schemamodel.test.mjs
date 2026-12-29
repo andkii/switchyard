@@ -180,6 +180,12 @@ test("a project or retention value the file does not set is the model's default 
   assert.equal(fileValueOf(["projects", "b", "x"], "shown", undefined, file), "shown");
 });
 
+test("a public origin the file does not set is unset without the overlay, so that emptying its box takes it out", () => {
+  const path = ["server", "public_origin"], field = {anyOf: [{type: "string"}, {type: "null"}], default: null};
+  assert.equal(fileValueOf(path, "https://overlay.example", field, new Map()), null);
+  assert.equal(fileValueOf(path, "https://overlay.example", field, new Map([["server\u0000public_origin", "https://file.example"]])), "https://file.example");
+});
+
 test("the values of a project that nothing sets are offered at any depth, with the model's default", () => {
   const schema = {properties: {projects: {type: "array", items: {properties: {
     id: {type: "string"},
