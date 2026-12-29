@@ -84,11 +84,20 @@ class ClosingKeywords(unittest.TestCase):
                            ("closes [t](../issues/12)", f"closes [t]({Z}../issues/12)"),
                            (f'fixes <a href="{url}">this</a>', f'fixes <a href="{Z}{url}">this</a>'),
                            (f"closes [text][1]\n\n[1]: {url}", f"closes [text][1]\n\n[1]: {Z}{url}"),
-                           (f"closes [Text]\n\n[text]: <{url}>", f"closes [Text]\n\n[text]: <{Z}{url}>")):
+                           (f"closes [Text]\n\n[text]: <{url}>", f"closes [Text]\n\n[text]: <{Z}{url}>"),
+                           # brackets to any depth, or in code or a tag, do not end the link's text
+                           (f"closes [a [b [c]]]({url})", f"closes [a [b [c]]]({Z}{url})"),
+                           (f"closes [the `a]` fix]({url})", f"closes [the `a]` fix]({Z}{url})"),
+                           (f'closes [<i title="]">x</i>]({url})', f'closes [<i title="]">x</i>]({Z}{url})'),
+                           (f"closes [see [x] here][1]\n\n[1]: {url}", f"closes [see [x] here][1]\n\n[1]: {Z}{url}"),
+                           (f"closes [a [b]][1]\n\n[1]: {url}", f"closes [a [b]][1]\n\n[1]: {Z}{url}"),
+                           (f"closes [x]\n\n1. [x]: {url}", f"closes [x]\n\n1. [x]: {Z}{url}"),
+                           (f"closes [x]\n\n> 2) [x]: {url}", f"closes [x]\n\n> 2) [x]: {Z}{url}")):
             with self.subTest(body=body):
                 self.assertEqual(self.created_body(body), sent)
         for body in (f"see [text]({url})", "fixes [the docs](https://a.test/issues/12)", f"see [text][1]\n\n[1]: {url}",
-                     "fixes [the file](docs/readme.md)"):
+                     "fixes [the file](docs/readme.md)", f"fixes [the file](docs/readme.md), see [text]({url})",
+                     f"fixes [a\n\nb]({url})"):
             with self.subTest(body=body):
                 self.assertEqual(self.created_body(body), body)
 
@@ -101,7 +110,7 @@ class ClosingKeywords(unittest.TestCase):
     def test_a_long_body_does_not_stall(self):
         for body in ("fix" + "_" * 60000, "fix" + "<a>" * 20000, "fix<a " * 10000, "fix<!--" * 10000, "fix" + "<!---->" * 10000,
                      "fix" + "&amp;" * 20000, "fix<!--" * 10000 + "-->", "fix[" * 15000, "fix [](" * 8000, "fix<a href=" * 5000,
-                     "[a\n" * 20000):
+                     "[a\n" * 20000, "fix[" * 10000 + "]" * 10000, "fix [`" * 10000, 'fix [<a "' * 6000, "- " * 30000 + "x"):
             with self.subTest(body=body[:12]):
                 self.assertEqual(githost.not_closing(body), body)
 

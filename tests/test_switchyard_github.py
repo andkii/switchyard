@@ -561,7 +561,8 @@ class Comment(Write):
     def test_a_fence_mark_that_paragraph_text_may_hold_opens_no_code(self):
         z = "@\u200b"
         for body, written in (("text\n2. ```\n   @bob", f"text\n2. ```\n   {z}bob"), ("text\n10) ~~~\n    @bob", f"text\n10) ~~~\n    {z}bob"),
-                              ("text\n2. ```\n@a\n```\n@b", f"text\n2. ```\n{z}a\n```\n{z}b")):
+                              # the second mark interrupts the paragraph, so it opens a fence that holds `@b`
+                              ("text\n2. ```\n@a\n```\n@b", f"text\n2. ```\n{z}a\n```\n@b")):
             with self.subTest(body=body):
                 self.assertEqual(self.posted(body), written)
         for body in ("text\n1. ```\n   @a\n   ```", "\n2. ```\n   @a\n   ```\nx", "text\n- ```\n  @a\n  ```"):

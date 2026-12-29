@@ -1404,10 +1404,11 @@ class Failures(Base):
     def test_a_check_for_touched_paths_that_fails_is_said_in_the_comment(self):
         self.behavior({"review": {"text": PASS}})
         r = self.make()
-        with mock.patch.object(githost, "changed_paths", side_effect=githost.GitHostError("boom")):
+        with mock.patch.object(githost, "changed_paths", side_effect=githost.GitHostError("boom")), self.said() as said:
             run, run_id = self.run_to_end(r)
         warning = "the check for changes to the hooks directory or .claude/ failed"
         self.assertIn(warning, self.comments("1")[-1])
+        self.assertIn(warning, said[-1][1])                  # the text for a public repository keeps it
         self.assertEqual(self.git_errors(r, run_id), ["summary: touched paths"])
         project, task_, pipeline = r.context(run)
         with mock.patch.object(githost, "hooks_path", side_effect=githost.GitHostError("boom")):
