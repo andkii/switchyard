@@ -25,7 +25,8 @@ function start() {
   term.open(document.getElementById("term"));
   fit.fit();
   const encoder = new TextEncoder();
-  const ws = new WebSocket(`ws://${location.host}/api/sessions/${encodeURIComponent(id)}/term`);
+  const scheme = location.protocol === "https:" ? "wss" : "ws";          // a browser refuses ws:// from an https page
+  const ws = new WebSocket(`${scheme}://${location.host}/api/sessions/${encodeURIComponent(id)}/term`);
   ws.binaryType = "arraybuffer";
   const resize = () => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({resize: [term.cols, term.rows]})); };
   ws.onopen = () => { ws.send(token); resize(); term.focus(); };

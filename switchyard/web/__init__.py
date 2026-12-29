@@ -1,8 +1,9 @@
 """HTTP server: static page, JSON state, server-sent events. Design: docs/designs/switchyard.md section 9.
 
 Binds 127.0.0.1 only. Every /api/ request needs the token header, except the terminal WebSocket, which takes
-the token as its first message (workflow.md section 4.2); every request needs a Host of 127.0.0.1:<port> or
-localhost:<port>; a POST or WebSocket upgrade whose Origin is present must be this server's own (section 9.2).
+the token as its first message (workflow.md section 4.2); every request needs a Host of 127.0.0.1:<port>,
+localhost:<port> or the host of [server] public_origin; a POST or WebSocket upgrade whose Origin is present must be
+this server's own (section 9.2).
 Every response is logged: send_response calls log_request, which writes through `core.logs` (source web).
 """
 import dataclasses
@@ -117,18 +118,22 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
     def send_json(self, code, value):
         self.send_body(code, json.dumps(value).encode(), "application/json")
 
-    def host_ok(self):
+    def own_origins(self):
+        """The origins this server answers as: the two loopback ones, and [server] public_origin when it is set (S§9.2)."""
         port = self.server.server_address[1]
-        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+        public = self.server.collector.config.server.public_origin
+        return (f"http://127.0.0.1:{port}", f"http://localhost:{port}", *([public] if public else []))
+
+    def host_ok(self):
+        return self.headers.get("Host") in [origin.partition("://")[2] for origin in self.own_origins()]
 
     def token_ok(self):
         given = self.headers.get(TOKEN_HEADER, "")
         return hmac.compare_digest(given.encode(), self.server.token.encode())
 
     def origin_ok(self):
-        port = self.server.server_address[1]
         origin = self.headers.get("Origin")
-        return origin is None or origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+        return origin is None or origin in self.own_origins()
 
     def from_mcp(self):
         """The request came through `switchyard mcp` (and so possibly from a model). Settings are the owner's page only."""
@@ -593,7 +598,10 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
         logs.tell_owner(f"open: http://127.0.0.1:{port}/  (a new browser needs the URL with the token: switchyard url)")
     else:
         logs.tell_owner(f"open: http://127.0.0.1:{port}/#{server.token}  (once per browser; then http://127.0.0.1:{port}/)")
-    logs.tell_owner(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above")
+    if config.server.public_origin:
+        logs.tell_owner(f"remote: {config.server.public_origin}/  (the URL with the token: switchyard url)")
+    else:
+        logs.tell_owner(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above")
     collector.start()
     if scheduler is not None:
         scheduler.start()

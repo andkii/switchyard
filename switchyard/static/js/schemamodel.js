@@ -91,7 +91,8 @@ function unsetValue(field) {
 
 /**
  * What a setting is without the overlay: the file's value. One of [retention] or of a project that the file does not set is the model's default, so
- * that typing the default takes it out of the overlay; any other is what the drawer shows.
+ * that typing the default takes it out of the overlay; the same for [server] public_origin, so that emptying its box takes an
+ * unset one out again. Any other is what the drawer shows.
  * @param {string[]} path
  * @param {any} shown the value the drawer shows
  * @param {Field | undefined} field
@@ -100,7 +101,7 @@ function unsetValue(field) {
 export function fileValueOf(path, shown, field, fileLeaves) {
   const key = path.join("\u0000");
   if (fileLeaves.has(key)) return fileLeaves.get(key);
-  return (path[0] === "retention" || path[0] === "projects") && field ? unsetValue(field) : shown;
+  return (path[0] === "retention" || path[0] === "projects" || path[0] === "server") && field ? unsetValue(field) : shown;
 }
 
 /**

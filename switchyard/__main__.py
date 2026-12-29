@@ -90,6 +90,8 @@ def main(argv=None):
                   file=sys.stderr)
             return 1
         print(f"{kept['url']}/#{kept['token']}")
+        if config.server.public_origin:
+            print(f"{config.server.public_origin}/#{kept['token']}")
         return 0
     try:
         serve(config, Collector(config), args.config, merged, setup=setup_mode, draft_error=draft_error)

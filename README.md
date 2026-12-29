@@ -109,6 +109,8 @@ A project's `worktree_setup` commands (an install, for example) must be repeatab
 
 Then approve a task in the page and press Run.
 
+**Use it from another device.** The server listens on `127.0.0.1` only. To reach it from your other devices, run [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on the same computer for Switchyard's port; Switchyard does not run or configure it, and Tailscale Funnel (public) is not supported. Then give the HTTPS address it shows as the public origin, under Settings, Remote access (or `public_origin = "https://..."` under `[server]` in `switchyard.toml`), without a path or a final `/`, and restart. `switchyard url` prints the remote link next to the local one. The token in it is the login: whoever holds it is you, so after a lost device stop `serve`, delete the `endpoint` file in the state directory and start it again. The computer must be on and awake. This has not yet been tried through Tailscale itself ([not yet verified](docs/unverified.md)). `ssh -L 8790:127.0.0.1:8790 <host>` also works, with no setting.
+
 **Use it from your own Claude Code.** `claude mcp add switchyard -- switchyard mcp` gives it your tasks, sessions, pull requests and runs. It can propose actions; nothing happens until you confirm on the page.
 
 ## 🐙 GitHub Issues as the tracker

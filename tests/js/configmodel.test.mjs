@@ -1,7 +1,7 @@
 // The rules of configmodel.js: what is guarded, how the config is walked and edited, names, sections and the count of unsaved changes.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {changeCount, deleteIn, editSetting, withEntry, withTableEntry, withoutEntry, withoutTableEntry, isGuarded, leaves, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText} from "../../switchyard/static/js/configmodel.js";
+import {changeCount, deleteIn, editSetting, withEntry, withTableEntry, withoutEntry, withoutTableEntry, isGuarded, leaves, onPage, sectionsOf, setIn, settingLabel, sourceMark, unsetRetention, valueText} from "../../switchyard/static/js/configmodel.js";
 
 const config = {usage: {ceiling_pct: {five_hour: 80, seven_day: 85}, max_age_s: 900},
                 work: {design: {model: "opus", effort: null}},
@@ -42,6 +42,13 @@ test("what the server asks to confirm is marked", () => {
                    ["work", "design", "plugins", "x@y"], ["pipelines", "deliver", "output"], ["trackers", "plane", "command"]]) assert.equal(isGuarded(p), true, p.join("."));
   for (const p of [["usage", "ceiling_pct", "five_hour"], ["usage", "max_age_s"], ["limits", "max_parallel"], ["ask", "model"], ["work", "design", "model"],
                    ["projects", "a", "auto_dispatch".replace("auto_dispatch", "default_kind")], ["projects", "a", "tracker_project"]]) assert.equal(isGuarded(p), false, p.join("."));
+});
+
+test("of [server] the drawer edits the public origin only, guarded, in its own section", () => {
+  const all = leaves({server: {port: 8790, state_dir: "/s", public_origin: "https://a.example"}, usage: {max_age_s: 900}}).filter(([p]) => onPage(p));
+  assert.deepEqual(all.map(([p]) => p.join(".")), ["server.public_origin", "usage.max_age_s"]);
+  assert.equal(isGuarded(["server", "public_origin"]), true);
+  assert.equal(sectionsOf(all).find(s => s.id === "server").title, "Remote access");
 });
 
 test("a setting the schema does not know is named by its path after the section, never by an empty text", () => {

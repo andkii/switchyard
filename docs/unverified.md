@@ -15,6 +15,15 @@ Checked: the flow graph for one design with two children and a node click, Desig
 | Flow view with many children, long labels, or a design with several revisions | A scratch workflow with 6 children and 3 revisions; screenshot |
 | Layout at narrow widths | Screenshots at 800 and 500 px |
 
+## Remote access (SWYD-106)
+
+The tests send the public `Host` and `Origin` to the server directly; no proxy stood in front of it.
+
+| Not checked | What settles it |
+|---|---|
+| The `Host` and `Origin` that Tailscale Serve passes on, and whether it passes the terminal WebSocket (`docs/designs/assistant.md` U3) | Run Tailscale Serve for the port, set `[server] public_origin`, restart, open the page and a terminal from a second device |
+| Whether the terminal's permission prompt can be answered on a phone (`docs/designs/assistant.md` U4) | Answer one on a phone |
+
 ## Tracker (Plane)
 
 | Not checked | What settles it |

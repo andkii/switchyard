@@ -106,9 +106,13 @@ class Merge(unittest.TestCase):
                 settings.merge(self.FILE, overlay)
 
     def test_server_is_file_only_and_the_overlay_must_be_an_object(self):
-        for overlay in ({"server": {"port": 1}}, {"server": {}}, [], "x"):
+        for overlay in ({"server": {"port": 1}}, {"server": {}}, [], "x", {"server": None}, {"server": {"state_dir": "/x"}},
+                        {"server": {"public_origin": "https://box.tailnet.example", "port": 1}}):
             with self.subTest(overlay=overlay), self.assertRaises(config.ConfigError):
                 settings.merge(self.FILE, overlay)
+        self.assertEqual(self.merged({"server": {"public_origin": "https://box.tailnet.example"}})["server"],          # the one exception
+                         {"public_origin": "https://box.tailnet.example"})
+        self.assertTrue(settings.is_guarded(("server", "public_origin")))
 
     def test_null_removes_a_key_and_a_null_in_a_new_table_is_absent(self):
         out = self.merged({"usage": {"max_age_s": None}, "agents": {"codex": {"command": "codex", "roles": None}}})
@@ -296,6 +300,26 @@ class SettingsRoutes(Fixture):
         self.assertFalse(os.path.exists(settings.path(self.state_dir)))
         status, saved = self.save(overlay, out["digest"])
         self.assertEqual((status, saved["changed"]), (200, ["projects.ex.worktree_setup"]))
+        self.assertEqual(self.overlay_on_disk(), overlay)
+
+    def test_the_public_origin_is_a_guarded_change_to_set_and_to_take_away(self):
+        self.serve()
+        before = self.file_bytes()
+        origin = "https://box.tailnet.example"
+        overlay = {"server": {"public_origin": origin}}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        self.assertEqual([(c["path"], c["old"], c["new"]) for c in out["guarded"]], [(["server", "public_origin"], None, origin)])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        status, saved = self.save(overlay, out["digest"])
+        self.assertEqual((status, saved["changed"], saved["restart_pending"]), (200, ["server.public_origin"], True))
+        self.assertEqual(config.load(self.path).server.public_origin, origin)
+        self.assertEqual(self.file_bytes(), before)
+        status, out = self.save({})                                                       # taking it away is confirmed too
+        self.assertEqual(status, 409, out)
+        self.assertEqual([(c["old"], c["new"]) for c in out["guarded"]], [(origin, None)])
+        status, out = self.save({"server": {"public_origin": "http://box.tailnet.example"}})
+        self.assertEqual((status, [p["path"] for p in out["problems"]]), (400, [["server", "public_origin"]]))
         self.assertEqual(self.overlay_on_disk(), overlay)
 
     def test_a_new_agent_and_a_new_tracker_are_guarded_with_their_commands_shown_and_saved_once_confirmed(self):

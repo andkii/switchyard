@@ -108,7 +108,11 @@ const SECTIONS = [
   {id: "trackers", title: "Trackers"},
   {id: "ask", title: "Ask Switchyard"},
   {id: "term", title: "Terminal"},
+  {id: "server", title: "Remote access"},
 ];
+
+/** Whether the drawer edits this setting: of [server] only `public_origin` (settings.py OVERLAY_SERVER); the rest is set in the file. @param {string[]} path */
+export const onPage = path => path[0] !== "server" || path[1] === "public_origin";
 
 // Within a section the settings of one project, pipeline or agent stay together (in the order they came), and inside each the named ones come first.
 const grouped = (list, rank) => {

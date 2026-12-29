@@ -7,6 +7,8 @@ sections move here, and `tests/test_switchyard_schema.py` fails if a section is 
 """
 import copy
 import dataclasses
+import ipaddress
+import re
 import string
 from typing import Annotated, Any, Literal, get_args
 
@@ -76,7 +78,40 @@ def _design_dir(path: str) -> str:
     return path
 
 
+def _https_origin(value: str) -> str:
+    """An origin as a browser writes it in `Origin`, and its host in `Host`: both are compared as text (web/__init__.py)."""
+    found = re.fullmatch(r"https://(?:([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)|\[([0-9a-f:.]+)\])(?::([1-9][0-9]{0,4}))?", value)
+    port = int(found[3]) if found and found[3] else None
+    if (not found or (port is not None and (port == 443 or port > 65535)) or (found[1] and not _browser_name(found[1]))
+            or (found[2] and not _browser_ipv6(found[2]))):
+        raise ValueError("must be an https origin as the browser writes it: https://host or https://host:port, in lower case, "
+                         "with no path (not even a final /), without the default port 443, and an IPv6 address in its shortest form")
+    return value
+
+
+def _browser_name(host: str) -> bool:
+    """Whether a browser leaves `host` as it is. One whose last label is a number is read as an IPv4 address and rewritten unless it
+    is already four decimal parts."""
+    if not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1]):
+        return True
+    try:
+        return str(ipaddress.IPv4Address(host)) == host
+    except ValueError:
+        return False
+
+
+def _browser_ipv6(host: str) -> bool:
+    """Whether `host` is an IPv6 address in the form a browser writes. An IPv4-mapped one is refused: Python versions differ in how
+    they write it."""
+    try:
+        address = ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return address.ipv4_mapped is None and address.compressed == host
+
+
 Filled = Annotated[str, AfterValidator(_filled)]
+HttpsOrigin = Annotated[str, AfterValidator(_https_origin)]
 ModelName = Annotated[str, StringConstraints(pattern=MODEL_PATTERN)]
 Role = Literal["write", "read"]
 When = Literal["always", "on_findings", "after_fix"]
@@ -92,6 +127,9 @@ class Server(Model):
     port: Annotated[int, Field(ge=0, le=65535)] = Field(8790, title="Port", description="The port the page and the API listen on, on 127.0.0.1 only.")
     state_dir: Annotated[str, Field(min_length=1)] = Field("~/.local/state/switchyard", title="State directory",
                                                            description="Where Switchyard keeps its database, logs and the settings overlay.")
+    public_origin: HttpsOrigin | None = Field(None, title="Public origin (remote access)",
+                                              description="Optional: the https address another device uses, for example the one Tailscale Serve gives. "
+                                                          "Its Host and Origin are accepted beside the loopback ones; the token is still needed.")
 
 
 class Ask(Model):

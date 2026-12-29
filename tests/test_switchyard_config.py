@@ -83,6 +83,25 @@ class Config(unittest.TestCase):
         raw = self.changed(lambda r: r["usage"].update(claude_snapshot="~/snap.json"))
         self.assertEqual(config.parse(raw).usage.claude_snapshot, os.path.expanduser("~/snap.json"))
 
+    def test_public_origin_is_an_https_origin_without_a_path(self):
+        self.assertIsNone(config.parse(self.raw).server.public_origin)
+        for value in ("https://box.tailnet.example", "https://box.tailnet.example:8443", "https://[fd00::1]:8443"):
+            with self.subTest(value=value):
+                raw = self.changed(lambda r: r.update(server={"public_origin": value}))
+                self.assertEqual(config.parse(raw).server.public_origin, value)
+        for value in ("", "box.tailnet.example", "http://box.tailnet.example", "wss://box.tailnet.example", "https://",
+                      "https://box.tailnet.example/", "https://box.tailnet.example/dashboard", "https://box.tailnet.example?a=1",
+                      "https://box.tailnet.example#t", "https://user@box.tailnet.example", "https://Box.tailnet.example",
+                      "https://box.tailnet.example:443", "https://box.tailnet.example:0", "https://box.tailnet.example:65536",
+                      "https://*.tailnet.example", "https://box.tailnet.example\n", " https://box.tailnet.example",
+                      "https://a.example,https://b.example", 8790, ["https://box.tailnet.example"],
+                      "https://[:]", "https://[....]", "https://[fd00::1::2]", "https://[127.0.0.1]",          # not IPv6 addresses
+                      "https://[fd00:0:0::1]", "https://[fd00::0001]", "https://[::0.0.0.1]",          # a browser writes these shorter
+                      "https://[::ffff:127.0.0.1]",
+                      "https://127.1", "https://010.0.0.1", "https://0x7f.0.0.1", "https://box.tailnet.7"):     # a browser rewrites or refuses these
+            with self.subTest(value=value), self.assertRaisesRegex(config.ConfigError, r"\[server\]\.public_origin"):
+                config.parse(self.changed(lambda r: r.update(server={"public_origin": value})))
+
     def test_rejected(self):
         cases = {
             r"unknown key\(s\) servr": lambda r: r.update(servr={}),
