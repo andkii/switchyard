@@ -583,6 +583,43 @@ class Comment(Write):
             with self.subTest(body=body):
                 self.assertEqual(self.posted(body), written)
 
+    def test_text_attached_to_the_end_of_a_link_is_not_part_of_it(self):
+        z = "@\u200b"
+        for body, written in (("[x](https://a.test/p)@bob", f"[x](https://a.test/p){z}bob"),
+                              ("<https://a.test/>@bob", f"<https://a.test/>{z}bob"),
+                              ("[see https://a.test/](u)@bob", f"[see https://a.test/](u){z}bob"),
+                              ("[x](https://a.test)@bob.example", f"[x](https://a.test){z}bob.example"),
+                              ("https://a.test/w_(x)/@c?a[]=@d", "https://a.test/w_(x)/@c?a[]=@d")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_no_code_and_no_link_is_read_in_what_may_be_an_html_block(self):
+        z = "@\u200b"
+        for body, written in (("> <div>\n> [a](@bob)\n> </div>", f"> <div>\n> [a]({z}bob)\n> </div>"),
+                              ("- <div>\n  `@bob`", f"- <div>\n  `{z}bob`"),
+                              ("<p>`@bob`</p>", f"<p>`{z}bob`</p>"),
+                              ("<div>\n```\n@bob\n```\n</div>", f"<div>\n```\n{z}bob\n```\n</div>"),
+                              ("<div>\n```\n</div>\n\n@bob\n```", f"<div>\n```\n</div>\n\n{z}bob\n```"),
+                              ("<pre>\n\n`@bob`\n</pre>\n\n`@a`", f"<pre>\n\n`{z}bob`\n</pre>\n\n`@a`"),
+                              # a tag that opens no block: the fence is one, and what follows it is no code
+                              ("x\n<em>\n```\na\n\n```\n@bob", f"x\n<em>\n```\na\n\n```\n{z}bob")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_a_blank_label_makes_no_definition_and_a_heading_ends_before_one(self):
+        self.assertEqual(self.posted("[ ]: @someone"), "[ ]: @\u200bsomeone")
+        self.assertEqual(self.posted("## H\n[a]: ./@b"), "## H\n[a]: ./@b")
+
+    def test_a_link_text_may_hold_brackets_and_images_but_no_link(self):
+        z = "@\u200b"
+        for body in ("[a [b]](./@c)", "[![i](x)](./@c)", "[![i](./@x)](./@c)", "[a [b [c]]](./@d)"):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+        for body, written in (("[[b](x)](@c)", f"[[b](x)]({z}c)"), ("[a [b][r]](@c)", f"[a [b][r]]({z}c)"),
+                              ("[a [B]](@c)\n\n[b]: /u", f"[a [B]]({z}c)\n\n[b]: /u")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
     def test_a_comment_over_the_limit_is_shortened_and_says_so(self):
         sent = self.posted("start `@a` " + "x" * 70000)
         self.assertEqual(len(sent), 65536)

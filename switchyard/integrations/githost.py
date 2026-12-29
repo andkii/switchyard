@@ -305,7 +305,7 @@ def push_branch(repo, branch, default_branch):
 # A keyword that closes an issue on merge, before a reference to one: `#12`, `GH-12`, `owner/name#12` or the issue's URL. The
 # punctuation between may be a colon, Markdown's, HTML tags, HTML comments or character references, and the `#` may be written
 # as a reference. Matching more than GitHub closes costs only a character nobody sees; the names are bounded as GitHub's are,
-# a tag holds no `<` and a comment no `<!--`, so a long body cannot make the match slow.
+# a tag holds no `<` and a comment no `<!--` (`not_closing` hides one that does), so a long body cannot make the match slow.
 CLOSING = re.compile(
     r"(?<![A-Za-z])((?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z])(?:</?[A-Za-z][^<>]*>"
     r"|<!---?>|<!--(?:[^<-]|<(?!!--)|-(?!->))*-->"
@@ -316,11 +316,27 @@ CLOSING = re.compile(
     re.IGNORECASE)
 
 
+def unnested(text):
+    """`text` of the same length, with each `<!--` inside an HTML comment blanked, in one pass."""
+    out, done = [], 0
+    start = text.find("<!--")
+    while start >= 0:
+        end = text.find("-->", start + 2)
+        if end < 0:
+            break
+        inside = start + 4
+        out += [text[done:inside], text[inside:end].replace("<!--", "\0" * 4)]
+        done = max(inside, end)
+        start = text.find("<!--", end + 3)
+    return "".join([*out, text[done:]])
+
+
 def not_closing(text):
     """`text` with a zero-width space between a closing keyword and its issue reference, so that a merge closes no issue: a
     pull request's title and body carry model text, and Switchyard never closes a task (docs/designs/github-tracker.md
     section 3)."""
-    return CLOSING.sub("\\1\u200b", text)
+    cuts = [0, *(found.end() for found in CLOSING.finditer(unnested(text))), len(text)]
+    return "\u200b".join(text[start:end] for start, end in zip(cuts, cuts[1:]))
 
 
 def create_pr(repo, branch, base, title, body, command="gh", draft=False):

@@ -210,10 +210,21 @@ def fence_place(prefix, listed):
     return depth, 0
 
 
-def fenced(text):
+# A line that may open an HTML block, also behind quote and list marks and at any indent: taking one for a block where there
+# is none only guards more `@` (`quiet`).
+HTML_START = re.compile(r"(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]))*[ \t]*<(?!https?:|mailto:)(?=[A-Za-z!/?])")
+# (how an HTML block opens after its `<`, what its last line holds), as CommonMark has them; any other ends at a blank line
+HTML_BLOCKS = tuple((re.compile(opens, re.IGNORECASE), re.compile(closes, re.IGNORECASE)) for opens, closes in (
+    (r"(?:pre|script|style|textarea)(?=[ \t>]|$)", r"</(?:pre|script|style|textarea)>"),
+    (r"!--", r"-->"), (r"\?", r"\?>"), (r"!\[CDATA\[", r"\]\]>"), (r"![A-Za-z]", r">")))
+BLANK_LINE = re.compile(r"\A[ \t>]*\Z")
+
+
+def fenced(text, html=False):
     """The lines of a Markdown text as [(what, line)]: `what` is "open" for the line that opens a code fence, "code" for a
-    line inside one, else "text"."""
+    line inside one, else "text". With `html`, a line of an HTML block is "html", and no fence opens there."""
     out: list[tuple[str, str]] = []
+    block = None         # what ends the HTML block that is open
     fence: tuple[str, int, int] | None = None      # the run that opened it, its quote depth, its list item's column
     listed = False       # a list may be open
     blank = True         # the line above is blank
@@ -232,6 +243,15 @@ def fenced(text):
                     fence = None
             else:
                 fence = None          # the quote or list item that holds it ended
+        if html and what == "text":
+            if block is None and (found := HTML_START.match(line)):
+                block = next((closes for opens, closes in HTML_BLOCKS if opens.match(line, found.end())), BLANK_LINE)
+            if block is not None:
+                ends = block.search(line)
+                if not (ends and block is BLANK_LINE):      # the blank line is not the block's
+                    what = "html"
+                if ends:
+                    block = None
         if what == "text":
             opening = FENCE.match(line)
             if opening:
@@ -507,22 +527,38 @@ def in_code(line):
 
 
 AT = re.compile("@")
-# An address GitHub makes a link of by itself. A zero-width space after an `@` in it would break the link.
-URL = re.compile(r"(?<![^\s*_~(<])(?:(?:https?://(?:[\w.~%!$&'()*+,;=:-]*@)?|www\.)(?:(?:[\w-]+\.)+[\w-]+|localhost(?![\w.-]))"
-                 r"(?:[/?#:][^\s<`]*)?|mailto:[\w.+-]+@[\w-]+(?:\.[\w-]+)+)", re.IGNORECASE)
-# `to`: the destination of an inline link, `[text](to "title")`, and of a link reference definition, `[label]: to`
-INLINE_LINK = re.compile(r"(?<!\\)\[(?:[^\[\]\\]|\\.)*\]\([ \t]*(?P<to><[^<>]*>|(?:[^\s()<>\\]|\\.|\([^\s()<>\\]*\))+)"
-                         r"""(?=(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*\))""")
-REFERENCE = re.compile(r" {0,3}\[(?!\^)(?:[^\[\]\\]|\\.)+\]:[ \t]*(?P<to><[^<>]*>|[^\s<>]+)"       # `[^1]:` is a footnote
+# An address GitHub makes a link of by itself. A zero-width space after an `@` in it would break the link. It ends at a
+# `)`, `]` or `>` that it did not open, so that the text attached to the end of a link is not taken for a part of it.
+URL_CHAR = r"[^\s<>`()\[\]]"
+URL = re.compile(r"(?<![^\s*_~(<])(?:(?:https?://(?:[\w.~%!$&'*+,;=:-]*@)?|www\.)(?:(?:[\w-]+\.)+[\w-]+|localhost(?![\w.-]))"
+                 rf"(?:[/?#:](?:{URL_CHAR}|\({URL_CHAR}*\)|\[{URL_CHAR}*\])*)?|mailto:[\w.+-]+@[\w-]+(?:\.[\w-]+)+)",
+                 re.IGNORECASE)
+# The text of a link may hold images and brackets two deep, but no link: the inner one would be the link, and what follows
+# the outer text would be shown.
+LINK_CHAR = r"[^\[\]\\]|\\."
+IMAGE = rf"!\[(?:{LINK_CHAR})*\]\((?:[^()\\]|\\.|\([^()]*\))*\)"
+INNER = rf"\[(?:{IMAGE}|{LINK_CHAR})*\](?![(\[])"
+LINK_TEXT = rf"(?:{IMAGE}|{LINK_CHAR}|\[(?:{IMAGE}|{LINK_CHAR}|{INNER})*\](?![(\[]))*"
+BRACKETED = re.compile(r"\[[^\[\]]*\]")        # in a link's text: one that a definition of the same label makes a link
+# `to`: the destination of an inline link, `[text](to "title")`, and of a link reference definition, `[label]: to`. The
+# inline one is matched as a lookahead, so that an image inside a link's text is found too.
+INLINE_LINK = re.compile(rf"(?<!\\)(?=\[{LINK_TEXT}\]\([ \t]*(?P<to><[^<>]*>|(?:[^\s()<>\\]|\\.|\([^\s()<>\\]*\))+)"
+                         r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*\))""")
+REFERENCE = re.compile(r" {0,3}\[(?!\^)(?!\s*\])(?:[^\[\]\\]|\\.)+\]:[ \t]*(?P<to><[^<>]*>|[^\s<>]+)"  # `[^1]:`: a footnote
                        r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*""")
-HTML_START = re.compile(r" {0,3}<(?!https?:|mailto:)[A-Za-z!/?]")     # may open an HTML block, where no Markdown link is read
 
 
-def guarded(line, pieces, links, definition):
+def folded(text):
+    """`text` as link labels are compared: without regard to case or the amount of space."""
+    return " ".join(text.split()).casefold()
+
+
+def guarded(line, pieces, links, definition, whole=""):
     """`line` with a zero-width space after each `@` that may notify. `pieces`: its code spans as `in_code` gives them, or
     None when they are not sure. `links`: a link's destination is read here; `definition`: the `REFERENCE` match of a line
-    that is one, else None. On a line with a `|` every `@` gets the space: GitHub splits a table's row into cells there
-    before it reads code spans or links."""
+    that is one, else None. `whole`: the `folded` text the line is from, where a definition may make a link of brackets in
+    a link's text. On a line with a `|` every `@` gets the space: GitHub splits a table's row into cells there before it
+    reads code spans or links."""
     if "|" in line:
         return line.replace("@", "@\u200b")
     keep = bytearray(len(line))           # 1: an `@` here stays as it is
@@ -535,7 +571,10 @@ def guarded(line, pieces, links, definition):
                 spans.append((at, at + len(piece)))
             at += len(piece)
     if links:
-        spans += [found.span("to") for found in INLINE_LINK.finditer(masked)]
+        for found in INLINE_LINK.finditer(masked):
+            text = masked[found.start() + 1:found.start("to")]
+            if not any(f"{folded(inner)}:" in whole for inner in BRACKETED.findall(text)):
+                spans.append(found.span("to"))
         if definition:
             spans.append(definition.span("to"))
     for start, end in spans:
@@ -547,28 +586,31 @@ def quiet(text):
     """Markdown with a zero-width space after each `@` outside code spans, fences, addresses and link destinations, so that
     GitHub notifies nobody. A span may run over lines, and which backticks pair is then not decided here: in a paragraph with
     a backtick that has no partner on its own line, or with an escaped one, every `@` outside an address gets the space. A
-    line with a `|` gets it after every `@` (`guarded`)."""
+    line with a `|` gets it after every `@` (`guarded`). In what may be an HTML block no code and no link is read, and a line
+    is left as code only when it is code both with and without the HTML blocks."""
+    # `fenced` reads "\n" line ends only: a "\r" left on a closing fence would keep it open, and the `@` after it would notify
+    text = unguard(text).replace("\r\n", "\n").replace("\r", "\n")
+    whole = folded(text)
     out: list[str] = []
     paragraph: list[str] = []
 
     def flush():
         lines = [in_code(line) for line in paragraph]
         sure = None not in lines and not any("\\`" in line for line in paragraph)
-        links = sure and not any(HTML_START.match(line) for line in paragraph)
         defining = True          # a definition cannot interrupt a paragraph, so only lines that open this one are definitions
         for line, pieces in zip(paragraph, lines):
             definition = REFERENCE.fullmatch(line) if defining else None
-            defining = definition is not None
-            out.append(guarded(line, pieces if sure else None, links, definition))
+            defining = definition is not None or HEADING.fullmatch(line) is not None      # a heading ends where its line does
+            out.append(guarded(line, pieces if sure else None, sure, definition, whole))
         paragraph.clear()
 
-    # `fenced` reads "\n" line ends only: a "\r" left on a closing fence would keep it open, and the `@` after it would notify
-    for what, line in fenced(unguard(text).replace("\r\n", "\n").replace("\r", "\n")):
-        if what == "text" and line.strip():
+    for (what, line), (seen, _) in zip(fenced(text), fenced(text, html=True)):
+        if what == seen == "text" and line.strip():
             paragraph.append(line)
         else:
             flush()
-            out.append(line)
+            code = what in ("open", "code") and seen in ("open", "code")
+            out.append(line if code else guarded(line, None, False, None))
     flush()
     return "\n".join(out)
 
