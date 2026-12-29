@@ -6,6 +6,7 @@ until which further tries are refused. The count is one for all clients and is i
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -18,6 +19,8 @@ from ..core import credentials
 FILE = "login.json"
 CODE = re.compile(r"[!-~]{6}")          # six printable ASCII characters, no space
 ITERATIONS = 600_000
+MAX_ITERATIONS = 10_000_000             # a stored count above this is damage: one try would hold the lock too long
+HASH_BYTES = 32                         # SHA-256
 FREE_TRIES = 5                          # the wrong code that reaches this count starts the first wait
 FIRST_WAIT_S = 60                       # doubled by every wrong code after it
 MAX_WAIT_S = 86400
@@ -43,11 +46,15 @@ def read(state_dir) -> dict[str, Any] | None:
             data = json.load(f)
         if data is None:
             raise ValueError("empty record")
-        return {"salt": bytes.fromhex(data["salt"]), "hash": bytes.fromhex(data["hash"]), "iterations": int(data["iterations"]),
-                "failures": int(data["failures"]), "locked_until": float(data["locked_until"])}
+        record = {"salt": bytes.fromhex(data["salt"]), "hash": bytes.fromhex(data["hash"]), "iterations": int(data["iterations"]),
+                  "failures": int(data["failures"]), "locked_until": float(data["locked_until"])}
+        if not (len(record["hash"]) == HASH_BYTES and 1 <= record["iterations"] <= MAX_ITERATIONS and record["failures"] >= 0
+                and math.isfinite(record["locked_until"])):
+            raise ValueError("a value no try can use")
+        return record
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError) as err:
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as err:      # OverflowError: int() of an infinite number
         raise LoginError(f"cannot read {path(state_dir)}: {type(err).__name__}; set the login code again") from None
 
 

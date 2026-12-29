@@ -433,6 +433,27 @@ class Terminal(unittest.TestCase):
             self.assertEqual(self.answer_to(b"GET / HTTP/1.1\r\nX: ", trickle=b"a" * 60), b"")
             self.assertLess(time.monotonic() - started, 4)
 
+    def test_a_response_the_client_does_not_take_is_given_up(self):
+        body = b"x" * (16 << 20)          # more than the socket buffers of both ends hold
+        self.server.static["/app.css"] = (body, "text/css")
+        gave_up = threading.Event()
+
+        def log_error(_handler, format, *_args):
+            if format.startswith("Request timed out"):
+                gave_up.set()
+
+        with mock.patch.object(web, "RESPONSE_WAIT_S", 0.5), mock.patch.object(web.Handler, "log_error", log_error), \
+                socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(f"GET /app.css HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n".encode())
+            self.assertTrue(gave_up.wait(10))          # nothing was read up to here
+            got = 0
+            try:
+                while chunk := sock.recv(1 << 16):
+                    got += len(chunk)
+            except ConnectionError:
+                pass
+        self.assertLess(got, len(body))
+
     def test_the_event_stream_and_the_terminal_outlast_the_read_deadline(self):
         with mock.patch.object(web, "REQUEST_WAIT_S", 0.3), mock.patch.object(web, "KEEPALIVE_S", 0.2):
             c = self.opened()

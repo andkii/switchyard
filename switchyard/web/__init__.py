@@ -74,6 +74,7 @@ TOKEN_HEADER = "X-Switchyard-Token"
 KEEPALIVE_S = 15
 MAX_BODY = 262144          # 20,000 characters of a send-back or a design change, 12 bytes each at most in JSON's escapes, and room for the rest
 REQUEST_WAIT_S = 30        # for the request line with the headers, and again for a body
+RESPONSE_WAIT_S = 30       # for a client to take a response
 LOG = logs.logger("web")
 
 
@@ -131,6 +132,9 @@ class Handler(EventRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes
         self.send_header("Content-Security-Policy", csp)
 
     def send_body(self, code, body, content_type, csp=CSP):
+        # sendall's timeout is for all of its data, not for each part (Python `socket.sendall`): a client that does not read is
+        # let go, with a TimeoutError that `handle_one_request` catches and logs. The event stream does not come through here.
+        self.connection.settimeout(RESPONSE_WAIT_S)
         self.send_response(code)
         self.send_fixed_headers(content_type, csp)
         self.send_header("Content-Length", str(len(body)))

@@ -121,6 +121,50 @@ class Login(Fixture):
         self.set_code()
         self.assertEqual(self.exchange(CODE)[0], 200)
 
+    def test_an_unreadable_or_unusable_record_is_said_to_be_so_by_both_routes(self):
+        self.serve()
+        self.set_code()
+        with open(login.path(self.state_dir)) as f:
+            good = json.load(f)
+        unusable = [{"iterations": 0}, {"iterations": login.MAX_ITERATIONS + 1}, {"iterations": float("inf")}, {"failures": -1},
+                    {"failures": float("inf")}, {"locked_until": float("inf")}, {"locked_until": float("nan")}, {"hash": ""}]
+        for text in ["not json"] + [json.dumps(dict(good, **values)) for values in unusable]:
+            with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()):
+                with open(login.path(self.state_dir), "w") as f:
+                    f.write(text)
+                status, out = self.call("GET", "/api/login_code")
+                self.assertEqual(status, 500)                                # not {"set": false}: the page keeps Clear enabled
+                self.assertIn("cannot read", out["error"])
+                self.assertEqual(self.exchange(CODE), (500, {"error": "the login code cannot be checked: see the log"}))
+
+    def test_a_code_replaced_or_cleared_while_a_try_is_hashing_stays_so(self):
+        real, new = login.digest, "Ne9#cd"
+        for name, change in (("set", lambda: login.set_code(self.state_dir, new)), ("clear", lambda: login.clear(self.state_dir))):
+            with self.subTest(change=name):
+                login.set_code(self.state_dir, CODE)
+                hashing, release = threading.Event(), threading.Event()
+
+                def held(code, *args):
+                    if code == WRONG:                                        # the try only, not the hashing of a new code
+                        hashing.set()
+                        release.wait(30)
+                    return real(code, *args)
+
+                with mock.patch.object(login, "digest", held):
+                    trying = threading.Thread(target=login.attempt, args=(self.state_dir, WRONG))
+                    changing = threading.Thread(target=change)
+                    trying.start()
+                    self.assertTrue(hashing.wait(30))                        # the try has read the old record
+                    changing.start()
+                    changing.join(timeout=0.5)                               # time to finish now, were it not made to wait
+                    release.set()
+                    trying.join(timeout=30)
+                    changing.join(timeout=30)
+                if name == "set":
+                    self.assertEqual(login.attempt(self.state_dir, new), ("ok", 0))
+                else:
+                    self.assertIsNone(login.read(self.state_dir))
+
     def test_wrong_codes_sent_in_parallel_do_not_outrun_the_count(self):
         login.set_code(self.state_dir, CODE)
         real, start, outcomes = login.digest, threading.Barrier(12), []
