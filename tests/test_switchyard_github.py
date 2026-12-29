@@ -21,14 +21,29 @@ API = "https://api.github.com/"
 FIRST_OPEN = f"{REPO}/issues?per_page=100&state=open"
 CLOSED_PAGE = f"{REPO}/issues?per_page=100&state=closed&sort=updated&direction=desc"
 
-# A `gh` that logs its arguments and answers `gh api -i ... <path>` from fixtures.json; a path without one is a 404.
+# A `gh` that logs its arguments and answers `gh api -i ... <path>` from fixtures.json; a path without one is a 404. A write
+# is found under "<METHOD> <path>", and it is also logged to writes.log with what came on stdin. A list of answers is given
+# in turn, the last one from then on.
 FAKE_GH = """#!{python}
 import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
+argv = sys.argv[1:]
 with open(os.path.join(here, "calls.log"), "a") as log:
-    log.write(json.dumps(sys.argv[1:]) + "\\n")
+    log.write(json.dumps(argv) + "\\n")
+method = argv[argv.index("--method") + 1] if "--method" in argv else "GET"
+if method != "GET":
+    sent = json.loads(sys.stdin.read()) if "--input" in argv else None
+    with open(os.path.join(here, "writes.log"), "a") as log:
+        log.write(json.dumps([method, argv[-1], sent, time.time()]) + "\\n")
 with open(os.path.join(here, "fixtures.json")) as f:
-    answer = json.load(f).get(sys.argv[-1], {{"status": 404, "body": {{"message": "Not Found"}}}})
+    key = argv[-1] if method == "GET" else method + " " + argv[-1]
+    fixtures = json.load(f)
+answer = fixtures.get(key, {{"status": 404, "body": {{"message": "Not Found"}}}})
+if isinstance(answer, list):
+    answer, rest = answer[0], answer[1:]
+    fixtures[key] = rest or answer
+    with open(os.path.join(here, "fixtures.json"), "w") as f:
+        json.dump(fixtures, f)
 time.sleep(answer.get("sleep", 0))
 if "raw" in answer:
     sys.stdout.write(answer["raw"])
@@ -103,6 +118,17 @@ class Adapter(unittest.TestCase):
     def paths(self):
         return [call[-1] for call in self.calls()]
 
+    def logged_writes(self):
+        try:
+            with open(os.path.join(self.dir, "writes.log")) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def writes(self):
+        """[(method, path, the JSON body)] of the calls that were not GETs."""
+        return [tuple(entry[:3]) for entry in self.logged_writes()]
+
     def fetch(self, one, **env):
         self.fixtures[f"{REPO}/issues/{one['number']}"] = ok(one)
         return self.answer({"op": "fetch", "project": PROJECT, "ref": str(one["number"])}, **env)
@@ -116,21 +142,20 @@ class States(Adapter):
                           ("Done", "completed"), ("Cancelled", "cancelled")])
         self.assertEqual(self.calls(), [["api", "-i", "--hostname", "github.com", REPO]])
 
-    def test_a_public_repository_is_refused_and_the_message_says_why(self):
-        self.fixtures[REPO] = ok(repo(private=False))
-        for req in ({"op": "states"}, {"op": "list", "categories": ["unstarted"]}, {"op": "fetch", "ref": "1"},
-                    {"op": "list_children", "ref": "1"}):
-            with self.subTest(op=req["op"]):
-                said = self.refused({**req, "project": PROJECT})
-                self.assertIn("is a public repository", said)
-                self.assertIn("change the text after it is approved", said)
-        self.assertEqual(set(self.paths()), {REPO})          # no issue of it is read
-
-    def test_a_repository_whose_visibility_is_not_private_is_refused(self):
-        self.fixtures[REPO] = ok(repo(visibility="internal"))
-        self.assertIn("has the visibility 'internal'", self.refused({"op": "states", "project": PROJECT}))
-        self.fixtures[REPO] = ok(repo(visibility="private"))
-        self.answer({"op": "states", "project": PROJECT})
+    def test_the_ready_label_makes_a_task_ready_on_a_private_repository_only(self):
+        ready = issue(1, labels=("agent-ready",))
+        self.fixtures[FIRST_OPEN] = ok([ready])
+        self.fixtures[f"{REPO}/issues/3"] = ok(issue(3))
+        self.fixtures[f"{REPO}/issues/3/sub_issues?per_page=100"] = ok([ready])
+        for answered, approved in ((repo(), True), (repo(visibility="private"), True), (repo(private=False), False),
+                                   (repo(private=False, visibility="public"), False), (repo(visibility="internal"), False),
+                                   ({"full_name": PROJECT}, False)):
+            with self.subTest(repo=answered):
+                self.fixtures[REPO] = ok(answered)
+                self.assertIs(self.fetch(ready)["plan_approved"], approved)
+                listed = self.answer({"op": "list", "project": PROJECT, "categories": ["unstarted"]})["tasks"]
+                children = self.answer({"op": "list_children", "project": PROJECT, "ref": "3"})["tasks"]
+                self.assertEqual([t["plan_approved"] for t in [*listed, *children]], [approved, approved])
 
     def test_the_adapter_runs_by_its_file_path(self):
         with open(os.path.join(self.dir, "fixtures.json"), "w") as f:
@@ -192,7 +217,7 @@ class States(Adapter):
         self.fixtures[f"{REPO}/issues/1"] = ok(without_title)
         self.assertIn("github adapter: failed: KeyError('title')", self.failed(self.run_adapter(req)))
 
-    def test_bad_arguments_never_reach_gh_and_write_ops_are_refused(self):
+    def test_bad_arguments_never_reach_gh(self):
         cases = [["not", "an", "object"], {"op": "delete", "project": PROJECT}, {"op": "states", "project": "../x"},
                  {"op": "states", "project": "octo/.."}, {"op": "states", "project": "octo/demo/issues"},
                  {"op": "states", "project": "octo/demo?x=1"}, {"op": "fetch", "project": PROJECT, "ref": "1/../2"},
@@ -200,8 +225,14 @@ class States(Adapter):
                  {"op": "list", "project": PROJECT, "categories": []},
                  {"op": "list", "project": PROJECT, "categories": ["ready"]},
                  {"op": "list", "project": PROJECT, "categories": ["started"], "limit": 0}]
-        cases += [{"op": op, "project": PROJECT, "ref": "1", "state": "Done", "allow_closed": True, "body": "x", "ready": True}
-                  for op in ("comment", "set_state", "mark_ready", "create_child", "update_child")]
+        child = {"op": "create_child", "project": PROJECT, "parent_ref": "1", "title": "t", "brief": "b", "criteria": [],
+                 "kind": None, "marker": "switchyard-proposal r1/p1"}
+        cases += [{"op": "comment", "project": PROJECT, "ref": "1"}, {"op": "comment", "project": PROJECT, "ref": "x", "body": "b"},
+                  {"op": "set_state", "project": PROJECT, "ref": "1", "state": "Shipped", "allow_closed": True},
+                  {"op": "mark_ready", "project": PROJECT, "ref": "1", "ready": "yes"},
+                  dict(child, parent_ref="1/../2"), dict(child, title=" "), dict(child, criteria="c"), dict(child, kind=4),
+                  dict(child, marker="free text"),
+                  {"op": "update_child", "project": PROJECT, "ref": "1", "title": "t", "brief": None, "criteria": []}]
         for req in cases:
             with self.subTest(req=req):
                 self.refused(req)
@@ -469,6 +500,434 @@ class ListChildren(Adapter):
         self.fixtures[f"{REPO}/issues/3"] = ok(issue(3))
         self.fixtures[f"{REPO}/issues/3/sub_issues?per_page=100"] = ok([issue(5, home="octo/elsewhere")])
         self.assertIn("not in this repository", self.refused({"op": "list_children", "project": PROJECT, "ref": "3"}))
+
+
+ISSUE = f"{REPO}/issues/7"
+ADD = f"POST {ISSUE}/labels"
+
+
+class Write(Adapter):
+    def on(self, state="open", labels=(), body="", **more):
+        """Issue #7 as GitHub has it."""
+        self.fixtures[ISSUE] = ok(issue(7, state, labels, body, **more))
+
+    def repository_has(self, *names):
+        for name in names:
+            self.fixtures[f"{REPO}/labels/{name}"] = ok({"name": name})
+
+    def run_op(self, op, **more):
+        return self.answer({"op": op, "project": PROJECT, "ref": "7", **more})
+
+    def refused_op(self, op, **more):
+        return self.refused({"op": op, "project": PROJECT, "ref": "7", **more})
+
+    def assert_json_on_stdin(self):
+        """Every write's body went as `--input -`, none as a field argument, and the path stayed last."""
+        sent = [call for call in self.calls() if "--method" in call]
+        self.assertTrue(sent)
+        for call in sent:
+            method = call[call.index("--method") + 1]
+            extra = [] if method == "DELETE" else ["--input", "-"]
+            self.assertEqual(call[:-1], ["api", "-i", "--hostname", "github.com", "--method", method, *extra])
+
+
+class Comment(Write):
+    def test_a_comment_is_posted_as_json_on_stdin(self):
+        self.on()
+        self.fixtures[f"POST {ISSUE}/comments"] = {"status": 201, "body": {"id": 1}}
+        self.assertEqual(self.run_op("comment", body="@file.txt"), {})
+        self.assertEqual(self.writes(), [("POST", f"{ISSUE}/comments", {"body": "@\u200bfile.txt"})])
+        self.assert_json_on_stdin()
+
+    def posted(self, body):
+        self.on()
+        self.fixtures[f"POST {ISSUE}/comments"] = {"status": 201, "body": {"id": 1}}
+        self.run_op("comment", body=body)
+        return self.writes()[-1][2]["body"]
+
+    def test_a_repository_that_is_not_known_to_be_private_gets_the_public_body(self):
+        self.on()
+        self.fixtures[f"POST {ISSUE}/comments"] = {"status": 201, "body": {"id": 1}}
+        for known, written in ((repo(), "all"), (repo(private=False), "short"), (repo(visibility="internal"), "short"),
+                               ({"full_name": PROJECT}, "short")):
+            with self.subTest(repository=known):
+                self.fixtures[REPO] = ok(known)
+                self.run_op("comment", body="all", public_body="short")
+                self.assertEqual(self.writes()[-1][2], {"body": written})
+        self.run_op("comment", body="all")          # no shorter text: the comment is one anyone may read
+        self.assertEqual(self.writes()[-1][2], {"body": "all"})
+        self.assertIn("public_body must be a string", self.refused_op("comment", body="all", public_body=1))
+
+    def test_a_fence_mark_that_paragraph_text_may_hold_opens_no_code(self):
+        z = "@\u200b"
+        for body, written in (("text\n2. ```\n   @bob", f"text\n2. ```\n   {z}bob"), ("text\n10) ~~~\n    @bob", f"text\n10) ~~~\n    {z}bob"),
+                              # the second mark interrupts the paragraph, so it opens a fence that holds `@b`
+                              ("text\n2. ```\n@a\n```\n@b", f"text\n2. ```\n{z}a\n```\n@b")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+        for body in ("text\n1. ```\n   @a\n   ```", "\n2. ```\n   @a\n   ```\nx", "text\n- ```\n  @a\n  ```"):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+
+    def test_a_backtick_inside_a_tag_or_an_address_makes_no_code(self):
+        z = "@\u200b"
+        for body, written in (('x <a title="`">@bob`', f'x <a title="`">{z}bob`'),
+                              ("<https://a.test/`>@bob`", f"<https://a.test/`>{z}bob`"),
+                              ('x <a title=">`">@bob`', f'x <a title=">`">{z}bob`'),
+                              ('x <a\ntitle="`">@bob `y`\n`', f'x <a\ntitle="`">{z}bob `y`\n`'),
+                              ('[l](u "`") @bob`', f'[l](u "`") {z}bob`')):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+        for body in ("`<a>` and `@a`", "x <em>y</em> `@a`", '[`x`](./@b "title") `@a`'):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+
+    def test_only_an_at_sign_that_is_surely_code_can_notify(self):
+        z = "@\u200b"
+        for body, written in (("ask @a, not `@b` or ``x ` @c``", f"ask {z}a, not `@b` or ``x ` @c``"),
+                              ("```\n@a\n```\n@b", f"```\n@a\n```\n{z}b"),
+                              ("```\r\ncode\r\n```\r\n@a", f"```\ncode\n```\n{z}a"),
+                              ("`foo\nbar` @a `x`", f"`foo\nbar` {z}a `x`"),                  # a span over two lines
+                              ("\\`@a\\`", f"\\`{z}a\\`"),                                    # no span at all
+                              (f"{z}a", f"{z}a")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_every_at_sign_of_a_line_with_a_pipe_gets_the_space(self):
+        z = "@\u200b"
+        for body, written in (("| a | b |\n|---|---|\n| `x | @a` | y |", f"| a | b |\n|---|---|\n| `x | {z}a` | y |"),
+                              ("`@a` | b", f"`{z}a` | b"), ("x | https://a.test/@b", f"x | https://a.test/{z}b"),
+                              ("`@a`\n`@b|`", f"`@a`\n`{z}b|`")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_an_at_sign_in_an_address_or_a_link_destination_stays(self):
+        for body in ("see https://a.test/@b/c", "<https://a.test/@b>", "(www.a.test/x@2)", "https://user@a.test/x",
+                     "http://localhost:8080/@fs/x", "mailto:someone@a.test", "[types](node_modules/@types/x)",
+                     '[`x`](./@b "title")', "![i](<img/@2x.png>)", "[a]: ./@b\n[c]: https://a.test/@d", "a ` b https://a.test/@c"):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+
+    def test_an_at_sign_beside_an_address_or_in_what_is_no_link_gets_the_space(self):
+        z = "@\u200b"
+        for body, written in (("https://a.test/x @b", f"https://a.test/x {z}b"),
+                              ("https://a.test/`x`@b", f"https://a.test/`x`{z}b"),
+                              ("](@b)", f"]({z}b)"), ("\\[a](@b)", f"\\[a]({z}b)"), ("[a](x @b)", f"[a](x {z}b)"),
+                              ('[a](x "@b")', f'[a](x "{z}b")'), ("[@b](x)", f"[{z}b](x)"),
+                              ("`[a`](@b)", f"`[a`]({z}b)"), ("`x\n[a`](@b)", f"`x\n[a`]({z}b)"),
+                              ("text\n[a]: @b", f"text\n[a]: {z}b"), ("[^1]: @b", f"[^1]: {z}b"), ("[a]: @b c", f"[a]: {z}b c"),
+                              ("<div>\n[a](@b)\n</div>", f"<div>\n[a]({z}b)\n</div>")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_text_attached_to_the_end_of_a_link_is_not_part_of_it(self):
+        z = "@\u200b"
+        for body, written in (("[x](https://a.test/p)@bob", f"[x](https://a.test/p){z}bob"),
+                              ("<https://a.test/>@bob", f"<https://a.test/>{z}bob"),
+                              ("[see https://a.test/](u)@bob", f"[see https://a.test/](u){z}bob"),
+                              ("[x](https://a.test)@bob.example", f"[x](https://a.test){z}bob.example"),
+                              ("https://a.test/w_(x)/@c?a[]=@d", "https://a.test/w_(x)/@c?a[]=@d")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_no_code_and_no_link_is_read_in_what_may_be_an_html_block(self):
+        z = "@\u200b"
+        for body, written in (("> <div>\n> [a](@bob)\n> </div>", f"> <div>\n> [a]({z}bob)\n> </div>"),
+                              ("- <div>\n  `@bob`", f"- <div>\n  `{z}bob`"),
+                              ("<p>`@bob`</p>", f"<p>`{z}bob`</p>"),
+                              ("<div>\n```\n@bob\n```\n</div>", f"<div>\n```\n{z}bob\n```\n</div>"),
+                              ("<div>\n```\n</div>\n\n@bob\n```", f"<div>\n```\n</div>\n\n{z}bob\n```"),
+                              ("<pre>\n\n`@bob`\n</pre>\n\n`@a`", f"<pre>\n\n`{z}bob`\n</pre>\n\n`@a`"),
+                              # a tag that opens no block: the fence is one, and what follows it is no code
+                              ("x\n<em>\n```\na\n\n```\n@bob", f"x\n<em>\n```\na\n\n```\n{z}bob")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_a_blank_label_makes_no_definition_and_a_heading_ends_before_one(self):
+        self.assertEqual(self.posted("[ ]: @someone"), "[ ]: @\u200bsomeone")
+        self.assertEqual(self.posted("## H\n[a]: ./@b"), "## H\n[a]: ./@b")
+
+    def test_a_link_text_may_hold_brackets_and_images_but_no_link(self):
+        z = "@\u200b"
+        for body in ("[a [b]](./@c)", "[![i](x)](./@c)", "[![i](./@x)](./@c)", "[a [b [c]]](./@d)"):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), body)
+        for body, written in (("[[b](x)](@c)", f"[[b](x)]({z}c)"), ("[a [b][r]](@c)", f"[a [b][r]]({z}c)"),
+                              ("[a [B]](@c)\n\n[b]: /u", f"[a [B]]({z}c)\n\n[b]: /u")):
+            with self.subTest(body=body):
+                self.assertEqual(self.posted(body), written)
+
+    def test_a_comment_over_the_limit_is_shortened_and_says_so(self):
+        sent = self.posted("start `@a` " + "x" * 70000)
+        self.assertEqual(len(sent), 65536)
+        self.assertTrue(sent.startswith("*Switchyard shortened this text"), sent[:80])
+        self.assertIn("\n\nstart `@a` xxx", sent)
+        # the cut falls inside a code span, whose `@` could then notify
+        sent = self.posted("x" * 40000 + "\n\n`" + "y" * 40000 + " @b`")
+        self.assertLessEqual(len(sent), 65536)
+        self.assertTrue(sent.endswith(" @\u200bb`"), sent[-80:])
+        # the zero-width spaces count too
+        self.assertLessEqual(len(self.posted("@" * 40000)), 65536)
+
+    def test_the_middle_of_a_long_comment_is_cut_and_its_end_stays(self):
+        end = "Error: it broke.\nWARNING: look at the diff."
+        for start in ("", "```\n", "<!-- "):          # what the first part leaves open does not take in the end
+            with self.subTest(start=start):
+                sent = self.posted(start + "x" * 70000 + "\n\n" + end)
+                self.assertLessEqual(len(sent), 65536)
+                self.assertTrue(sent.endswith("\n\n" + end), sent[-80:])
+                self.assertIn("left out the middle", sent)
+                self.assertNotIn("<!--", sent)
+                if start == "```\n":
+                    self.assertIn("x\n```\n\n*[…]", sent)
+
+    def test_a_pull_request_takes_no_comment(self):
+        self.fixtures[ISSUE] = ok(pull(7))
+        self.assertIn("is a pull request", self.refused_op("comment", body="x"))
+        self.assertEqual(self.writes(), [])
+
+    def test_a_failing_write_exits_1_with_what_gh_said_and_the_retry_after(self):
+        self.on()
+        self.fixtures[f"POST {ISSUE}/comments"] = {"status": 403, "body": {"message": "secondary limit"},
+                                                   "headers": {"Retry-After": "30"}}
+        proc = self.run_adapter({"op": "comment", "project": PROJECT, "ref": "7", "body": "x"})
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn(f"gh api --method POST {ISSUE}/comments", proc.stderr)
+        self.assertIn("retry-after 30", proc.stderr)
+        self.assertEqual(len(self.writes()), 1)
+
+
+class SetState(Write):
+    def test_the_new_label_is_added_and_then_the_other_status_labels_are_removed(self):
+        self.on(labels=("bug", "Status:Backlog", "status:in-review", "status:elsewhere"))
+        self.repository_has("status:in-progress")
+        self.fixtures[ADD] = ok([])
+        self.fixtures[f"DELETE {ISSUE}/labels/Status:Backlog"] = ok([])
+        self.fixtures[f"DELETE {ISSUE}/labels/status:in-review"] = ok([])
+        self.assertEqual(self.run_op("set_state", state="In Progress"), {})
+        self.assertEqual(self.writes(), [("POST", f"{ISSUE}/labels", {"labels": ["status:in-progress"]}),
+                                         ("DELETE", f"{ISSUE}/labels/Status:Backlog", None),
+                                         ("DELETE", f"{ISSUE}/labels/status:in-review", None)])
+        self.assert_json_on_stdin()
+        times = [entry[3] for entry in self.logged_writes()]
+        self.assertTrue(all(later - earlier >= 0.95 for earlier, later in zip(times, times[1:])), times)      # a second apart
+
+    def test_a_status_label_the_repository_lacks_is_created_first(self):
+        self.on()
+        self.fixtures[f"POST {REPO}/labels"] = {"status": 201, "body": {"name": "status:backlog"}}
+        self.fixtures[ADD] = ok([])
+        self.run_op("set_state", state="Backlog")
+        self.assertEqual(self.writes(), [("POST", f"{REPO}/labels", {"name": "status:backlog", "color": "ededed"}),
+                                         ("POST", f"{ISSUE}/labels", {"labels": ["status:backlog"]})])
+
+    def test_a_label_another_process_created_in_between_is_added_all_the_same(self):
+        self.on()
+        label = f"{REPO}/labels/status:backlog"
+        missing = {"status": 404, "body": {"message": "Not Found"}}
+        exists = {"status": 422, "body": {"message": "Validation Failed"}}
+        self.fixtures[label] = [missing, ok({"name": "status:backlog"})]
+        self.fixtures[f"POST {REPO}/labels"] = exists
+        self.fixtures[ADD] = ok([])
+        self.run_op("set_state", state="Backlog")
+        self.assertEqual(self.writes()[-1], ("POST", f"{ISSUE}/labels", {"labels": ["status:backlog"]}))
+        # a label that is still not there: the failure stands, and nothing is put on the issue
+        self.fixtures[label] = missing
+        os.remove(os.path.join(self.dir, "writes.log"))
+        proc = self.run_adapter({"op": "set_state", "project": PROJECT, "ref": "7", "state": "Backlog"})
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("Validation Failed", proc.stderr)
+        self.assertEqual([path for _, path, _ in self.writes()], [f"{REPO}/labels"])
+
+    def test_todo_removes_the_status_labels_and_a_404_on_removal_is_success(self):
+        self.on(labels=("status:in-review",))
+        self.assertEqual(self.run_op("set_state", state="Todo"), {})          # no fixture for the DELETE: a 404
+        self.assertEqual(self.writes(), [("DELETE", f"{ISSUE}/labels/status:in-review", None)])
+
+    def test_another_error_on_removal_fails(self):
+        self.on(labels=("status:in-review",))
+        self.fixtures[f"DELETE {ISSUE}/labels/status:in-review"] = {"status": 500, "body": {"message": "boom"}}
+        proc = self.run_adapter({"op": "set_state", "project": PROJECT, "ref": "7", "state": "Todo"})
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+
+    def test_the_state_the_issue_already_has_writes_nothing(self):
+        self.on(labels=("status:in-progress",))
+        self.run_op("set_state", state="In Progress")
+        self.assertEqual(self.writes(), [])
+
+    def test_a_closed_state_with_allow_closed_closes_and_removes_the_status_labels(self):
+        for state, reason in (("Done", "completed"), ("Cancelled", "not_planned")):
+            with self.subTest(state=state):
+                for name in ("calls.log", "writes.log"):
+                    if os.path.exists(os.path.join(self.dir, name)):
+                        os.remove(os.path.join(self.dir, name))
+                self.on(labels=("status:in-review",))
+                self.fixtures[f"PATCH {ISSUE}"] = ok(issue(7, "closed", reason=reason))
+                self.run_op("set_state", state=state, allow_closed=True)
+                self.assertEqual(self.writes(), [("PATCH", ISSUE, {"state": "closed", "state_reason": reason}),
+                                                 ("DELETE", f"{ISSUE}/labels/status:in-review", None)])
+
+    def test_a_label_that_stays_on_a_closed_issue_is_reported_and_the_close_stands(self):
+        self.on(labels=("status:in-review",))
+        self.fixtures[f"PATCH {ISSUE}"] = ok(issue(7, "closed"))
+        self.fixtures[f"DELETE {ISSUE}/labels/status:in-review"] = {"status": 500, "body": {"message": "boom"}}
+        proc = self.run_adapter({"op": "set_state", "project": PROJECT, "ref": "7", "state": "Done", "allow_closed": True})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("is closed, but its label 'status:in-review' stays", proc.stderr)
+
+    def test_no_request_closes_or_reopens_an_issue_without_allow_closed(self):
+        self.on()
+        for state in ("Done", "Cancelled"):
+            for flag in ({}, {"allow_closed": False}, {"allow_closed": "yes"}, {"allow_closed": 1}):
+                with self.subTest(state=state, flag=flag):
+                    self.assertIn("never closes a task", self.refused_op("set_state", state=state, **flag))
+        self.assertEqual(self.calls(), [])
+        self.on("closed", body="<!-- switchyard-child w1/S1 -->", labels=("status:in-review",))
+        for state in ("Backlog", "Todo", "In Progress", "In Review"):
+            for flag in ({}, {"allow_closed": True}):          # nothing reopens, with the flag either
+                with self.subTest(state=state, flag=flag):
+                    self.assertIn("would reopen it", self.refused_op("set_state", state=state, **flag))
+        self.assertIn("already closed", self.refused_op("set_state", state="Done", allow_closed=True))
+        self.assertEqual(self.writes(), [])
+        # the other writes on a closed issue say nothing about its state
+        self.repository_has("agent-ready")
+        self.fixtures[ADD] = ok([])
+        self.fixtures[f"POST {ISSUE}/comments"] = {"status": 201, "body": {"id": 1}}
+        self.fixtures[f"PATCH {ISSUE}"] = ok(issue(7, "closed"))
+        self.run_op("comment", body="x")
+        self.run_op("mark_ready", ready=True)
+        self.run_op("update_child", title="t", brief="b", criteria=[])
+        self.assertEqual(len(self.writes()), 3)
+        for _, _, sent in self.writes():
+            self.assertFalse({"state", "state_reason"} & set(sent))
+
+
+class MarkReady(Write):
+    def test_the_label_is_added_and_removed_by_itself(self):
+        self.on(labels=("bug",))
+        self.repository_has("agent-ready")
+        self.fixtures[ADD] = ok([])
+        self.run_op("mark_ready", ready=True)
+        self.assertEqual(self.writes(), [("POST", f"{ISSUE}/labels", {"labels": ["agent-ready"]})])
+        self.assert_json_on_stdin()
+        self.on(labels=("bug", "Agent-Ready"))
+        self.fixtures[f"DELETE {ISSUE}/labels/Agent-Ready"] = ok([])
+        self.run_op("mark_ready", ready=False)
+        self.assertEqual(self.writes()[1:], [("DELETE", f"{ISSUE}/labels/Agent-Ready", None)])
+
+    def test_a_label_already_as_asked_writes_nothing_and_a_404_on_removal_is_success(self):
+        self.on()
+        self.assertEqual(self.run_op("mark_ready", ready=False), {})          # the issue lacks it
+        self.on(labels=("agent-ready",))
+        self.run_op("mark_ready", ready=True)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.run_op("mark_ready", ready=False), {})          # no fixture for the DELETE: a 404
+        self.assertEqual(self.writes(), [("DELETE", f"{ISSUE}/labels/agent-ready", None)])
+
+
+class CreateChild(Write):
+    REQUEST = {"op": "create_child", "project": PROJECT, "parent_ref": "7", "title": "  Raise   the @limit ",
+               "brief": "It gives up, says @someone.", "criteria": ["the deadline is 15 s", " @all  pass "], "kind": None,
+               "marker": "switchyard-proposal r1/p1"}
+
+    def made(self, **more):
+        self.on(id=7007)
+        self.fixtures[f"POST {REPO}/issues"] = {"status": 201, "body": issue(12, **more)}
+
+    def test_the_child_is_made_with_its_parent_in_one_call(self):
+        self.made()
+        self.assertEqual(self.answer(self.REQUEST), {"ref": "12", "key": "GH-12", "url": "https://github.com/octo/demo/issues/12"})
+        body = ("It gives up, says @\u200bsomeone.\n\n## Acceptance criteria\n\n1. the deadline is 15 s\n2. @\u200ball pass\n\n"
+                "<!-- switchyard-proposal r1/p1 -->")
+        self.assertEqual(self.writes(), [("POST", f"{REPO}/issues", {"title": "Raise the @\u200blimit", "body": body,
+                                                                     "parent_issue_id": 7007, "labels": []})])
+        self.assert_json_on_stdin()
+
+    def test_the_brief_and_criteria_are_read_back_as_written(self):
+        for brief in ("Plain.\n\nSecond.", "Strip `<!--` tags.\nAnd <!-- this --> too.", "```\nnot closed", "~~~~\n```\nstill open",
+                      "## Acceptance criteria\n- not one of them", "", "[//]: # (keep the old flag)",
+                      "Text.\n\n> - [comment]: <#> 'shown'\n[//]: #\n(on the next line)", '[a]: # "\n[b]: #\n"'):
+            with self.subTest(brief=brief):
+                self.made()
+                self.answer(dict(self.REQUEST, brief=brief))
+                sent = self.writes()[-1][2]["body"]
+                self.assertNotIn("<!--", sent.removesuffix("<!-- switchyard-proposal r1/p1 -->"))
+                task = self.fetch(issue(12, body=sent))
+                self.assertEqual((task["criteria"], task["marker"]), (["the deadline is 15 s", "@all pass"], "switchyard-proposal r1/p1"))
+                if brief.startswith("## "):
+                    self.assertEqual(task["brief"], "\\" + brief)
+                elif brief.startswith(("```", "~~~")):
+                    self.assertEqual(task["brief"], f"{brief}\n{brief.split(chr(10))[0].split()[0]}")
+                else:
+                    self.assertEqual(task["brief"], brief)
+
+    def test_a_criterion_that_begins_like_a_task_list_box_is_read_back_as_given(self):
+        given = ["[x] is shown for a done one", "[ ] is shown for an open one", "[X]", "a [x] in the middle"]
+        self.made()
+        self.answer(dict(self.REQUEST, criteria=given))
+        self.assertEqual(self.fetch(issue(12, body=self.writes()[-1][2]["body"]))["criteria"], given)
+
+    def test_the_kind_label_goes_with_it_and_a_missing_one_refuses(self):
+        self.made(labels=("kind:audit",))
+        self.assertIn("no label named 'kind:audit'", self.refused(dict(self.REQUEST, kind="audit")))
+        self.assertEqual(self.writes(), [])
+        self.repository_has("kind:audit")
+        self.answer(dict(self.REQUEST, kind="audit"))
+        self.assertEqual(self.writes()[0][2]["labels"], ["kind:audit"])
+
+    def test_a_kind_label_that_differs_in_case_refuses(self):
+        self.made(labels=("Kind:audit",))
+        label = f"{REPO}/labels/kind:audit"
+        self.fixtures[label] = ok({"name": "kind:Audit"})
+        self.assertIn("differs in case from the kind 'audit'", self.refused(dict(self.REQUEST, kind="audit")))
+        self.assertEqual(self.writes(), [])
+        self.fixtures[label] = ok({"name": "Kind:audit"})          # the prefix is matched without case
+        self.answer(dict(self.REQUEST, kind="audit"))
+        self.assertEqual(self.writes()[0][2]["labels"], ["Kind:audit"])
+
+    def test_a_body_over_the_limit_is_shortened_and_keeps_the_criteria_and_the_marker(self):
+        note = "*Switchyard shortened this text: it was over GitHub's limit of 65536 characters.*"
+        self.made()
+        self.answer(dict(self.REQUEST, brief="```\n" + "x" * 70000))          # the cut leaves a fence open
+        sent = self.writes()[-1][2]["body"]
+        self.assertLessEqual(len(sent), 65536)
+        self.assertIn(f"x\n```\n\n{note}\n\n## Acceptance criteria", sent)
+        task = self.fetch(issue(12, body=sent))
+        self.assertEqual((task["criteria"], task["marker"]), (["the deadline is 15 s", "@all pass"], "switchyard-proposal r1/p1"))
+        # criteria that do not fit on their own are shortened too
+        self.made()
+        self.answer(dict(self.REQUEST, criteria=["first", "y" * 70000, "last"]))
+        sent = self.writes()[-1][2]["body"]
+        self.assertEqual(len(sent), 65536)
+        task = self.fetch(issue(12, body=sent))
+        self.assertEqual((task["brief"], task["criteria"][0], len(task["criteria"]), task["marker"]),
+                         (note, "first", 2, "switchyard-proposal r1/p1"))
+
+    def test_a_kind_label_that_github_dropped_fails(self):
+        self.made()
+        self.repository_has("kind:audit")
+        proc = self.run_adapter(dict(self.REQUEST, kind="audit"))
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""), proc.stderr)
+        self.assertIn("#12 was made without the label 'kind:audit'", proc.stderr)
+
+    def test_a_pull_request_has_no_children(self):
+        self.fixtures[ISSUE] = ok(pull(7))
+        self.assertIn("is a pull request", self.refused(self.REQUEST))
+        self.assertEqual(self.writes(), [])
+
+
+class UpdateChild(Write):
+    def test_title_and_body_change_and_the_marker_stays(self):
+        self.on(body="Old.\r\n\r\n<!-- switchyard-child w1/S1 -->")
+        self.fixtures[f"PATCH {ISSUE}"] = ok(issue(7))
+        self.assertEqual(self.run_op("update_child", title=" New  title ", brief="New.\nswitchyard-child x/y", criteria=["new"]), {})
+        body = "New.\n\n## Acceptance criteria\n\n1. new\n\n<!-- switchyard-child w1/S1 -->"
+        self.assertEqual(self.writes(), [("PATCH", ISSUE, {"title": "New title", "body": body})])
+        self.assert_json_on_stdin()
+
+    def test_an_issue_without_a_marker_is_not_changed(self):
+        self.on(body="Written by a person.")
+        self.assertIn("not made by Switchyard", self.refused_op("update_child", title="t", brief="b", criteria=[]))
+        self.assertEqual(self.writes(), [])
 
 
 class Projects(Adapter):

@@ -38,7 +38,7 @@ from html.parser import HTMLParser
 if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from switchyard.adapters.common import MARKER, is_criteria_heading, scrub  # noqa: E402
+from switchyard.adapters.common import MARKER, fields_problem, is_criteria_heading, scrub, scrubbed_criteria  # noqa: E402
 
 DESCRIPTION = {"name": "plane", "env": ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"], "secrets": ["PLANE_API_KEY"]}   # for the setup page
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")   # Plane's state groups
@@ -325,11 +325,11 @@ def handle(req):
     require_uuid(req, "project")
     if op == "create_child":
         require_uuid(req, "parent_ref")
-        check_child(req)
+        check_fields(req)
     elif op not in ("list", "states"):
         require_uuid(req, "ref")
     if op == "update_child":
-        check_update(req)
+        check_fields(req)
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
     if op == "mark_ready" and not isinstance(req.get("ready"), bool):
@@ -365,29 +365,15 @@ def handle(req):
     return {}
 
 
-def check_child(req):
-    title, brief, criteria, kind, marker = (req.get(k) for k in ("title", "brief", "criteria", "kind", "marker"))
-    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
-        raise Refused("create_child: title and brief must be strings, and the title not empty")
-    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
-        raise Refused("create_child: criteria must be a list of strings")
-    if kind is not None and not isinstance(kind, str):
-        raise Refused("create_child: kind must be a string or null")
-    if not isinstance(marker, str) or not MARKER.fullmatch(marker):
-        raise Refused("create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`")
-
-
-def check_update(req):
-    title, brief, criteria = (req.get(k) for k in ("title", "brief", "criteria"))
-    if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
-        raise Refused("update_child: title and brief must be strings, and the title not empty")
-    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
-        raise Refused("update_child: criteria must be a list of strings")
+def check_fields(req):
+    problem = fields_problem(req)
+    if problem:
+        raise Refused(problem)
 
 
 def child_description(brief, criteria, marker):
     """The description of a child: the brief, the criteria as a list, and the marker as the last paragraph."""
-    criteria = [c for c in (scrub(c).strip() for c in criteria) if c]
+    criteria = scrubbed_criteria(criteria)
     description = text_to_html(scrub(brief))
     if criteria:
         description += "<h2>Acceptance criteria</h2><ol>" + "".join(f"<li>{html.escape(c)}</li>" for c in criteria) + "</ol>"

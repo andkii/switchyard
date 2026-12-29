@@ -44,6 +44,7 @@ class Project(Model):       id: str;  repo: AbsDir;  default_branch: str;  track
                             state_in_progress / state_in_review / state_done: str | None;  auto_dispatch: bool = False
                             default_kind: PipelineName = "deliver";  worktree_dir: RelPath = ".claude/worktrees"
                             branch: BranchTemplate = "agent/{key}-{run8}";  worktree_setup: list[Argv] = [];  extra_allow: dict[Role, list[ToolPattern]] = {}
+                            public_comments: "limited" | "full" = "limited"
 class Caps(Model):          turns: PositiveInt;  seconds: PositiveInt
 class Stage(Model):         name: str;  role: Role;  agent: "author" | AgentName;  prompt: str;  caps: Caps;  when: Literal[always, on_findings, after_fix] = "always"
                             asks: bool = False;  model: ModelName | None;  effort: Effort | None;  work: WorkKind | None

@@ -270,11 +270,15 @@ class Finishing(RunnerBase):
         run_id, done = run["id"], self.published(run["id"])
         repeated = self.store.begin_step(run_id, "summary")
         notes = done["notes"] + (self.store.step_data(run_id, "pr_comment") or {}).get("notes", [])        # none for a run whose end began before the step had data
-        body = self.summary_comment(run, project, task, pipeline, self.store.stages(run_id), done["outcome"], done["pr_url"], notes, summary)
+        warnings = self.diff_warnings(run, project)
+        body = self.summary_comment(run, project, task, pipeline, self.store.stages(run_id), done["outcome"], done["pr_url"], notes, summary, warnings)
+        limited = "\n".join([f"Switchyard: run {run_id[:8]} ended {done['outcome']}.",
+                             *([f"Pull request: {done['pr_url']}"] if done["pr_url"] else []), *(short for _, short in warnings)])
         if repeated:
-            body += "\n(Repeated after a restart of Switchyard: the first copy of this comment may also be there.)"
+            again = "\n(Repeated after a restart of Switchyard: the first copy of this comment may also be there.)"
+            body, limited = body + again, limited + again
         self.event("run_summary", {"body": body}, run_id)
-        self.tracker_step(project, run_id, "comment summary", tracker.comment, task.ref, body)
+        self.tracker_step(project, run_id, "comment summary", tracker.comment, task.ref, body, project.public_text(limited))
         self.store.done_step(run_id, "summary")
 
     def step_state_in_review(self, run, project, task, pipeline, outcome, summary):
@@ -365,8 +369,9 @@ class Finishing(RunnerBase):
         return any(s["seq"] == stage["seq"] for s in self.store.scores_of(stage["run_id"]))
 
     def post_questions(self, run, project, task, summary):
+        waiting = f"Switchyard: run {run['id'][:8]} is waiting for your answer."
         self.tracker_step(project, run["id"], "comment questions", tracker.comment, task.ref,
-                          f"Switchyard: run {run['id'][:8]} is waiting for your answer.\n\n{summary.get('questions', '')}")
+                          f"{waiting}\n\n{summary.get('questions', '')}", project.public_text(waiting))
 
     def trigger_of(self, run_id):
         """`owner` or `auto`: how the run was started, from its `run_started` event (runs before P3 have none: the owner's)."""
@@ -393,7 +398,22 @@ class Finishing(RunnerBase):
         lines += ["", "Switchyard pushed this branch and opened this pull request; the agents did not. Review and merge are yours."]
         return "\n".join(lines)
 
-    def summary_comment(self, run, project, task, pipeline, stages, outcome, pr_url, notes, summary):
+    def diff_warnings(self, run, project):
+        """[(the warning, the same without paths)] about changes to the hooks directory or .claude/ in the run's diff."""
+        try:
+            touched = githost.changed_paths(run["worktree"], run["base_commit"]) if os.path.isdir(run["worktree"]) else []
+            hooks = githost.hooks_path(project.repo) or ""
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "summary: touched paths", "error": str(err)}, run["id"])
+            failed = "WARNING: the check for changes to the hooks directory or .claude/ failed: look at the diff for them yourself."
+            return [(failed, failed)]
+        flagged = [p for p in touched if p.startswith(".claude/") or (hooks and not os.path.isabs(hooks) and p.startswith(hooks.rstrip("/") + "/"))]
+        if not flagged:
+            return []
+        warning = "WARNING: the diff touches the hooks directory or .claude/"
+        return [(f"{warning}: " + ", ".join(map(githost.printable, flagged[:10])), f"{warning}.")]
+
+    def summary_comment(self, run, project, task, pipeline, stages, outcome, pr_url, notes, summary, warnings=None):
         lines = [f"Switchyard: run {run['id'][:8]} ended {outcome}."]
         if pr_url:
             lines.append(f"Pull request: {pr_url}")
@@ -417,16 +437,7 @@ class Finishing(RunnerBase):
         lines += notes
         if summary.get("error"):
             lines.append(f"Error: {summary['error']}")
-        try:
-            touched = githost.changed_paths(run["worktree"], run["base_commit"]) if os.path.isdir(run["worktree"]) else []
-            hooks = githost.hooks_path(project.repo) or ""
-        except githost.GitHostError as err:
-            self.store.failure("git_error", {"what": "summary: touched paths", "error": str(err)}, run["id"])
-            touched, hooks = [], ""
-            lines.append("WARNING: the check for changes to the hooks directory or .claude/ failed: look at the diff for them yourself.")
-        flagged = [p for p in touched if p.startswith(".claude/") or (hooks and not os.path.isabs(hooks) and p.startswith(hooks.rstrip("/") + "/"))]
-        if flagged:
-            lines.append("WARNING: the diff touches the hooks directory or .claude/: " + ", ".join(map(githost.printable, flagged[:10])))
+        lines += [full for full, _ in (self.diff_warnings(run, project) if warnings is None else warnings)]
         return "\n".join(lines)
 
     def usage_before_after(self, run):

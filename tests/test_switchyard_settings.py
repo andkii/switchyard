@@ -991,6 +991,20 @@ class UnsetProjectValues(Fixture):
         self.assertEqual((project.auto_dispatch, project.tests.command), (True, ("make", "test")))
 
 
+class PublicComments(Fixture):
+    """Full ticket comments on a public repository are a guarded change (github-tracker.md section 6); limited is the default."""
+
+    def test_setting_full_is_confirmed_on_the_page(self):
+        self.serve()
+        self.assertEqual(config.load(self.path).projects[0].public_comments, "limited")
+        overlay = {"projects": [{"id": "ex", "public_comments": "full"}]}
+        status, out = self.save(overlay)
+        self.assertEqual(status, 409, out)
+        self.assertEqual([".".join(c["path"]) for c in out["guarded"]], ["projects.ex.public_comments"])
+        self.assertEqual(self.save(overlay, out["digest"])[0], 200)
+        self.assertEqual(config.load(self.path).projects[0].public_comments, "full")
+
+
 class Guards(Fixture):
     ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None))
 

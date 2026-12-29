@@ -60,6 +60,11 @@ class Project:
     branch: str = "agent/{key}-{run8}"       # must contain {run8}: every run, re-runs included, gets a new branch
     extra_allow: dict = field(default_factory=dict)   # {Role: tuple of tool patterns}, added to the role's allow list
     tests: TestCommand | None = None        # none: no test step, and the stages are told so
+    public_comments: Literal["limited", "full"] = "limited"   # what run and design comments say on a tracker anyone can read
+
+    def public_text(self, limited: str) -> str | None:
+        """The `public_body` of a ticket comment that says `limited` where anyone can read it; None: the whole comment goes."""
+        return None if self.public_comments == "full" else limited
 
 
 @dataclass(frozen=True)

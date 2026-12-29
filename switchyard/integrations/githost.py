@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+from bisect import bisect_left
 
 from ..core import credentials, logs
 from ..core.model import PullRequest
@@ -302,10 +303,122 @@ def push_branch(repo, branch, default_branch):
     git(repo, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300, errors="replace")     # a hook may print bytes that are not text
 
 
+# A keyword that closes an issue on merge, before a reference to one: `#12`, `GH-12`, `owner/name#12` or the issue's URL. The
+# punctuation between may be a colon, Markdown's, HTML tags, HTML comments or character references, and the `#` may be written
+# as a reference. Matching more than GitHub closes costs only a character nobody sees; the names are bounded as GitHub's are,
+# a tag holds no `<` and a comment no `<!--` (`not_closing` hides one that does), so a long body cannot make the match slow.
+_KEYWORD = (r"(?<![A-Za-z])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z])(?:</?[A-Za-z][^<>]*>"
+            r"|<!---?>|<!--(?:[^<-]|<(?!!--)|-(?!->))*-->"
+            r"|&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});"
+            r"|[\s:*_~`\[(<])*")
+# A link destination that may be an issue or a pull request: an address on GitHub, or a relative one.
+_DESTINATION = (r"(?=(?:(?:https?:)?//(?:www\.)?github\.com/[\w.-]{1,39}/[\w.-]{1,100}/|(?![a-z][a-z0-9+.-]*:|//)[^\s()<>\"']*?)"
+                r"(?:issues|pull)/\d)")
+CLOSING = re.compile(
+    rf"{_KEYWORD}(?=(?:(?:[\w.-]{{1,39}}/[\w.-]{{1,100}})?(?:#|&#0{{0,5}}35;|&#[xX]0{{0,4}}23;|&num;)|GH-)\d"
+    r"|https?://(?:www\.)?github\.com/[\w.-]{1,39}/[\w.-]{1,100}/(?:issues|pull)/\d)",
+    re.IGNORECASE)
+# An HTML link after a keyword, up to its destination: found apart from `CLOSING`, since the link's text may be a reference too.
+LINKED = re.compile(rf"{_KEYWORD}<a\s[^<>]*?href\s*=\s*[\"']?{_DESTINATION}", re.IGNORECASE)
+# A Markdown link after a keyword. Its text holds brackets to any depth, so its end is found by pairing them (`bracket_pairs`),
+# and what follows the end is read here: `(` and a destination (`INLINE`), or a reference's label (`LABEL`, at most 999
+# characters as CommonMark has it). `DEFINED`: a definition with an issue's destination, also in a quote or a list item.
+AFTER_KEYWORD = re.compile(_KEYWORD, re.IGNORECASE)
+INLINE = re.compile(rf"\([ \t\r\n]*<?{_DESTINATION}", re.IGNORECASE)
+LABEL = re.compile(r"\[(?P<label>(?:[^\[\]\\]|\\.){0,999})\]")
+DEFINED = re.compile(rf"^[ \t>]*(?:(?:[-+*]|[0-9]{{1,9}}[.)])[ \t][ \t>]*)*\[(?P<label>(?:[^\[\]\\]|\\.)+)\]:[ \t]*\n?[ \t]*<?{_DESTINATION}",
+                     re.IGNORECASE | re.MULTILINE)
+BLANK = re.compile(r"\n[ \t\r]*(?=\n)")
+BACKTICKS = re.compile(r"`+")
+# What `bracket_pairs` reads: a blank line, an escaped character, a backtick run, what may open a tag or an autolink, a bracket.
+BRACKET_TOKEN = re.compile(rf"(?P<blank>{BLANK.pattern})|\\.|(?P<ticks>`+)|(?P<angle><(?=[A-Za-z!/?]))|(?P<open>\[)|(?P<close>\])")
+TAG = re.compile(r"""<[A-Za-z!/?](?:"[^"<]*"|'[^'<]*'|[^<>"'])*>""")      # holds no `<`, so a long body cannot make the match slow
+
+
+def unnested(text):
+    """`text` of the same length, with each `<!--` inside an HTML comment blanked, in one pass."""
+    out, done = [], 0
+    start = text.find("<!--")
+    while start >= 0:
+        end = text.find("-->", start + 2)
+        if end < 0:
+            break
+        inside = start + 4
+        out += [text[done:inside], text[inside:end].replace("<!--", "\0" * 4)]
+        done = max(inside, end)
+        start = text.find("<!--", end + 3)
+    return "".join([*out, text[done:]])
+
+
+def bracket_pairs(text, skipping):
+    """{where a `[` stands: where its `]` does}, both in one paragraph, in one pass. With `skipping`, a bracket in a code span,
+    an HTML tag or an autolink does not count."""
+    runs: dict[int, list[int]] = {}
+    for run in BACKTICKS.finditer(text):
+        runs.setdefault(len(run[0]), []).append(run.start())
+    blanks = [blank.start() for blank in BLANK.finditer(text)]
+    pairs: dict[int, int] = {}
+    opened: list[int] = []
+    at = 0
+    while found := BRACKET_TOKEN.search(text, at):
+        at = found.end()
+        if found["blank"] is not None:
+            opened.clear()
+        elif found["open"]:
+            opened.append(found.start())
+        elif found["close"] and opened:
+            pairs[opened.pop()] = found.start()
+        elif skipping and found["ticks"]:
+            same = runs.get(len(found["ticks"]), [])
+            partner, end = bisect_left(same, at), bisect_left(blanks, at)
+            if partner < len(same) and (end == len(blanks) or same[partner] < blanks[end]):
+                at = same[partner] + len(found["ticks"])
+        elif skipping and found["angle"] and (tag := TAG.match(text, found.start())):
+            at = tag.end()
+    return pairs
+
+
+def linked_after_keyword(text):
+    """(where the destinations of the inline links after a closing keyword begin, the labels of the reference links there). The
+    brackets are paired both ways of `bracket_pairs`, so that where it is not sure which `]` ends a link's text, both count."""
+    cuts, labels = set(), set()
+    readings = [bracket_pairs(text, skipping) for skipping in (False, True)]
+    for keyword in AFTER_KEYWORD.finditer(text):
+        for start in (keyword.start() + n for n, char in enumerate(keyword[0]) if char == "["):
+            for end in {pairs[start] for pairs in readings if start in pairs}:
+                if inline := INLINE.match(text, end + 1):
+                    cuts.add(inline.end())
+                named = LABEL.match(text, end + 1)
+                if named and named["label"].strip():
+                    labels.add(_label(named["label"]))
+                elif end - start <= 1000:          # `[label][]` and `[label]`: the text is the label
+                    labels.add(_label(text[start + 1:end]))
+    return cuts, labels
+
+
+def not_closing(text):
+    """`text` with a zero-width space between a closing keyword and its issue reference, so that a merge closes no issue: a
+    pull request's title and body carry model text, and Switchyard never closes a task (docs/designs/github-tracker.md
+    section 3). In a link after a keyword the space goes into the destination, so that it names no issue."""
+    seen = unnested(text)
+    cuts = {found.end() for pattern in (CLOSING, LINKED) for found in pattern.finditer(seen)}
+    inline, labels = linked_after_keyword(seen)
+    cuts |= inline
+    cuts.update(found.end() for found in DEFINED.finditer(seen) if _label(found["label"]) in labels)
+    ends = [0, *sorted(cuts), len(text)]
+    return "\u200b".join(text[start:end] for start, end in zip(ends, ends[1:]))
+
+
+def _label(text):
+    """A link label as it is matched: without regard to case or the amount of space."""
+    return " ".join(text.split()).casefold()
+
+
 def create_pr(repo, branch, base, title, body, command="gh", draft=False):
-    """`gh pr create`; the PR's URL (the last line it prints)."""
+    """`gh pr create`; the PR's URL (the last line it prints). No closing keyword of `title` or `body` closes an issue
+    (`not_closing`)."""
     try:
-        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body,
+        proc = subprocess.run([command, "pr", "create", "--head", branch, "--base", base, "--title", not_closing(title), "--body", not_closing(body),
                                *(["--draft"] if draft else [])],
                               cwd=repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as err:

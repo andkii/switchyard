@@ -394,7 +394,7 @@ class Failures(DesignBase):
     def test_a_comment_that_cannot_be_posted_on_the_design_pr_is_a_git_error(self):
         wid = self.start()["workflow_id"]
         with mock.patch.object(githost, "pr_comment", side_effect=githost.GitHostError("boom")):
-            self.flows.record(self.state(wid), "a record")
+            self.flows.record(self.state(wid), "a step", "a record")
         self.assertEqual(self.git_errors("workflow record on the pr"), [(wid, "L-1", None, "boom")])
         self.assertEqual(self.events("tracker_error"), [])
 

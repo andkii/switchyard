@@ -260,6 +260,17 @@ class Base(unittest.TestCase):
     def comments(self, ref):
         return self.tracker_data().get("comments", {}).get(ref, [])
 
+    @contextlib.contextmanager
+    def said(self):
+        """[(body, public_body)] of the ticket comments posted meanwhile (the `local` tracker keeps the body only)."""
+        out, post = [], tracker.comment
+
+        def record(command, project, ref, body, public_body=None):
+            out.append((body, public_body))
+            post(command, project, ref, body, public_body)
+        with mock.patch.object(tracker, "comment", record):
+            yield out
+
     def run_to_end(self, r, ref="1", project="ex"):
         out = r.dispatch(project, ref, wait=True)
         self.assertIn("run_id", out, out)
@@ -822,6 +833,33 @@ class Runs(Base):
         self.assertIn(".githooks/pre-commit", summary)
         self.assertIn(".claude/x.json", summary)
 
+    def test_the_public_text_of_a_summary_is_the_outcome_the_link_and_the_warning_without_paths(self):
+        self.behavior({"author": {"touch": [".claude/x.json"]}, "review": {"text": PASS}})
+        r = self.make()
+        with self.said() as said:
+            _, run_id = self.run_to_end(r)
+        body, public = said[-1]
+        for words in ("author: succeeded, 3 turns", "Usage: before", ".claude/x.json"):
+            self.assertIn(words, body)
+        self.assertEqual(public, f"Switchyard: run {run_id[:8]} ended review_ready.\nPull request: {PR_URL}\n"
+                                 "WARNING: the diff touches the hooks directory or .claude/.")
+
+    def test_a_project_set_to_full_public_comments_gives_no_shorter_text(self):
+        self.behavior({"review": {"text": PASS}})
+        r = self.make(lambda raw: raw["projects"][0].update(public_comments="full"))
+        with self.said() as said:
+            self.run_to_end(r)
+        self.assertEqual([public for _, public in said if public is not None], [])
+
+    def test_the_public_text_of_a_report_leaves_the_report_out(self):
+        self.behavior({"investigate": {"text": "The secret is in the report."}, "criteria": {"text": PASS}})
+        r = self.make()
+        with self.said() as said:
+            _, run_id = self.run_to_end(r, "3")
+        body, public = said[-1]
+        self.assertIn("Report:", body)
+        self.assertRegex(public, rf"\ASwitchyard: run {run_id[:8]} ended \w+\.\Z")
+
     def test_a_changed_file_whose_name_is_not_text_is_named_with_escapes_in_the_summary(self):
         subprocess.run(["git", "-C", self.repo, "config", "core.quotePath", "false"], check=True)      # git then prints the name's bytes as they are
         self.behavior({"author": {"touch": [".claude/odd-\udcff.json"]}, "review": {"text": PASS}})        # the byte 0xff, as os.fsdecode reads it
@@ -1366,10 +1404,11 @@ class Failures(Base):
     def test_a_check_for_touched_paths_that_fails_is_said_in_the_comment(self):
         self.behavior({"review": {"text": PASS}})
         r = self.make()
-        with mock.patch.object(githost, "changed_paths", side_effect=githost.GitHostError("boom")):
+        with mock.patch.object(githost, "changed_paths", side_effect=githost.GitHostError("boom")), self.said() as said:
             run, run_id = self.run_to_end(r)
         warning = "the check for changes to the hooks directory or .claude/ failed"
         self.assertIn(warning, self.comments("1")[-1])
+        self.assertIn(warning, said[-1][1])                  # the text for a public repository keeps it
         self.assertEqual(self.git_errors(r, run_id), ["summary: touched paths"])
         project, task_, pipeline = r.context(run)
         with mock.patch.object(githost, "hooks_path", side_effect=githost.GitHostError("boom")):
@@ -1407,6 +1446,15 @@ class Failures(Base):
 
 
 class NeedsInput(Base):
+    def test_the_public_text_of_a_waiting_run_leaves_the_questions_out(self):
+        self.behavior({"author": {"texts": ["Need a choice.\n## Questions for the owner\nSqlite or files?\n"]}})
+        r = self.make()
+        with self.said() as said:
+            run_id = r.dispatch("ex", "1", wait=True)["run_id"]
+        body, public = said[-1]
+        self.assertIn("Sqlite or files?", body)
+        self.assertEqual(public, f"Switchyard: run {run_id[:8]} is waiting for your answer.")
+
     def test_a_stage_that_asks_waits_and_an_answer_resumes_it(self):
         self.behavior({"author": {"texts": ["Need a choice.\n## Questions for the owner\nSqlite or files?\n", "done, used files"]},
                        "review": {"text": PASS}})
@@ -3005,6 +3053,14 @@ class UsageLimit(Dying):
         self.assertEqual(self.goes_on(r, run_id)["outcome"], "review_ready")
         self.assertIsNone(r.run_detail(run_id)["waits"])
 
+    def test_the_public_text_of_a_usage_limit_wait_says_paused(self):
+        self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
+        with self.said() as said:
+            r = self.make(clock=self.clock)
+            run_id = self.waiting(r)
+            self.told(r, run_id)
+        self.assertEqual([public for body, public in said if "waits for the" in body], [f"Switchyard: run {run_id[:8]} paused."])
+
     def test_one_ticket_comment_for_a_wait_that_spans_a_restart(self):
         reset = int(time.time()) + 3600
         self.behavior({"review": dict(REFUSED, resets_at=reset), "answer": {"text": PASS}})
@@ -3040,7 +3096,7 @@ class UsageLimit(Dying):
         self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
         post = tracker.comment
 
-        def broken(command, project, ref, body):
+        def broken(command, project, ref, body, public_body=None):
             if "waits for the" in body:
                 raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
             post(command, project, ref, body)
@@ -3136,7 +3192,7 @@ class UsageLimit(Dying):
         posting, release, post = threading.Event(), threading.Event(), tracker.comment
         self.addCleanup(release.set)
 
-        def slow(command, project, ref, body):
+        def slow(command, project, ref, body, public_body=None):
             post(command, project, ref, body)                # the tracker has accepted it; the mark is not written yet
             if "waits for the" in body:
                 posting.set()
@@ -3166,7 +3222,7 @@ class UsageLimit(Dying):
         self.behavior({"review": dict(REFUSED, resets_at=int(time.time()) + 3600), "answer": {"text": PASS}})
         tried, post = [], tracker.comment
 
-        def refuse(command, project, ref, body):
+        def refuse(command, project, ref, body, public_body=None):
             if "waits for the" in body:
                 tried.append(body)
                 raise tracker.TrackerError("down")

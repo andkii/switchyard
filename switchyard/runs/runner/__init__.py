@@ -457,7 +457,8 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             active.telling.acquire()
         try:
             if self.tracker_step(project, run_id, "comment usage limit wait", tracker.comment, run["task_ref"],
-                                 f"Switchyard: run {run_id[:8]} {wait['text']}, until {until}."):
+                                 f"Switchyard: run {run_id[:8]} {wait['text']}, until {until}.",
+                                 project.public_text(f"Switchyard: run {run_id[:8]} paused.")):
                 self.event("limit_wait", {"seq": seq, "agent": wait["agent"], "window": wait["window"], "until": wait["until"]}, run_id)
         finally:
             active.telling.release()
