@@ -32,6 +32,7 @@ function sessionState(s) {
 
 function copyAttach(button, id) {
   const command = "claude attach " + id;
+  if (!navigator.clipboard) { button.title = command; return; }          // a plain http page on the local network has none
   navigator.clipboard.writeText(command).then(
     () => { button.textContent = "copied"; setTimeout(() => { button.textContent = id; }, 1200); },
     () => { button.title = command; });

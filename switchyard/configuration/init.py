@@ -59,7 +59,7 @@ def repo_error(answer):
 
 def render(port, projects, claude, codex):
     lines = ["# Written by `switchyard init`. Format: docs/designs/switchyard.md section 6.1.",
-             "[server]", f"port = {port}                       # binds 127.0.0.1 only", "", USAGE_SECTION,
+             "[server]", f"port = {port}                       # binds 127.0.0.1 only, unless local_network = true", "", USAGE_SECTION,
              "[agents.claude]", f"command = {q(claude)}"]
     if codex:
         lines += ["", "[agents.codex]", f"command = {q(codex)}            # usage panel only until P4"]

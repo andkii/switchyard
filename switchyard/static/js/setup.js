@@ -167,7 +167,7 @@ function readyBlock() {
       if (r.guard_plugin) {
         const installed = r.plugins.includes(r.guard_plugin);
         extra.push(el("div", {class: "muted"}, installed ? `The guard plugin ${r.guard_plugin} is installed.` : "The guard plugin is not installed. Switchyard installs no plugin: run this yourself, then run the checks again: ",
-          installed ? null : el("code", null, r.guard_install), installed ? null : el("button", {type: "button", onclick: () => navigator.clipboard.writeText(r.guard_install).catch(() => notice("Copy it by hand: " + r.guard_install, true))}, "Copy")),
+          installed ? null : el("code", null, r.guard_install), installed ? null : el("button", {type: "button", onclick: () => (navigator.clipboard ? navigator.clipboard.writeText(r.guard_install) : Promise.reject(new Error("no clipboard on plain http"))).catch(() => notice("Copy it by hand: " + r.guard_install, true))}, "Copy")),
           el("div", {class: "muted"}, "Plugins you can use in settings (installed): " + (r.plugins.join(", ") || "none")));
       }
       const selftest = el("button", {type: "button", onclick: async () => {

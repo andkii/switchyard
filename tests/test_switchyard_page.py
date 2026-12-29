@@ -94,7 +94,8 @@ class GuardMarks(unittest.TestCase):
              ("projects", "a", "repo"), ("projects", "a", "tracker_project"), ("projects", "a", "state_in_progress"), ("projects", "a", "state_in_review"),
              ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a", "public_comments"), ("projects", "a"), ("agents", "claude", "command"),
              ("pipelines", "deliver", "output"), ("pipelines", "deliver", "stages", "author", "caps", "turns"), ("trackers", "plane", "command"),
-             ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port"), ("server", "public_origin"), ("retention", "log_max_mb")]
+             ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port"), ("server", "public_origin"), ("server", "local_network"),
+             ("retention", "log_max_mb")]
 
     KEYED = [("projects",), ("pipelines", "deliver", "stages"), ("workflows", "feature", "phases"), ("rubrics", "design", "dimensions"), ("pipelines", "deliver"), ("agents", "claude")]        # the last four are replaced whole
 
@@ -1020,7 +1021,7 @@ class RunningRowAndRunView(unittest.TestCase):
 
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
-    LEAVES = [("server", "port"), ("server", "public_origin"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
+    LEAVES = [("server", "port"), ("server", "public_origin"), ("server", "local_network"), ("usage","ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
               ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("term", "max_open"),
               ("agents", "claude", "command"), ("agents", "claude", "roles", "write", "allow"), ("agents", "claude", "plugins", "a@b"), ("trackers", "plane", "command"),
               ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write"),

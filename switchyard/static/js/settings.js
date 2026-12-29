@@ -36,6 +36,33 @@ export function credentialRow(c, refresh) {
             el("div", {class: "cred-edit"}, input, save, clear), note);
 }
 
+// The login code of another device (S§9.2). It is sent once and the field is emptied; the server only says whether one is set.
+function loginCode(data) {
+  const state = el("span", {class: "muted"});
+  const note = el("span", {class: "note", role: "status"});
+  const input = el("input", {type: "password", autocomplete: "new-password", spellcheck: "false", maxlength: "6", "aria-label": "Login code", placeholder: "6 characters"});
+  const show = set => { state.textContent = set ? "set" : "not set: the page accepts no code"; clear.disabled = !set; };
+  const send = async (code, question) => {
+    if (!confirm(question)) return;
+    try {
+      show((await api("/api/login_code", "POST", {code, confirm: true})).set);
+      note.textContent = "Done.";
+    } catch (err) { note.textContent = err.message; }
+  };
+  const save = el("button", {type: "button", onclick: () => {
+    const code = input.value;
+    input.value = "";
+    if (!code) { note.textContent = "Type a code first."; return; }
+    send(code, "Set this login code? Whoever types it on a device that reaches this server is you.");
+  }}, "Set");
+  const clear = el("button", {type: "button", onclick: () => send(null, "Remove the login code? The page will accept no code.")}, "Clear");
+  show(data.set);
+  if (data.error) note.textContent = data.error;
+  return [el("h3", null, "Login code"),
+          el("div", {class: "muted"}, "Guarded. A device that reaches the dashboard without a link logs in with it. Over the local network it travels in plain http."),
+          el("div", {class: "cred-edit"}, input, save, clear, state), note];
+}
+
 function checkButton(tracker) {
   const out = el("span", {class: "note"});
   const btn = el("button", {type: "button", onclick: async () => {
@@ -279,7 +306,8 @@ function configNodes(data) {
   const drawParts = () => {
     counters.length = 0;
     const all = leaves(merged).filter(([path]) => onPage(path));
-    if (!all.some(([path]) => path[0] === "server")) all.push([["server", "public_origin"], null]);          // offered while nothing sets it
+    for (const [key, unset] of /** @type {[string, any][]} */ ([["public_origin", null], ["local_network", false]]))
+      if (!all.some(([path]) => path[0] === "server" && path[1] === key)) all.push([["server", key], unset]);          // offered while nothing sets it
     for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
       if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
     all.push(...unsetRetention(all, data.schema), ...unsetProjectValues(all, data.schema));
@@ -372,9 +400,10 @@ function configNodes(data) {
 
 export function openSettings() {
   openDrawer("Settings", async () => {
-    const [creds, config] = await Promise.all([api("/api/credentials"), api("/api/settings").catch(err => ({unavailable: err.message}))]);
+    const [creds, config, code] = await Promise.all([api("/api/credentials"), api("/api/settings").catch(err => ({unavailable: err.message})),
+                                                     api("/api/login_code").catch(err => ({set: false, error: err.message}))]);
     if (config.merged) config.file_leaves = new Map(leaves(config.file).map(([p, v]) => [p.join("\u0000"), v]));
-    const configPart = config.unavailable ? [el("h3", null, "Configuration"), empty(config.unavailable)] : configNodes(config);
+    const configPart = [...(config.unavailable ? [el("h3", null, "Configuration"), empty(config.unavailable)] : configNodes(config)), ...loginCode(code)];
     const data = creds;
     if (!data.credentials.length) return [...configPart, el("h3", null, "Credentials"), empty("No tracker declares credentials, so there is nothing to enter here. A tracker that reads some names them in env and secrets of its [trackers.<id>] table.")];
     const trackers = [...new Set(data.credentials.flatMap(c => c.trackers))];

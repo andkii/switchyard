@@ -109,7 +109,23 @@ A project's `worktree_setup` commands (an install, for example) must be repeatab
 
 Then approve a task in the page and press Run.
 
-**Use it from another device.** The server listens on `127.0.0.1` only. To reach it from your other devices, run [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on the same computer for Switchyard's port; Switchyard does not run or configure it, and Tailscale Funnel (public) is not supported. Then give the HTTPS address it shows as the public origin, under Settings, Remote access (or `public_origin = "https://..."` under `[server]` in `switchyard.toml`), without a path or a final `/`, and restart. `switchyard url` prints the remote link next to the local one. The token in it is the login: whoever holds it is you, so after a lost device stop `serve`, delete the `endpoint` file in the state directory and start it again. The computer must be on and awake. This has not yet been tried through Tailscale itself ([not yet verified](docs/unverified.md)). `ssh -L 8790:127.0.0.1:8790 <host>` also works, with no setting.
+**Use it from another device.** The server listens on `127.0.0.1` only, unless you turn on the local network switch (next paragraph). To reach it encrypted, from anywhere on your tailnet, run [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on the same computer for Switchyard's port; Switchyard does not run or configure it, and Tailscale Funnel (public) is not supported. Then give the HTTPS address it shows as the public origin, under Settings, Remote access (or `public_origin = "https://..."` under `[server]` in `switchyard.toml`), without a path or a final `/`, and restart. `switchyard url` prints the remote link next to the local one. The token in it is the login: whoever holds it is you, so after a lost device stop `serve`, delete the `endpoint` file in the state directory and start it again. The computer must be on and awake. This has not yet been tried through Tailscale itself ([not yet verified](docs/unverified.md)). `ssh -L 8790:127.0.0.1:8790 <host>` also works, with no setting.
+
+**On your local network, without Tailscale.** Two things, both under Settings on the computer that runs Switchyard:
+
+1. Turn on **Local network** (under Remote access; or `local_network = true` under `[server]`), confirm, save and restart.
+2. Under **Login code**, set 6 characters (letters, digits or punctuation; letter case counts).
+
+Then on the other device open `http://<computer name>:8790/`, or with `.local` after the name (the name `hostname` prints; which form resolves depends on your network), and type the code. A private IP address works too. After 5 wrong codes, further tries are refused for a minute, then for twice as long after each further wrong one, up to a day; setting a new code resets that, and `switchyard url` still works. Clearing the code stops new logins but does not log out a device that has the token: for that, stop `serve`, delete the `endpoint` file in the state directory and start it again.
+
+**What plain http exposes.** This is not encrypted. Anyone on the network who can capture traffic can read the login code, the token and everything the page shows, the terminals included, and can then do whatever you can do in Switchyard. Turn it on only on a network you trust, and do not forward the port from the internet.
+
+**Under WSL** the other device reaches Windows, not WSL, so Windows has to pass the connection on; Switchyard does not configure Windows. Microsoft's [WSL networking page](https://learn.microsoft.com/en-us/windows/wsl/networking) gives two ways:
+
+- Default (NAT) networking: in an administrator PowerShell, `netsh interface portproxy add v4tov4 listenport=8790 listenaddress=0.0.0.0 connectport=8790 connectaddress=<the address "wsl hostname -I" prints>`. The rule holds a fixed address, so set it again if that address changes. The page gives no Windows Firewall step for this; if the device still cannot connect, check that the firewall lets the port in.
+- Mirrored networking (Windows 11 22H2 or later): `networkingMode=mirrored` under `[wsl2]` in `.wslconfig`, then allow the port in the Hyper-V firewall, in an administrator PowerShell: `New-NetFirewallHyperVRule -Name "Switchyard" -DisplayName "Switchyard" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 8790`.
+
+The name to type is the one the other device resolves to the Windows computer, and it is accepted only when it is also the name `hostname` prints inside WSL. This has not yet been tried from a second device ([not yet verified](docs/unverified.md)).
 
 **Use it from your own Claude Code.** `claude mcp add switchyard -- switchyard mcp` gives it your tasks, sessions, pull requests and runs. It can propose actions; nothing happens until you confirm on the page.
 

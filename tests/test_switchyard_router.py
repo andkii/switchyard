@@ -43,8 +43,8 @@ class Table(unittest.TestCase):
             with self.subTest(route=f"{method} {path}"):
                 self.assertIsNone(router.find(method, path)[0])
 
-    def test_only_the_terminal_takes_its_token_another_way(self):
-        self.assertEqual([entry.handler for entry in router.ROUTES if not entry.token], ["terminal"])
+    def test_only_the_terminal_and_the_login_take_no_token_header(self):
+        self.assertEqual(sorted(entry.handler for entry in router.ROUTES if not entry.token), ["login", "terminal"])
 
 
 if __name__ == "__main__":

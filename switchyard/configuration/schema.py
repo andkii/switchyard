@@ -124,12 +124,15 @@ ReadToolPattern = Annotated[str, AfterValidator(_not_forbidden), AfterValidator(
 
 
 class Server(Model):
-    port: Annotated[int, Field(ge=0, le=65535)] = Field(8790, title="Port", description="The port the page and the API listen on, on 127.0.0.1 only.")
+    port: Annotated[int, Field(ge=0, le=65535)] = Field(8790, title="Port", description="The port the page and the API listen on, on 127.0.0.1 only unless Local network is on.")
     state_dir: Annotated[str, Field(min_length=1)] = Field("~/.local/state/switchyard", title="State directory",
                                                            description="Where Switchyard keeps its database, logs and the settings overlay.")
     public_origin: HttpsOrigin | None = Field(None, title="Public origin (remote access)",
                                               description="Optional: the https address another device uses, for example the one Tailscale Serve gives. "
                                                           "Its Host and Origin are accepted beside the loopback ones; the token is still needed.")
+    local_network: bool = Field(False, title="Local network",
+                                description="On: listen on all interfaces and accept this computer's private addresses and name. Plain http: "
+                                            "anyone on the network who can capture traffic can read the login code and the token.")
 
 
 class Ask(Model):

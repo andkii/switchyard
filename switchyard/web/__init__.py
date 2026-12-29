@@ -1,9 +1,10 @@
 """HTTP server: static page, JSON state, server-sent events. Design: docs/designs/switchyard.md section 9.
 
-Binds 127.0.0.1 only. Every /api/ request needs the token header, except the terminal WebSocket, which takes
-the token as its first message (workflow.md section 4.2); every request needs a Host of 127.0.0.1:<port>,
-localhost:<port> or the host of [server] public_origin; a POST or WebSocket upgrade whose Origin is present must be
-this server's own (section 9.2).
+Binds 127.0.0.1 only, or every interface while [server] local_network is on. Every /api/ request needs the token header,
+except the login code exchange, which gives it, and the terminal WebSocket, which takes the token as its first message
+(workflow.md section 4.2); every request needs a Host of 127.0.0.1:<port>, localhost:<port> or the host of [server]
+public_origin, or with local_network a local address (web/lan.py); a POST or WebSocket upgrade whose Origin is present
+must be this server's own (section 9.2).
 Every response is logged: send_response calls log_request, which writes through `core.logs` (source web).
 """
 import dataclasses
@@ -13,6 +14,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import sys
 import threading
 import time
@@ -23,7 +25,7 @@ from http.server import ThreadingHTTPServer
 
 from ..configuration import config as config_module
 from ..core import credentials, endpoint, logs
-from . import layout, taskview
+from . import lan, layout, taskview
 from ..configuration import settings
 from ..agents import term
 from ..cli import preflight
@@ -36,6 +38,7 @@ from ..runs.proposals import ProposalError
 from ..runs.runner import Runner
 from ..runs.scheduler import Scheduler
 from .routes.events import EventRoutes
+from .routes.login import LoginRoutes
 from .routes.runs import RunRoutes
 from .routes.sessions import SessionRoutes
 from .routes.settings import SettingsRoutes
@@ -81,7 +84,7 @@ def load_static():
     return out
 
 
-class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(EventRoutes, LoginRoutes, RunRoutes,SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
@@ -124,8 +127,16 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
         public = self.server.collector.config.server.public_origin
         return (f"http://127.0.0.1:{port}", f"http://localhost:{port}", *([public] if public else []))
 
-    def host_ok(self):
+    def own_host(self):
+        """The request's Host is that of one of `own_origins`."""
         return self.headers.get("Host") in [origin.partition("://")[2] for origin in self.own_origins()]
+
+    def lan_host(self):
+        """The request's Host is a local network address of this computer, and [server] local_network is on."""
+        return self.server.lan_names is not None and lan.accepts(self.headers.get("Host"), self.server.lan_names)
+
+    def host_ok(self):
+        return self.own_host() or self.lan_host()
 
     def token_ok(self):
         given = self.headers.get(TOKEN_HEADER, "")
@@ -133,7 +144,9 @@ class Handler(EventRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes)
 
     def origin_ok(self):
         origin = self.headers.get("Origin")
-        return origin is None or origin in self.own_origins()
+        if origin is None or (self.own_host() and origin in self.own_origins()):
+            return True
+        return self.lan_host() and origin == f"http://{self.headers.get('Host')}"       # a local address: that same one only
 
     def from_mcp(self):
         """The request came through `switchyard mcp` (and so possibly from a model). Settings are the owner's page only."""
@@ -393,6 +406,11 @@ class Server(ThreadingHTTPServer):
     block_on_close = False         # event streams never end on their own; handler threads are daemon threads
     stop_requested = False         # set by SIGTERM, acted on by the serve loop
 
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)      # IPv4 clients reach the same socket
+        super().server_bind()
+
     def request_stop(self, *_signal):
         """The SIGTERM handler. It only sets a flag: a handler runs between any two bytecodes of the main thread, also inside
         a finalizer or a weakref callback, where Python ignores an exception and the stop would be lost."""
@@ -472,7 +490,15 @@ class Server(ThreadingHTTPServer):
         self.collector.config = config_module.parse_partial(settings.merge(self.running or {}, draft))
 
     def __init__(self, port, collector, token=None, runner=None, config_path=None, running=None, execv=os.execv, setup=False, draft_error=None):
-        super().__init__(("127.0.0.1", port), Handler)
+        # [server] local_network: every interface, IPv6 and IPv4 on one socket where the system can; else the loopback address only
+        local = collector.config.server.local_network
+        address = "127.0.0.1"
+        if local and socket.has_dualstack_ipv6():
+            self.address_family, address = socket.AF_INET6, "::"
+        elif local:
+            address = "0.0.0.0"
+        self.lan_names = lan.names(socket.gethostname()) if local else None       # None: no local address is accepted
+        super().__init__((address, port), Handler)
         self.selftest_job = preflight.SelftestJob()
         self.scheduler: Scheduler | None = None
         if runner is not None:
@@ -602,6 +628,8 @@ def serve(config, collector, config_path=None, running=None, execv=os.execv, set
         logs.tell_owner(f"remote: {config.server.public_origin}/  (the URL with the token: switchyard url)")
     else:
         logs.tell_owner(f"remote: ssh -L {port}:127.0.0.1:{port} <this host>, then open the URL above")
+    if config.server.local_network:
+        logs.tell_owner(f"local network: listening on all interfaces, plain http: http://{socket.gethostname()}:{port}/  (log in with the login code set in Settings)")
     collector.start()
     if scheduler is not None:
         scheduler.start()

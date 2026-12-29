@@ -1,6 +1,7 @@
 // The event stream: the connection to the server, its status, and the state it carries.
 import {forgetToken} from "./api.js";
 import {RETRY_MS, SILENCE_MS, TOKEN_HEADER} from "./constants.js";
+import {showLogin} from "./login.js";
 import {redraw} from "./redraw.js";
 import {state} from "./state.js";
 import {refreshTaskView} from "./taskview.js";
@@ -35,7 +36,8 @@ export async function stream() {
       const res = await fetch("/api/events", {headers: {[TOKEN_HEADER]: state.token}, cache: "no-store", signal: abort.signal});
       if (res.status === 401) {
         forgetToken();
-        setStatus("token rejected: open the URL that switchyard serve printed", "down");
+        setStatus("token rejected: open the URL that switchyard serve printed, or log in with the code", "down");
+        showLogin();
         return;
       }
       if (!res.ok) throw new Error("HTTP " + res.status);

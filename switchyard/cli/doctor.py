@@ -150,7 +150,7 @@ def port_free(config):
         # in TIME_WAIT after a restart is free for serve and must count as free here
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            s.bind(("127.0.0.1", port))
+            s.bind(("0.0.0.0" if config.server.local_network else "127.0.0.1", port))
             return None
         except OSError as err:
             if err.errno != errno.EADDRINUSE:

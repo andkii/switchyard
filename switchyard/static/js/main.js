@@ -4,6 +4,7 @@ import {TOKEN_KEY} from "./constants.js";
 import {closeDrawer, reloadDrawer} from "./drawer.js";
 import {openEvents} from "./events.js";
 import {initLayout} from "./layout.js";
+import {showLogin} from "./login.js";
 import {expiry, renderNeeds} from "./needs.js";
 import {setRenderer} from "./redraw.js";
 import {render} from "./render.js";
@@ -56,7 +57,8 @@ function start() {
     if (location.hash.length > 1) { localStorage.setItem(TOKEN_KEY, location.hash.slice(1)); location.replace(location.pathname + location.search); }
   });
   if (!state.token) {
-    setStatus("no token: open the URL that switchyard serve printed", "down");
+    setStatus("no token: open the URL that switchyard serve printed, or log in with the code", "down");
+    showLogin();
     return;
   }
   window.addEventListener("popstate", syncTaskView);
