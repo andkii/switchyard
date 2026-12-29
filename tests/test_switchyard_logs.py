@@ -547,6 +547,136 @@ class Stalled(Reset):
         self.assertEqual([x.split(" web ")[1] for x in stream.getvalue().splitlines()],
                          ["line 0", "line 1", "line 2", "3 log line(s) could not be written and were dropped"])
 
+    def from_threads(self, threads, each):
+        """`each` lines from each of `threads` threads that start together; returns when every call has."""
+        start = threading.Barrier(threads)
+
+        def work(t):
+            start.wait(10)
+            for n in range(each):
+                logs.logger("web").info(f"thread {t} line {n}")
+        workers = [threading.Thread(target=work, args=(t,), daemon=True) for t in range(threads)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(8)          # less than a Gated stream holds a write, so a caller that waits for it is seen
+            self.assertFalse(worker.is_alive(), "a log call did not return")
+
+    @staticmethod
+    def told(text):
+        """Of what was written: the line numbers of each thread in the order written, and how many lines are said to be dropped."""
+        numbers, dropped = {}, 0
+        for line in text.splitlines():
+            message = line.split(" web ")[1]
+            if message.endswith("could not be written and were dropped"):
+                dropped += int(message.split()[0])
+            else:
+                _, thread, _, n = message.split()
+                numbers.setdefault(int(thread), []).append(int(n))
+        return numbers, dropped
+
+    def test_lines_of_several_threads_are_all_written_each_threads_in_order(self):
+        self.fresh_writer()
+        stream = io.StringIO()
+        with contextlib.redirect_stderr(stream), mock.patch.object(logs, "WRITE_WAIT_S", 10):
+            self.from_threads(8, 50)
+            logs.drain()
+        self.assertEqual(self.told(stream.getvalue()), ({t: list(range(50)) for t in range(8)}, 0))
+
+    def test_lines_of_several_threads_on_a_stalled_stderr_are_each_written_or_counted(self):
+        self.fresh_writer()
+        stream = Gated()
+        self.addCleanup(stream.gate.set)
+
+        def accounted():
+            numbers, dropped = self.told(stream.getvalue())
+            return sum(map(len, numbers.values())) + dropped
+        with contextlib.redirect_stderr(stream), mock.patch.object(logs, "MAX_PENDING", 10), \
+                mock.patch.object(logs, "WRITE_WAIT_S", 0.05):
+            self.from_threads(8, 20)
+            self.assertTrue(logs._writer.stalled)
+            stream.gate.set()                               # nothing is logged from here on
+            self.assertTrue(until(lambda: accounted() == 160 and not logs._writer.stalled), stream.getvalue())
+        numbers, dropped = self.told(stream.getvalue())
+        self.assertEqual(accounted(), 160)
+        self.assertGreaterEqual(dropped, 149)               # at most the one being written and the 10 that wait got through
+        for written in numbers.values():
+            self.assertEqual(written, sorted(set(written)))
+
+
+class Instructions(Reset):
+    """A line for stdout that cannot be written is told of on stderr, and stdout gets no log line."""
+
+    LOST = r" WARN web an instruction line could not be written to stdout \({}\); `switchyard url` prints "
+
+    def setUp(self):
+        super().setUp()
+        for name, writer in (("_writer", logs._Writer()), ("_owner", logs._Writer(logs._owner_line_lost))):
+            patch = mock.patch.object(logs, name, writer)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tell(self, stdout, *texts):
+        """`texts` told to the owner with `stdout` as sys.stdout; returns the lines on stderr."""
+        def call():
+            with contextlib.redirect_stdout(stdout), mock.patch.object(logs, "WRITE_WAIT_S", 10):
+                for text in texts:
+                    logs.tell_owner(text)
+                logs.drain()
+        return capture(call)[0]
+
+    def test_a_failed_write_is_logged_on_stderr_and_the_next_line_stands_alone_on_stdout(self):
+        class Flaky(io.StringIO):
+            broken = True
+
+            def write(self, text):
+                if self.broken:
+                    self.broken = False
+                    raise OSError("terminal gone")
+                return super().write(text)
+        stdout = Flaky()
+        lines = self.tell(stdout, f"open: http://127.0.0.1:1/#{TOKEN}", "remote: ssh")
+        self.assertEqual(stdout.getvalue(), "remote: ssh\n")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], self.LOST.format("OSError"))
+        self.assertNotIn(TOKEN, lines[0])
+
+    def test_a_failed_write_of_the_last_line_is_logged_at_once(self):
+        closed = io.StringIO()
+        closed.close()
+        lines = self.tell(closed, f"open: http://127.0.0.1:1/#{TOKEN}")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], self.LOST.format("ValueError"))
+        self.assertNotIn(TOKEN, lines[0])
+
+    def test_a_line_that_finds_no_writer_thread_is_logged_on_stderr(self):
+        stdout = io.StringIO()
+        capture(lambda: logs.logger("web").info("starts the thread of stderr"))     # its stream is gone after this
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout), mock.patch.object(logs, "WRITE_WAIT_S", 10):
+            logs.logger("web").info("up")
+            with mock.patch.object(logs.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+                logs.tell_owner("lost")
+            logs.tell_owner("back")
+        self.assertEqual(stdout.getvalue(), "back\n")
+        self.assertRegex(stderr.getvalue().splitlines()[1], self.LOST.format("no writer thread"))
+
+    def test_a_line_beyond_the_queue_is_logged_on_stderr(self):
+        stdout = Gated()
+        self.addCleanup(stdout.gate.set)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout), mock.patch.object(logs, "MAX_PENDING", 1), \
+                mock.patch.object(logs, "WRITE_WAIT_S", 0.05):
+            logs.tell_owner("a")
+            self.assertTrue(stdout.inside.wait(10))         # the writer holds it: the queue is empty
+            logs.tell_owner("b")
+            logs.tell_owner("c")
+            self.assertTrue(until(lambda: "\n" in stderr.getvalue()))
+            stdout.gate.set()
+            logs.drain()
+        self.assertEqual(stdout.getvalue(), "a\nb\n")
+        self.assertRegex(stderr.getvalue(), self.LOST.format("too many lines wait"))
+
 
 class StalledRun(Reset):
     def test_a_run_advances_while_stderr_is_full(self):
@@ -622,19 +752,46 @@ raise RuntimeError("boom")
         proc, _, _ = self.crash(0.5)
         self.assertEqual(proc.wait(30), 1)
 
-    def held(self):
-        """A stderr that takes its line only once `gate` is set, with a line waiting for it."""
-        patch = mock.patch.object(logs, "_writer", logs._Writer())
+    def held(self, name="_writer", writer=None, redirect=contextlib.redirect_stderr, say=None):
+        """A stderr (or, with the arguments, a stdout) that takes its line only once `gate` is set, with a line waiting for it."""
+        patch = mock.patch.object(logs, name, writer or logs._Writer())
         patch.start()
         self.addCleanup(patch.stop)
         stream = Gated()
         self.addCleanup(stream.gate.set)
-        redirect = contextlib.redirect_stderr(stream)
-        redirect.__enter__()
-        self.addCleanup(redirect.__exit__, None, None, None)
+        redirected = redirect(stream)
+        redirected.__enter__()
+        self.addCleanup(redirected.__exit__, None, None, None)
         with mock.patch.object(logs, "WRITE_WAIT_S", 0.05):
-            logs.logger("web").info("last words")
+            (say or logs.logger("web").info)("last words")
         return stream
+
+    def held_stdout(self):
+        return self.held("_owner", logs._Writer(logs._owner_line_lost), contextlib.redirect_stdout, logs.tell_owner)
+
+    def test_a_drain_writes_the_waiting_instruction_lines(self):
+        stream = self.held_stdout()
+        timer = threading.Timer(0.3, stream.gate.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        with mock.patch.object(logs, "DRAIN_S", 10):
+            logs.drain()
+        self.assertEqual(stream.getvalue(), "last words\n")
+
+    def test_the_two_writers_share_one_time_limit(self):
+        for first_takes, left in ((1.5, 0.5), (3.0, 0.0)):
+            with self.subTest(first_takes=first_takes):
+                now, given = [100.0], []
+
+                def writer(takes):
+                    def drain(timeout):
+                        given.append(timeout)
+                        now[0] += takes
+                    return types.SimpleNamespace(drain=drain)
+                with mock.patch.object(logs, "_writer", writer(first_takes)), mock.patch.object(logs, "_owner", writer(0)), \
+                        mock.patch.object(logs.time, "monotonic", lambda: now[0]), mock.patch.object(logs, "DRAIN_S", 2.0):
+                    logs.drain()
+                self.assertEqual(given, [2.0, left])
 
     def test_a_drain_gives_up_after_its_time_limit(self):
         stream = self.held()

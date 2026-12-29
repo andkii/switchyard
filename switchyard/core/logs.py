@@ -12,6 +12,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime
 
 from . import credentials
@@ -144,9 +145,11 @@ class _Writer:
     """The lines on their way to one stream (stderr; stdout has a writer of its own), in order, and the one thread that writes
     them. A line is dropped when MAX_PENDING
     wait already, when there is no writer thread and none can be started, or when writing it fails; the next line that can be
-    written is preceded by one that says how many were."""
+    written is preceded by one that says how many were. A writer with `tell` writes no such line to its stream: `tell(why)` is
+    called for each line dropped, when it is dropped."""
 
-    def __init__(self):
+    def __init__(self, tell: Callable[[str], None] | None = None):
+        self.tell = tell
         self.ready = threading.Condition()      # guards the names below; never held during a write
         self.pending = deque()                  # (stream, line, lines dropped just before it, set when it was dealt with)
         self.overflow = 0                       # dropped since the last line that was queued
@@ -157,7 +160,7 @@ class _Writer:
         self.cut: object = None                # the stream that ends in half a line; the writer thread's alone
 
     def put(self, stream, line):
-        done = threading.Event()
+        done, why = threading.Event(), None
         with self.ready:
             if stream is not self.stream:
                 self.stream, self.overflow = stream, 0
@@ -166,16 +169,22 @@ class _Writer:
                 try:
                     thread.start()
                 except Exception:       # no thread to be had: counted, not written here, where a stalled stderr would hold the caller
-                    self.overflow += 1
-                    return
-                self.thread = thread
-            if len(self.pending) >= MAX_PENDING:
+                    why = "no writer thread"
+                else:
+                    self.thread = thread
+            if why is None and len(self.pending) >= MAX_PENDING:
+                why = "too many lines wait"
+            if why is None:
+                self.pending.append((stream, line, self.overflow, done))
+                self.overflow = 0
+                self.ready.notify_all()         # a `drain` may wait on the same condition
+            elif self.tell is None:
                 self.overflow += 1
-                return
-            self.pending.append((stream, line, self.overflow, done))
-            self.overflow = 0
-            self.ready.notify_all()             # a `drain` may wait on the same condition
             wait = not self.stalled
+        if why is not None:
+            if self.tell is not None:       # outside the lock: it logs, which may wait for stderr
+                self.tell(why)
+            return
         if wait and not done.wait(WRITE_WAIT_S):     # written when the call returns, as long as stderr takes it
             with self.ready:
                 if not done.is_set():
@@ -194,8 +203,11 @@ class _Writer:
             lost = self.report(stream, lost + gap)
             try:
                 self.emit(stream, line)
-            except Exception:                   # closed or gone: nothing to report it to now, so it is counted
-                lost += 1
+            except Exception as err:            # closed or gone: nothing to report it to now, so it is counted
+                if self.tell is None:
+                    lost += 1
+                else:                           # before `done` and `busy`, so that a `drain` waits for this too
+                    self.tell(type(err.__cause__ or err).__name__)      # the type only: the line may hold the token
             else:
                 with self.ready:
                     gap = 0
@@ -236,8 +248,15 @@ class _Writer:
         return 0
 
 
+def _owner_line_lost(why):
+    """Say in the log, on stderr, that an instruction line is missing on stdout: stdout takes instructions, not log lines, and the
+    start has no later line that could tell of it."""
+    logger("web").warn(f"an instruction line could not be written to stdout ({why}); "
+                       "`switchyard url` prints the page's URL with the token")
+
+
 _writer = _Writer()             # stderr: the log
-_owner = _Writer()              # stdout: apart, so that a stdout nobody reads does not hold up the log
+_owner = _Writer(_owner_line_lost)      # stdout: apart, so that a stdout nobody reads does not hold up the log
 
 
 def tell_owner(text):

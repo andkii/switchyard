@@ -4,7 +4,7 @@ import sys
 
 from .configuration import config as config_module
 from .cli import doctor, history, service
-from .core import endpoint
+from .core import endpoint, logs
 from .configuration import init, settings, setup
 from .agents import mcp, selftest
 from .runs.collector import Collector
@@ -91,7 +91,7 @@ def main(argv=None):
     try:
         serve(config, Collector(config), args.config, merged, setup=setup_mode, draft_error=draft_error)
     except OSError as err:
-        print(f"switchyard: {err}", file=sys.stderr)
+        logs.logger("web").error(f"switchyard: {err}")     # not `print`: a full stderr nobody reads would keep the process
         return 1
     return 0
 
