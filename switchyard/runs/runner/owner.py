@@ -17,7 +17,7 @@ LOG = logs.logger("runner")
 class OwnerActions(RunnerBase):
     def mark_done(self, project_id, task_ref):
         """The owner's Mark done (workflow.md 5D.7): after a merge, move the task to the project's `state_done`. The merge is read again
-        now; a closed state is sent only here, with `allow_closed`. {done, pr} or {error, code}."""
+        now; a closed state is sent only by `set_done`, with `allow_closed`, for this click and for `auto_done`. {done, pr} or {error, code}."""
         project = self.projects.get(project_id)
         if project is None:
             return {"error": f"{project_id!r} is not a project of the config", "code": 404}
@@ -48,32 +48,33 @@ class OwnerActions(RunnerBase):
     def mark_done_of(self, project, run, task_ref):
         merged, error = self.done_checks(project, run, task_ref, "mark done")
         if error is not None:
-            return error
+            return {"error": error["error"], "code": error["code"]}         # without `closed`, which is for `auto_done`
         error = self.set_done(project, run, task_ref, "mark done")
         if error is not None:
             return error
         number = merged[0].get("number")
         self.tracker_step(project, run["id"], "comment", tracker.comment, task_ref, f"Marked done by the owner: PR #{number} merged.")
-        self.event("owner_action", {"action": "mark done", "ref": task_ref, "pr": number}, run["id"])
+        self.event("owner_action", {"action": "mark done", "ref": task_ref, "prs": [p.get("number") for p in merged]}, run["id"])
         return {"done": task_ref, "pr": number}
 
     def done_checks(self, project, run, task_ref, what, throttle=False):
         """The checks before a task is moved to `state_done`, for the owner's click and for `auto_done`: the task is not closed already, the
         run's branch has a pull request merged into the default branch, read now, and for a design's piece none that is open.
-        (the merged pull requests, None) or ([], {error, code}): 409 is a refusal, 502 a read that failed and can be tried again."""
+        (the merged pull requests, None) or ([], {error, code}): 409 is a refusal, 502 a read that failed and can be tried again.
+        A task that is closed already has `closed` in the error, beside the merged pull requests of the branch."""
         try:
             task = tracker.fetch_task(self.tracker_command(project), project.tracker_project, task_ref)
         except tracker.TrackerError as err:
             self.store.failure("tracker_error", {"what": what, "error": str(err)}, run["id"], throttle=throttle)
             return [], {"error": f"the task could not be read from the tracker: {err}", "code": 502}
-        if task.category in ("completed", "cancelled") or task.state == project.state_done:
-            return [], {"error": f"{task.key} is already closed", "code": 409}
         try:
             prs = githost.prs_of_branch(project.repo, run["branch"], self.gh)
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": what, "error": str(err)}, run["id"], throttle=throttle)
             return [], {"error": f"the pull request could not be read: {err}", "code": 502}
         merged = [p for p in prs if (p.get("state") == "MERGED" or p.get("mergedAt")) and p.get("baseRefName") == project.default_branch]
+        if task.category in ("completed", "cancelled") or task.state == project.state_done:
+            return merged, {"error": f"{task.key} is already closed", "code": 409, "closed": True}
         if not merged:
             return [], {"error": f"no pull request of the branch is merged into {project.default_branch}", "code": 409}
         if run["plan_id"] and githost.any_open(prs):          # a design's piece is not merged yet then (workflow.md 5D.4)

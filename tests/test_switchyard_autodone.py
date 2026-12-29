@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import settings  # noqa: E402
 from switchyard.integrations import githost, tracker  # noqa: E402
-from switchyard.runs import scheduler  # noqa: E402
+from switchyard.core import credentials  # noqa: E402
+from switchyard.runs import autodone, scheduler  # noqa: E402
 from test_switchyard_runner import Base, asdict_task  # noqa: E402
 from test_switchyard_scheduler import FakeCollector  # noqa: E402
 
@@ -44,7 +45,8 @@ class AutoDone(Base):
             json.dump(prs, f)
 
     def ended(self, run_id, ref="1", **kw):
-        self.r.store.start_run(run_id, "ex", ref, asdict_task(), "claude", "/w", "agent/" + run_id, "base", **kw)
+        snapshot = dict(asdict_task(), ref=ref, key="L-" + ref)
+        self.r.store.start_run(run_id, "ex", ref, snapshot, "claude", "/w", "agent/" + run_id, "base", **kw)
         self.r.store.event("pr_created", {"url": "https://github.com/example/repo/pull/7"}, run_id)
         self.r.store.end_run(run_id, "review_ready")
 
@@ -61,10 +63,117 @@ class AutoDone(Base):
         return [e["data"] for e in self.r.store.events(kind="policy_action")]
 
     def reopen(self, ref="1"):
+        self.move_by_hand("Todo", ref)
+
+    def move_by_hand(self, state, ref="1"):
         data = self.tracker_data()
-        next(t for t in data["tasks"] if t["ref"] == ref)["state"] = "Todo"
+        next(t for t in data["tasks"] if t["ref"] == ref)["state"] = state
         with open(self.tracker_file, "w") as f:
             json.dump(data, f)
+
+    def restart(self):
+        self.sched = self.scheduler(self.r)
+        self.sched.auto_done.ensure()
+
+    def state_file(self):
+        return os.path.join(self.r.config.server.state_dir, "auto_done.json")
+
+    def test_two_merged_pull_requests_of_a_branch_are_both_acted_on_once(self):
+        both = [MERGED, dict(MERGED, number=9)]
+        self.setup_auto(prs=both)
+        self.ended("r1")
+        self.seen("r1")
+        self.move()
+        self.assertEqual(self.said(), ["Marked done by the project's auto_done setting, not by the owner: PR #7, #9 merged."])
+        self.reopen()
+        self.prs(both[::-1])            # `gh` may list them in any order
+        self.seen("r1")
+        self.move()
+        self.assertEqual((self.task_state("1"), len(self.actions())), ("Todo", 1))
+
+    def test_the_owners_click_covers_every_merged_pull_request_of_the_branch(self):
+        both = [MERGED, dict(MERGED, number=9)]
+        self.setup_auto(prs=both)
+        self.ended("r1")
+        self.assertEqual(self.r.mark_done("ex", "1")["pr"], 7)
+        self.reopen()
+        self.prs(both[::-1])
+        self.seen("r1")
+        self.move()
+        self.assertEqual((self.task_state("1"), self.actions()), ("Todo", []))
+
+    def test_a_task_closed_by_hand_gets_no_word_and_stays_open_when_reopened(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.seen("r1")
+        self.move_by_hand("Shipped")
+        self.move()
+        self.assertEqual((self.said(), self.actions()), ([], []))
+        self.reopen()
+        self.seen("r1")
+        self.move()
+        self.assertEqual((self.task_state("1"), self.actions()), ("Todo", []))
+
+    def test_a_state_file_that_cannot_be_written_costs_neither_the_event_nor_the_comment(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.seen("r1")
+        with mock.patch.object(credentials, "write_private", side_effect=OSError("disk full")):
+            self.move()
+            self.assertEqual((self.task_state("1"), self.said(), len(self.actions())), ("Shipped", [SAID], 1))
+            self.reopen()
+            self.move()
+        self.assertEqual((self.task_state("1"), self.said(), len(self.actions())), ("Todo", [SAID], 1))
+        self.sched.auto_done.ensure()           # written now
+        self.restart()
+        self.seen("r1")
+        self.move()
+        self.assertEqual((self.task_state("1"), self.said()), ("Todo", [SAID]))
+
+    def test_a_comment_the_tracker_did_not_take_is_posted_later(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.seen("r1")
+        with mock.patch.object(tracker, "comment", side_effect=tracker.TrackerError("boom")):
+            self.move()
+            self.move()
+        self.assertEqual((self.task_state("1"), self.said(), len(self.actions())), ("Shipped", [], 1))
+        self.assertEqual([e["data"]["what"] for e in self.r.store.events(kind="tracker_error")], ["auto done"])
+        self.restart()
+        self.move()
+        self.move()
+        self.assertEqual((self.said(), len(self.actions())), ([SAID], 1))
+
+    def test_a_state_file_that_cannot_be_read_is_left_as_it_is(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.seen("r1")
+        with mock.patch.object(autodone, "open", side_effect=PermissionError("no"), create=True):
+            self.sched.auto_done.ensure()
+            self.move()
+        self.assertEqual(self.task_state("1"), "Todo")
+        self.sched.auto_done.ensure()
+        self.move()
+        self.assertEqual(self.task_state("1"), "Shipped")
+
+    def test_a_malformed_state_file_starts_again_from_now(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.seen("r1")
+        with open(self.state_file(), "w") as f:
+            f.write("{")
+        self.restart()
+        self.move()
+        self.assertEqual(self.task_state("1"), "Todo")
+        self.seen("r1")
+        self.move()
+        self.assertEqual(self.task_state("1"), "Shipped")
+
+    def test_the_page_lists_a_project_with_only_auto_done_so_it_can_be_resumed(self):
+        self.setup_auto()
+        self.assertEqual(self.sched.view()["enabled"], ["ex"])
+        self.setup_auto(auto=False)
+        self.assertEqual(self.sched.view()["enabled"], [])
 
     def test_a_merge_the_observer_records_marks_the_task_done_in_the_same_tick(self):
         self.setup_auto()
@@ -217,6 +326,18 @@ class AutoDone(Base):
         self.assertEqual(self.task_state("1"), "Shipped")
         self.assertEqual(self.said("1"), ["Marked done by the project's auto_done setting, not by the owner: "
                                           "every piece of its design is merged (PR #7)."])
+        self.assertEqual([e["task"] for e in self.r.store.events(kind="policy_action")], ["L-2", "L-1"])     # each filed with its own task
+
+    def test_a_parent_with_an_active_run_waits_for_its_end(self):
+        self.setup_auto()
+        self.design({"S1": ("2", True)})
+        self.r.store.transition("w", "ready", "switchyard", "all ready", expect="designing")
+        self.r.store.start_run("again", "ex", "1", asdict_task(), "claude", "/w", "agent/again", "base")
+        self.move()
+        self.assertEqual((self.task_state("1"), self.said("1")), ("Todo", []))
+        self.r.store.end_run("again", "failed")
+        self.move()
+        self.assertEqual(self.task_state("1"), "Shipped")
 
     def test_a_ready_workflow_with_an_unmerged_piece_leaves_the_parent(self):
         self.setup_auto()

@@ -95,7 +95,7 @@ const doneState = projectId => ((state.snapshot && state.snapshot.projects.find(
 const markable = (projectId, t) => state.snapshot && state.snapshot.merged && state.snapshot.merged[`${projectId}/${t.ref}`] && doneState(projectId) && !["completed", "cancelled"].includes(t.category);
 
 function markDone(projectId, t) {
-  if (!confirm(`Move ${t.key} (${t.title}) to ${doneState(projectId)}?\nThe pull request is merged. This is your decision; Switchyard never closes a task by itself.`)) return;
+  if (!confirm(`Move ${t.key} (${t.title}) to ${doneState(projectId)}?\nThe pull request is merged. This is your decision; Switchyard closes a task by itself only where the project's auto_done setting is on.`)) return;
   act(taskPath(projectId, t, "done"), {}, `${t.key} marked done.`);
 }
 
