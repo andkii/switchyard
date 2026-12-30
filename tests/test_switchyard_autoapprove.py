@@ -263,7 +263,7 @@ class AutoApprove(Base):
             self.go()
         self.assertIsNone(self.row())
         self.assertEqual([(e["data"]["what"], e["data"]["error"], e["task"]) for e in self.r.store.events(kind="tracker_error")],
-                         [("auto approve", "down", "1")])
+                         [("auto approve", "down", "L-1")])
 
     def test_one_tasks_bug_does_not_cost_the_others_their_turn(self):
         self.setup_auto(a_task("1"), a_task("2"))

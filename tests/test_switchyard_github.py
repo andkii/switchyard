@@ -62,6 +62,7 @@ def repo(private=True, full_name=PROJECT, **more):
 
 
 def issue(number, state="open", labels=(), body="", reason=None, updated="2026-01-01T00:00:00Z", home=PROJECT, **more):
+    more.setdefault("author_association", "OWNER")
     return dict({"number": number, "title": f"Task {number}", "body": body, "state": state, "state_reason": reason,
                  "labels": [{"name": name} for name in labels], "updated_at": updated,
                  "html_url": f"https://github.com/{home}/issues/{number}", "repository_url": f"{API}repos/{home}"}, **more)
@@ -158,6 +159,13 @@ class States(Adapter):
                 self.assertEqual([t["plan_approved"] for t in [*listed, *children]], [approved, approved])
                 # `trusted` is the same test (automation.md section 3): only a repository known to be private
                 self.assertEqual([t["trusted"] for t in [self.fetch(ready), *listed, *children]], [approved] * 3)
+
+    def test_only_an_issue_of_someone_with_access_is_trusted_on_a_private_repository(self):
+        self.fixtures[REPO] = ok(repo())
+        for association, trusted in (("OWNER", True), ("MEMBER", True), ("COLLABORATOR", True), ("CONTRIBUTOR", False),
+                                     ("NONE", False), (None, False)):
+            with self.subTest(association=association):
+                self.assertIs(self.fetch(issue(1, author_association=association))["trusted"], trusted)
 
     def test_the_adapter_runs_by_its_file_path(self):
         with open(os.path.join(self.dir, "fixtures.json"), "w") as f:

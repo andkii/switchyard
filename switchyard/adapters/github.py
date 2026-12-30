@@ -417,6 +417,9 @@ def state_of(issue):
     return marked[-1], [str(state.label) for state in marked] if len(marked) > 1 else []
 
 
+TRUSTED_AUTHORS = ("OWNER", "MEMBER", "COLLABORATOR")          # not CONTRIBUTOR: an earlier commit gives no access
+
+
 def to_task(issue, repo_url, private):
     number = issue["number"]
     state, several = state_of(issue)
@@ -441,7 +444,8 @@ def to_task(issue, repo_url, private):
         # Section 2 G5: on a public repository the label does not count, since a template can label a stranger's issue
         "plan_approved": private and ready_label().casefold() in folded_labels(issue),
         "marker": marker,
-        "trusted": private,       # automation.md section 3: the test of G5
+        # automation.md section 3: a repository may have been public when a stranger opened the issue, so the author counts too
+        "trusted": private and issue.get("author_association") in TRUSTED_AUTHORS,
     }
 
 

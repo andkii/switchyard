@@ -28,6 +28,8 @@ class AutoApprove:
         self.enabled = [p.id for p in scheduler.config.projects if p.auto_approve]
         self.attempted = {}             # (project, ref) -> time of the last attempt
         self.why = {}                   # "<project>/<ref>" -> {gate, message}: the current refusals, for /api/state
+        self.keys = {}                  # (project, ref) -> the task's key, which its events are filed under
+        self.left = set()               # (project, ref) logged as not the setting's to decide
 
     def stopped(self):
         return (self.sched.read_state()["paused"] or self.sched.stopped.is_set() or self.sched.is_restarting()
@@ -89,6 +91,7 @@ class AutoApprove:
                     said = self.said() if said is None else said
                     if (project_id, task["ref"], reason) in said:
                         continue
+                self.keys[(project_id, task["ref"])] = task.get("key") or task["ref"]
                 due.append((project_id, task["ref"]))
         return due, why
 
@@ -100,7 +103,12 @@ class AutoApprove:
         if not self.enabled or self.stopped():
             self.why = {}
             return
+        held = self.why
         due, self.why = self.candidates()
+        for project_id, ref in due:         # a reason only a read can find stays while the task waits for its next one
+            name = f"{project_id}/{ref}"
+            if name in held:
+                self.why.setdefault(name, held[name])
         due.sort(key=lambda key: self.attempted.get(key, 0))            # least recently attempted first: a failing one starves no other
         for key in due[:PER_TICK]:
             with self.sched.lock:                   # as for a dispatch: once Pause has answered, nothing more is approved
@@ -110,11 +118,11 @@ class AutoApprove:
                 try:
                     self.act(*key)
                 except tracker.TrackerError as err:
-                    self.store.failure("tracker_error", {"what": "auto approve", "project": key[0], "error": str(err)}, task=key[1],
+                    self.store.failure("tracker_error", {"what": "auto approve", "project": key[0], "error": str(err)}, task=self.keys[key],
                                        throttle=True)
                 except Exception as err:            # one task's bug must not cost the others their turn
                     LOG.error(f"auto_approve of {key[0]}/{key[1]}: {type(err).__name__}: {err}")
-                    self.sched.failed("auto_approve", err, task=key[1])
+                    self.sched.failed("auto_approve", err, task=self.keys[key])
 
     def act(self, project_id, ref):
         def judge(task, row):
@@ -135,6 +143,10 @@ class AutoApprove:
         key = f"{project_id}/{ref}"
         if not verdict:
             self.why.pop(key, None)
+            if verdict is None and (project_id, ref) not in self.left:
+                self.left.add((project_id, ref))
+                LOG.info(f"auto_approve of {project_id}/{ref}: left alone: its state, approval or origin makes it not the setting's to decide",
+                         task=self.keys[(project_id, ref)])
             return
         self.why[key] = self.waiting(verdict)
         if (project_id, ref, verdict) in self.said():
