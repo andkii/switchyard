@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -p "test_switchyard_autoapprove.py"
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 from dataclasses import asdict
@@ -17,7 +18,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from switchyard.configuration import settings  # noqa: E402
 from switchyard.core.model import OPEN_CATEGORIES  # noqa: E402
 from switchyard.integrations import tracker  # noqa: E402
-from switchyard.runs import scheduler  # noqa: E402
+from switchyard.runs import approvals, autoapprove, scheduler  # noqa: E402
 from test_switchyard_runner import Base, asdict_task  # noqa: E402
 from test_switchyard_scheduler import FakeCollector  # noqa: E402
 
@@ -45,6 +46,15 @@ class Listed(FakeCollector):
         listed, _ = tracker.list_tasks(self.r.tracker_command(project), project.tracker_project, OPEN_CATEGORIES)
         rows = self.r.store.approvals("ex")
         return {"tasks": {"ex": [tracker.with_approval(asdict(t), rows.get(t.ref)) for t in listed]}}
+
+
+class ListedWithoutText(Listed):
+    """A custom adapter whose `list` leaves out brief and criteria, as the protocol allows: no digest."""
+
+    def base_state(self):
+        rows = self.r.store.approvals("ex")
+        listed = super().base_state()["tasks"]["ex"]
+        return {"tasks": {"ex": [tracker.with_approval(dict(t, brief="", criteria=(), digest=None), rows.get(t["ref"])) for t in listed]}}
 
 
 def a_task(ref, state="Todo", **more):
@@ -169,9 +179,133 @@ class AutoApprove(Base):
         self.go()
         self.assertNotEqual(self.row()["digest"], first)
         self.assertEqual((self.row()["by"], self.row()["version"]), ("policy", 2))
+        # while it did not qualify it had an approval row: no refusal, on the ticket or in the events
+        self.assertEqual(self.said(), [])
+        self.assertEqual([a[0] for a in self.actions()], ["approve", "approve"])
+
+    def test_a_lapsed_policy_approval_of_an_untrusted_task_is_not_refused(self):
+        self.setup_auto()
+        self.go()
+        self.change(brief="Do something else.", trusted=False)
+        self.go()
+        self.assertEqual([a[0] for a in self.actions()], ["approve"])
+        self.assertEqual((self.said(), self.sched.view()["waiting"]), ([], {}))
+
+    def test_a_lapsed_policy_approval_is_recorded_again_when_the_list_leaves_out_the_text(self):
+        self.setup_auto()
+        self.sched.collector = ListedWithoutText(self.r)
+        self.go()
+        first = self.row()["digest"]
+        self.go()
+        self.assertEqual(self.row()["version"], 1)
+        self.change(brief="Do something else.")
+        self.go()
+        self.assertNotEqual(self.row()["digest"], first)
+        self.assertEqual((self.row()["by"], self.row()["version"]), ("policy", 2))
+
+    def test_the_key_of_a_policy_approval_whose_mark_is_given_up_is_the_tasks(self):
+        self.setup_auto()
+        with mock.patch.object(tracker, "mark_ready", side_effect=tracker.TrackerError("down")):
+            self.go()
+            while self.row()["tries"] < approvals.MAX_TRIES:
+                self.r.approvals.copy(self.r.projects["ex"], "1")
+        self.assertEqual([e["task"] for e in self.r.store.events(kind="tracker_error") if e["data"]["what"] == "mark_ready given up"],
+                         ["L-1"])
+
+    def test_an_approval_is_not_kept_without_its_event(self):
+        self.setup_auto()
+        with mock.patch.object(self.sched.auto_approve, "policy_event", side_effect=RuntimeError("disk full")):
+            self.go()
+        self.assertEqual((self.row(), self.actions()), (None, []))
+        self.go()
+        self.assertEqual((self.row()["version"], [a[0] for a in self.actions()]), (1, ["approve"]))
+
+    def test_a_refusal_whose_event_was_not_written_is_not_commented_again(self):
+        self.setup_auto(a_task("1", criteria=[]))
+        write = self.r.store.event
+
+        def fail(kind, *args, **kw):
+            if kind == "policy_action":
+                raise RuntimeError("disk full")
+            write(kind, *args, **kw)
+
+        with mock.patch.object(self.r.store, "event", fail):
+            self.go()
+        self.assertEqual((len(self.said()), self.actions()), (1, []))
+        self.sched = scheduler.Scheduler(self.r.config, self.r, Listed(self.r), gh=self.r.gh)       # also after a restart
+        self.go()
+        self.assertEqual((len(self.said()), self.actions()), (1, [("refuse approve", "1", None, NO_CRITERIA)]))
+
+    def test_a_proposals_task_is_not_refused_while_it_is_being_approved(self):
+        self.setup_auto(a_task("1", marker="switchyard-proposal r1/p1"))
+        held, release = threading.Event(), threading.Event()
+
+        def approving():
+            with self.r.proposals.lock:
+                held.set()
+                release.wait(30)
+
+        thread = threading.Thread(target=approving)
+        thread.start()
+        try:
+            self.assertTrue(held.wait(30))
+            self.go()
+            self.assertEqual((self.row(), self.actions(), self.said(), self.sched.view()["waiting"]), (None, [], [], {}))
+        finally:
+            release.set()
+            thread.join()
+        self.go()                                             # the approval failed: now it is said
+        self.assertEqual((len(self.said()), self.actions()), (1, [("refuse approve", "1", None, MADE)]))
+
+    def test_a_failed_tracker_read_is_recorded_and_approves_nothing(self):
+        self.setup_auto()
+        with mock.patch.object(tracker, "fetch_task", side_effect=tracker.TrackerError("down")):
+            self.go()
+        self.assertIsNone(self.row())
+        self.assertEqual([(e["data"]["what"], e["data"]["error"], e["task"]) for e in self.r.store.events(kind="tracker_error")],
+                         [("auto approve", "down", "1")])
+
+    def test_one_tasks_bug_does_not_cost_the_others_their_turn(self):
+        self.setup_auto(a_task("1"), a_task("2"))
+        fetch = tracker.fetch_task
+
+        def bug(command, project, ref):
+            if ref == "1":
+                raise ValueError("boom")
+            return fetch(command, project, ref)
+
+        with mock.patch.object(tracker, "fetch_task", bug):
+            self.go()
+        self.assertEqual((self.row("1"), self.row("2")["by"]), (None, "policy"))
+        self.assertEqual([e["data"]["where"] for e in self.r.store.events(kind="background_error")], ["scheduler.auto_approve"])
+
+    def test_a_pause_between_two_tasks_stops_the_rest_of_the_tick(self):
+        self.setup_auto(a_task("1"), a_task("2"))
+        act = self.sched.auto_approve.act
+
+        def then_pause(*key):
+            act(*key)
+            self.sched.write_state(paused=True)
+
+        with mock.patch.object(self.sched.auto_approve, "act", then_pause):
+            self.go()
+        self.assertEqual([self.row(ref) is None for ref in ("1", "2")].count(True), 1)
+
+    def test_the_least_recently_attempted_tasks_go_first(self):
+        refs = [str(n) for n in range(1, autoapprove.PER_TICK + 3)]
+        self.setup_auto(*[a_task(ref) for ref in refs])
+        with mock.patch.object(tracker, "fetch_task", side_effect=tracker.TrackerError("down")) as fetch:
+            self.sched.approve_tasks(100)
+            first = [c.args[2] for c in fetch.call_args_list]
+            fetch.reset_mock()
+            self.sched.approve_tasks(200)
+            second = [c.args[2] for c in fetch.call_args_list]
+        self.assertEqual((len(first), len(second)), (autoapprove.PER_TICK, autoapprove.PER_TICK))
+        self.assertEqual(sorted(second[:2]), sorted(set(refs) - set(first)))
 
     def test_a_task_created_from_a_proposal_or_a_design_is_never_approved(self):
-        self.setup_auto(a_task("1", marker="switchyard-proposal r1/p1"), a_task("2"), a_task("3"))
+        self.setup_auto(a_task("1", marker="switchyard-proposal r1/p1"), a_task("2"), a_task("3"),
+                        a_task("4", marker="switchyard-child w1/S2"))              # its ref is not in the store yet
         self.r.store.start_run("r1", "ex", "9", asdict_task(), "claude", "/w", "agent/r1", "base")
         [proposal] = self.r.store.add_proposals("r1", [{"title": "t", "kind": "deliver", "brief": "b", "criteria": ["c"]}])
         self.r.store.update_proposal(proposal, task_ref="2")                       # its own approval failed: no row
@@ -179,8 +313,11 @@ class AutoApprove(Base):
         self.r.store.add_child("w1", "S1", [], "hash")
         self.r.store.set_child("w1", "S1", task_ref="3")
         self.go()
-        self.assertEqual([self.row(ref) for ref in ("1", "2", "3")], [None, None, None])
-        self.assertEqual(sorted(self.actions()), [("refuse approve", ref, None, MADE) for ref in ("1", "2", "3")])
+        self.assertEqual([self.row(ref) for ref in ("1", "2", "3", "4")], [None, None, None, None])
+        # the design's pieces (3, 4) have the design's approval: nothing waits, so nothing is said of them
+        self.assertEqual(sorted(self.actions()), [("refuse approve", ref, None, MADE) for ref in ("1", "2")])
+        self.assertEqual((self.said("3"), self.said("4")), ([], []))
+        self.assertEqual(sorted(self.sched.view()["waiting"]), ["ex/1", "ex/2"])
 
     def test_a_task_the_tracker_marks_ready_gets_no_refusal(self):
         self.setup_auto(a_task("1", plan_approved=True, criteria=[]))

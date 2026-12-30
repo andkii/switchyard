@@ -99,6 +99,12 @@ CREATE TABLE IF NOT EXISTS approvals (
   digest   TEXT,
   PRIMARY KEY (project, task_ref)
 );
+CREATE TABLE IF NOT EXISTS refusal_comments (
+  project  TEXT NOT NULL,
+  task_ref TEXT NOT NULL,
+  reason   TEXT NOT NULL,
+  PRIMARY KEY (project, task_ref, reason)
+);
 CREATE TABLE IF NOT EXISTS proposals (
   id         TEXT PRIMARY KEY,
   run_id     TEXT NOT NULL REFERENCES runs(id),
@@ -979,6 +985,18 @@ class Store:
     def pending_mirrors(self, now, limit, max_tries):
         return [dict(r) for r in self.db.execute("SELECT * FROM approvals WHERE mirror = 'pending' AND next_try <= ? AND tries < ? "
                                                  "ORDER BY at LIMIT ?", (now, int(max_tries), int(limit))).rows]
+
+    # --- refusal comments (design automation.md section 3) -------------------------------------------------------
+
+    def claim_refusal_comment(self, project, task_ref, reason):
+        """Record that the ticket comment of a refusal is about to be posted, so that it is posted once also when the server dies
+        before the refusal's event is written. False when it was claimed before."""
+        return self.db.execute("INSERT OR IGNORE INTO refusal_comments (project, task_ref, reason) VALUES (?, ?, ?)",
+                               (project, task_ref, reason)).rowcount == 1
+
+    def release_refusal_comment(self, project, task_ref, reason):
+        """The tracker did not take the comment: it may be posted again."""
+        self.db.execute("DELETE FROM refusal_comments WHERE project = ? AND task_ref = ? AND reason = ?", (project, task_ref, reason))
 
     # --- proposals (design workflow.md 5F.2) ---------------------------------------------------------------------
 

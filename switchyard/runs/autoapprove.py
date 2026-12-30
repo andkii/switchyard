@@ -2,7 +2,8 @@
 
 The scheduler calls `run` at its tick. It looks at the tasks as the collector last listed them, and reads each one it would act on again
 from the tracker before it records anything. A refusal is said on the task once: what was said is read back from the `policy_action`
-events, so a restart does not say it again. A tracker that does not trust the task gets no ticket comment: anyone may have written it.
+events, so a restart does not say it again, and a ticket comment is claimed in the store before it is posted. A tracker that does not
+trust the task gets no ticket comment: anyone may have written it.
 """
 from ..core import logs
 from ..integrations import tracker
@@ -43,6 +44,21 @@ class AutoApprove:
             return "it has no acceptance criteria"
         return None
 
+    def design_piece(self, project_id, ref, marker):
+        """A design's piece: the design's approval is its approval, so it is not the setting's to decide and nothing is said of it. The
+        marker covers a child whose ref the store does not hold yet."""
+        return (marker or "").startswith("switchyard-child ") or self.store.child_by_task(project_id, ref) is not None
+
+    def being_approved(self, marker):
+        """A proposal's task between its creation and its approval, both made under the proposals' lock: no refusal is due yet."""
+        if not (marker or "").startswith("switchyard-proposal "):
+            return False
+        lock = self.runner.proposals.lock
+        if not lock.acquire(blocking=False):            # not waited for: the tick holds the lock Pause needs
+            return True
+        lock.release()
+        return False
+
     def said(self):
         """{(project, ref, reason)} of the refusals already on their tasks."""
         return {(e["data"].get("project"), e["data"]["ref"], e["data"]["reason"])
@@ -56,13 +72,18 @@ class AutoApprove:
             listed = tasks.get(project_id, [])
             for task in listed if isinstance(listed, list) else []:          # a project whose tracker read failed holds {"error": ...}
                 approval = task.get("approval")
-                if task.get("category") != "unstarted" or not open_to_policy(approval, approval and approval["lapsed"]):
+                # a `list` may leave out brief and criteria (no digest then): whether an approval lapsed, and what the task lacks,
+                # is judged by the read in `act`
+                unread = task.get("digest") is None
+                if task.get("category") != "unstarted" or not open_to_policy(approval, approval and (approval["lapsed"] or unread)):
                     continue
-                # a `list` may leave out brief and criteria (no digest then): the read in `act` judges those
-                known = bool(task.get("criteria")) or task.get("digest") is None
+                if self.design_piece(project_id, task["ref"], task.get("marker")):
+                    continue
+                known = bool(task.get("criteria")) or unread
                 reason = self.refusal(project_id, task["ref"], task.get("marker"), task.get("trusted") is True, known)
                 if reason:
-                    if approval is None and task.get("plan_approved"):      # the tracker's mark approves it: nothing is kept from it
+                    # a task with a row gets no refusal, and one the tracker's mark approves has nothing kept from it
+                    if approval is not None or task.get("plan_approved"):
                         continue
                     why[f"{project_id}/{task['ref']}"] = self.waiting(reason)
                     said = self.said() if said is None else said
@@ -100,25 +121,33 @@ class AutoApprove:
             """None: not the setting's to decide. "": approve. Else why it is refused."""
             if task.category != "unstarted" or not open_to_policy(row, tracker.lapsed(row, task.digest)):
                 return None
+            if self.design_piece(project_id, ref, task.marker):
+                return None
             reason = self.refusal(project_id, ref, task.marker, task.trusted, bool(task.criteria))
-            if reason and row is None and task.plan_approved:
+            if reason and (row is not None or task.plan_approved or self.being_approved(task.marker)):
                 return None
             return reason or ""
 
-        task, verdict = self.runner.approvals.approve_by_policy(project_id, ref, RULE, judge)
+        def record(task):
+            self.policy_event(APPROVE, project_id, task, WHY_APPROVED)
+
+        task, verdict = self.runner.approvals.approve_by_policy(project_id, ref, RULE, judge, record)
         key = f"{project_id}/{ref}"
         if not verdict:
             self.why.pop(key, None)
-            if verdict == "":
-                self.policy_event(APPROVE, project_id, task, WHY_APPROVED)
             return
         self.why[key] = self.waiting(verdict)
         if (project_id, ref, verdict) in self.said():
             return
-        if task.trusted:                    # an untrusted task may be a stranger's on a public tracker: nothing is posted there
+        # an untrusted task may be a stranger's on a public tracker: nothing is posted there
+        if task.trusted and self.store.claim_refusal_comment(project_id, ref, verdict):
             project = self.runner.projects[project_id]
-            tracker.comment(self.runner.tracker_command(project), project.tracker_project, ref,
-                            f"Not approved by the project's auto_approve setting: {verdict}.")     # a failure raises: said at a later tick
+            try:
+                tracker.comment(self.runner.tracker_command(project), project.tracker_project, ref,
+                                f"Not approved by the project's auto_approve setting: {verdict}.")
+            except Exception:               # not taken: said at a later tick
+                self.store.release_refusal_comment(project_id, ref, verdict)
+                raise
         self.policy_event(REFUSE, project_id, task, verdict)
 
     def policy_event(self, action, project_id, task, reason):
