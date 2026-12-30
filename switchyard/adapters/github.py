@@ -441,6 +441,7 @@ def to_task(issue, repo_url, private):
         # Section 2 G5: on a public repository the label does not count, since a template can label a stranger's issue
         "plan_approved": private and ready_label().casefold() in folded_labels(issue),
         "marker": marker,
+        "trusted": private,       # automation.md section 3: the test of G5
     }
 
 

@@ -1,6 +1,6 @@
 # Automation: what runs without a click
 
-Status: proposed. Nothing here is built except `auto_dispatch` and `auto_done` (M1, SWYD-109).
+Status: proposed. Nothing here is built except `auto_dispatch`, `auto_done` (M1, SWYD-109) and `auto_approve` (M2, SWYD-110).
 
 ## 1. What the owner asked for
 
@@ -11,7 +11,7 @@ The gates are the owner's choice. Work that wants to be automatic can be, from a
 Per project, each off by default, each a guarded setting:
 
 ```python
-auto_approve:  bool = False   # new
+auto_approve:  bool = False   # exists (M2)
 auto_dispatch: bool = False   # exists: the scheduler starts approved tasks
 auto_merge:    bool = False   # new: needs auto_dispatch's states
 auto_done:     bool = False   # new: needs state_done
@@ -32,9 +32,20 @@ The scheduler records an `approvals` row with `by = "policy"` (the table has the
 Task.trusted: bool = False   # set by the adapter. GitHub: only in a repository known to be private (rule G5's test)
 ```
 
-For Plane, `local` or a custom adapter, "trusted" means only the owner's people can write tasks there; slice M2 says for each adapter whether it sets it.
+"Trusted" means only the owner's people can write tasks there. It is an optional boolean of a task in the tracker protocol (`switchyard.md` 6.3); an answer without it is not trusted.
 
-A task Switchyard created from a proposal or a design is never approved by this setting, also when its own approval failed at creation: it is recognised by the `task_ref` the store holds for proposals and workflow children. Approving those without a click is `workflow.md` 5F.4, which keeps code-writing work with the owner.
+| Adapter | Sets `trusted` | Basis |
+|---|---|---|
+| GitHub Issues | on a repository known to be private | the test of rule G5 (`github-tracker.md`), from the repository's own answer; unknown visibility is not trusted |
+| Plane | no | not established: the adapter reads every work item of the project and nothing it reads limits who wrote one, and no Plane documentation is cited here that limits writing a work item to the owner's people |
+| `local` | no | not established: the adapter reads whatever file it is given and checks neither its owner nor its permissions |
+| a custom adapter | its own answer | whoever writes it says who can write its tasks |
+
+A task Switchyard created from a proposal or a design is never approved by this setting, also when its own approval failed at creation: it is recognised by the `task_ref` the store holds for proposals and workflow children, and by the marker Switchyard writes on every task it creates (a crash, or a tracker answer that failed, can leave the store without the ref). Approving those without a click is `workflow.md` 5F.4, which keeps code-writing work with the owner.
+
+**How.** The scheduler does this at its tick (`runs/autoapprove.py`), before it dispatches, and only while it is not paused and the last check for gate crossings worked. It chooses from the tasks as last listed, at most 5 a tick, and reads each again from the tracker: the conditions are judged on that read, and on the approval row as it is under the lock a withdrawal is written under, so a click made meanwhile is not written over. The approval is recorded and mirrored as a click's is (`workflow.md` 5F.1), with `rule = "auto_approve"` and no `owner_action`. Turning the setting off leaves the approvals it recorded; Withdraw takes one back.
+
+**Answers.** An approval writes `policy_action {action: "approve", ref, run_id: null, reason}`. A refusal is one of: Switchyard created the task; it is not trusted; it has no acceptance criteria. It writes `policy_action {action: "refuse approve", ...}` once per task and reason, and the page shows the reason on the task while it holds. A trusted task also gets a ticket comment with the reason; the event is written when the tracker has taken it. A task that is not trusted gets no comment: anyone may have written it, and a public repository would be commented on issue by issue. A task in the backlog or a started state, one with an approval row, and one the tracker already marks ready get no refusal.
 
 ## 4. Merge
 
@@ -68,7 +79,7 @@ When the observer records a merge into the default branch (`workflow.md` 5D.4), 
 
 ## 6. What this changes in the rules
 
-`switchyard.md` section 1 and `workflow.md` 5B.3, 5D.7 and 5F.4 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. M1 changes what they say about Done; merging changes with M3. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
+`switchyard.md` section 1 and `workflow.md` 5B.3, 5D.7 and 5F.4 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. M1 changes what they say about Done, M2 what they say about approval (also `workflow.md` 5F.1); merging changes with M3. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
 
 ## 7. Risk
 
@@ -79,5 +90,5 @@ With all four on, a task written in the tracker reaches the default branch with 
 | Slice | Content |
 |---|---|
 | M1 | `auto_done` |
-| M2 | `auto_approve` and `Task.untrusted` |
+| M2 | `auto_approve` and `Task.trusted` |
 | M3 | a second defect review in the standard pipeline, then `auto_merge` |

@@ -680,6 +680,13 @@ class Store:
                               (project, task_ref)).fetchone()
         return dict(row) if row else None
 
+    def created_by_switchyard(self, project, task_ref):
+        """Whether `task_ref` of `project` is a task the store holds as created from a proposal or a design."""
+        if self.child_by_task(project, task_ref):
+            return True
+        return bool(self.db.execute("SELECT 1 FROM proposals p JOIN runs r ON r.id = p.run_id WHERE r.project = ? AND p.task_ref = ?",
+                                    (project, task_ref)).rows)
+
     def active_workflow(self, project, task_ref):
         row = self.db.execute("SELECT * FROM workflows WHERE project = ? AND task_ref = ? AND ended_at IS NULL", (project, task_ref)).fetchone()
         return dict(row) if row else None

@@ -156,6 +156,8 @@ class States(Adapter):
                 listed = self.answer({"op": "list", "project": PROJECT, "categories": ["unstarted"]})["tasks"]
                 children = self.answer({"op": "list_children", "project": PROJECT, "ref": "3"})["tasks"]
                 self.assertEqual([t["plan_approved"] for t in [*listed, *children]], [approved, approved])
+                # `trusted` is the same test (automation.md section 3): only a repository known to be private
+                self.assertEqual([t["trusted"] for t in [self.fetch(ready), *listed, *children]], [approved] * 3)
 
     def test_the_adapter_runs_by_its_file_path(self):
         with open(os.path.join(self.dir, "fixtures.json"), "w") as f:
@@ -245,7 +247,7 @@ class Fetch(Adapter):
                                 parent_issue_url=f"{API}{REPO}/issues/3"))
         self.assertEqual(task, {"ref": "7", "key": "GH-7", "title": "Task 7", "url": "https://github.com/octo/demo/issues/7",
                                 "state": "Todo", "category": "unstarted", "parent_ref": "3", "kind": "investigate",
-                                "brief": "Do it.", "criteria": [], "plan_approved": True, "marker": None})
+                                "brief": "Do it.", "criteria": [], "plan_approved": True, "marker": None, "trusted": True})
         self.assertEqual(self.paths(), [REPO, f"{REPO}/issues/7"])
         self.assertEqual(tracker.to_task(task).key, "GH-7")          # the core accepts it
 
