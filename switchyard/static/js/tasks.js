@@ -83,10 +83,10 @@ function startDesign(projectId, t) {
   act("/api/workflows", {project: projectId, task_ref: t.ref}, `Design started for ${t.key}.`);
 }
 
-// Why the scheduler is not starting a ready task (workflow.md 5D.3).
+// Why the scheduler is not starting a ready task (workflow.md 5D.3), or not approving one (automation.md section 3).
 const waitingReason = (projectId, t) => {
   const w = state.snapshot && state.snapshot.scheduler && state.snapshot.scheduler.waiting && state.snapshot.scheduler.waiting[`${projectId}/${t.ref}`];
-  return w && t.ready ? w.message : null;
+  return w && (t.ready || w.gate === "auto_approve") ? w.message : null;
 };
 
 // Mark done (workflow.md 5D.7): the owner's click, shown when the observer saw a merge and the project names its done state.

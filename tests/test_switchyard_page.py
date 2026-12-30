@@ -92,7 +92,7 @@ class GuardMarks(unittest.TestCase):
     PATHS = [("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"), ("ask", "model"),
              ("term", "max_open"), ("work", "design", "model"), ("work", "review", "model"), ("work", "check", "effort"), ("work", "fix", "plugins", "a@b"),
              ("projects", "a", "repo"), ("projects", "a", "tracker_project"), ("projects", "a", "state_in_progress"), ("projects", "a", "state_in_review"),
-             ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a", "auto_done"), ("projects", "a", "public_comments"), ("projects", "a"), ("agents", "claude", "command"),
+             ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a", "auto_done"), ("projects", "a", "auto_approve"),("projects", "a", "public_comments"), ("projects", "a"), ("agents", "claude", "command"),
              ("pipelines", "deliver", "output"), ("pipelines", "deliver", "stages", "author", "caps", "turns"), ("trackers", "plane", "command"),
              ("workflows", "feature", "max_revisions"), ("rubrics", "design", "dimensions"), ("server", "port"), ("server", "public_origin"), ("server", "local_network"),
              ("retention", "log_max_mb")]

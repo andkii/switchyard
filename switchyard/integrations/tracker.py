@@ -74,9 +74,12 @@ def to_task(d):
         marker = d.get("marker")
         if marker is not None and not isinstance(marker, str):
             raise TypeError("marker must be a string or null")
+        trusted = d.get("trusted", False)
+        if not isinstance(trusted, bool):
+            raise TypeError("trusted must be a boolean")
         digest = content_digest(fields["title"], fields["brief"], criteria) if "brief" in d and "criteria" in d else None
         return Task(**fields, kind=kind, criteria=tuple(criteria), plan_approved=d["plan_approved"],
-                    category=d["category"], parent_ref=parent, marker=marker, digest=digest)
+                    category=d["category"], parent_ref=parent, marker=marker, digest=digest, trusted=trusted)
     except (KeyError, TypeError, AttributeError) as err:
         raise TrackerError(f"invalid task {d.get('key', d.get('ref')) if isinstance(d, dict) else d!r}: {err}") from None
 

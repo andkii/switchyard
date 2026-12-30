@@ -11,7 +11,7 @@ interface Project { id: string; repo: string; default_branch: string; tracker: s
 interface Approval { state: "approved" | "withdrawn"; by: string; mirror?: string; tries?: number; lapsed?: boolean }
 
 interface Task { ref: string; key: string; title: string; url: string; state: string; kind: string | null; brief: string; criteria: string[];
-                 plan_approved: boolean; category: string; parent_ref: string | null; marker: string | null; ready: boolean; approval: Approval | null }
+                 plan_approved: boolean; category: string; parent_ref: string | null; marker: string | null; trusted: boolean; ready: boolean; approval: Approval | null }
 
 interface Pr { number: number; title: string; url: string; branch: string; draft: boolean; review: string; checks: string; updated_at: string; failing: string[] }
 

@@ -68,6 +68,24 @@ class Approvals:
             self.on_read(project.id, task)          # before the record, so the page never sees the new record beside the older text
             return self.change(project, task, "approved", by, run_id, rule)
 
+    def approve_by_policy(self, project_id, task_ref, rule, judge, record):
+        """A project's setting approves (automation.md section 3). `judge(task, row)` is asked about the task as the tracker has it now
+        and the row as it is when the record would be written, under the lock a withdrawal writes under, so that a click made meanwhile
+        is not written over. It answers "" to approve. `record(task)` writes the approval's event in the transaction of its row, so that
+        neither is kept without the other. Returns (task, its answer); TrackerError when the task cannot be read."""
+        project = self.project(project_id)
+        with self.approving.setdefault((project.id, task_ref), threading.Lock()):
+            task = tracker.fetch_task(self.command(project), project.tracker_project, task_ref)
+            self.on_read(project.id, task)
+            with self.lock:
+                verdict = judge(task, self.store.approval(project.id, task.ref))
+                if verdict == "":       # `judge` approves only over no row or a lapsed one, so this is never a second click
+                    with self.store.transaction():
+                        self.store.put_approval(project.id, task.ref, "approved", "policy", None, rule, task.digest)
+                        record(task)
+                    self.copy(project, task.ref)
+            return task, verdict
+
     def withdraw(self, project_id, task_ref):
         project = self.project(project_id)
         task = self.open_task(project, task_ref, "withdraw")
@@ -81,8 +99,9 @@ class Approvals:
                 error = None if row["mirror"] == "ok" else self.copy(project, task.ref)      # a pending copy is tried again at once
             else:
                 self.store.put_approval(project.id, task.ref, state, by, run_id, rule, task.digest if state == "approved" else None)
-                self.store.event("owner_action", {"action": "approve" if state == "approved" else "withdraw", "project": project.id,
-                                                  "task_ref": task.ref, "key": task.key, "by": by}, None)
+                if by == "owner":       # a policy approval is not the owner's act: its caller writes `policy_action`
+                    self.store.event("owner_action", {"action": "approve" if state == "approved" else "withdraw", "project": project.id,
+                                                      "task_ref": task.ref, "key": task.key, "by": by}, None)
                 error = self.copy(project, task.ref)
         return {"key": task.key, "state": state, "mirrored": error is None, **({"mirror_error": error} if error else {})}
 
@@ -108,8 +127,10 @@ class Approvals:
 
     def key_of(self, project_id, task_ref):
         """The task's key, from the newest event of an approval or withdrawal of it; the ref when there is none."""
-        return next((e["data"]["key"] for e in reversed(self.store.events(kind="owner_action"))
-                     if e["data"].get("project") == project_id and e["data"].get("task_ref") == task_ref and e["data"].get("key")), task_ref)
+        events = sorted(self.store.events(kind="owner_action") + self.store.events(kind="policy_action"), key=lambda e: e["id"])
+        return next((e["data"]["key"] for e in reversed(events)
+                     if e["data"].get("project") == project_id and e["data"].get("task_ref", e["data"].get("ref")) == task_ref
+                     and e["data"].get("key")), task_ref)            # `policy_action` names the task `ref`
 
     def retry(self):
         """Copy the rows whose tracker call failed, a few at a time, giving up on a row after MAX_TRIES failures (an error that
