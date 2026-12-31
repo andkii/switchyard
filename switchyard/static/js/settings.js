@@ -167,7 +167,7 @@ function configNodes(data) {
     let current = original;
     const mark = sourceMark(fromOverlay);
     const note = mark ? el("span", {class: "src stored", title: "Set in the overlay saved beside the state"}, mark) : null;
-    const guard = isGuarded(path) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
+    const guard = isGuarded(path, merged) ? el("span", {class: "guard", title: "Saving a change to this asks you to confirm it"}, "guarded") : null;
     const back = el("button", {type: "button", class: "back", hidden: !fromOverlay, title: "Back to the file's value of " + path.join(".") + " (shown after Save)", onclick: () => { deleteIn(draft, path); input.replaceWith(input = valueInput(path, original, fileValue, setValue, found && found.field, namesIn)); say("Save to go back to the file's value of " + path.join(".") + "."); back.hidden = true; refreshCount(); }}, "↺ file");
     const fileValue = fileValueOf(path, original, found ? found.field : undefined, data.file_leaves);
     const setValue = value => {
