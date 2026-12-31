@@ -33,10 +33,10 @@ def call_tool(port, token, name, args):
     return out["isError"], said if out["isError"] else json.loads(said)
 
 
-def post_paths():
-    """(route, path) for every path of every POST route: each verb of a route that captures one."""
+def route_paths(method="POST"):
+    """(route, path) for every path of every route of `method`: each verb of a route that captures one."""
     for entry in router.ROUTES:
-        if entry.method == "POST":
+        if entry.method == method:
             parts = re.split(r"(\([^()]*\))", entry.pattern.pattern)
             choices = [["x"] if p == router.SEGMENT else p[1:-1].split("|") if p.startswith("(") else [p] for p in parts]
             for combination in itertools.product(*choices):
@@ -47,7 +47,7 @@ class Closed(running.Fixture):
     def test_every_post_without_a_proposal_is_refused_to_a_model(self):
         self.serve()
         closed = []
-        for entry, path in post_paths():
+        for entry, path in route_paths():
             found, segments = router.find("POST", path)
             self.assertIs(found, entry, path)
             if found.proposal(segments)[0] is None:

@@ -23,6 +23,7 @@ from switchyard.runs import collector, records, runner
 from switchyard.runs.store import Store
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
+from switchyard.web.routes import prs  # noqa: E402
 from test_switchyard_web import TASK, TOKEN, write_exe  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -167,7 +168,7 @@ class McpProtocol(unittest.TestCase):
 
 # A `gh` that appends its arguments to calls.jsonl and answers from answers.json beside it; an answer of null is a failure.
 FAKE_GH = """
-    import json, os, sys
+    import json, os, sys, time
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, "calls.jsonl"), "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -177,6 +178,9 @@ FAKE_GH = """
     if what == "view":
         what = "checks" if "statusCheckRollup" in sys.argv[-1] else "reviews"
     out = answers.get(what) if what == "api" or sys.argv[3] == "7" else None
+    if isinstance(out, dict) and "sleep" in out:          # answers late, with `then`
+        time.sleep(out["sleep"])
+        out = out["then"]
     if out is None:
         sys.stderr.write("GraphQL: Could not resolve to a PullRequest"); sys.exit(1)
     sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
@@ -237,6 +241,68 @@ class PullRequestTools(Fixture):
         out = self.call("get_pr_checks", project="ex", number=7)[1]
         self.assertEqual((len(out["checks"]), out["checks"][0]["name"], out["total"], out["cut"]), (100, "lint", 151, True))
 
+    def test_pending_checks_come_between_and_a_long_name_or_url_is_cut(self):
+        run = {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci.test/1"}
+        view = {"url": PR7, "state": "OPEN", "headRefOid": "a" * 40,
+                "statusCheckRollup": [run, dict(run, name="slow", status="IN_PROGRESS"), dict(run, name="bad", conclusion="FAILURE")]}
+        self.answers(checks=view)
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual(([c["name"] for c in out["checks"]], out["cut"]), (["bad", "slow", "unit"], False))
+        for long, kept in (({"name": "n" * 201}, ("name", 200)), ({"detailsUrl": "u" * 501}, ("url", 500))):
+            with self.subTest(long=kept[0]):
+                self.answers(checks=dict(view, statusCheckRollup=[dict(run, **long)]))
+                out = self.call("get_pr_checks", project="ex", number=7)[1]
+                self.assertEqual((len(out["checks"][0][kept[0]]), out["cut"]), (kept[1], True))
+
+    def test_a_long_path_of_a_comment_on_a_line_is_cut_and_said(self):
+        view = {"url": PR7, "state": "OPEN", "reviews": [], "comments": []}
+        line = {"user": {"login": "bot"}, "created_at": "2026-01-03", "path": "p" * 501, "line": 1, "body": "here"}
+        self.answers(reviews=view, api=[line])
+        out = self.call("get_pr_reviews", project="ex", number=7)[1]
+        self.assertEqual((len(out["line_comments"][0]["path"]), out["cut"]), (500, True))
+
+    def test_a_read_that_fails_or_answers_nonsense_is_said(self):
+        view = {"url": PR7, "state": "OPEN", "reviews": [], "comments": []}
+        for name, answers, said in (
+                ("get_pr_checks", {}, "gh pr view: exit 1"),
+                ("get_pr_checks", {"checks": "[]"}, "gh pr view: not an object"),
+                ("get_pr_reviews", {}, "gh pr view: exit 1"),
+                ("get_pr_reviews", {"reviews": view}, "gh api: exit 1"),                       # the view is read, the comments not
+                ("get_pr_reviews", {"reviews": view, "api": "{}"}, "gh api: not a list of comments"),
+                ("get_pr_reviews", {"reviews": view, "api": "[1]"}, "gh api: not a list of comments"),
+                ("get_pr_reviews", {"reviews": view, "api": "not json"}, "gh api: Expecting value"),
+                ("get_pr_reviews", {"reviews": dict(view, url="https://github.com/octo")}, "gh api: not the address of a pull request")):
+            with self.subTest(tool=name, said=said):
+                self.answers(**answers)
+                err, text = self.call(name, project="ex", number=7)
+                self.assertTrue(err)
+                self.assertIn("HTTP 502: " + said, text)
+
+    def test_a_gh_that_is_too_slow_is_said_and_the_reads_of_one_answer_share_the_time(self):
+        self.assertLess(prs.READ_SECONDS, mcp.TIMEOUT_S)
+        view = {"url": PR7, "state": "OPEN", "reviews": [], "comments": []}
+        with mock.patch.object(prs, "READ_SECONDS", 0.5):
+            self.answers(diff={"sleep": 30, "then": "d"}, checks={"sleep": 30, "then": view})
+            for name, said in (("get_pr_diff", "gh pr diff: "), ("get_pr_checks", "gh pr view: ")):
+                with self.subTest(tool=name):
+                    err, text = self.call(name, project="ex", number=7)
+                    self.assertTrue(err)
+                    self.assertIn("HTTP 502: " + said, text)
+                    self.assertIn("timed out", text)
+        # each call alone is within the 3 s, the two together are not
+        self.answers(reviews={"sleep": 2, "then": view}, api={"sleep": 2, "then": []})
+        with mock.patch.object(prs, "READ_SECONDS", 3):
+            err, text = self.call("get_pr_reviews", project="ex", number=7)
+        self.assertTrue(err)
+        self.assertIn("HTTP 502: gh api: ", text)
+        self.assertIn("timed out", text)
+
+    def test_a_gh_that_cannot_run_is_said(self):
+        with mock.patch.dict(os.environ, {"PATH": os.path.join(self.tmp.name, "no-such-directory")}):
+            err, text = self.call("get_pr_diff", project="ex", number=7)
+        self.assertTrue(err)
+        self.assertIn("HTTP 502: gh pr diff: ", text)
+
     def test_the_review_text_is_read_and_the_newest_is_kept_when_cut(self):
         view = {"url": PR7, "state": "OPEN", "reviewDecision": "CHANGES_REQUESTED",
                 "reviews": [{"author": {"login": "rev"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-01-02", "body": "no"}],
@@ -266,6 +332,7 @@ class PullRequestTools(Fixture):
             with self.subTest(tool=name):
                 self.assertEqual(self.call(name, project="other", number=7), (True, "HTTP 404: unknown project 'other'"))
                 self.assertTrue(self.call(name, project="ex", number=-1)[0])
+                self.assertEqual(self.call(name, project="ex", number=0), (True, "HTTP 400: a pull request is named by its number"))
                 self.assertTrue(self.call(name, project="ex", number="7")[0])
                 self.assertTrue(self.call(name, project="ex", number=True)[0])
                 self.assertTrue(self.call(name, project="ex", number=7, repo="octo/other")[0])

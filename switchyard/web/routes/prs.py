@@ -5,6 +5,7 @@ was left out.
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 import re
+import time
 
 from ...integrations import githost
 from .base import RouteBase
@@ -13,7 +14,8 @@ NUMBER = re.compile(r"[1-9][0-9]{0,9}")     # and nothing else reaches `gh`, whi
 DIFF_LIMIT = 40000          # characters of a diff
 CHECKS_LIMIT = 100          # checks in one answer
 NAME_LIMIT = 200            # characters of a check's name
-URL_LIMIT = 500             # and of its address
+URL_LIMIT = 500             # and of its address, or of the path a comment on a line is on
+READ_SECONDS = 50           # for all the `gh` calls of one answer: less than the MCP client waits (`mcp.TIMEOUT_S`), so it hears why
 BODY_LIMIT = 8000           # characters of one review or comment
 LIST_LIMIT = 15000          # and of each list of them, with what names them
 ENTRY_COST = 100            # what an entry counts for besides its text, so that empty ones are bounded too
@@ -28,15 +30,18 @@ def check_list(rollup):
 
 
 def newest(entries):
-    """(entries, cut): the newest of them (by `at`) that fit in LIST_LIMIT, oldest first, each `body` cut at BODY_LIMIT."""
+    """(entries, cut): the newest of them (by `at`) that fit in LIST_LIMIT, oldest first, each `body` cut at BODY_LIMIT and each
+    `path` at URL_LIMIT."""
     kept, used, cut = [], 0, False
     for entry in reversed(sorted(entries, key=lambda e: e["at"])):
-        body = entry["body"][:BODY_LIMIT]
-        used += len(body) + len(entry.get("path", "")) + ENTRY_COST
+        short = dict(entry, body=entry["body"][:BODY_LIMIT])
+        if "path" in entry:
+            short["path"] = entry["path"][:URL_LIMIT]
+        used += len(short["body"]) + len(short.get("path", "")) + ENTRY_COST
         if used > LIST_LIMIT:
             return kept[::-1], True
-        cut = cut or len(body) < len(entry["body"])
-        kept.append(dict(entry, body=body))
+        cut = cut or short != entry
+        kept.append(short)
     return kept[::-1], cut
 
 
@@ -63,23 +68,24 @@ class PullRequestRoutes(RouteBase):
         return self.send_json(200, {"project": project_id, "number": int(number), **answer})
 
     def read_pr_diff(self, repo, number, command):
-        text = githost.pr_diff(repo, number, command=command)
+        text = githost.pr_diff(repo, number, command=command, timeout=READ_SECONDS)
         return {"diff": text[:DIFF_LIMIT], "chars": len(text), "cut": len(text) > DIFF_LIMIT}
 
     def read_pr_checks(self, repo, number, command):
-        view = githost.pr_view(repo, number, command=command, fields="url,state,headRefOid,statusCheckRollup")
+        view = githost.pr_view(repo, number, command=command, fields="url,state,headRefOid,statusCheckRollup", timeout=READ_SECONDS)
         rollup = view.get("statusCheckRollup") or []
         checks, cut = check_list(rollup)
         return {"url": view.get("url"), "state": view.get("state"), "head": view.get("headRefOid"),
                 "summary": githost.checks_summary(rollup), "total": len(rollup), "checks": checks, "cut": cut}
 
     def read_pr_reviews(self, repo, number, command):
-        view = githost.pr_view(repo, number, command=command, fields="url,state,reviewDecision,reviews,comments")
+        deadline = time.monotonic() + READ_SECONDS
+        view = githost.pr_view(repo, number, command=command, fields="url,state,reviewDecision,reviews,comments", timeout=READ_SECONDS)
+        line_comments = githost.pr_line_comments(repo, view.get("url"), command=command, timeout=deadline - time.monotonic())
         lists = {"reviews": [entry_of(r, "submittedAt", state=r.get("state") or "") for r in view.get("reviews") or []],
                  "comments": [entry_of(c, "createdAt") for c in view.get("comments") or []],
-                 "line_comments": [entry_of(c, "created_at", path=(c.get("path") or "")[:URL_LIMIT],
-                                            line=c.get("line") or c.get("original_line"))
-                                   for c in githost.pr_line_comments(repo, view.get("url"), command=command)]}
+                 "line_comments": [entry_of(c, "created_at", path=c.get("path") or "", line=c.get("line") or c.get("original_line"))
+                                   for c in line_comments]}
         shown = {name: newest(entries) for name, entries in lists.items()}
         return {"url": view.get("url"), "state": view.get("state"), "review_decision": view.get("reviewDecision") or "",
                 "total": {name: len(entries) for name, entries in lists.items()},

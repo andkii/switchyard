@@ -483,11 +483,11 @@ SWITCHYARD_MARK = "<!-- switchyard -->"
 PR_VIEW_FIELDS = "headRefOid,state,comments,reviews,headRefName,isDraft,baseRefName"
 
 
-def pr_view(repo, number, command="gh", fields=PR_VIEW_FIELDS):
+def pr_view(repo, number, command="gh", fields=PR_VIEW_FIELDS, timeout: float = 60):
     """The `fields` of one PR (gh pr view --json); by default {headRefOid, state, comments, reviews, headRefName, isDraft, baseRefName}."""
     try:
         proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", fields],
-                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              cwd=repo, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise GitHostError(f"gh pr view: exit {proc.returncode}: {_said(proc.stderr, 200)}")
         data = json.loads(proc.stdout)
@@ -498,10 +498,10 @@ def pr_view(repo, number, command="gh", fields=PR_VIEW_FIELDS):
         raise GitHostError(f"gh pr view: {err}") from None
 
 
-def pr_diff(repo, number, command="gh"):
+def pr_diff(repo, number, command="gh", timeout: float = 60):
     """The diff of one PR (`gh pr diff`) as text; a byte that is not UTF-8 is replaced, since a changed file need not be text."""
     try:
-        proc = subprocess.run([command, "pr", "diff", str(int(number))], cwd=repo, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        proc = subprocess.run([command, "pr", "diff", str(int(number))], cwd=repo, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"gh pr diff: {err}") from None
     if proc.returncode != 0:
@@ -513,7 +513,7 @@ def pr_diff(repo, number, command="gh"):
 PR_URL = re.compile(r"https://([^/]+)/([^/]+/[^/]+)/pull/([0-9]+)")
 
 
-def pr_line_comments(repo, url, command="gh"):
+def pr_line_comments(repo, url, command="gh", timeout: float = 60):
     """The review comments on lines of the diff of the PR at `url`, which `gh pr view` does not give: every page of the REST list
     (`gh api`, a GET since no parameter is added)."""
     found = PR_URL.fullmatch(url or "")
@@ -522,7 +522,7 @@ def pr_line_comments(repo, url, command="gh"):
     host, name, number = found.groups()
     try:
         proc = subprocess.run([command, "api", "--hostname", host, "--paginate", f"repos/{name}/pulls/{number}/comments?per_page=100"],
-                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                              cwd=repo, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise GitHostError(f"gh api: exit {proc.returncode}: {_said(proc.stderr, 200)}")
         out, comments, at = proc.stdout.strip(), [], 0

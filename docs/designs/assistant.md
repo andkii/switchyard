@@ -161,9 +161,9 @@ New read tools: a pull request's diff, checks and review text; settings; the eve
 |---|---|---|---|
 | `get_pr_diff` | `GET /api/prs/{project}/{number}/diff` | `gh pr diff` | the first 40,000 characters |
 | `get_pr_checks` | `GET /api/prs/{project}/{number}/checks` | `gh pr view` (`statusCheckRollup`) | 100 checks, failing first, then pending; a name 200 and a url 500 characters |
-| `get_pr_reviews` | `GET /api/prs/{project}/{number}/reviews` | `gh pr view` (`reviews`, `comments`) and `gh api` (the comments on lines) | of each of the three lists the newest that fit in 15,000 characters, a body 8,000 |
+| `get_pr_reviews` | `GET /api/prs/{project}/{number}/reviews` | `gh pr view` (`reviews`, `comments`) and `gh api` (the comments on lines) | of each of the three lists the newest that fit in 15,000 characters, a body 8,000 and a path 500 |
 
-The caller names a project of the config and a number, nothing else: the repository is that project's checkout, and only a positive number reaches `gh`, which would also take a branch or the URL of any repository. A number that is no pull request there is refused by GitHub. Each answer has `cut`, true when anything was left out. Nothing is written to the host.
+The caller names a project of the config and a number, nothing else: the repository is that project's checkout, and only a positive number reaches `gh`, which would also take a branch or the URL of any repository. A number that is no pull request there is refused by GitHub. Each answer has `cut`, true when anything was left out. The `gh` calls of one answer have 50 s together, less than the 60 s the MCP client waits, so a slow host is answered with what went wrong. Nothing is written to the host.
 
 ### 3.6 What this changes in the rules
 
