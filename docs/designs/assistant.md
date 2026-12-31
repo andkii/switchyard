@@ -181,7 +181,7 @@ The assistant creates, orchestrates and follows work through Switchyard. It edit
 | a project's | the project's repository | that repository and the folders granted to it | managing that project |
 | general | `<state_dir>/assistant` | the granted folders | setup and questions across projects |
 
-Each is started when the owner opens it, not before. Claude Code must trust the working directory; Switchyard never sets trust. The deny rules that keep `Read` from `SECRET_FILES` hold in the repository too. Since nothing is written, `REFUSED_FOLDERS` keeps the folders that hold logins and tokens (the state and config directories and the home folders of 3.4); Switchyard's install and `sys.prefix` leave the list, so Switchyard's own repository can have an assistant. The write deny rules of A1a go.
+Each is started when the owner opens it, not before. Claude Code must trust the working directory; Switchyard never sets trust. The deny rules that keep `Read` from `SECRET_FILES` hold in the repository too. Since nothing is written, `REFUSED_FOLDERS` keeps the folders that hold logins and tokens (the state and config directories and the home folders of 3.4); Switchyard's install and `sys.prefix` leave the list, so Switchyard's own repository can have an assistant. The same rule holds for the working directory: a project whose repository is, contains, or lies inside a refused folder gets no assistant, and the page says why. The write deny rules of A1a go.
 
 ### 8.3 What it may do without a card
 
@@ -193,15 +193,21 @@ Project.assistant_may: list[AssistantAction] = []     # guarded
 
 | Action | Covers | Checks that still hold |
 |---|---|---|
-| `tasks` | create, update, comment on a task | the tracker adapter's |
-| `approve` | approve, withdraw | those of the page's button |
-| `runs` | start, stop, answer, send back | the run gates, limits and usage ceiling |
+| `tasks` | create, update, comment on a task | the tracker adapter's; see **Its own tasks** |
+| `approve` | approve, withdraw | those of the page's button, and for an approve also those of `auto_approve`: the task is trusted and has acceptance criteria, else a card |
+| `runs` | start, stop, answer, send back | the run gates and usage ceiling; a start or send back counts as automatic: `max_auto_runs_per_day`, `max_unreviewed` and the scheduler's pause hold it |
 | `merge` | merge a pull request | every condition of `automation.md` section 4 |
-| `done` | mark done, mark a run reviewed | those of Mark done |
+| `done` | mark done | those of Mark done |
 
-Without the permission the same tool makes a card. `merge` is offered only once `auto_merge`'s checks are built. Never without a card: settings (so it cannot widen its own permission), setup, restart, design actions. Never at all: credentials, folder grants, confirming or cancelling a proposal. Each act without a card writes a `policy_action` event with `by: "assistant"` and shows on the page. The automation settings of `automation.md` are separate: they are what Switchyard does with no one asking.
+Without the permission the same tool makes a card. An action goes without a card only when its target (task, run or pull request) belongs to the assistant's own project, which the server resolves from the target itself; any other target gets a card. `merge` is offered only once `auto_merge`'s checks are built. Never without a card: settings (so it cannot widen its own permission), setup, restart, design actions, marking a run reviewed (it releases the `max_unreviewed` hold, and only a person has reviewed). Never at all: credentials, folder grants, confirming or cancelling a proposal. The automation settings of `automation.md` are separate: they are what Switchyard does with no one asking.
 
-**Who is asking.** The owner's own Claude Code uses the same MCP server and gets no such permission. When Switchyard starts an assistant it puts a key of that session, not the page's token, in the session's MCP config file (mode 0600, in the state directory, which the assistant cannot read). The server, never the model, decides from the key which project's permissions apply; the general assistant has none. The key ends with the session.
+**Its own tasks.** A task the assistant creates or edits is never approved by `auto_approve`, and an edit of an approved task lapses the approval without recording it again: the store keeps the refs the assistant wrote, as it does for proposals. So `tasks` alone starts nothing.
+
+**Record.** An approval made without a card has `approvals.by = "assistant"`: it lapses like the owner's and is never recorded again by a setting. Every act without a card writes `policy_action {action, project, ref, run_id, by: "assistant", reason}`, where `ref` is the task the target belongs to and `run_id` is null when there is no run; it shows on the page. The other sources of `policy_action` leave `by` out.
+
+**Rules that change in A4.** `workflow.md` 5F.1 (only the page approves; `by` gains `assistant`), 5B.3 and 5D.7, `switchyard.md` sections 1 and 9, `CLAUDE.md`, and sections 3.6 and 3.7 above: "only the owner's click performs" becomes "the owner's click, or a permission the owner gave".
+
+**Who is asking.** The owner's own Claude Code uses the same MCP server and gets no such permission. When Switchyard starts an assistant it puts a key of that session, not the page's token, in an MCP config file of its own (`<state_dir>/assistant-mcp-<project>.json`, mode 0600, in the state directory, which the assistant cannot read); each assistant also has its own session name. The server, never the model, decides from the key which project's permissions apply; the general assistant has none. The server stores the key's hash with the session id, so a `claude respawn` or a restart of `serve` keeps it; stopping the session, or starting that project's assistant again, ends it.
 
 **The risk.** Tickets, pull requests and logs are written by others (3.7). With `approve` and `runs`, planted text could start work nobody looked at, and with `merge` land it. The permissions are off by default, and the checks above are what remains.
 
