@@ -18,7 +18,7 @@ ROLES = {
 PIPELINES = {
     "deliver": {
         "output": "pr",
-        "run_caps": {"turns": 305, "seconds": 13500},      # every stage at its cap, and one answer stage of author size (switchyard.md 14.2)
+        "run_caps": {"turns": 600, "seconds": 13500},      # turns from measured runs, seconds from the stage caps (switchyard.md 14.2)
         "stages": [
             {"name": "author", "role": "write", "agent": "author", "prompt": "prompts/author.md",
              "caps": {"turns": 50, "seconds": 2700}, "asks": True, "work": "implement"},

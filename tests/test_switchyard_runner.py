@@ -4757,11 +4757,10 @@ class SecondReview(Base):
         derived = runner.sent_back.derive(config.parse(self.raw).pipelines["deliver"])
         self.assertEqual([s.name for s in derived.stages], ["findings_fix", *self.ROUND_ONE[1:], *self.ROUND_TWO])
 
-    def test_the_run_caps_hold_every_stage_at_its_cap_and_one_answer_of_author_size(self):
+    def test_the_run_caps_leave_room_for_the_second_round(self):
         deliver = config.parse(self.raw).pipelines["deliver"]
-        author = deliver.stages[0].caps
-        self.assertEqual((deliver.run_caps.turns, deliver.run_caps.seconds),
-                         (sum(s.caps.turns for s in deliver.stages) + author.turns, sum(s.caps.seconds for s in deliver.stages) + author.seconds))
+        self.assertEqual(deliver.run_caps.turns, 600)                             # measured runs, not the stage caps (switchyard.md 14.2)
+        self.assertEqual(deliver.run_caps.seconds, sum(s.caps.seconds for s in deliver.stages) + deliver.stages[0].caps.seconds)
 
 
 class Units(unittest.TestCase):

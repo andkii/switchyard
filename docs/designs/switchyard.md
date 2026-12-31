@@ -154,7 +154,7 @@ extra_allow = { write = [], read = [] }   # project tools added to the agent's r
 # A write stage may set continues = "<earlier write stage>" to resume that stage's session (section 7.2).
 [pipelines.deliver]
 output = "pr"                     # must contain a write stage; Switchyard pushes and opens the PR
-run_caps = { turns = 305, seconds = 13500 }
+run_caps = { turns = 600, seconds = 13500 }
 stages = [
   { name = "author",         role = "write", agent = "author", prompt = "prompts/author.md",   caps = { turns = 50, seconds = 2700 }, asks = true, work = "implement" },
   { name = "defect_review",  role = "read",  agent = "claude", prompt = "prompts/review.md",   caps = { turns = 25, seconds = 900 }, work = "review" },
@@ -670,8 +670,8 @@ These are initial values, not measurements. The pilot measures of P3 (turns and 
 | author stage | 50 turns, 45 min | SWE-Bench Pro (Deng et al., arXiv:2509.16941 v2) evaluated agents in a unified SWE-Agent scaffold capped at 50 turns (read 2026-11-05); the time is the author's estimate |
 | review and check stages | 25 turns, 15 min each | half the author cap: they read a diff and write a verdict, they do not build |
 | fix stage | 40 turns, 30 min | addresses listed findings only |
-| second review round (SWYD-121) | as the review, fix and check stages: 25, 40, 25 turns; 15, 30, 15 min | the same work a second time, on the same prompts. The one stage figure on record, a mean of 18.7 turns for `defect_review` (`docs/measurements/review-recall.md`), is under its 25 |
-| run, deliver | 305 turns, 3 h 45 min | the eight stage caps (255 turns, 3 h) plus one answer stage of author size (50 turns, 45 min); stage time only, waits excluded. So the run cap does not end a run whose stages each keep their cap and that asks at most once (the run of SWYD-42 ended on the run's turn cap, `usage-limit.md` section 1). No record here shows how many turns or seconds `fix` uses, so its cap is unchanged |
+| second review round (SWYD-121) | as the review, fix and check stages: 25, 40, 25 turns; 15, 30, 15 min | the same work a second time, on the same prompts. The fix stages' caps are kept: of 72 succeeded `fix` stages the median took 102 s, the 90th percentile 228 s and the 97th 363 s; one stage was killed at 1800 s, on a machine that was suspended at the time (measured 2026-12-31) |
+| run, deliver | 600 turns, 3 h 45 min | turns from measured runs, below; time: the eight stage caps (3 h) plus one answer stage of author size (45 min); stage time only, waits excluded |
 | run, investigate | 125 turns, 1 h 45 min | its two stages (75 turns, 1 h) plus one answer stage of author size |
 | `max_diff_bytes` | 200,000 | the author's estimate of a reviewable diff inline in a prompt; larger diffs fail the review stage and need a smaller task |
 | `max_parallel` | 2 (Claude 2) | one owner reviews the PRs; human review of agent code got slower (+3.5x latency) with fewer inline comments (-22%) as workload grew (Yu et al., arXiv:2606.22721, abstract). Raise only with P3 review-time data |
@@ -680,6 +680,8 @@ These are initial values, not measurements. The pilot measures of P3 (turns and 
 | `max_unreviewed` | 3 | one full parallel batch (`max_parallel`) and one more run awaiting the owner; the scheduler stops there so unreviewed work does not pile up (the review-latency finding under `max_parallel`) |
 | `max_auto_runs_per_day` | 6 | the author's estimate of what one owner can review in a day; bounds what a wrongly marked ready task can cost |
 | `stall_seconds` | 300 | the time an agent may write nothing before the page flags its stage as possibly stuck; the author's estimate (a model thinking or a long tool call is quiet too), it only changes what is shown |
+
+**The run caps of `deliver` (SWYD-121).** Measured 2026-12-31 on the stage records of one install: the 27 runs with a `defect_review` stage since 2026-12-27, all before the second review round. The stage turns of a run added up to 182 on average, to more than 300 in 3 runs, and to 408, 319 and 314 in those three; two runs ended `capped` on the run's turn cap (at 408 and 314). The turns a stage records go well past its turn cap (`author`: 77 on average, 213 at most, cap 50), so the sum of the stage caps does not bound a run's turns. The run's turn cap is therefore the largest run seen (408) plus one more round at the most turns seen for `defect_review` (42), `fix` (123) and `final_check` (31): 604, set as 600. The time cap stays the sum of the stage caps and one answer stage: the longest run, without the one on the suspended machine, had about 1100 s of stage time.
 
 ## 15. Not verified
 
