@@ -25,18 +25,29 @@ from test_switchyard_web import write_exe  # noqa: E402
 TOKEN = "not-for-a-command-line"
 
 # A fake `claude`: `--bg`, `agents --json --all` and `stop`. The paths are written into it, since the start runs it with the allow-listed
-# environment. A file `refuse` beside it makes a start fail with its text.
+# environment. Files beside it make it fail: `refuse` (a start fails with its text), `hang` (a start makes the session and does not
+# answer), `slow` (a start takes a second), `agents-fail` (that many listings fail once a session exists), `unlisted` (the listing is
+# empty) and `stop-fails`.
 FAKE_CLAUDE = """
-    import json, os, sys
+    import json, os, sys, time
     HERE = {here!r}
     state = os.path.join(HERE, "sessions.json")
     sessions = json.load(open(state)) if os.path.exists(state) else []
     args = sys.argv[1:]
     with open(os.path.join(HERE, "calls"), "a") as f:
         f.write(json.dumps({{"args": args, "cwd": os.getcwd(), "env": sorted(os.environ)}}) + "\\n")
+    flag = lambda name: os.path.exists(os.path.join(HERE, name))
     if args[0] == "agents":
-        print(json.dumps(sessions))
+        left = os.path.join(HERE, "agents-fail")
+        if sessions and flag("agents-fail") and int(open(left).read()):
+            n = int(open(left).read())
+            with open(left, "w") as f:
+                f.write(str(n - 1))
+            sys.exit(1)
+        print(json.dumps([] if flag("unlisted") else sessions))
     elif args[0] == "stop":
+        if flag("stop-fails"):
+            sys.exit(1)
         for s in sessions:
             if s["id"] == args[1]:
                 s.pop("status", None)
@@ -46,9 +57,15 @@ FAKE_CLAUDE = """
         if os.path.exists(refuse):
             sys.stderr.write(open(refuse).read())
             sys.exit(1)
+        if flag("slow"):
+            time.sleep(1)
         new = "%08x" % (len(sessions) + 1)
         sessions.append({{"id": new, "sessionId": "session-" + new, "kind": "background", "cwd": os.getcwd(),
                           "name": args[args.index("--name") + 1], "state": "done", "status": "idle", "startedAt": 1}})
+        if flag("hang"):
+            with open(state, "w") as f:
+                json.dump(sessions, f)
+            time.sleep(60)
         print("backgrounded " + new)
     with open(state, "w") as f:
         json.dump(sessions, f)
@@ -284,6 +301,138 @@ class Routes(Fixture):
         self.assertIn("ceiling", out["error"])
         self.logged("assistant not started")
         self.assertEqual(self.calls("agents") and self.calls("--bg"), [])
+
+    def flag(self, name, text=""):
+        with open(os.path.join(self.fake, name), "w") as f:
+            f.write(text)
+
+    def sessions(self):
+        with open(os.path.join(self.fake, "sessions.json")) as f:
+            return json.load(f)
+
+    def records(self):
+        return assistant.read(self.state_dir)
+
+    def quick(self, **values):
+        for name, value in dict({"LIST_WAIT_S": 0}, **values).items():
+            patched = mock.patch.object(assistant, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def test_a_listing_that_fails_after_the_start_is_tried_again(self):
+        self.serve()
+        self.quick()
+        self.flag("agents-fail", "2")
+        status, own = self.start()
+        self.assertEqual((status, [a.id for a in self.records()]), (200, [own["id"]]))
+        self.logged("listing 1 of 5 after its start failed")
+
+    def test_a_started_session_that_is_never_listed_is_named_and_no_second_one_is_started(self):
+        self.serve()
+        self.quick()
+        for flag, text in (("unlisted", ""), ("agents-fail", str(assistant.LIST_TRIES))):
+            with self.subTest(flag=flag):
+                self.flag(flag, text)
+                status, out = self.start()
+                self.assertEqual(status, 502)
+                for words in ("a session may have been started", "stop it by hand", self.repo_real, "backgrounded"):
+                    self.assertIn(words, out["error"])
+                self.assertEqual(self.records(), [])
+                self.logged("assistant not started")
+                os.remove(os.path.join(self.fake, flag))
+                status, out = self.start()
+                self.assertEqual(status, 502)
+                self.assertIn(f"claude stop {self.sessions()[0]['id']}", out["error"])
+                self.assertEqual(len(self.calls("--bg")), 1)
+            os.remove(os.path.join(self.fake, "sessions.json"))
+            os.remove(os.path.join(self.fake, "calls"))
+
+    def test_a_start_that_does_not_answer_stops_the_session_it_made(self):
+        self.serve()
+        self.quick(START_TIMEOUT_S=5)
+        self.flag("hang")
+        status, out = self.start()
+        self.assertEqual(status, 502)
+        self.assertIn("no answer in 5 s", out["error"])
+        self.assertIn("has been stopped", out["error"])
+        self.assertEqual([c["args"] for c in self.calls("stop")], [["stop", self.sessions()[0]["id"]]])
+        self.assertEqual(self.records(), [])
+
+    def test_a_session_that_cannot_be_recorded_is_stopped(self):
+        self.serve()
+        with mock.patch.object(assistant, "write", side_effect=OSError("disk full")):
+            status, out = self.start()
+        self.assertEqual(status, 502)
+        self.assertIn("disk full", out["error"])
+        self.assertIn("has been stopped", out["error"])
+        self.assertEqual([c["args"] for c in self.calls("stop")], [["stop", self.sessions()[0]["id"]]])
+        self.logged("which its failed start had made")
+
+    def test_a_session_that_can_be_neither_recorded_nor_stopped_is_named(self):
+        self.serve()
+        self.flag("stop-fails")
+        with mock.patch.object(assistant, "write", side_effect=OSError("disk full")):
+            status, out = self.start()
+        self.assertEqual(status, 502)
+        self.assertIn(f"stop it by hand with `claude stop {self.sessions()[0]['id']}`", out["error"])
+        self.logged("of a failed start was not stopped")
+
+    def test_two_starts_at_the_same_moment_make_one_session(self):
+        self.serve()
+        self.flag("slow")
+        answers = []
+        threads = [threading.Thread(target=lambda: answers.append(self.start()), daemon=True) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(sorted((status, out["already"]) for status, out in answers), [(200, False), (200, True)])
+        self.assertEqual(len(self.calls("--bg")), 1)
+
+    def test_a_start_and_a_stop_wait_for_the_lock_a_second_process_would_hold(self):
+        command = self.raw["agents"]["claude"]["command"]
+        for act in (lambda: assistant.start(command, self.state_dir, self.path, "haiku"),
+                    lambda: assistant.stop(command, self.state_dir, "00000001")):
+            with open(os.path.join(self.state_dir, assistant.LOCK_FILE), "a") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                thread = threading.Thread(target=act, daemon=True)
+                thread.start()
+                thread.join(0.5)
+                self.assertTrue(thread.is_alive())
+                fcntl.flock(other, fcntl.LOCK_UN)
+            thread.join(30)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual((len(self.calls("--bg")), len(self.calls("stop")), self.records()), (1, 1, []))
+
+    def test_a_damaged_record_is_an_error_on_list_start_and_stop(self):
+        self.serve()
+        path = os.path.join(self.state_dir, assistant.FILE)
+        with open(path, "w") as f:
+            f.write("not json")
+        for method, url, body in (("GET", "/api/assistants", None), ("POST", "/api/assistants", {"project": "ex"}),
+                                  ("POST", "/api/assistants/00000001/stop", None)):
+            with self.subTest(route=f"{method} {url}"):
+                self.lines.clear()
+                status, out = self.call(method, url, body)
+                self.assertEqual(status, 500)
+                self.assertIn(f"cannot read {path}", out["error"])
+                self.logged("cannot read")
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "calls")))
+
+    def test_a_changed_repository_stops_the_old_session_and_starts_one_in_the_new(self):
+        command = self.raw["agents"]["claude"]["command"]
+        other = os.path.realpath(os.path.join(self.dir, "other-repo"))
+        os.makedirs(other)
+        start = lambda repo, **kw: assistant.start(command, self.state_dir, self.path, "haiku", "ex", repo, **kw)[0]
+        old = start(self.repo_real)
+        with self.assertRaisesRegex(assistant.StartError, "over the ceiling"):
+            start(other, refusal=lambda: "over the ceiling")
+        self.assertEqual((self.calls("stop"), self.records()), ([], [old]))
+        self.assertEqual(self.sessions()[0]["status"], "idle")
+        new = start(other)
+        self.assertEqual([c["args"] for c in self.calls("stop")], [["stop", old.id]])
+        self.assertEqual((new.cwd, self.records()), (other, [new]))
+        self.logged("which ran in another directory")
 
     def test_an_untrusted_folder_is_named(self):
         self.serve()

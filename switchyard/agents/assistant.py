@@ -217,6 +217,10 @@ def start(claude_command, state_dir, config_path, model, project=None, repo=None
         if old and session and session.status is not None:
             if old.cwd == cwd:
                 return old, None
+        stray = unrecorded(sessions, recorded, session_name(project), cwd)
+        if stray:                               # left by a start that failed: another beside it would be a second one
+            raise StartError(f"a session named {session_name(project)} that Switchyard has not recorded runs in {cwd}: stop it by "
+                             f"hand with `claude stop {stray.id}`, then start the assistant again")
         why = refusal()
         if why:
             raise StartError(why)
@@ -224,23 +228,32 @@ def start(claude_command, state_dir, config_path, model, project=None, repo=None
             claude.stop_session(old.id, claude_command)
             LOG.info(f"assistant {old.name}: stopped session {old.id}, which ran in another directory")
         launch = build(claude_command, state_dir, config_path, model, project, repo)
-        output = run(launch)
-        session = started(claude_command, launch, {s.id for s in sessions}, output)
+        before = {s.id for s in sessions}
+        try:
+            output = run(launch)
+        except subprocess.TimeoutExpired:       # the session may have been made before `claude` stopped answering
+            raise StartError(f"cannot start claude: no answer in {START_TIMEOUT_S} s. "
+                             f"{abandon_unanswered(claude_command, launch, before)}") from None
+        session = started(claude_command, launch, before, output)
         assert session.id is not None          # `started` returns a session with an id only
         assistant = Assistant(project=project, id=session.id, session_id=session.session_id, name=launch.name, cwd=launch.cwd,
                               started_at=time.time())
-        write(state_dir, [*(a for a in recorded if a.project != project), assistant])
+        try:
+            write(state_dir, [*(a for a in recorded if a.project != project), assistant])
+        except (OSError, credentials.CredentialsError) as err:     # unrecorded, it could not be stopped from the page
+            raise StartError(f"cannot record the assistant: {type(err).__name__}: {err}. "
+                             f"{abandon(claude_command, session.id, launch.name)}") from None
     return assistant, launch
 
 
 def run(launch):
     """Run the start command and return what it printed, without terminal escapes. The environment is the allow-list the stages
-    and the terminal run with (S§7.2): no tracker secret reaches the session."""
+    and the terminal run with (S§7.2): no tracker secret reaches the session. Raises TimeoutExpired when it does not answer."""
     try:
         proc = subprocess.run(list(launch.argv), cwd=launch.cwd, env=term.pty_env(), capture_output=True, text=True,
                               errors="replace", timeout=START_TIMEOUT_S, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as err:
-        raise StartError(f"cannot start claude: {type(err).__name__}: {getattr(err, 'strerror', None) or 'no answer in time'}") from None
+    except OSError as err:
+        raise StartError(f"cannot start claude: {type(err).__name__}: {err.strerror}") from None
     output = claude.strip_terminal(f"{proc.stdout}\n{proc.stderr}").strip()[-1000:]
     if proc.returncode != 0:
         if "trust" in output.lower():
@@ -250,18 +263,55 @@ def run(launch):
 
 
 def started(claude_command, launch, before, output):
-    """The session the start made: a background session that was not listed before, with our name and directory."""
+    """The session the start made: a background session that was not listed before, with our name and directory. A listing that
+    fails is one of the tries."""
+    failed = None
     for attempt in range(LIST_TRIES):
         if attempt:
             time.sleep(LIST_WAIT_S)
-        found = [s for s in claude.hand_sessions(claude_command) if s.kind == "background" and s.id and s.id not in before
+        try:
+            sessions = claude.hand_sessions(claude_command)
+        except claude.ClaudeError as err:
+            LOG.warn(f"assistant {launch.name}: listing {attempt + 1} of {LIST_TRIES} after its start failed: {err}")
+            failed = err
+            continue
+        found = [s for s in sessions if s.kind == "background" and s.id and s.id not in before
                  and s.name == launch.name and os.path.realpath(s.cwd) == launch.cwd]
         if len(found) > 1:
             found = [s for s in found if s.id in output]
         if len(found) == 1:
             return found[0]
-    raise StartError(f"claude reported a start, but `claude agents` lists no one new session named {launch.name}: look for it "
-                     f"there and stop it by hand. Claude Code said: {output}")
+    why = f" The last failed listing: {failed}." if failed else ""
+    raise StartError(f"a session may have been started, but `claude agents` lists no one new session named {launch.name} in "
+                     f"{launch.cwd}: look for it there and stop it by hand.{why} Claude Code said: {output or 'nothing'}")
+
+
+def unrecorded(sessions, recorded, name, cwd):
+    """A running background session with this name and directory that is in no record, or None."""
+    ids = {a.id for a in recorded}
+    return next((s for s in sessions if s.kind == "background" and s.id and s.id not in ids and s.status is not None
+                 and s.name == name and os.path.realpath(s.cwd) == cwd), None)
+
+
+def abandon(claude_command, session_id, name):
+    """Stop the session that a failed start made. Returns what the owner is told of it."""
+    try:
+        claude.stop_session(session_id, claude_command)
+    except claude.ClaudeError as err:
+        LOG.error(f"assistant {name}: session {session_id} of a failed start was not stopped: {err}")
+        return f"Session {session_id} was started and could not be stopped: stop it by hand with `claude stop {session_id}` ({err})."
+    LOG.info(f"assistant {name}: stopped session {session_id}, which its failed start had made")
+    return f"Session {session_id}, which was started, has been stopped."
+
+
+def abandon_unanswered(claude_command, launch, before):
+    """After a start that did not answer: stop the session it made, if one can be found. Returns what the owner is told."""
+    try:
+        session = started(claude_command, launch, before, "")
+    except StartError as err:
+        return str(err)
+    assert session.id is not None
+    return abandon(claude_command, session.id, launch.name)
 
 
 def stop(claude_command, state_dir, session):

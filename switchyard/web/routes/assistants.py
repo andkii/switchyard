@@ -52,11 +52,11 @@ class AssistantRoutes(RouteBase):
             return refused(*problem)
         if not isinstance(body, dict) or "project" not in body or not isinstance(body["project"], (str, type(None))):
             return refused(400, "body must be {project}, a project's id or null")
-        project = None
-        if body["project"] is not None:
-            project = next((p for p in config.projects if p.id == body["project"]), None)
+        project, wanted = None, body["project"]
+        if wanted is not None:
+            project = next((p for p in config.projects if p.id == wanted), None)
             if project is None:
-                return refused(404, f"no project {self.plain(body['project'], self.MAX_FIELD)!r}")
+                return refused(404, f"no project {self.plain(wanted, self.MAX_FIELD)!r}")
         over = []                     # the usage gate's refusal, which answers 429
 
         def usage():

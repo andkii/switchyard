@@ -90,7 +90,7 @@ def load_static():
     return out
 
 
-class Handler(AssistantRoutes, EventRoutes,GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(AssistantRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""

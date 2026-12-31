@@ -72,6 +72,8 @@ What this costs: it cannot run tests, `git` or `gh` itself. Code changes are tas
 
 ### 3.4 Folders
 
+Section 8 changes this: Switchyard's install and `sys.prefix` (`switchyard_install`) are no longer in `REFUSED_FOLDERS`, and there are no write deny rules. The list and the block below are of 2026-12-28.
+
 The owner grants folders on the page (page only): `GET` and `POST /api/grants` `{path}`, `POST /api/grants/remove` `{path}`. The grants are stored in `<state_dir>/grants.json` (mode 0600); a change to them, and the writing of the session's files, hold a file lock on `grants.json.lock`, so a second `serve` waits too. Symbolic links and `..` are resolved first. Switchyard refuses a path that is not an existing directory, the home directory itself, and a folder that is, contains, or lies inside one in `REFUSED_FOLDERS`; `config_dir` is both the directory of the config's path and that of the file a link there points to, and `switchyard_install` is the `switchyard/` package directory and the server's Python environment (`sys.prefix`). A `config_dir` that holds the home directory is left out, or nothing could be granted. The login folders that `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` move are refused too. It also refuses a folder with `*`, `?`, `[`, `]`, `\`, `(`, `)` or an unprintable character in its path (parentheses until it is shown how a rule with them is read): the path goes into the deny rules, which are gitignore patterns, and the permission documentation gives no way to escape these there. When the session is started each grant is checked again; one that is gone, or now leads elsewhere, is left out and reported. Claude Code must already trust the folder; if not, the page says to run `claude` there once. Switchyard never sets that trust. The deny rules of `--settings` keep `Read` from the files in `SECRET_FILES`, at any depth, as `Read(//<folder>/**/<name>)`. The documentation calls the effect of a `Read` rule on `Grep` and `Glob` best-effort (<https://code.claude.com/docs/en/permissions>); probed on 2.1.358 (3.2), neither found a denied file, so both stay. A secret kept in a file with another name is readable: grant folders with that in mind.
 
 ```python
@@ -180,7 +182,7 @@ The assistant creates, orchestrates and follows work through Switchyard. It edit
 
 | Assistant | Working directory | Reads | For |
 |---|---|---|---|
-| a project's | the project's repository | that repository and the folders granted to it | managing that project |
+| a project's | the project's repository | that repository and every granted folder (a grant names no project) | managing that project |
 | general | `<state_dir>/assistant` | the granted folders | setup and questions across projects |
 
 Each is started when the owner opens it, not before. Claude Code must trust the working directory; Switchyard never sets trust. The deny rules that keep `Read` from `SECRET_FILES` hold in the repository too. Since nothing is written, `REFUSED_FOLDERS` keeps the folders that hold logins and tokens (the state and config directories and the home folders of 3.4); Switchyard's install and `sys.prefix` leave the list, so Switchyard's own repository can have an assistant. The same rule holds for the working directory: a project whose repository is, contains, or lies inside a refused folder gets no assistant, and the page says why. The write deny rules of A1a go.
@@ -197,6 +199,8 @@ class Assistant:
     cwd: str               # resolved
     started_at: float
 ```
+
+A start that fails leaves no session running where Switchyard can tell which one it made: a listing that fails is tried again; a session that cannot be recorded, or was made by a `claude` that did not answer, is stopped. Where it cannot be found or stopped the answer says to stop it by hand, and while a running session with that name and directory is in no record no other is started.
 
 A recorded session is **running** while the listing gives it a `status` (its process lives). A second start returns a running one, also above the usage ceiling; one that is not running is replaced by a new session. A running one whose project now has another repository is stopped and a new one started. Stop takes only a recorded id; a session no longer listed is only forgotten. A refusal for trust names the folders that Claude Code's message names, or all folders of the start when it names none of them.
 
