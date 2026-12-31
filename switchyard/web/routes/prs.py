@@ -22,6 +22,19 @@ ENTRY_COST = 100            # what an entry counts for besides its text, so that
 FIRST_SHOWN = {"failing": 0, "pending": 1, "passing": 2}
 
 
+def latest_checks(rollup):
+    """The rollup without the entries a later one replaced: a re-run job keeps its run, so it is told from the old attempt by when it
+    started. Two runs of one name stay both (`gh pr checks` also keys on the event, which `--json` does not give), so that a failing
+    one is never hidden behind another run's success."""
+    latest = {}
+    for entry in sorted(rollup, key=lambda e: e.get("startedAt") or ""):
+        url = entry.get("detailsUrl") or ""
+        key = ("status", entry["context"]) if entry.get("context") else (
+            "check", entry.get("name"), entry.get("workflowName"), url.partition("/job/")[0])
+        latest[key] = entry
+    return list(latest.values())
+
+
 def check_list(rollup):
     """(checks, cut): the entries of a statusCheckRollup, failing first, so that a cut keeps them."""
     entries = sorted(githost.check_entries(rollup), key=lambda e: FIRST_SHOWN[e["state"]])
@@ -73,7 +86,7 @@ class PullRequestRoutes(RouteBase):
 
     def read_pr_checks(self, repo, number, command):
         view = githost.pr_view(repo, number, command=command, fields="url,state,headRefOid,statusCheckRollup", timeout=READ_SECONDS)
-        rollup = view.get("statusCheckRollup") or []
+        rollup = latest_checks(view.get("statusCheckRollup") or [])
         checks, cut = check_list(rollup)
         return {"url": view.get("url"), "state": view.get("state"), "head": view.get("headRefOid"),
                 "summary": githost.checks_summary(rollup), "total": len(rollup), "checks": checks, "cut": cut}
@@ -84,9 +97,16 @@ class PullRequestRoutes(RouteBase):
         line_comments = githost.pr_line_comments(repo, view.get("url"), command=command, timeout=deadline - time.monotonic())
         lists = {"reviews": [entry_of(r, "submittedAt", state=r.get("state") or "") for r in view.get("reviews") or []],
                  "comments": [entry_of(c, "createdAt") for c in view.get("comments") or []],
-                 "line_comments": [entry_of(c, "created_at", path=c.get("path") or "", line=c.get("line") or c.get("original_line"))
+                 "line_comments": [entry_of(c, "created_at", path=c.get("path") or "", line=c.get("line") or c.get("original_line"),
+                                            outdated=not c.get("line"))       # then `line` is of an earlier diff
                                    for c in line_comments]}
+        # What was hidden on the host (as spam, say) is not passed on. The REST list of line comments does not say what is hidden.
+        hidden = 0
+        for name, items in (("reviews", view.get("reviews")), ("comments", view.get("comments"))):
+            kept = [entry for entry, item in zip(lists[name], items or []) if not item.get("isMinimized")]
+            hidden += len(lists[name]) - len(kept)
+            lists[name] = kept
         shown = {name: newest(entries) for name, entries in lists.items()}
         return {"url": view.get("url"), "state": view.get("state"), "review_decision": view.get("reviewDecision") or "",
                 "total": {name: len(entries) for name, entries in lists.items()},
-                **{name: kept for name, (kept, _) in shown.items()}, "cut": any(cut for _, cut in shown.values())}
+                **{name: kept for name, (kept, _) in shown.items()}, "cut": bool(hidden) or any(cut for _, cut in shown.values())}

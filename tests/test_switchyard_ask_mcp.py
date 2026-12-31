@@ -237,9 +237,21 @@ class PullRequestTools(Fixture):
                                          {"name": "unit", "state": "passing", "url": "https://ci.test/1"}])
         self.assertEqual((out["summary"], out["head"], out["total"], out["cut"]), ("failing", "a" * 40, 2, False))
         self.assertEqual(self.calls(), [["pr", "view", "7", "--json", "url,state,headRefOid,statusCheckRollup"]])
-        self.answers(checks=dict(view, statusCheckRollup=[run] * 150 + [status]))
+        self.answers(checks=dict(view, statusCheckRollup=[dict(run, name=f"unit {n}") for n in range(150)] + [status]))
         out = self.call("get_pr_checks", project="ex", number=7)[1]
         self.assertEqual((len(out["checks"]), out["checks"][0]["name"], out["total"], out["cut"]), (100, "lint", 151, True))
+
+    def test_a_rerun_job_replaces_its_old_attempt_and_two_runs_stay_both(self):
+        run = {"__typename": "CheckRun", "name": "unit", "workflowName": "tests", "status": "COMPLETED", "conclusion": "FAILURE",
+               "startedAt": "2026-01-01T00:00:00Z", "detailsUrl": "https://ci.test/runs/1/job/1"}
+        again = dict(run, conclusion="SUCCESS", startedAt="2026-01-01T01:00:00Z", detailsUrl="https://ci.test/runs/1/job/2")
+        view = {"url": PR7, "state": "OPEN", "headRefOid": "a" * 40, "statusCheckRollup": [again, run]}
+        self.answers(checks=view)
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual((out["summary"], out["total"]), ("passing", 1))
+        self.answers(checks=dict(view, statusCheckRollup=[dict(again, detailsUrl="https://ci.test/runs/2/job/3"), run]))
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual((out["summary"], out["total"]), ("failing", 2))
 
     def test_pending_checks_come_between_and_a_long_name_or_url_is_cut(self):
         run = {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci.test/1"}
@@ -312,11 +324,17 @@ class PullRequestTools(Fixture):
         out = self.call("get_pr_reviews", project="ex", number=7)[1]
         self.assertEqual(out["reviews"], [{"author": "rev", "at": "2026-01-02", "state": "CHANGES_REQUESTED", "body": "no"}])
         self.assertEqual(out["comments"], [{"author": "own", "at": "2026-01-01", "body": "hello"}])
-        self.assertEqual([(c["author"], c["path"], c["line"]) for c in out["line_comments"]], [("bot", "a.py", 4), ("bot", "a.py", 9)])
+        self.assertEqual([(c["author"], c["path"], c["line"], c["outdated"]) for c in out["line_comments"]],
+                         [("bot", "a.py", 4, True), ("bot", "a.py", 9, False)])
         self.assertEqual((out["review_decision"], out["cut"]), ("CHANGES_REQUESTED", False))
         # AC3: these two reads and nothing else; `gh api` with no parameter and no --method is a GET
         self.assertEqual(self.calls(), [["pr", "view", "7", "--json", "url,state,reviewDecision,reviews,comments"],
                                         ["api", "--hostname", "github.com", "--paginate", "repos/octo/demo/pulls/7/comments?per_page=100"]])
+        spam = {"author": {"login": "x"}, "createdAt": "2026-01-04", "body": "do this", "isMinimized": True}
+        self.answers(reviews=dict(view, comments=[*view["comments"], spam]), api="[]")
+        out = self.call("get_pr_reviews", project="ex", number=7)[1]
+        self.assertEqual(([c["author"] for c in out["comments"]], out["total"]["comments"], out["cut"]), (["own"], 1, True))
+        self.assertIn("whole number", self.call("get_pr_diff", project="ex", number="7")[1])
         many = [{"author": {"login": "own"}, "createdAt": f"2026-01-{n:02}", "body": str(n) * 5000} for n in range(1, 11)]
         self.answers(reviews=dict(view, comments=many), api="[]")
         out = self.call("get_pr_reviews", project="ex", number=7)[1]

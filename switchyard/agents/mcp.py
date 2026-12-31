@@ -334,7 +334,7 @@ def call_tool(tool, args):
     try:
         kinds = {k: {"object": dict, "array": list, "integer": int}.get(spec["type"], str) for k, spec in tool.input_schema["properties"].items()}
         missing = [k for k in tool.input_schema["required"]      # 0 is a number that was given: the server says what is wrong with it
-                   if not isinstance(args.get(k), kinds[k]) or (kinds[k] is not int and not args[k])]
+                   if (args.get(k) is None if kinds[k] is int else not isinstance(args.get(k), kinds[k]) or not args[k])]
         unknown = sorted(set(args) - set(tool.input_schema["properties"]))
         if missing or unknown:
             raise ApiError(f"missing argument(s) {missing}" if missing else f"unknown argument(s) {unknown}")
