@@ -1,6 +1,6 @@
 # <img src="docs/assets/logo.png" alt="" height="80" align="absbottom"> Switchyard
 
-**Hand a task to coding agents and get back a reviewed pull request, on your own machine, with every step in view.**
+**Orchestrate coding agents across your projects: from a tracker task through investigation, design, implementation and cold review to a pull request, attended or unattended, from one dashboard on your own machine.**
 
 Switchyard is a local orchestrator and manager with a dashboard on top: it does not only show the work, it starts it, steers it and gates it. Your tracker keeps the tasks; Switchyard connects them to the agents (Claude Code today, Codex next) and to git and your pull requests, so a piece of work can be investigated, designed, planned, implemented, reviewed and handed to you for merging without you leaving one page, and so you can see, at every step, what is happening, what it cost and what is waiting for you.
 
@@ -14,7 +14,7 @@ Coding agents are good at a step of the work and bad at owning all of it. The re
 
 Three rules shape everything:
 
-- **Approve once, and the work runs.** Switchyard gives the agent its own worktree, has fresh agents review the result, pushes the branch, opens the pull request and keeps your tracker up to date. With unattended running on, approved tasks start by themselves.
+- **Approve once, and the work runs.** Switchyard gives the agent its own worktree, has fresh agents review the result, pushes the branch, opens the pull request and keeps your tracker up to date. With unattended running on, approved tasks start by themselves, and per-project settings, off by default, can also approve tasks and mark merged ones done.
 - **Everything is observable.** Every run, stage, model, plugin set, usage reading, decision and refusal is recorded and shown on the page. If an agent did it, you can see when, with what, and what it said.
 - **The tracker stays the source of truth.** Switchyard does not replace it. It reads tasks, writes back state, comments and approvals, and creates follow-up tasks you approved.
 
@@ -24,7 +24,7 @@ Where each part of an engineering lifecycle stands. ✅ built is in the reposito
 
 | Stage | What Switchyard does | State |
 |---|---|---|
-| 📥 Intake | Reads your tracker's tasks and states; you approve a task from the page, and the approval is mirrored to the tracker | ✅ built |
+| 📥 Intake | Reads your tracker's tasks and states; you approve a task from the page, or a project setting approves trusted ones, and the approval is mirrored to the tracker | ✅ built |
 | 🔎 Investigate | A read-only agent studies a question or a defect and reports; audits and research spikes are investigations | ✅ built |
 | ➕ Follow-up | An investigation proposes follow-up work (a fix, a design, a deeper investigation); you edit, approve or dismiss each proposal on the page; approving creates the task under the original one | ✅ built |
 | 📝 Design | An agent writes a design as a pull request; cold reviewers score it; you approve, request changes or send it back; approval records the exact version you approved | ✅ built |
@@ -47,6 +47,7 @@ Deployment, monitoring and what sits between them are the direction of the proje
 - **Runs.** Start an agent on an approved task from the page. It works in its own worktree on its own branch, inside a guard (tool allow-lists, deny rules, and a self-test that proves the guard blocks a push, a merge and a config change before any run is allowed). Switchyard then pushes the branch, opens the pull request and posts a summary comment.
 - **Cold review.** Reviews are separate agent sessions with read-only tools and no memory of the author's reasoning.
 - **Designs.** For a kind of work with a design phase, Start design writes a design document and a plan as a draft pull request, scored by cold reviewers; you request changes, approve (the plan is shown first), or stop. Approval makes one child task per plan entry, which you run from the design page once the design is merged; a child that finds the design wrong sends the workflow to rework.
+- **Automation you switch on per project**, off by default: approve trusted tasks that have acceptance criteria, and mark a task done once its pull request is merged. Merging is still yours.
 - **Approval and proposals** from the page, mirrored to the tracker, with finished runs waiting in Needs you until you mark them reviewed.
 - **Per-kind settings**: model, effort and plugins for each kind of work, shown per stage in the run detail.
 - **Settings and credentials from the page**, including a guarded-change confirmation for anything that affects what agents may do.
@@ -60,7 +61,7 @@ In the order planned:
 
 1. ✅ Unattended dispatch and pilot measures (scheduler, pause, limits, a "Mark done" button that is yours alone, unless you turn a project's `auto_done` setting on).
 2. 🚧 The design phase with owner review, then child tasks and the flow view: the full path from an idea to reviewed pull requests. The design phase, children, rework and the ready state are built; the flow view is next.
-3. Automation you choose per project: approve, merge and close tasks without a click ([`automation.md`](docs/designs/automation.md)).
+3. 🚧 Automation you choose per project ([`automation.md`](docs/designs/automation.md)): approving and closing tasks without a click are built; merging is next.
 4. An assistant in the dashboard that sets up projects and drives Switchyard for you ([`assistant.md`](docs/designs/assistant.md)).
 5. Chains: approved-by-policy follow-up work for investigations and designs, with depth and usage limits.
 6. Codex as a stage agent next to Claude.
