@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {OTHER} from "./constants.js";
 import {ago, el, empty, lamp, row} from "./dom.js";
 import {now, show, state} from "./state.js";
-import {closeTerminal, openTerminal} from "./windows.js";
+import {closeTerminal, openTerminal, stopsWith} from "./windows.js";
 
 const NAME = "switchyard-assistant";      // every assistant's session name starts with it (agents/assistant.py)
 
@@ -11,7 +11,7 @@ let list = [];                  // GET /api/assistants, as last read
 let listError = "";             // why the last read failed
 let asked = 0;                  // the number of the newest read: an older one that answers late changes nothing
 let seen;                       // what the state last said of the assistants' sessions: a change is a reason to read the list again
-let refusal = "";               // why the last start or stop did not happen, in the server's words
+const refusals = new Map();     // project -> why its last start or stop did not happen, in the server's words
 const starting = new Set();     // the projects (null: the general one) whose start is out
 const stopping = new Map();     // session id -> the stop that is out, so that a second press sends nothing
 const leftOut = new Map();      // session id -> the granted folders its start left out, with why
@@ -32,13 +32,19 @@ async function refresh() {
   draw();
 }
 
-const terminal = a => openTerminal({session_id: a.session_id, id: a.id, name: a.name}, () => stop(a));
+const terminal = a => openTerminal({session_id: a.session_id, id: a.id, name: a.name});
+
+// An assistant's window, also one opened from the Sessions panel, stops it as its row does.
+stopsWith(s => {
+  const found = list.find(a => a.id === s.id);
+  return found ? () => stop(found) : null;
+});
 
 // Starts the project's assistant, or gets the running one, and shows its terminal.
 async function open(project) {
   if (starting.has(project)) return;
   starting.add(project);
-  refusal = "";
+  refusals.delete(project);
   draw();
   try {
     const out = await api("/api/assistants", "POST", {project});
@@ -47,7 +53,7 @@ async function open(project) {
     terminal(out);
     refresh();
   } catch (err) {
-    refusal = `${title(project)} not started: ${err.message}`;
+    refusals.set(project, `${title(project)} not started: ${err.message}`);
   } finally {
     starting.delete(project);
     draw();
@@ -58,14 +64,15 @@ async function open(project) {
 function stop(a) {
   let out = stopping.get(a.id);
   if (out) return out;
-  refusal = "";
+  refusals.delete(a.project);
   out = api(`/api/assistants/${encodeURIComponent(a.id)}/stop`, "POST").then(() => {
     list = list.filter(x => x.id !== a.id);
     leftOut.delete(a.id);
     closeTerminal(a.session_id);
     refresh();
   }, err => {
-    refusal = `${title(a.project)} not stopped: ${err.message}`;
+    refusals.set(a.project, `${title(a.project)} not stopped: ${err.message}`);
+    refresh();                  // it may be gone already: stopped or replaced from another tab
     throw err;
   }).finally(() => { stopping.delete(a.id); draw(); });
   stopping.set(a.id, out);
@@ -79,7 +86,8 @@ function assistantRow(a) {
   const text = !a.running ? "not running" : waiting ? a.waiting_for || a.state : a.status || "running";
   const out = stopping.has(a.id);
   const side = [el("span", null, text), ago(now() - a.started_at),
-                a.running ? el("button", {type: "button", onclick: () => terminal(a)}, "Open") : null,
+                // listed with no process may be a new one still waiting for its first prompt, so it can be opened
+                a.running || a.listed ? el("button", {type: "button", onclick: () => terminal(a)}, "Open") : null,
                 el("button", {type: "button", disabled: out, onclick: () => stop(a).catch(() => {})}, out ? "Stopping" : "Stop")];   // the failure is shown above the rows
   const folders = leftOut.get(a.id) || [];
   return [row(lamp(kind, label), title(a.project), side, "acts"),
@@ -95,7 +103,7 @@ function draw() {
   document.getElementById("n-assistants").textContent = String(shown.filter(a => a.running).length);
   document.getElementById("assistants").replaceChildren(...[
     el("div", {class: "assistant-open"}, "Open:", openButton(null), st.projects.filter(p => show(p.id)).map(p => openButton(p.id))),
-    refusal ? el("div", {class: "notice bad", role: "alert"}, refusal) : null,
+    ...[...refusals.values()].map(why => el("div", {class: "notice bad", role: "alert"}, why)),
     listError ? el("div", {class: "notice bad"}, "The assistants could not be listed: " + listError + " ",
                    el("button", {type: "button", onclick: refresh}, "Retry")) : null,
     ...(shown.length ? shown.flatMap(assistantRow) : [empty("No assistant is running.")]),

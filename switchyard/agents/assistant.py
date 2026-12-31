@@ -197,13 +197,14 @@ def session_of(assistant, sessions):
 
 
 def listing(state_dir, claude_command):
-    """Every recorded assistant with what `claude agents` says of it now. `running`: its process lives (it has a `status`)."""
+    """Every recorded assistant with what `claude agents` says of it now. `running`: its process lives (it has a `status`).
+    `listed`: `claude agents` has it at all, which is what the terminal needs to attach to it (`attachable`)."""
     recorded = read(state_dir)
     sessions = claude.hand_sessions(claude_command) if recorded else []
     out = []
     for assistant in recorded:
         session = session_of(assistant, sessions)
-        out.append(dict(asdict(assistant), running=session is not None and session.status is not None,
+        out.append(dict(asdict(assistant), running=session is not None and session.status is not None, listed=session is not None,
                         state=session and session.state, status=session and session.status, waiting_for=session and session.waiting_for))
     return out
 
@@ -234,9 +235,18 @@ def start(claude_command, state_dir, config_path, model, project=None, repo=None
         why = refusal()
         if why:
             raise StartError(why)
-        if old and session and session.status is not None:      # the project's repository changed: one assistant per project
-            claude.stop_session(old.id, claude_command)
-            LOG.info(f"assistant {old.name}: stopped session {old.id}, which ran in another directory")
+        if old and session:           # one assistant per project; still listed, so stopped before its record is replaced
+            why = "had no running process" if session.status is None else "ran in another directory"
+            try:
+                claude.stop_session(old.id, claude_command)
+            except claude.ClaudeError as err:
+                if session.status is not None:
+                    raise
+                # one with no process must not keep the project from a new one
+                LOG.warn(f"assistant {old.name}: session {old.id}, which {why}, was not stopped: {err}; stop it by hand with "
+                         f"`claude stop {old.id}`")
+            else:
+                LOG.info(f"assistant {old.name}: stopped session {old.id}, which {why}")
         launch = build(claude_command, state_dir, config_path, model, project, repo)
         before = {s.id for s in sessions}
         try:

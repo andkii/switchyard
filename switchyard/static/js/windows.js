@@ -115,14 +115,22 @@ export function closeTerminal(sessionId) {
   if (w) closeWindow(w);
 }
 
-// `stopSession` is what Stop session does; an assistant has its own (assistants.js).
-export function openTerminal(s, stopSession = () => api(`/api/sessions/${encodeURIComponent(s.id)}/stop`, "POST")) {
+// A session some other part of the page stops its own way (an assistant: assistants.js). Asked when Stop session is pressed,
+// so it holds however the window was opened.
+let ownStop = _s => null;
+export function stopsWith(find) { ownStop = find; }
+
+export function openTerminal(s) {
+  const old = windows.get(s.session_id);
+  if (old && !old.terminal) closeWindow(old);      // its transcript, opened while it had no process: the terminal takes its place
   const w = openWindow(s.session_id, s.name || s.id, "Detach leaves the session running.", "Detach");
   if (!w) return;
+  w.terminal = true;
   const stop = el("button", {type: "button", onclick: async () => {
     stop.disabled = true;
     try {
-      await stopSession();
+      const own = ownStop(s);
+      await (own ? own() : api(`/api/sessions/${encodeURIComponent(s.id)}/stop`, "POST"));
       closeWindow(w);
     } catch (err) {
       w.note.textContent = "Stop failed: " + err.message;

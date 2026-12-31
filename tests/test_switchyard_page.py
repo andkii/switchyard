@@ -1249,7 +1249,108 @@ class AssistantsOnThePage(unittest.TestCase):
             console.log(JSON.stringify([stopFailed, listFailed, sent.filter(([method]) => method === "GET").length]));
         """)
         self.assertEqual(out, [[["ex assistant not stopped: claude stop: exit 1"], None],
-                               "The assistants could not be listed: claude agents: exit 1 Retry", 2])
+                               "The assistants could not be listed: claude agents: exit 1 Retry", 3])
+
+    def test_a_listed_one_that_is_not_running_can_be_opened_and_an_unlisted_one_cannot(self):
+        out = self.run_page("""
+            const idle = {...own, running: false, state: "done", status: null, waiting_for: null};
+            answers["GET /api/assistants"] = [200, {assistants: [{...idle, listed: true},
+                                                                {...idle, project: null, id: "g1", session_id: "s-g1", listed: false}]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            const opens = all(box(), "button").filter(b => b.textContent === "Open").length;
+            press(box(), "Open");
+            console.log(JSON.stringify([opens, all(windows()[0], "iframe")[0].attrs.src]));
+        """)
+        self.assertEqual(out, [1, "/term/a1"])
+
+    def test_the_terminal_takes_the_place_of_the_transcript_the_sessions_panel_opened(self):
+        out = self.run_page(f'const {{openTranscript}} = await import("{os.path.abspath(os.path.join(JS, "transcript.js"))}");' + """
+            answers["GET /api/sessions/s-a1/transcript"] = [200, {messages: [], next: 0, truncated: false}];
+            answers["GET /api/assistants"] = [200, {assistants: [{...running, running: false, listed: true, status: null}]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            openTranscript({session_id: "s-a1", id: "a1", name: own.name});
+            await settle();
+            press(box(), "Open");
+            console.log(JSON.stringify([windows().length, all(windows()[0], "iframe").length]));
+        """)
+        self.assertEqual(out, [1, 1])
+
+    def test_a_window_the_sessions_panel_opened_stops_an_assistant_as_its_row_does_and_another_session_as_before(self):
+        out = self.run_page(f'const {{openTerminal}} = await import("{os.path.abspath(os.path.join(JS, "windows.js"))}");' + """
+            answers["GET /api/assistants"] = [200, {assistants: [running]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            openTerminal({session_id: "s-a1", id: "a1", name: own.name});
+            let answer;
+            answers["POST /api/assistants/a1/stop"] = new Promise(done => { answer = done; });
+            const inWindow = press(windows()[0], "Stop session");
+            const inRow = button(box(), "Stopping").attrs.disabled;
+            button(box(), "Stopping").on.click();
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            answer([200, {id: "a1", stopped: true}]);
+            await inWindow;
+            await settle();
+            const left = windows().length;
+            openTerminal({session_id: "s-h", id: "h1", name: "by hand"});
+            answers["POST /api/sessions/h1/stop"] = [200, {id: "h1", stopped: true}];
+            await press(windows()[0], "Stop session");
+            console.log(JSON.stringify([inRow, left, posts().map(p => p[1])]));
+        """)
+        self.assertEqual(out, ["", 0, ["/api/assistants/a1/stop", "/api/sessions/h1/stop"]])
+
+    def test_the_refusals_of_two_assistants_are_both_kept_until_each_is_tried_again(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            renderAssistants(state.snapshot);
+            let first, second;
+            answers["POST /api/assistants"] = new Promise(done => { first = done; });
+            const own_ = press(box(), "ex assistant");
+            answers["POST /api/assistants"] = new Promise(done => { second = done; });
+            const general = press(box(), "General assistant");
+            first([502, {error: "one"}]);
+            second([502, {error: "two"}]);
+            await Promise.all([own_, general]);
+            const both = alerts();
+            answers["POST /api/assistants"] = [502, {error: "three"}];
+            await press(box(), "General assistant");
+            console.log(JSON.stringify([both, alerts()]));
+        """)
+        own_refused = "ex assistant not started: one"
+        self.assertEqual(out, [[own_refused, "General assistant not started: two"], [own_refused, "General assistant not started: three"]])
+
+    def test_a_stop_of_one_that_is_gone_reads_the_list_again(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: [running]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            answers["POST /api/assistants/a1/stop"] = [404, {error: "Switchyard started no assistant with the session id 'a1'"}];
+            press(box(), "Stop");
+            await settle();
+            console.log(JSON.stringify([button(box(), "Stop") ?? null, alerts()]));
+        """)
+        self.assertEqual(out, [None, ["ex assistant not stopped: Switchyard started no assistant with the session id 'a1'"]])
+
+    def test_an_older_read_that_answers_late_changes_nothing(self):
+        out = self.run_page("""
+            const changed = status => { state.snapshot.hand_sessions = [{id: "a1", name: own.name, status}]; renderAssistants(state.snapshot); };
+            const seen = [];
+            for (const late of [[200, {assistants: [running]}], [502, {error: "old failure"}]]) {
+              let answer;
+              answers["GET /api/assistants"] = new Promise(done => { answer = done; });
+              changed("busy " + seen.length);
+              answers["GET /api/assistants"] = [200, {assistants: []}];
+              changed("idle " + seen.length);
+              await settle();
+              answer(late);
+              await settle();
+              seen.push([byId["n-assistants"].textContent, button(box(), "Stop") ?? null, alerts()]);
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(out, [["0", None, []], ["0", None, []]])
 
 
 class SchemaLabels(unittest.TestCase):

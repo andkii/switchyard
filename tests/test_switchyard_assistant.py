@@ -504,6 +504,53 @@ class Routes(Fixture):
         self.assertEqual(client.status, 404)                    # recorded, and `claude agents` lists it no longer
         client.close()
 
+    def test_the_terminal_refuses_with_a_line_when_it_cannot_be_told_whether_it_is_an_assistant(self):
+        self.serve()
+        _, own = self.start()
+
+        def refused():
+            self.lines.clear()
+            client = Client(self.port, f"/api/sessions/{own['id']}/term")
+            self.assertEqual(client.status, 404)
+            client.close()
+            self.logged("cannot tell whether it is an assistant")
+
+        self.flag("agents-fail", "100")
+        refused()
+        os.remove(os.path.join(self.fake, "agents-fail"))
+        with open(os.path.join(self.state_dir, assistant.FILE), "w") as f:
+            f.write("not json")
+        refused()
+
+    def without_status(self):
+        sessions = self.sessions()
+        for session in sessions:
+            session.pop("status", None)
+        with open(os.path.join(self.fake, "sessions.json"), "w") as f:
+            json.dump(sessions, f)
+
+    def test_a_listed_session_with_no_status_is_stopped_before_another_replaces_it(self):
+        self.serve()
+        _, own = self.start()
+        self.without_status()
+        _, listed = self.call("GET", "/api/assistants")
+        self.assertEqual([(a["running"], a["listed"]) for a in listed["assistants"]], [(False, True)])
+        status, new = self.start()
+        self.assertEqual((status, new["already"]), (200, False))
+        self.assertEqual([c["args"] for c in self.calls("stop")], [["stop", own["id"]]])
+        self.assertEqual([a.id for a in self.records()], [new["id"]])
+        self.logged("which had no running process")
+
+    def test_a_session_with_no_status_that_cannot_be_stopped_does_not_keep_a_new_one_from_starting(self):
+        self.serve()
+        _, own = self.start()
+        self.without_status()
+        self.flag("stop-fails")
+        status, new = self.start()
+        self.assertEqual((status, new["already"]), (200, False))
+        self.assertEqual([a.id for a in self.records()], [new["id"]])
+        self.logged(f"stop it by hand with `claude stop {own['id']}`")
+
     def test_an_untrusted_folder_is_named(self):
         self.serve()
         with open(os.path.join(self.fake, "refuse"), "w") as f:
