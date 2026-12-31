@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). Of A4, the session key and `assistant_may` with `approve`, `runs` and `done` are built (SWYD-117); `tasks`, `merge` and the task and pull request tools are not. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). Of A4, the session key and `assistant_may` with `approve`, `runs` and `done` are built (SWYD-117), and the task tools with `tasks` (SWYD-118); `merge` and the pull request tools are not. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
 
 ## 1. What the owner asked for
 
@@ -107,6 +107,18 @@ Route(..., only=OWNER, proposals={"approve": Proposal("approve_task", ...), "wit
 A card names the task's key and title; an approval's also shows the whole text. Pinned: an approval the digest of the task's text (compared again where the approval is recorded), a design approval the pull request's head commit, a retry of a design the workflow's state, and sending back or dismissing design changes the changes shown (compared again where the action runs, under `rework_lock`, which a child run's end takes to add one). A task the tracker does not give (closed, or the tracker is down) is named as its newest run was given it, a design's piece without a run by its entry in the approved plan, and one with neither by its ref.
 
 A verb or route with no `Proposal` stays closed to a model. No setup step is proposable (see **Setup mode** below).
+
+**Tasks** (SWYD-118, `runs/taskwrites.py`). Three tools:
+
+| Tool | Request | Tracker op |
+|---|---|---|
+| `create_task` | `POST /api/tasks/{project}` `{title, brief, criteria?, kind?}` | `create` |
+| `update_task` | `POST /api/tasks/{project}/{ref}/update` `{title?, brief?, criteria?}`, open tasks only | `update` |
+| `comment_task` | `POST /api/tasks/{project}/{ref}/comment` `{text}` | `comment` |
+
+`create` and `update` are new ops of the tracker protocol (S§6.3): `create_child` needs a parent and `update_child` only changes an item Switchyard made. `update` leaves what it is not given, and a marker, as they are. The brief and criteria are one text in Plane and GitHub Issues, so an edit of either writes the description anew, and what the old one held beyond them (formatting, images, hidden comments) is lost; the card says so. A created task has no parent, is not marked ready and carries the marker `switchyard-assistant <32 hex>`. A title is at most 250 characters, a brief with its criteria and a comment at most 20,000. Lines shaped like a marker are removed, and titles and criteria are put on one line, before the card shows them.
+
+A card shows the whole text written; an edit's shows the old and the new, pins the digest of the old (compared again under the lock an approval of that task is recorded under) and is refused when it changed. A comment begins `Switchyard, from the assistant (a model):`, and no closing keyword in it closes an issue (`githost.not_closing`). The GitHub adapter guards its mentions, and on a repository that is not private a project with `public_comments = "limited"` posts only `Switchyard: the assistant commented on this task.` (`github-tracker.md` section 6).
 
 **Settings and restart** (A3). Three tools:
 
@@ -252,7 +264,7 @@ Project.assistant_may: list[AssistantAction] = []     # guarded
 
 Without the permission the same tool makes a card. An action goes without a card only when its target (task, run or pull request) belongs to the assistant's own project, which the server resolves from the target itself; any other target gets a card. `merge` is offered only once `auto_merge`'s checks are built. Never without a card: settings (so it cannot widen its own permission), setup, restart, design actions, marking a run reviewed (it releases the `max_unreviewed` hold, and only a person has reviewed). Never at all: credentials, folder grants, confirming or cancelling a proposal. The automation settings of `automation.md` are separate: they are what Switchyard does with no one asking.
 
-**As built** (SWYD-117). The setting accepts `approve`, `runs` and `done`; it applies at a restart, taking it away too. A proposal (3.5) names what covers it, so an action no `may` covers is always a card (`stop_session` is one: it is no run):
+**As built** (SWYD-117, `tasks` SWYD-118). The setting accepts `tasks`, `approve`, `runs` and `done`; it applies at a restart, taking it away too. A proposal (3.5) names what covers it, so an action no `may` covers is always a card (`stop_session` is one: it is no run):
 
 ```python
 Proposal.may: str | None          # the `assistant_may` entry
@@ -266,6 +278,10 @@ A permitted action runs the proposal's pin and check and then the route's handle
 Before a start or send back without a card the server looks for gate crossings as a tick does before it dispatches; a check that fails holds the start (gate `crossings`). Each act's `policy_action` is written where the owner's click writes `owner_action`: an approval, withdrawal, start, send back and answer in the transaction of what they change, a stop before the stop is made, so that a record that cannot be written stops the act. Mark done's move is the tracker's, which no transaction holds: its record is written right after the tracker took it, and one that cannot be written is a `background_error`, with the ticket comment still saying who marked it.
 
 **Its own tasks.** A task the assistant creates or edits is never approved by `auto_approve`, and an edit of an approved task lapses the approval without recording it again: the store keeps the refs the assistant wrote, as it does for proposals. So `tasks` alone starts nothing.
+
+As built (SWYD-118), this holds for every task a model wrote, a confirmed card's included, and the assistant's own approve of one is a card too. The refs are the table `assistant_tasks (project, task_ref, at)`; a ref stored for one project counts for every project that reads the same tasks, and a new task's marker covers the moment before its ref is stored. Before the tracker is asked for an edit, the ref is stored and the approval's digest is set to `lapsed`, which no text has, so undoing the edit does not bring the approval back, and an edit the tracker then refuses has lapsed it all the same. Where the tracker's ready mark alone approved the task, a lapsed record of the owner's is written over it. Only the owner's Approve makes a new approval. A design's piece still runs from the design page on the owner's click, whoever edited its text.
+
+`create task`, `update task` and `comment task` without a card write their `policy_action` after the tracker took them, as Mark done does; with a card they write `owner_action`.
 
 **Record.** An approval made without a card has `approvals.by = "assistant"`: it lapses like the owner's and is never recorded again by a setting. Every act without a card writes `policy_action {action, project, ref, run_id, by: "assistant", reason}`, where `ref` is the task the target belongs to and `run_id` is null when there is no run; it shows on the page. The other sources of `policy_action` leave `by` out.
 

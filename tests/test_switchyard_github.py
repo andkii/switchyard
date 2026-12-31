@@ -834,6 +834,30 @@ class MarkReady(Write):
         self.assertEqual(self.writes(), [("DELETE", f"{ISSUE}/labels/agent-ready", None)])
 
 
+class CreateAndUpdate(Write):
+    """The `create` and `update` ops (assistant.md 3.5)."""
+
+    def test_create_makes_an_issue_with_no_parent_and_notifies_nobody(self):
+        self.fixtures[f"POST {REPO}/issues"] = {"status": 201, "body": issue(12)}
+        out = self.answer({"op": "create", "project": PROJECT, "title": "Ask @someone", "brief": "b", "criteria": ["c"], "kind": None,
+                           "marker": "switchyard-assistant 0a1b"})
+        self.assertEqual(out["ref"], "12")
+        body = "b\n\n## Acceptance criteria\n\n1. c\n\n<!-- switchyard-assistant 0a1b -->"
+        self.assertEqual(self.writes(), [("POST", f"{REPO}/issues", {"title": "Ask @\u200bsomeone", "body": body, "labels": []})])
+        self.assert_json_on_stdin()
+
+    def test_update_patches_only_what_it_is_given_and_keeps_a_marker(self):
+        self.fixtures[f"PATCH {ISSUE}"] = ok(issue(7))
+        self.on(body="Old.\n\n<!-- switchyard-child w1/S1 -->")
+        self.run_op("update", title="New")
+        self.run_op("update", brief="New @bob.", criteria=[])
+        self.on(body="Mine.")          # an issue Switchyard did not make gets no marker
+        self.run_op("update", brief="Other.", criteria=[])
+        self.assertEqual([sent for _, _, sent in self.writes()],
+                         [{"title": "New"}, {"body": "New @\u200bbob.\n\n<!-- switchyard-child w1/S1 -->"}, {"body": "Other."}])
+        self.assertIn("given together", self.refused_op("update", brief="b"))
+
+
 class CreateChild(Write):
     REQUEST = {"op": "create_child", "project": PROJECT, "parent_ref": "7", "title": "  Raise   the @limit ",
                "brief": "It gives up, says @someone.", "criteria": ["the deadline is 15 s", " @all  pass "], "kind": None,

@@ -8,6 +8,7 @@ trusted gets no ticket comment: anyone may have written it. Where the tracker do
 """
 from ..core import logs
 from ..integrations import tracker
+from .taskwrites import MARKER_PREFIX
 
 PER_TICK = 5                    # tasks attempted per tick
 RULE = "auto_approve"
@@ -30,9 +31,14 @@ def open_to_policy(approval, lapsed):
     return approval is None or (approval["state"] == "approved" and approval["by"] == "policy" and lapsed)
 
 
-def policy_refusal(store, project_id, ref, marker, trusted, has_criteria):
+def policy_refusal(store, config, project_id, ref, marker, trusted, has_criteria):
     """Why no one but the owner approves a task, or None: for `auto_approve` and for the assistant (assistant.md 8.3). `marker`:
-    what Switchyard writes on every task it creates; the store's refs catch one whose marker is gone."""
+    what Switchyard writes on every task it creates; the store's refs catch one whose marker is gone. A task the assistant wrote
+    for one project is one for every project that reads the same tasks."""
+    project = next((p for p in config.projects if p.id == project_id), None)
+    shared = tracker.sharing(config, project) if project is not None else [project_id]
+    if (marker or "").startswith(MARKER_PREFIX) or any(store.assistant_wrote(p, ref) for p in shared):
+        return "the assistant, a model, wrote it, so its approval is the owner's"
     if marker or store.created_by_switchyard(project_id, ref):
         return "Switchyard created it from a proposal or a design, so its approval is the owner's"
     if not trusted:
@@ -61,7 +67,7 @@ class AutoApprove:
 
     def refusal(self, project_id, ref, marker, trusted, has_criteria):
         """Why a task that is not started is not approved, or None."""
-        return policy_refusal(self.store, project_id, ref, marker, trusted, has_criteria)
+        return policy_refusal(self.store, self.sched.config, project_id, ref, marker, trusted, has_criteria)
 
     def design_piece(self, project_id, ref, marker):
         """A design's piece: the design's approval is its approval, so it is not the setting's to decide and nothing is said of it. The

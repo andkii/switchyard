@@ -7,7 +7,7 @@ from typing import Literal
 
 AgentName = Literal["claude", "codex"]
 AGENT_NAMES = ("claude", "codex")
-AssistantAction = Literal["approve", "runs", "done"]    # what `assistant_may` can permit (assistant.md 8.3); `tasks` and `merge` are not built
+AssistantAction = Literal["tasks", "approve", "runs", "done"]    # what `assistant_may` can permit (assistant.md 8.3); `merge` is not built
 UsageWindowName = Literal["five_hour", "seven_day"]
 UsageSource = Literal["claude_rate_limit_event", "claude_statusline", "codex_app_server"]
 Checks = Literal["passing", "failing", "pending", "none"]
@@ -24,7 +24,8 @@ FINDINGS_FIX = "findings_fix"       # the stage a sent-back run adds (docs/desig
 
 # The `action` of the `policy_action` of an act without a card -> the `assistant_may` entry that covers it
 ASSISTANT_ACTS: dict[str, AssistantAction] = {"approve": "approve", "withdraw": "approve", "mark done": "done",
-                                              "start": "runs", "stop": "runs", "answer": "runs", "send_back": "runs"}
+                                              "start": "runs", "stop": "runs", "answer": "runs", "send_back": "runs",
+                                              "create task": "tasks", "update task": "tasks", "comment task": "tasks"}
 
 
 def assistant_act(action: str, project: str, ref: str, run_id: str | None, **more) -> dict:

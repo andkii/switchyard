@@ -1,6 +1,7 @@
 """Run a tracker command and validate its JSON (design section 6.3)."""
 import hashlib
 import json
+import os
 import subprocess
 import time
 
@@ -50,6 +51,30 @@ def run(command, request, timeout):
     if not isinstance(out, dict):
         raise TrackerError(f"{op}: output is not a JSON object")
     return out
+
+
+def reads(command):
+    """What a tracker command reads, however it is spelled: the adapter's name and its arguments, existing paths resolved."""
+    for i, part in enumerate(command):
+        if part == "-m" and i + 1 < len(command):
+            name, args = command[i + 1].rsplit(".", 1)[-1], command[i + 2:]
+            break
+        if part.endswith(".py"):
+            name, args = os.path.basename(part)[:-3], command[i + 1:]
+            break
+    else:
+        name, args = os.path.realpath(command[0]), command[1:]
+    return name, tuple(os.path.realpath(a) if os.path.exists(a) else a for a in args)
+
+
+def sharing(config, project):
+    """The ids of the projects that read the same tasks as `project`, itself first: the same tracker command with the same tracker
+    project, or the local tracker's one file, whose `tracker_project` nothing reads."""
+    command = reads(config.trackers[project.tracker])
+    local = command[0] == "local"
+    return [project.id] + [other.id for other in config.projects
+                           if other.id != project.id and reads(config.trackers[other.tracker]) == command
+                           and (local or other.tracker_project.casefold() == project.tracker_project.casefold())]
 
 
 def to_task(d):
@@ -183,6 +208,28 @@ def create_child(command, project, parent_ref, title, brief, criteria, kind, mar
 def update_child(command, project, ref, title, brief, criteria):
     """Change the title, brief and criteria of a child that has no run yet (workflow.md 6.5); its marker stays."""
     call(command, {"op": "update_child", "project": project, "ref": ref, "title": title, "brief": brief, "criteria": list(criteria)})
+
+
+def create_task(command, project, title, brief, criteria, kind, marker):
+    """Create a task with no parent (assistant.md 3.5); it is not marked ready. `kind` and `marker` as `create_child`'s. {ref, key, url}."""
+    out = call(command, {"op": "create", "project": project, "title": title, "brief": brief, "criteria": list(criteria), "kind": kind,
+                         "marker": marker})
+    if not all(isinstance(out.get(k), str) and out[k] for k in ("ref", "key")) or not isinstance(out.get("url", ""), str):
+        raise TrackerError("create: the answer needs a ref and a key")
+    return {"ref": out["ref"], "key": out["key"], "url": out.get("url", "")}
+
+
+def update_task(command, project, ref, title=None, brief=None, criteria=None):
+    """Change the title, or the brief and criteria, or all three, of any task; what is None is left as it is, and a marker stays.
+    The brief and criteria are one text in the tracker, so they are given together."""
+    if (brief is None) != (criteria is None):
+        raise ValueError("update: brief and criteria are given together")
+    request = {"op": "update", "project": project, "ref": ref}
+    if title is not None:
+        request["title"] = title
+    if brief is not None:
+        request |= {"brief": brief, "criteria": list(criteria)}
+    call(command, request)
 
 
 def mark_ready(command, project, ref, is_ready_now):

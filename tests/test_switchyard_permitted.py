@@ -23,7 +23,8 @@ from switchyard.agents import assistant  # noqa: E402
 from switchyard.configuration import config, settings  # noqa: E402
 from switchyard.core import endpoint, logs  # noqa: E402
 from switchyard.web import router  # noqa: E402
-from switchyard.web.routes.permitted import reads, shares_tasks  # noqa: E402
+from switchyard.integrations.tracker import reads  # noqa: E402
+from switchyard.web.routes.permitted import shares_tasks  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
 KEY, GENERAL_KEY, OTHER_KEY = "key-of-ex-0123456789", "key-of-general-0123456789", "key-of-two-0123456789"
@@ -205,7 +206,8 @@ class Cards(Permitted):
         self.assertEqual(r.store.reviewed_runs(), set())
         # settings, setup, restart, design actions and a review have no permission at all
         covered = sorted(p.tool for entry in router.ROUTES for p in entry.proposals.values() if p.may)
-        self.assertEqual(covered, sorted(["approve_task", "withdraw_task", "mark_task_done", "start_run", "stop_run", "answer_run", "send_back_run"]))
+        self.assertEqual(covered, sorted(["approve_task", "withdraw_task", "mark_task_done", "start_run", "stop_run", "answer_run", "send_back_run",
+                                          "create_task", "update_task", "comment_task"]))
         for path in ("/api/credentials", "/api/grants", "/api/pending/x/confirm"):
             with self.subTest(path=path):
                 self.assertEqual(self.call("POST", path, {}, token=None, headers=keyed(KEY))[0], 403)
@@ -514,10 +516,10 @@ class Acts(Permitted):
 class Setting(runs.Base):
     def test_it_is_empty_by_default_guarded_and_takes_only_what_is_built(self):
         self.assertEqual(config.parse(self.raw).projects[0].assistant_may, ())
-        self.raw["projects"][0]["assistant_may"] = ["approve", "runs", "done"]
-        self.assertEqual(config.parse(self.raw).projects[0].assistant_may, ("approve", "runs", "done"))
+        self.raw["projects"][0]["assistant_may"] = ["tasks", "approve", "runs", "done"]
+        self.assertEqual(config.parse(self.raw).projects[0].assistant_may, ("tasks", "approve", "runs", "done"))
         self.assertTrue(settings.is_guarded(("projects", "ex", "assistant_may")))
-        for not_built in ("tasks", "merge"):
+        for not_built in ("merge",):
             with self.subTest(value=not_built), self.assertRaisesRegex(config.ConfigError, "assistant_may"):
                 self.raw["projects"][0]["assistant_may"] = [not_built]
                 config.parse(self.raw)

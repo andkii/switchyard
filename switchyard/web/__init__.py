@@ -38,6 +38,7 @@ from ..runs.approvals import ApprovalError
 from ..agents.ask import Asker
 from ..runs.pending import Pending
 from ..runs.proposals import ProposalError
+from ..runs.taskwrites import TaskWriteError, TaskWrites
 from ..runs.runner import Runner
 from ..runs.scheduler import Scheduler
 from .routes.assistants import AssistantRoutes
@@ -356,6 +357,36 @@ class Handler(AssistantRoutes, PermittedRoutes, EventRoutes, GrantRoutes, LoginR
         self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else f"not yet mirrored: {out['mirror_error']}")
         if run and what == "approve":
             out["run"] = runner.dispatch(project, ref)      # every gate is checked, as for a Run click; the approval stands either way
+        return self.send_json(200, out)
+
+    def task_create(self, project):
+        """POST /api/tasks/<project> {title, brief, criteria?, kind?}: a model's new task, confirmed or permitted (assistant.md 3.5)."""
+        return self.write_task("create", project)
+
+    def task_write(self, project, ref, what):
+        """POST /api/tasks/<project>/<ref>/update {title?, brief?, criteria?} and /comment {text}."""
+        return self.write_task(what, project, ref)
+
+    def write_task(self, what, project, ref=None):
+        asked = self.owner_body()
+        if asked is None:
+            return
+        runner, body = asked
+        if ref is not None and (len(ref) > self.MAX_FIELD or not ref.isprintable()):
+            return self.send_json(400, {"error": "task_ref is a short printable string"})
+        writes = TaskWrites(runner.approvals)
+        try:
+            if what == "create":
+                out = writes.create(project, body, by=self.actor)
+            elif what == "update":
+                out = writes.update(project, ref, body, by=self.actor)
+            else:
+                out = writes.comment(project, ref, body, by=self.actor)
+        except TaskWriteError as err:
+            self.log_message("task %s/%s %s: %s", project, ref or "(new)", what, err.message)
+            return self.send_json(err.code, {"error": err.message})
+        self.server.task_views.drop(project, out["ref"])
+        self.log_message("task %s/%s %s: done", project, out["ref"], what)
         return self.send_json(200, out)
 
     def proposal_decision(self, proposal_id, what):

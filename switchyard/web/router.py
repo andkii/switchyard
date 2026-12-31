@@ -84,6 +84,8 @@ TASK_PROPOSALS = {"approve": Proposal("approve_task", "check_approve", "summary_
                                       may="approve", target="target_task", unless="unless_approve"),
                   "withdraw": Proposal("withdraw_task", "check_withdraw", "summary_withdraw", may="approve", target="target_task"),
                   "done": Proposal("mark_task_done", "check_done", "summary_done", may="done", target="target_task")}
+WRITE_PROPOSALS = {"update": Proposal("update_task", "check_update", "summary_update", "pin_update", may="tasks", target="target_task"),
+                   "comment": Proposal("comment_task", "check_comment", "summary_comment_task", may="tasks", target="target_task")}
 RUN_PROPOSALS = {"stop": Proposal("stop_run", "check_stop_run", "summary_stop_run", may="runs", target="target_run"),
                  "answer": Proposal("answer_run", "check_answer_run", "summary_answer_run", may="runs", target="target_run")}
 DESIGN_PROPOSALS = {"request_changes": design("request_design_changes", "request_changes", "pin_design_request_changes"),
@@ -135,6 +137,9 @@ ROUTES = [
     route("POST", "/api/layout/reset", "reset_layout", only=LAYOUT),
     route("POST", "/api/scheduler", "scheduler_post", only=SCHEDULER),
     route("POST", "/api/tasks/{}/{}/(approve|withdraw|done)", "task_decision", only=OWNER, proposals=TASK_PROPOSALS),
+    route("POST", "/api/tasks/{}", "task_create", only=ACTION,
+          proposals=Proposal("create_task", "check_create", "summary_create", may="tasks", target="target_new_task")),
+    route("POST", "/api/tasks/{}/{}/(update|comment)", "task_write", only=ACTION, proposals=WRITE_PROPOSALS),
     route("POST", "/api/runs", "run_start", only=ACTION,
           proposals=Proposal("start_run", "check_start", "start_summary", may="runs", target="target_start", automatic=True)),
     route("POST", "/api/runs/{}/(stop|answer)", "run_post", only=ACTION, proposals=RUN_PROPOSALS),

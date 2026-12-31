@@ -105,6 +105,12 @@ CREATE TABLE IF NOT EXISTS refusal_comments (
   reason   TEXT NOT NULL,
   PRIMARY KEY (project, task_ref, reason)
 );
+CREATE TABLE IF NOT EXISTS assistant_tasks (
+  project  TEXT NOT NULL,
+  task_ref TEXT NOT NULL,
+  at       INTEGER NOT NULL,
+  PRIMARY KEY (project, task_ref)
+);
 CREATE TABLE IF NOT EXISTS proposals (
   id         TEXT PRIMARY KEY,
   run_id     TEXT NOT NULL REFERENCES runs(id),
@@ -168,6 +174,7 @@ OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped", "des
 PR_OUTCOMES = ("review_ready", "checks_failed", "capped")        # a run with commits that ends so is pushed and gets a pull request (docs/designs/usage-limit.md U9, U11)
 APPROVAL_STATES = ("approved", "withdrawn")
 APPROVAL_BY = ("owner", "policy", "assistant")
+LAPSED_DIGEST = "lapsed"      # the digest of an approval a model's edit lapsed: no text has it (a digest is 64 hex characters)
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
 
 
@@ -973,6 +980,32 @@ class Store:
                             (project, task_ref, state, by, self.now(), run_id, rule, version, digest))
         self.changed()
         return version
+
+    def lapse_approval(self, project, task_ref, marked):
+        """A model wrote the task's text (assistant.md 8.3): an approval of it lapses, whatever the text reads back as, and nothing is
+        recorded as approved anew. `marked`: the tracker's ready mark stood with no record here, so a lapsed record of the owner's is
+        written to overrule the mark. The tracker's copy is left as it is, as for any lapse. Whether there was anything to lapse."""
+        with self.lock:
+            old = self.approval(project, task_ref)
+            if old is None:
+                if not marked:
+                    return False
+                self.db.execute("INSERT INTO approvals (project, task_ref, state, by, at, mirror, version, digest) "
+                                "VALUES (?, ?, 'approved', 'owner', ?, 'ok', 1, ?)", (project, task_ref, self.now(), LAPSED_DIGEST))
+            elif old["state"] != "approved":
+                return False
+            else:
+                self.db.execute("UPDATE approvals SET digest = ? WHERE project = ? AND task_ref = ?", (LAPSED_DIGEST, project, task_ref))
+        self.changed()
+        return True
+
+    # --- the tasks a model wrote (assistant.md 8.3, Its own tasks) -------------------------------------------------
+
+    def add_assistant_task(self, project, task_ref):
+        self.db.execute("INSERT OR IGNORE INTO assistant_tasks (project, task_ref, at) VALUES (?, ?, ?)", (project, task_ref, self.now()))
+
+    def assistant_wrote(self, project, task_ref):
+        return bool(self.db.execute("SELECT 1 FROM assistant_tasks WHERE project = ? AND task_ref = ?", (project, task_ref)).rows)
 
     def mirror_ok(self, project, task_ref, version):
         cur = self.db.execute("UPDATE approvals SET mirror = 'ok', tries = 0, next_try = 0 WHERE project = ? AND task_ref = ? AND version = ?",
