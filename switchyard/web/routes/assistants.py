@@ -56,7 +56,7 @@ class AssistantRoutes(RouteBase):
         if wanted is not None:
             project = next((p for p in config.projects if p.id == wanted), None)
             if project is None:
-                return refused(404, f"no project {self.plain(wanted, self.MAX_FIELD)!r}")
+                return refused(404, f"no project {self.plain(str(wanted), self.MAX_FIELD)!r}")
         over = []                     # the usage gate's refusal, which answers 429
 
         def usage():

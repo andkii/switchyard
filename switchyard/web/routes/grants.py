@@ -46,7 +46,7 @@ class GrantRoutes(RouteBase):
         folder, project = wanted
         config = self.server.collector.config
         if project is not None and all(p.id != project for p in config.projects):
-            why = f"no project {self.plain(project, self.MAX_FIELD)!r}"
+            why = f"no project {self.plain(str(project), self.MAX_FIELD)!r}"
             self.log_message("folder not granted: %s", why)
             return self.send_json(404, {"error": why})
         try:

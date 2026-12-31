@@ -295,6 +295,13 @@ class Routes(Fixture):
         self.assertEqual([c["args"] for c in self.calls("stop")], [["stop", own["id"]]])
         self.logged(f"stopped, session {own['id']}")
         self.assertEqual(self.call("POST", f"/api/assistants/{own['id']}/stop")[0], 404)
+        status, refused = self.start()          # the one started by hand still runs under the assistant's name
+        self.assertEqual(status, 502, refused)
+        self.assertIn("claude stop byhand01", refused["error"])
+        with open(os.path.join(self.fake, "sessions.json")) as f:
+            sessions = [s for s in json.load(f) if s["id"] != "byhand01"]
+        with open(os.path.join(self.fake, "sessions.json"), "w") as f:
+            json.dump(sessions, f)
         self.assertNotEqual(self.start()[1]["id"], own["id"])
 
     def test_a_session_whose_process_is_gone_is_replaced(self):
