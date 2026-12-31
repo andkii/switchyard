@@ -38,8 +38,8 @@ class Folders(unittest.TestCase):
         os.makedirs(folder, exist_ok=True)
         return folder
 
-    def add(self, folder):
-        return grants.add(self.state_dir, self.config_path, folder)
+    def add(self, folder, project=None):
+        return grants.add(self.state_dir, self.config_path, folder, project)
 
 
 class Storage(Folders):
@@ -60,8 +60,24 @@ class Storage(Folders):
         self.assertFalse(grants.remove(self.state_dir, self.project))
         self.assertEqual(grants.read(self.state_dir), [])
 
+    def test_a_folder_is_granted_to_each_project_and_removed_from_one_at_a_time(self):
+        none, one, two = self.add(self.project), self.add(self.project, "one"), self.add(self.project, "two")
+        self.assertEqual(self.add(self.project, "one"), one)
+        self.assertEqual(grants.read(self.state_dir), [none, one, two])
+        self.assertFalse(grants.remove(self.state_dir, self.project, "three"))
+        self.assertTrue(grants.remove(self.state_dir, self.project, "one"))
+        self.assertEqual(grants.read(self.state_dir), [none, two])
+        self.assertTrue(grants.remove(self.state_dir, self.project))
+        self.assertEqual(grants.read(self.state_dir), [two])
+
+    def test_a_stored_grant_without_a_project_reads_as_the_general_assistants(self):
+        with open(grants.path(self.state_dir), "w") as f:
+            f.write('[{"path": "/a", "granted_at": 1}]')
+        self.assertEqual(grants.read(self.state_dir), [grants.Grant("/a", 1.0, None)])
+
     def test_a_damaged_file_is_an_error_and_is_not_overwritten(self):
-        for text in ("not json", "{}x", '[{"path": "relative", "granted_at": 1}]', '[{"path": "/a"}]', "[1]"):
+        for text in ("not json", "{}x", '[{"path": "relative", "granted_at": 1}]', '[{"path": "/a"}]', "[1]",
+                     '[{"path": "/a", "granted_at": 1, "project": 1}]'):
             with self.subTest(text=text):
                 with open(grants.path(self.state_dir), "w") as f:
                     f.write(text)
@@ -198,6 +214,19 @@ class Routes(Fixture):
         self.assertEqual(self.call("POST", "/api/grants/remove", {"path": folder}), (200, {"removed": folder}))
         self.assertEqual(self.call("POST", "/api/grants/remove", {"path": folder})[0], 404)
         self.assertEqual(self.call("GET", "/api/grants"), (200, {"grants": []}))
+
+    def test_a_folder_is_granted_to_a_project_of_the_config_only(self):
+        self.serve()
+        folder = self.folder()
+        status, out = self.call("POST", "/api/grants", {"path": folder, "project": "nope"})
+        self.assertEqual((status, out), (404, {"error": "no project 'nope'"}))
+        self.assertFalse(os.path.exists(grants.path(self.state_dir)))
+        status, grant = self.call("POST", "/api/grants", {"path": folder, "project": "ex"})
+        self.assertEqual((status, grant["project"]), (200, "ex"))
+        self.assertEqual(self.call("POST", "/api/grants/remove", {"path": folder})[0], 404)
+        self.assertEqual(self.call("POST", "/api/grants/remove", {"path": folder, "project": "ex"}), (200, {"removed": folder}))
+        for path in ("/api/grants", "/api/grants/remove"):
+            self.assertEqual(self.call("POST", path, {"path": folder, "project": 1})[0], 400)
 
     def test_a_refusal_says_why_and_an_odd_body_is_refused(self):
         self.serve()

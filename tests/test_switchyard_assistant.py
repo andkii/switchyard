@@ -129,8 +129,8 @@ class Start(Folders):
 
     def test_a_projects_assistant_runs_in_its_repository_with_a_name_and_files_of_its_own(self):
         repo = self.make("home/work/repo")
-        self.add(self.project)
-        self.add(repo)                                       # also granted: it is the working directory, not added again
+        self.add(self.project, "ex")
+        self.add(repo, "ex")                                 # also granted: it is the working directory, not added again
         general, own = self.build(), self.build("ex", repo)
         self.assertEqual((own.cwd, own.name), (repo, "switchyard-assistant-ex"))
         self.assertEqual(own.argv[own.argv.index("--name") + 1], "switchyard-assistant-ex")
@@ -143,6 +143,19 @@ class Start(Folders):
         self.assertIn(f"Read(/{repo}/**/.env)", deny)
         self.assertEqual(len(deny), len(set(deny)))
         self.assertEqual(os.listdir(repo), [])               # nothing is written into the repository
+
+    def test_a_project_gets_the_grants_that_name_it_and_the_general_one_gets_every_grant_once(self):
+        repo = self.make("home/work/repo")
+        mine, shared, theirs, general = (self.make(f"home/work/{name}") for name in ("mine", "shared", "theirs", "general"))
+        for folder, project in ((mine, "ex"), (shared, "ex"), (shared, "other"), (theirs, "other"), (general, None)):
+            self.add(folder, project)
+        added = lambda launch: [launch.argv[i + 1] for i, a in enumerate(launch.argv) if a == "--add-dir"]
+        own = self.build("ex", repo)
+        self.assertEqual(added(own), [mine, shared])
+        deny = json.dumps(self.contents(self.settings(own)))
+        self.assertNotIn(theirs, deny)
+        self.assertNotIn(general, deny)
+        self.assertEqual(added(self.build()), [mine, shared, theirs, general])
 
     def test_an_id_that_is_no_file_name_does_not_leave_the_state_directory(self):
         name = assistant.mcp_file("../../x")

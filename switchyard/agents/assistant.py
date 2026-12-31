@@ -95,19 +95,20 @@ def deny_rules(folders):
     return [f"Read(/{folder.rstrip('/')}/**/{name})" for folder in dict.fromkeys(folders) for name in SECRET_FILES]
 
 
-def usable(state_dir, config_path):
-    """(the granted folders that can be passed on, the others with why). Each is checked again as when it was granted: since
-    then it may be gone, or be a symbolic link to somewhere else."""
+def usable(state_dir, config_path, project=None):
+    """(the granted folders that can be passed on, the others with why): those granted to the project, or every grant for the
+    general assistant (project None). Each is checked again as when it was granted: since then it may be gone, or be a
+    symbolic link to somewhere else."""
     folders, left_out = [], []
-    for grant in grants.read(state_dir):
+    for path in dict.fromkeys(g.path for g in grants.read(state_dir) if project is None or g.project == project):
         try:
-            if grants.resolve(grant.path, state_dir, config_path) != grant.path:
-                raise grants.GrantError(f"{grant.path} now leads elsewhere: remove the grant and add the folder again")
+            if grants.resolve(path, state_dir, config_path) != path:
+                raise grants.GrantError(f"{path} now leads elsewhere: remove the grant and add the folder again")
         except grants.GrantError as err:
             LOG.warn(f"assistant: a granted folder is left out: {err}")
-            left_out.append((grant.path, str(err)))
+            left_out.append((path, str(err)))
         else:
-            folders.append(grant.path)
+            folders.append(path)
     return folders, left_out
 
 
@@ -126,7 +127,7 @@ def build(claude_command, state_dir, config_path, model, project=None, repo=None
     """Write the MCP config and the settings (0600), make the general working directory, and return the Launch."""
     cwd = working_directory(state_dir, config_path, repo)
     with grants.locked(state_dir):
-        folders, left_out = usable(state_dir, config_path)
+        folders, left_out = usable(state_dir, config_path, project)
         settings = {"permissions": {"deny": deny_rules([cwd, *folders])}}
         settings_file = SETTINGS_FILE.format(hashlib.sha256(json.dumps(settings).encode()).hexdigest()[:16])
         credentials.write_private(state_dir, mcp_file(project), mcp_config(config_path))
