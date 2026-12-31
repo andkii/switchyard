@@ -117,7 +117,7 @@ ROUTES = [
     route("POST", "/api/grants/remove", "remove_grant", only=GRANTS),
     route("POST", "/api/settings", "save_settings", only=SETTINGS,
           proposals=Proposal("change_settings", "check_settings", "summary_settings", "pin_settings")),
-    route("POST", "/api/restart", "restart", only=SETTINGS, proposals=Proposal("restart_server", "check_restart", "summary_restart")),
+    route("POST", "/api/restart", "restart", only=SETTINGS, proposals=Proposal("restart_server", "check_restart", "summary_restart", "pin_restart")),
     route("POST", "/api/credentials", "set_credential", only=SETTINGS),
     route("POST", "/api/credentials/check", "check_credentials", only=SETTINGS),
     route("POST", "/api/credentials/{}/clear", "clear_credential", only=SETTINGS),

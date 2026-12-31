@@ -151,8 +151,41 @@ def compose_keyed(overlay, changes, key, where):
     return out
 
 
+def needed(file_raw, overlay, changes):
+    """`changes` without what alters nothing in the config in effect: a card lists what alters it, so anything else would be saved
+    unseen, and would mask a later edit of the file. Each value, table and element is left out in turn, the innermost first, and stays
+    out when the result is the same without it. `changes` must compose over `overlay` without an error."""
+    kept = copy.deepcopy(changes)
+    wanted = effective(file_raw, compose(overlay, changes))
+
+    def same():
+        return effective(file_raw, compose(overlay, kept)) == wanted
+
+    def visit(node, where, named_by=None):
+        if isinstance(node, dict):
+            for k in list(node):
+                if k == named_by:                  # an element is left out whole, never its key alone
+                    continue
+                visit(node[k], where + (k,))
+                before = list(node.items())
+                del node[k]
+                if not same():
+                    node.clear()
+                    node.update(before)            # in the order it had
+        elif isinstance(node, list) and (key := key_of(where)):
+            for element in list(node):
+                visit(element, where + (element[key],), key)
+                at = node.index(element)
+                del node[at]
+                if not same():
+                    node.insert(at, element)
+
+    visit(kept, ())
+    return kept
+
+
 def base_digest(file_raw, overlay):
-    """SHA-256 of the file's values and the overlay: what a proposal's card was made from."""
+    """SHA-256 of the file's values and the overlay: what a proposal's card, or the page's Settings, were made from."""
     material = json.dumps([file_raw, overlay], sort_keys=True, separators=(",", ":"), default=str)          # TOML has dates, JSON has not
     return hashlib.sha256(material.encode()).hexdigest()
 

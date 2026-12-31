@@ -284,7 +284,8 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
             try:
                 file_raw, overlay, _ = config_module.load_layers(path)
                 new_overlay = settings.compose(overlay, changes)
-                plan = settings.plan(path, new_overlay)
+                plan = settings.plan(path, new_overlay)                  # all of it is checked, also what is then left out
+                new_overlay = settings.compose(overlay, settings.needed(file_raw, overlay, changes))
             except config_module.ConfigError as err:
                 problems = "".join(f"\n- {'.'.join(map(str, p['path']))}: {p['message']}" for p in err.problems)
                 raise CardError(400, f"{err}{problems}") from None
@@ -307,10 +308,13 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         return {"base": base, "overlay": new_overlay, "confirm": plan["digest"]}
 
     def settings_layers(self):
-        try:
-            return config_module.load_layers(self.server.config_path)
-        except config_module.ConfigError as err:
-            raise CardError(400, str(err)) from None
+        """(the file, the overlay, the two merged), read once for a request."""
+        if "layers" not in self.card_reads:
+            try:
+                self.card_reads["layers"] = config_module.load_layers(self.server.config_path)
+            except config_module.ConfigError as err:
+                raise CardError(400, str(err)) from None
+        return self.card_reads["layers"]
 
     def check_settings(self, body):
         _, _, plan = self.planned_settings(body["changes"])
@@ -323,6 +327,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         try:
             secrets = self.secret_values(plan["file"], plan["merged"], plan["new_merged"])
         except credentials.CredentialsError as err:
+            self.failure("background_error", {"where": "settings card", "error_type": type(err).__name__, "error": str(err)})
             return 500, str(err)
         for change in plan["changes"]:
             shown = [change["path"], change["old"], change["new"]]
@@ -342,6 +347,12 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
                  for c in plan["changes"]]
         return (f"Change the settings: {len(lines)} value(s), {len(plan['guarded'])} of them guarded (marked [guarded]). They are saved "
                 "to the settings overlay; the usage ceilings and reading age apply at once, everything else at a restart.\n" + "\n".join(lines))
+
+    def pin_restart(self, body):
+        """What a restart would apply, and what the card says of it, are of this file and overlay."""
+        self.need_set_up()
+        file_raw, overlay, _ = self.settings_layers()
+        return {"base": settings.base_digest(file_raw, overlay)}
 
     def check_restart(self, body):
         self.need_set_up()

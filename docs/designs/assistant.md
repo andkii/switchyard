@@ -106,7 +106,7 @@ Route(..., only=OWNER, proposals={"approve": Proposal("approve_task", ...), "wit
 
 A card names the task's key and title; an approval's also shows the whole text. Pinned: an approval the digest of the task's text (compared again where the approval is recorded), a design approval the pull request's head commit, a retry of a design the workflow's state, and sending back or dismissing design changes the changes shown (compared again where the action runs, under `rework_lock`, which a child run's end takes to add one). A task the tracker does not give (closed, or the tracker is down) is named as its newest run was given it, a design's piece without a run by its entry in the approved plan, and one with neither by its ref.
 
-A verb or route with no `Proposal` stays closed to a model. Which setup steps are proposable is written here before A3 is built.
+A verb or route with no `Proposal` stays closed to a model. No setup step is proposable (see **Setup mode** below).
 
 **Settings and restart** (A3). Three tools:
 
@@ -125,9 +125,11 @@ settings.compose(overlay, changes)     # tables key by key; `projects` and a pip
                                        # a null is kept in the overlay (the key is then not set), {"<key>": ..., "_remove": true} removes an element
 ```
 
-The card's pin is `{"base": <digest of the file and the overlay>, "overlay": <the composed overlay>, "confirm": <the digest of its guarded changes>}`. Confirm sends `{overlay, confirm, base}` to the page's own handler, which refuses a `base` that is not the file and overlay of now, under the settings lock. The card lists every changed value with its old and new value, `[guarded]` before the guarded ones. Refused at once, with no card: a result that is not a valid config (all its problems), changes that change nothing, and a change to a value that holds a secret (the card could not show it in full).
+What alters nothing in the settings in effect is left out before composing (`settings.needed`), so the overlay gains nothing the card does not show: a requested value the file already sets would otherwise mask a later edit of the file.
 
-A restart card is refused at once for what the restart would be refused for, and confirming it checks again. The server shuts down after the Confirm is answered.
+The card's pin is `{"base": <digest of the file and the overlay>, "overlay": <the composed overlay>, "confirm": <the digest of its guarded changes>}`. Confirm sends `{overlay, confirm, base}` to the page's own handler, which refuses a `base` that is not the file and overlay of now, under the settings lock. The page's own save sends the `base` it loaded too (`workflow.md` 5C.2). The card lists every changed value with its old and new value, `[guarded]` before the guarded ones. Refused at once, with no card: a result that is not a valid config (all its problems), changes that change nothing, and a change to a value that holds a secret (the card could not show it in full).
+
+A restart card is refused at once for what the restart would be refused for, and confirming it checks again. It pins `{"base": <digest of the file and the overlay>}`, since it says whether saved settings wait for the restart: when either changes, Confirm is refused. The server shuts down after the Confirm is answered.
 
 **Setup mode** (A3): no setup step is proposable, and in setup mode `change_settings` and `restart_server` are refused, so that a saved overlay is no way around that. A first project is set up by hand on the page. The assistant cannot do it: on a new install a start is refused (the config has no `claude` agent), and once the setup's agent step has added one, the session's MCP server still answers "not set up yet", because `switchyard mcp` loads the whole config to find the server (`agents/mcp.py` `locate`). Opening setup steps to a model needs both changed first.
 

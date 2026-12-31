@@ -19,6 +19,7 @@ from .base import RouteBase
 
 LOGIN_IN_URL = re.compile(r"(://)[^/\s]*@")
 BASE_CHANGED = "the settings file or overlay changed since the card was made: propose it again"
+PAGE_BASE_CHANGED = "the settings file or overlay changed since these settings were loaded: open Settings again and make the change there"
 
 
 def redacted(value, secrets) -> Any:
@@ -88,10 +89,10 @@ class SettingsRoutes(RouteBase):
         return self.send_json(200, {"file": file_raw, "overlay": overlay, "merged": merged, "from_overlay": settings.sources(overlay),
                                     "restart_pending": merged != server.running, "restart_possible": server.restart_blocker() is None,
                                     "restart_blocker": server.restart_blocker(), "restarting": server.restarting,
-                                    "schema": schema.json_schema()})
+                                    "base": settings.base_digest(file_raw, overlay), "schema": schema.json_schema()})
 
     def save_settings(self):
-        """POST /api/settings {overlay, confirm?}: validate the merge; a guarded change needs the digest of what it shows."""
+        """POST /api/settings {overlay, confirm?, base?}: validate the merge; a guarded change needs the digest of what it shows."""
         server = self.server
         if server.config_path is None:
             return self.send_json(404, {"error": "the server was not started from a config file"})
@@ -109,9 +110,10 @@ class SettingsRoutes(RouteBase):
                 return self.send_json(400, {"error": str(err), "problems": err.problems})        # `problems`: the settings that are wrong, for the page to mark
             if plan["state_dir"] != server.collector.config.server.state_dir:
                 return self.send_json(409, {"error": "[server].state_dir in the file differs from the running server's: restart the server first"})
-            # `base` is a confirmed card's (assistant.md 3.5): what it was made from, compared under the lock. The page sends none.
+            # `base` is what the page's Settings, or a confirmed card (assistant.md 3.5), were made from, compared under the lock: an
+            # overlay made from an older one would undo what was saved since.
             if body.get("base") is not None and body["base"] != settings.base_digest(plan["file"], plan["overlay"]):
-                return self.send_json(409, {"error": BASE_CHANGED})
+                return self.send_json(409, {"error": BASE_CHANGED if self.answered is not None else PAGE_BASE_CHANGED})
             if plan["guarded"] and body.get("confirm") != plan["digest"]:
                 return self.send_json(409, {"error": "this changes guarded settings: check them and send the save again with the digest",
                                             "guarded": plan["guarded"], "digest": plan["digest"]})
