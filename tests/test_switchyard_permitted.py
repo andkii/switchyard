@@ -117,8 +117,8 @@ class Permitted(running.Fixture):
 class Keys(Permitted):
     def test_a_key_reaches_only_what_a_model_reaches_and_no_page_only_route(self):
         self.start_server()
-        posts = [("POST", entry, path) for entry, path in cards.post_paths()]
-        gets = [("GET", entry, entry.pattern.pattern.replace(router.SEGMENT, "x")) for entry in router.ROUTES if entry.method == "GET"]
+        posts = [("POST", entry, path) for entry, path in cards.route_paths()]
+        gets = [("GET", entry, path) for entry, path in cards.route_paths("GET")]
         for method, entry, path in posts + gets:
             if entry.handler == "stream_events":          # never ends; it has no gate of its own
                 continue

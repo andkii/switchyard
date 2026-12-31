@@ -500,6 +500,7 @@ TOOLS: tuple[McpTool, ...]
 | `get_task` | `GET /api/tasks/{project}/{ref}` | no | P1.6 |
 | `list_prs` | `GET /api/state` `prs`, optional `project` | no | P1.6 |
 | `get_usage` | `GET /api/state` `usage` and `usage_limits` | no | P1.6 |
+| `get_pr_diff`, `get_pr_checks`, `get_pr_reviews` (`assistant.md` 3.5) | `GET /api/prs/{project}/{number}/diff`, `/checks`, `/reviews` | no | P2 |
 | `start_run` | `POST /api/runs` `{project, task_ref}` | yes | P2 |
 | `stop_run` | `POST /api/runs/{id}/stop` | yes | P2 |
 | `answer_run` | `POST /api/runs/{id}/answer` `{text}` | yes | P2 |

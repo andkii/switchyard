@@ -57,6 +57,7 @@ The tests use a fake `claude`; no real session was started.
 | `gh pr view --json` fields `headRefOid`, `state`, `comments`, `reviews`, `headRefName`, `isDraft`, `baseRefName` against the `gh` docs | Compare with `gh pr view --help` JSON fields |
 | Owner comments only from the `gh api user` login | A real design PR with an owner comment and a third-party one |
 | The `create` and `update` ops of the GitHub adapter against real GitHub (SWYD-118) | File a task and edit it through the assistant on a scratch repository |
+| The reads of one pull request against real GitHub (SWYD-119; `gh` was not run): `pr view --json` with `url` and `statusCheckRollup`, the members of its entries, the fields `created_at`, `path`, `line`, `original_line` of a comment on a line, and that `pr diff` into a pipe prints no colour codes | Call the three tools on a pull request with a failing check and a comment on a line |
 
 ## Events
 
@@ -106,3 +107,4 @@ A design run whose `fix` or `final_check` fails, is capped or leaves uncommitted
 Built-in design entries: an entry the owner defines only in the overlay is merged over the built-in one field by field, not instead of it (stages by name); the page cannot switch a built-in off; a workflow row of kind `feature` in the store has no config if the built-in later switches off (a pipeline named `feature` is added, `deliver` is renamed, the roles go), and the runner indexes the workflow without a guard.
 
 The `## Design change needed` heading is not code-fence aware. A `depends_on` change does not refresh an existing item's brief line. `approve` holds the lock across git and tracker calls. The document is not cached per head sha. Review output is not redacted before it is posted on the public pull request. Inline diff-line review comments are not read.
+- Pull request read tools (SWYD-119): whether `gh pr diff` answers for a pull request over GitHub's diff limits (if refused, the tool answers 502), and whether `gh pr view --json reviews` marks a hidden review with `isMinimized`.

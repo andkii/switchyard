@@ -46,6 +46,7 @@ from .routes.events import EventRoutes
 from .routes.grants import GrantRoutes
 from .routes.login import LoginRoutes
 from .routes.permitted import PermittedRoutes
+from .routes.prs import PullRequestRoutes
 from .routes.runs import RunRoutes
 from .routes.sessions import SessionRoutes
 from .routes.settings import SettingsRoutes
@@ -93,7 +94,8 @@ def load_static():
     return out
 
 
-class Handler(AssistantRoutes, PermittedRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(AssistantRoutes, PermittedRoutes, EventRoutes, GrantRoutes, LoginRoutes, PullRequestRoutes, RunRoutes, SessionRoutes,
+              SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     replayed: dict | None = None       # while `perform` runs a confirmed card's handler: the body it reads instead of the request's
     answered: list | None = None       # and where its answer goes instead of to the client

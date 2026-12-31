@@ -48,6 +48,12 @@ def failing_checks(rollup):
     return tuple(dict.fromkeys(names))
 
 
+def check_entries(rollup):
+    """{name, state, url} of each entry of a statusCheckRollup, in its order: a CheckRun's address is `detailsUrl`, a StatusContext's `targetUrl`."""
+    return [{"name": entry.get("context") or entry.get("name") or "(a check with no name)", "state": _check_state(entry),
+             "url": entry.get("targetUrl") or entry.get("detailsUrl") or ""} for entry in rollup or []]
+
+
 def parse_prs(data):
     return [PullRequest(number=pr["number"], title=pr["title"], url=pr["url"], branch=pr["headRefName"],
                         draft=bool(pr["isDraft"]), review=pr.get("reviewDecision") or "",
@@ -474,11 +480,14 @@ def set_draft(repo, number, draft, command="gh"):
 SWITCHYARD_MARK = "<!-- switchyard -->"
 
 
-def pr_view(repo, number, command="gh"):
-    """{headRefOid, state, comments, reviews, headRefName, isDraft, baseRefName} of one PR (gh pr view --json)."""
+PR_VIEW_FIELDS = "headRefOid,state,comments,reviews,headRefName,isDraft,baseRefName"
+
+
+def pr_view(repo, number, command="gh", fields=PR_VIEW_FIELDS, timeout: float = 60):
+    """The `fields` of one PR (gh pr view --json); by default {headRefOid, state, comments, reviews, headRefName, isDraft, baseRefName}."""
     try:
-        proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", "headRefOid,state,comments,reviews,headRefName,isDraft,baseRefName"],
-                              cwd=repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        proc = subprocess.run([command, "pr", "view", str(int(number)), "--json", fields],
+                              cwd=repo, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise GitHostError(f"gh pr view: exit {proc.returncode}: {_said(proc.stderr, 200)}")
         data = json.loads(proc.stdout)
@@ -487,6 +496,46 @@ def pr_view(repo, number, command="gh"):
         return data
     except (OSError, subprocess.TimeoutExpired, ValueError) as err:
         raise GitHostError(f"gh pr view: {err}") from None
+
+
+def pr_diff(repo, number, command="gh", timeout: float = 60):
+    """The diff of one PR (`gh pr diff`) as text; a byte that is not UTF-8 is replaced, since a changed file need not be text."""
+    try:
+        proc = subprocess.run([command, "pr", "diff", str(int(number))], cwd=repo, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GitHostError(f"gh pr diff: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr diff: exit {proc.returncode}: {_said(proc.stderr.decode(errors='replace'), 200)}")
+    return proc.stdout.decode(errors="replace")
+
+
+# A pull request's address, as `gh pr view --json url` gives it: the host, owner/name and the number.
+PR_URL = re.compile(r"https://([^/]+)/([^/]+/[^/]+)/pull/([0-9]+)")
+
+
+def pr_line_comments(repo, url, command="gh", timeout: float = 60):
+    """The review comments on lines of the diff of the PR at `url`, which `gh pr view` does not give: every page of the REST list
+    (`gh api`, a GET since no parameter is added)."""
+    found = PR_URL.fullmatch(url or "")
+    if not found:
+        raise GitHostError(f"gh api: not the address of a pull request: {url!r}")
+    host, name, number = found.groups()
+    try:
+        proc = subprocess.run([command, "api", "--hostname", host, "--paginate", f"repos/{name}/pulls/{number}/comments?per_page=100"],
+                              cwd=repo, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            raise GitHostError(f"gh api: exit {proc.returncode}: {_said(proc.stderr, 200)}")
+        out, comments, at = proc.stdout.strip(), [], 0
+        while at < len(out):                        # the pages as one array, or one after another
+            page, at = json.JSONDecoder().raw_decode(out, at)
+            if not isinstance(page, list) or not all(isinstance(c, dict) for c in page):
+                raise ValueError("not a list of comments")
+            comments += page
+            while at < len(out) and out[at].isspace():
+                at += 1
+    except (OSError, subprocess.TimeoutExpired, ValueError) as err:
+        raise GitHostError(f"gh api: {err}") from None
+    return comments
 
 
 def pr_comment(repo, number, body, command="gh", mark=True):

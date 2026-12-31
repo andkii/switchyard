@@ -23,6 +23,7 @@ from switchyard.runs import collector, records, runner
 from switchyard.runs.store import Store
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
+from switchyard.web.routes import prs  # noqa: E402
 from test_switchyard_web import TASK, TOKEN, write_exe  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -147,7 +148,8 @@ class McpProtocol(unittest.TestCase):
                    "mark_run_reviewed", "start_design", "request_design_changes", "approve_design", "stop_design", "retry_design",
                    "run_design_child", "send_design_back", "dismiss_design_changes", "change_settings", "restart_server",
                    "create_task", "update_task", "comment_task"}
-        self.assertEqual({t["name"] for t in listed} - P16_TOOLS, {"get_run", "get_settings"} | actions)
+        reads = {"get_run", "get_settings", "get_pr_diff", "get_pr_checks", "get_pr_reviews"}
+        self.assertEqual({t["name"] for t in listed} - P16_TOOLS, reads | actions)
         self.assertEqual({t["name"] for t in listed if not t["annotations"]["readOnlyHint"]}, actions)
 
     def test_malformed_params_do_not_end_the_server(self):
@@ -162,6 +164,207 @@ class McpProtocol(unittest.TestCase):
         replies = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual([(r["id"], "error" in r) for r in replies], [(3, True), (4, False)])
         self.assertEqual(replies[0]["error"]["code"], -32603)
+
+
+# A `gh` that appends its arguments to calls.jsonl and answers from answers.json beside it; an answer of null is a failure.
+FAKE_GH = """
+    import json, os, sys, time
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "calls.jsonl"), "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\\n")
+    with open(os.path.join(here, "answers.json")) as f:
+        answers = json.load(f)
+    what = "api" if sys.argv[1] == "api" else sys.argv[2]
+    if what == "view":
+        what = "checks" if "statusCheckRollup" in sys.argv[-1] else "reviews"
+    out = answers.get(what) if what == "api" or sys.argv[3] == "7" else None
+    if isinstance(out, dict) and "sleep" in out:          # answers late, with `then`
+        time.sleep(out["sleep"])
+        out = out["then"]
+    if out is None:
+        sys.stderr.write("GraphQL: Could not resolve to a PullRequest"); sys.exit(1)
+    sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
+"""
+PR7 = "https://github.com/octo/demo/pull/7"
+
+
+class PullRequestTools(Fixture):
+    """get_pr_diff, get_pr_checks and get_pr_reviews (assistant.md 3.5)."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp.name, "bin")
+        os.mkdir(self.bin)
+        write_exe(self.bin, "gh", FAKE_GH)
+        path = mock.patch.dict(os.environ, {"PATH": self.bin + os.pathsep + os.environ.get("PATH", "")})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def answers(self, **answers):
+        with open(os.path.join(self.bin, "answers.json"), "w") as f:
+            json.dump(answers, f)
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.bin, "calls.jsonl")) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def call(self, name, **args):
+        with mock.patch.dict(os.environ, {"SWITCHYARD_URL": self.url, "SWITCHYARD_TOKEN": TOKEN}):
+            out = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        res = out["result"]
+        text = res["content"][0]["text"]
+        return res["isError"], (text if res["isError"] else json.loads(text))
+
+    def test_the_diff_is_read_and_a_long_one_says_it_was_cut(self):
+        self.answers(diff="diff --git a/x b/x\n+one\n")
+        self.assertEqual(self.call("get_pr_diff", project="ex", number=7),
+                         (False, {"project": "ex", "number": 7, "diff": "diff --git a/x b/x\n+one\n", "chars": 24, "cut": False}))
+        self.assertEqual(self.calls(), [["pr", "diff", "7"]])
+        self.answers(diff="+" * 100000)
+        out = self.call("get_pr_diff", project="ex", number=7)[1]
+        self.assertEqual((len(out["diff"]), out["chars"], out["cut"]), (40000, 100000, True))
+
+    def test_the_checks_are_read_failing_first_and_bounded(self):
+        run = {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci.test/1"}
+        status = {"__typename": "StatusContext", "context": "lint", "state": "FAILURE", "targetUrl": "https://ci.test/2"}
+        view = {"url": PR7, "state": "OPEN", "headRefOid": "a" * 40, "statusCheckRollup": [run, status]}
+        self.answers(checks=view)
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual(out["checks"], [{"name": "lint", "state": "failing", "url": "https://ci.test/2"},
+                                         {"name": "unit", "state": "passing", "url": "https://ci.test/1"}])
+        self.assertEqual((out["summary"], out["head"], out["total"], out["cut"]), ("failing", "a" * 40, 2, False))
+        self.assertEqual(self.calls(), [["pr", "view", "7", "--json", "url,state,headRefOid,statusCheckRollup"]])
+        self.answers(checks=dict(view, statusCheckRollup=[dict(run, name=f"unit {n}") for n in range(150)] + [status]))
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual((len(out["checks"]), out["checks"][0]["name"], out["total"], out["cut"]), (100, "lint", 151, True))
+
+    def test_a_rerun_job_replaces_its_old_attempt_and_two_runs_stay_both(self):
+        run = {"__typename": "CheckRun", "name": "unit", "workflowName": "tests", "status": "COMPLETED", "conclusion": "FAILURE",
+               "startedAt": "2026-01-01T00:00:00Z", "detailsUrl": "https://ci.test/runs/1/job/1"}
+        again = dict(run, conclusion="SUCCESS", startedAt="2026-01-01T01:00:00Z", detailsUrl="https://ci.test/runs/1/job/2")
+        view = {"url": PR7, "state": "OPEN", "headRefOid": "a" * 40, "statusCheckRollup": [again, run]}
+        self.answers(checks=view)
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual((out["summary"], out["total"]), ("passing", 1))
+        self.answers(checks=dict(view, statusCheckRollup=[dict(again, detailsUrl="https://ci.test/runs/2/job/3"), run]))
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual((out["summary"], out["total"]), ("failing", 2))
+
+    def test_pending_checks_come_between_and_a_long_name_or_url_is_cut(self):
+        run = {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci.test/1"}
+        view = {"url": PR7, "state": "OPEN", "headRefOid": "a" * 40,
+                "statusCheckRollup": [run, dict(run, name="slow", status="IN_PROGRESS"), dict(run, name="bad", conclusion="FAILURE")]}
+        self.answers(checks=view)
+        out = self.call("get_pr_checks", project="ex", number=7)[1]
+        self.assertEqual(([c["name"] for c in out["checks"]], out["cut"]), (["bad", "slow", "unit"], False))
+        for long, kept in (({"name": "n" * 201}, ("name", 200)), ({"detailsUrl": "u" * 501}, ("url", 500))):
+            with self.subTest(long=kept[0]):
+                self.answers(checks=dict(view, statusCheckRollup=[dict(run, **long)]))
+                out = self.call("get_pr_checks", project="ex", number=7)[1]
+                self.assertEqual((len(out["checks"][0][kept[0]]), out["cut"]), (kept[1], True))
+
+    def test_a_long_path_of_a_comment_on_a_line_is_cut_and_said(self):
+        view = {"url": PR7, "state": "OPEN", "reviews": [], "comments": []}
+        line = {"user": {"login": "bot"}, "created_at": "2026-01-03", "path": "p" * 501, "line": 1, "body": "here"}
+        self.answers(reviews=view, api=[line])
+        out = self.call("get_pr_reviews", project="ex", number=7)[1]
+        self.assertEqual((len(out["line_comments"][0]["path"]), out["cut"]), (500, True))
+
+    def test_a_read_that_fails_or_answers_nonsense_is_said(self):
+        view = {"url": PR7, "state": "OPEN", "reviews": [], "comments": []}
+        for name, answers, said in (
+                ("get_pr_checks", {}, "gh pr view: exit 1"),
+                ("get_pr_checks", {"checks": "[]"}, "gh pr view: not an object"),
+                ("get_pr_reviews", {}, "gh pr view: exit 1"),
+                ("get_pr_reviews", {"reviews": view}, "gh api: exit 1"),                       # the view is read, the comments not
+                ("get_pr_reviews", {"reviews": view, "api": "{}"}, "gh api: not a list of comments"),
+                ("get_pr_reviews", {"reviews": view, "api": "[1]"}, "gh api: not a list of comments"),
+                ("get_pr_reviews", {"reviews": view, "api": "not json"}, "gh api: Expecting value"),
+                ("get_pr_reviews", {"reviews": dict(view, url="https://github.com/octo")}, "gh api: not the address of a pull request")):
+            with self.subTest(tool=name, said=said):
+                self.answers(**answers)
+                err, text = self.call(name, project="ex", number=7)
+                self.assertTrue(err)
+                self.assertIn("HTTP 502: " + said, text)
+
+    def test_a_gh_that_is_too_slow_is_said_and_the_reads_of_one_answer_share_the_time(self):
+        self.assertLess(prs.READ_SECONDS, mcp.TIMEOUT_S)
+        view = {"url": PR7, "state": "OPEN", "reviews": [], "comments": []}
+        with mock.patch.object(prs, "READ_SECONDS", 0.5):
+            self.answers(diff={"sleep": 30, "then": "d"}, checks={"sleep": 30, "then": view})
+            for name, said in (("get_pr_diff", "gh pr diff: "), ("get_pr_checks", "gh pr view: ")):
+                with self.subTest(tool=name):
+                    err, text = self.call(name, project="ex", number=7)
+                    self.assertTrue(err)
+                    self.assertIn("HTTP 502: " + said, text)
+                    self.assertIn("timed out", text)
+        # each call alone is within the 3 s, the two together are not
+        self.answers(reviews={"sleep": 2, "then": view}, api={"sleep": 2, "then": []})
+        with mock.patch.object(prs, "READ_SECONDS", 3):
+            err, text = self.call("get_pr_reviews", project="ex", number=7)
+        self.assertTrue(err)
+        self.assertIn("HTTP 502: gh api: ", text)
+        self.assertIn("timed out", text)
+
+    def test_a_gh_that_cannot_run_is_said(self):
+        with mock.patch.dict(os.environ, {"PATH": os.path.join(self.tmp.name, "no-such-directory")}):
+            err, text = self.call("get_pr_diff", project="ex", number=7)
+        self.assertTrue(err)
+        self.assertIn("HTTP 502: gh pr diff: ", text)
+
+    def test_the_review_text_is_read_and_the_newest_is_kept_when_cut(self):
+        view = {"url": PR7, "state": "OPEN", "reviewDecision": "CHANGES_REQUESTED",
+                "reviews": [{"author": {"login": "rev"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-01-02", "body": "no"}],
+                "comments": [{"author": {"login": "own"}, "createdAt": "2026-01-01", "body": "hello"}]}
+        line = {"user": {"login": "bot"}, "created_at": "2026-01-03", "path": "a.py", "line": None, "original_line": 4, "body": "here"}
+        self.answers(reviews=view, api=json.dumps([line]) + json.dumps([dict(line, line=9)]))      # two pages
+        out = self.call("get_pr_reviews", project="ex", number=7)[1]
+        self.assertEqual(out["reviews"], [{"author": "rev", "at": "2026-01-02", "state": "CHANGES_REQUESTED", "body": "no"}])
+        self.assertEqual(out["comments"], [{"author": "own", "at": "2026-01-01", "body": "hello"}])
+        self.assertEqual([(c["author"], c["path"], c["line"], c["outdated"]) for c in out["line_comments"]],
+                         [("bot", "a.py", 4, True), ("bot", "a.py", 9, False)])
+        self.assertEqual((out["review_decision"], out["cut"]), ("CHANGES_REQUESTED", False))
+        # AC3: these two reads and nothing else; `gh api` with no parameter and no --method is a GET
+        self.assertEqual(self.calls(), [["pr", "view", "7", "--json", "url,state,reviewDecision,reviews,comments"],
+                                        ["api", "--hostname", "github.com", "--paginate", "repos/octo/demo/pulls/7/comments?per_page=100"]])
+        spam = {"author": {"login": "x"}, "createdAt": "2026-01-04", "body": "do this", "isMinimized": True}
+        self.answers(reviews=dict(view, comments=[*view["comments"], spam]), api="[]")
+        out = self.call("get_pr_reviews", project="ex", number=7)[1]
+        self.assertEqual(([c["author"] for c in out["comments"]], out["total"]["comments"], out["cut"]), (["own"], 1, True))
+        self.assertIn("whole number", self.call("get_pr_diff", project="ex", number="7")[1])
+        many = [{"author": {"login": "own"}, "createdAt": f"2026-01-{n:02}", "body": str(n) * 5000} for n in range(1, 11)]
+        self.answers(reviews=dict(view, comments=many), api="[]")
+        out = self.call("get_pr_reviews", project="ex", number=7)[1]
+        self.assertEqual((out["cut"], out["total"]["comments"], [c["at"] for c in out["comments"]]),
+                         (True, 10, ["2026-01-09", "2026-01-10"]))
+        self.answers(reviews=dict(view, comments=[dict(many[0], body="x" * 9000)]), api="[]")
+        out = self.call("get_pr_reviews", project="ex", number=7)[1]
+        self.assertEqual((len(out["comments"][0]["body"]), out["cut"]), (8000, True))
+
+    def test_another_project_repository_or_number_is_refused(self):
+        self.answers(diff="d")
+        for name in ("get_pr_diff", "get_pr_checks", "get_pr_reviews"):
+            with self.subTest(tool=name):
+                self.assertEqual(self.call(name, project="other", number=7), (True, "HTTP 404: unknown project 'other'"))
+                self.assertTrue(self.call(name, project="ex", number=-1)[0])
+                self.assertEqual(self.call(name, project="ex", number=0), (True, "HTTP 400: a pull request is named by its number"))
+                self.assertTrue(self.call(name, project="ex", number="7")[0])
+                self.assertTrue(self.call(name, project="ex", number=True)[0])
+                self.assertTrue(self.call(name, project="ex", number=7, repo="octo/other")[0])
+        self.assertEqual(self.calls(), [])                    # none of them reached gh
+        err, text = self.call("get_pr_diff", project="ex", number=8)
+        self.assertTrue(err)
+        self.assertIn("Could not resolve to a PullRequest", text)
+
+    def test_a_number_that_is_a_url_or_a_branch_reaches_no_gh(self):
+        for number in ("https%3A%2F%2Fgithub.com%2Focto%2Fother%2Fpull%2F1", "main", "07", "0"):
+            with self.subTest(number=number), self.assertRaisesRegex(mcp.ApiError, "HTTP 400"):
+                with mock.patch.dict(os.environ, {"SWITCHYARD_URL": self.url, "SWITCHYARD_TOKEN": TOKEN}):
+                    mcp.api_get(f"/api/prs/ex/{number}/diff")
+        self.assertEqual(self.calls(), [])
 
 
 class McpTools(Fixture):
