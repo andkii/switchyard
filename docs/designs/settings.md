@@ -41,7 +41,7 @@ class RoleTools(Model):     allow: list[ToolPattern];  deny: list[ToolPattern] =
 class Agent(Model):         command: str;  guard_plugin: str | None;  plugins: dict[str, bool] = {};  roles: dict[Role, RoleTools] = {}
 class Tracker(Model):       command: Annotated[list[str], MinLen(1)];  env: list[VarName] = [];  secrets: list[VarName] = []
 class Project(Model):       id: str;  repo: AbsDir;  default_branch: str;  tracker: str;  tracker_project: str;  author: AgentName = "claude"
-                            state_in_progress / state_in_review / state_done: str | None;  auto_dispatch / auto_done / auto_approve / trust_tracker: bool = False
+                            state_in_progress / state_in_review / state_done: str | None;  auto_dispatch / auto_done / auto_approve / trust_tracker / auto_merge: bool = False
                             default_kind: PipelineName = "deliver";  worktree_dir: RelPath = ".claude/worktrees"
                             branch: BranchTemplate = "agent/{key}-{run8}";  worktree_setup: list[Argv] = [];  extra_allow: dict[Role, list[ToolPattern]] = {}
                             public_comments: "limited" | "full" = "limited"

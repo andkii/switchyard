@@ -1,0 +1,238 @@
+"""`auto_merge` (docs/designs/automation.md section 4): a project's setting under which the pull request of a reviewed run is merged.
+
+The scheduler calls `run` at its tick. Each pull request that waits for the owner is judged again from the store, the repository and `gh`,
+and merged only when every condition of the design's table holds. Anything that cannot be read holds it. Why a pull request is not merged
+is on the run's card (`why`); a refusal is also a `policy_action`, written once per run and reason.
+"""
+import os
+
+from ..core import logs
+from ..integrations import githost
+from . import verdict
+
+PER_TICK = 5                    # runs judged per tick
+SETTLE_S = 600                  # after the run ended, so after its push: late checks have appeared
+MERGE, REFUSE = "merge", "refuse merge"
+FIELDS = "url,title,state,isDraft,headRefName,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup"
+DESIGN = "a design's pull request is merged by you, not by auto_merge"
+SENT = "the merge was sent to GitHub, and the pull request is not seen as merged yet"
+UNREADABLE = "the pull request could not be read"
+NO_DIFF_CHECK = "the check of the changed files could not run"
+LATER = ("UNKNOWN",)            # a mergeStateStatus GitHub has not worked out yet
+
+LOG = logs.logger("scheduler")
+
+
+class Held(Exception):
+    """Why a pull request is not merged now. `refused`: a condition does not hold; else it may hold by itself at a later tick."""
+
+    def __init__(self, reason, refused=True):
+        super().__init__(reason)
+        self.reason, self.refused = reason, refused
+
+
+def protected(paths, repo, hooks):
+    """The `paths` (relative to the repository) in `.claude/`, `.github/` or the hooks directory `hooks` (`core.hooksPath`, relative or
+    absolute). The hooks directory is looked at as written and with its links resolved; one that is the repository itself holds every path.
+    Case is ignored: a file system may."""
+    dirs = {".claude", ".github"}
+    full = os.path.normpath(os.path.join(repo, hooks))
+    for path, root in ((full, os.path.normpath(repo)), (os.path.realpath(full), os.path.realpath(repo))):
+        inside = os.path.relpath(path, root)
+        if inside == ".":
+            return list(paths)
+        if inside != ".." and not inside.startswith("../"):
+            dirs.add(inside)
+    folded = {d.casefold() for d in dirs}
+    return [p for p in paths if any(p.casefold() == d or p.casefold().startswith(d + "/") for d in folded)]
+
+
+class AutoMerge:
+    def __init__(self, scheduler):
+        self.sched, self.runner, self.store = scheduler, scheduler.runner, scheduler.store
+        self.enabled = [p.id for p in scheduler.config.projects if p.auto_merge]
+        self.attempted = {}             # run id -> time of the last attempt
+        self.why = {}                   # run id -> why its pull request is not merged, for /api/state
+        self.said = set()               # (run id, reason) of the waits logged
+
+    def stopped(self):
+        return (self.sched.read_state()["paused"] or self.sched.stopped.is_set() or self.sched.is_restarting()
+                or self.runner.restarting)
+
+    def show(self, why):
+        if why != self.why:
+            self.why = why
+            self.store.changed()
+
+    def run(self, now):
+        if not self.enabled or self.stopped():
+            self.show({})
+            return
+        _, waiting = self.sched.awaiting_runs(now)
+        runs = [r for r in waiting if r["project"] in self.enabled]
+        why = {r["id"]: self.why[r["id"]] for r in runs if r["id"] in self.why}
+        runs.sort(key=lambda r: self.attempted.get(r["id"], 0))         # least recently attempted first: a failing one starves no other
+        for run in runs[:PER_TICK]:
+            with self.sched.lock:                   # as for a dispatch: once Pause has answered, nothing more is merged
+                if self.stopped():
+                    break
+                self.attempted[run["id"]] = now
+                try:
+                    why[run["id"]] = self.act(run, now)
+                except Exception as err:            # one run's bug must not cost the others their turn
+                    LOG.error(f"auto_merge of {run['project']}/{run['task_ref']}: {type(err).__name__}: {err}", run=run["id"])
+                    self.sched.failed("auto_merge", err)
+                    why[run["id"]] = "the check of this pull request failed: see the events"
+        self.show(why)
+
+    def act(self, run, now):
+        """Merge the pull request of the run, or say why not: what the run's card says from now on."""
+        try:
+            number, head, title = self.judge(run, now)
+            self.merge(run, number, head, title)
+            return SENT
+        except Held as held:
+            if held.refused:
+                self.refuse(run, held.reason)
+            elif (run["id"], held.reason) not in self.said:
+                self.said.add((run["id"], held.reason))
+                LOG.info(f"auto_merge of {run['project']}/{run['task_ref']} waits: {held.reason}", run=run["id"])
+            return held.reason
+
+    def judge(self, run, now):
+        """(number, head, title) of the pull request when every condition holds (automation.md section 4), else Held."""
+        project = self.runner.projects[run["project"]]
+        key = (run["project"], run["task_ref"])
+        if any(e["data"]["action"] == MERGE for e in self.store.events(run["id"], "policy_action")):
+            raise Held(SENT, refused=False)
+        if self.store.active_run(*key):
+            raise Held("a run of the task is active", refused=False)
+        if (self.store.newest_run(*key) or run)["id"] != run["id"]:
+            raise Held("a newer run of the task was made")
+        if run["workflow_id"] and not run["plan_id"]:
+            raise Held(DESIGN)
+        if run["outcome"] != "review_ready":
+            raise Held(f"the run ended {run['outcome']}, not review_ready")
+        head = self.reviewed(run, project)
+        if now - run["ended_at"] < SETTLE_S:
+            raise Held(f"the checks are judged {SETTLE_S // 60} minutes after the push, so that late ones have appeared", refused=False)
+        url = self.store.events(run["id"], "pr_created")[-1]["data"]["url"]
+        try:
+            number = self.runner.pr_number(url)
+        except githost.GitHostError:
+            raise Held("the pull request's number is not known") from None
+        if any(w["project"] == run["project"] and (w["design_branch"] == run["branch"] or w["design_pr"] == number) for w in self.store.workflows()):
+            raise Held(DESIGN)
+        self.changed_files(run, project, head)
+        return number, head, self.pull_request(run, project, url, number, head)
+
+    def reviewed(self, run, project):
+        """The head commit the run's reviews and tests saw, when the store says they all passed it: the conditions that need no `gh`."""
+        try:
+            pipeline = self.runner.context(run)[2]
+            stages = self.store.stages(run["id"])
+            if pipeline.output != "pr":
+                raise Held("its pipeline makes no pull request of code")
+            reviews = {s.name for s in pipeline.stages if s.role == "read" and s.work == "review" and s.when == "always"}
+            if len(reviews) < 2:
+                raise Held("its pipeline has no second review (two read stages with work = \"review\" that always run)")
+            if not reviews <= {r["name"].removeprefix("answer:") for r in stages if r["status"] == "succeeded"}:
+                raise Held("not every review of its pipeline ran")
+            found = self.runner.verdict_row(pipeline, stages)
+            if found is None or found[1].with_status("FAIL") or not found[1].with_status("PASS"):
+                raise Held("the last verdict has a failing line, or no passing one")
+            last_write = max((r["seq"] for r in stages if r["status"] == "succeeded" and self.runner.spec_of(pipeline, r).role == "write"), default=0)
+            # `open_items` is what the run's summary lists; a review with no fix stage after it in the pipeline is not in it
+            unfixed = any(verdict.parse(r["output"] or "").findings for r in stages if r["status"] == "succeeded" and r["seq"] > last_write)
+            if unfixed or self.runner.open_items(pipeline, stages):
+                raise Held("the run has open findings: see its summary")
+        except (LookupError, TypeError, ValueError, StopIteration):
+            raise Held("the run cannot be judged by the pipeline as it is configured now") from None
+        head = (self.store.step_data(run["id"], "publish") or {}).get("head")
+        if not head:
+            raise Held("the commit the run ended at is not known")
+        ended = {e["data"]["seq"]: e["data"].get("head") for e in self.store.events(run["id"], "stage_ended")}
+        if ended.get(found[0]["seq"]) != head:
+            raise Held("the last verdict is not known to be of the head commit")
+        if project.tests:
+            tests = self.store.tests(run["id"])
+            if not tests or tests[-1]["status"] != "passed" or ended.get(tests[-1]["after_seq"]) != head:
+                raise Held("the project's tests have no passed result for the head commit")
+        return head
+
+    def changed_files(self, run, project, head):
+        """Held unless the pull request changes nothing in `.claude/`, the hooks directory or `.github/`, and that check ran."""
+        try:
+            githost.fetch_origin(project.repo)
+            hooks = githost.configured_hooks_dir(project.repo)
+            base = githost.merge_base(project.repo, f"refs/remotes/origin/{project.default_branch}", head)
+            paths = githost.paths_between(project.repo, base, head)
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "auto merge: changed files", "error": str(err)}, run["id"], throttle=True)
+            raise Held(NO_DIFF_CHECK, refused=False) from None
+        if hooks is None:
+            raise Held("core.hooksPath is not set, so the hooks directory is not known")
+        flagged = protected(paths, project.repo, hooks)
+        if flagged:
+            raise Held("the diff changes .claude/, the hooks directory or .github/: " + ", ".join(map(githost.printable, flagged[:5])))
+
+    def pull_request(self, run, project, url, number, head):
+        """The title of the pull request when `gh` says it can be merged now, else Held. A missing or unknown answer is not a pass."""
+        try:
+            view = githost.pr_view(project.repo, number, command=self.sched.gh, fields=FIELDS)
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "auto merge: pull request", "error": str(err)}, run["id"], throttle=True)
+            raise Held(UNREADABLE, refused=False) from None
+        rollup = view.get("statusCheckRollup", "missing")
+        if not (all(isinstance(view.get(k), str) for k in ("url", "title", "state", "headRefName", "headRefOid", "baseRefName", "mergeStateStatus"))
+                and isinstance(view.get("isDraft"), bool)
+                and (rollup is None or isinstance(rollup, list) and all(isinstance(c, dict) for c in rollup))):
+            raise Held(UNREADABLE, refused=False)
+        if view["url"] != url or view["headRefName"] != run["branch"]:
+            raise Held("the pull request that was read is not the run's")
+        if view["state"] != "OPEN":
+            raise Held("the pull request is not open", refused=False)
+        if view["isDraft"]:
+            raise Held("the pull request is a draft")
+        if view["baseRefName"] != project.default_branch:
+            raise Held(f"the pull request does not merge into {project.default_branch}")
+        if view["headRefOid"] != head:
+            raise Held("the pull request's head is not the commit the reviews saw")
+        checks = githost.check_entries(rollup)
+        failing = [c["name"] for c in checks if c["state"] == "failing"]
+        if failing:
+            raise Held("a check fails: " + ", ".join(map(githost.printable, failing[:5])))
+        if any(c["state"] == "pending" for c in checks):
+            raise Held("checks are pending", refused=False)
+        if not checks and not project.tests:
+            raise Held("the pull request has no checks and the project has no tests")
+        state = view["mergeStateStatus"]
+        if state != "CLEAN":
+            raise Held(f"GitHub reports the merge state {githost.printable(state)}, not CLEAN", refused=state not in LATER)
+        return view["title"]
+
+    def merge(self, run, number, head, title):
+        """Send the merge. Gate crossings are looked for again first: one that no tick has handled yet pauses now."""
+        self.sched.check_crossings()
+        if self.stopped() or self.store.active_run(run["project"], run["task_ref"]):
+            raise Held("unattended runs were paused, or a run of the task started", refused=False)
+        project = self.runner.projects[run["project"]]
+        try:
+            githost.merge_pr(project.repo, number, head, f"{title} (#{number})",
+                             f"Merged by the project's auto_merge setting, not by the owner (Switchyard run {run['id'][:8]}).", command=self.sched.gh)
+        except githost.GitHostError as err:
+            self.store.failure("git_error", {"what": "auto merge", "error": str(err)}, run["id"], throttle=True)
+            raise Held("gh did not merge the pull request: see the events") from None
+        why = f"every condition held for PR #{number} at {head[:12]}"
+        LOG.info(f"auto_merge of {run['project']}/{run['task_ref']}: {why}: merge sent", run=run["id"])
+        self.sched.observed.pop(run["id"], None)        # the next tick looks at the pull request and records the merge
+        self.policy_event(MERGE, run, why)
+
+    def refuse(self, run, reason):
+        if not any(e["data"]["action"] == REFUSE and e["data"]["reason"] == reason for e in self.store.events(run["id"], "policy_action")):
+            self.policy_event(REFUSE, run, reason)
+            LOG.info(f"auto_merge of {run['project']}/{run['task_ref']}: {REFUSE}: {reason}", run=run["id"])
+
+    def policy_event(self, action, run, reason):
+        self.store.event("policy_action", {"action": action, "ref": run["task_ref"], "run_id": run["id"], "reason": reason,
+                                           "project": run["project"]}, run["id"])

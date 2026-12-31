@@ -24,7 +24,7 @@ Decided 2026-12-15:
 
 ## 2. Non-goals
 
-- **Merging.** Switchyard never merges a PR, never approves one on GitHub, and sets Done without the owner's click only under the project's setting (S§1, `automation.md`).
+- **Merging.** Switchyard merges a PR only under the project's setting `auto_merge`, never approves one on GitHub, and sets Done without the owner's click only under the project's setting (S§1, `automation.md`).
 - **Editing.** No editor for designs in the page. Changes come from an agent revision or from the owner's own commits.
 - **Interactive sessions.** No terminal for sessions started interactively in the owner's own terminal. Claude Code cannot attach to them (section 4.1).
 
@@ -468,7 +468,7 @@ A chain is a task, the work it proposed, the work those proposed, and so on. Own
 - `auto` never approves a task whose pipeline output is `pr` (one that writes code) until P3 decides otherwise: a proposal's text comes from a run that read repository content, so an auto-approved chain could otherwise turn text an attacker planted in a file into a code-writing run with no one reading it. It may approve report pipelines (`investigate`, `design`). This is a deliberate narrowing of "an agent never marks work ready": the approval is the owner's standing policy, set in a guarded setting, and each auto-approved child records and shows its originating run and rule.
 - Limits that must exist before `auto` can be switched on, all checked at each approval: `max_chain_depth` (generations from the root task), `max_chain_runs` (runs for the chain) and a daily usage ceiling that is P3's (5D); a chain that reaches one stops and the next proposal waits for the owner. A chain is identified by its root task: children carry it through `parent_ref`.
 - Built apart from this: the project's setting `auto_approve` (`automation.md` section 3). Switchyard approves without a click only under the project's setting, and that one never approves a task created from a proposal or a design, so no link of a chain.
-- The pause switch of P3 stops auto approval too. Switchyard never merges, and marks a task done or closes a tracker item without the owner's click only under the project's setting `auto_done` or `assistant_may` with `done`, in a chain or outside one: the autonomy law ends at the PR, so a chain ends with PRs and reports for the owner. P3's loop guard and backlog gate apply to every link.
+- The pause switch of P3 stops auto approval too. Switchyard merges only under the project's setting `auto_merge`, and marks a task done or closes a tracker item without the owner's click only under the project's setting `auto_done` or `assistant_may` with `done`, in a chain or outside one: without those settings the autonomy law ends at the PR, so a chain ends with PRs and reports for the owner. P3's loop guard and backlog gate apply to every link.
 - Not built or specified further here: the limits' defaults and the page's chain view. They are decided with P3, which supplies the scheduler this needs.
 
 ### 5F.5 Not in this section

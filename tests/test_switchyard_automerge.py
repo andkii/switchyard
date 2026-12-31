@@ -1,0 +1,344 @@
+"""`auto_merge` (docs/designs/automation.md section 4): the pull request of a reviewed, green run is merged without a click. The runner
+tests' fake `claude` and `gh` and the standard `deliver` pipeline: each case starts from a run that every condition holds for, and takes
+one away.
+Run: python3 -m unittest discover -s tests -p "test_switchyard_automerge.py"
+"""
+import copy
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from unittest import mock
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(__file__))
+
+from switchyard.configuration import config, defaults, settings  # noqa: E402
+from switchyard.integrations import githost  # noqa: E402
+from switchyard.runs import automerge, scheduler  # noqa: E402
+from test_switchyard_runner import FAIL, PASS, Base, pipelines  # noqa: E402
+from test_switchyard_scheduler import FakeCollector  # noqa: E402
+
+URL = "https://github.com/example/repo/pull/7"
+GREEN = [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+CLEAN = {"review": {"text": PASS}, "criteria": {"text": PASS}}
+TESTS = {"command": ["true"], "sandbox": "none"}
+MISSING = object()
+
+
+class AutoMerge(Base):
+    def setUp(self):
+        super().setUp()
+        self.raw["pipelines"]["deliver"] = copy.deepcopy(defaults.PIPELINES["deliver"])
+
+    def reviewed(self, behavior=CLEAN, auto=True, tests=None, paused=False, title="feat: add a file [L-1]"):
+        """A run that ended with a pull request, the scheduler beside it, and `gh` answering that the pull request can be merged."""
+        self.behavior(behavior)
+
+        def on(raw):
+            raw["projects"][0].update(auto_merge=auto, auto_dispatch=False, **({"tests": tests} if tests else {}))
+        self.r = self.make(on)
+        self.run_row, self.run_id = self.run_to_end(self.r)
+        self.head = self.r.store.step_data(self.run_id, "publish")["head"]
+        self.sched = self.scheduler()
+        self.sched.write_state(paused=paused, reason="")
+        self.title = title
+        self.view()
+
+    def scheduler(self):
+        return scheduler.Scheduler(self.r.config, self.r, FakeCollector(), gh=self.r.gh)
+
+    def view(self, **changes):
+        data = {"url": URL, "title": self.title, "state": "OPEN", "isDraft": False, "headRefName": self.run_row["branch"],
+                "headRefOid": self.head, "baseRefName": "main", "mergeStateStatus": "CLEAN", "statusCheckRollup": GREEN}
+        data.update(changes)
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            json.dump({k: v for k, v in data.items() if v is not MISSING}, f)
+
+    def tick(self, after=automerge.SETTLE_S + 1):
+        self.sched.auto_merge.run(time.time() + after)
+
+    def merges(self):
+        return [c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "merge"]]
+
+    def why(self):
+        return self.sched.view()["merge"].get(self.run_id)
+
+    def actions(self):
+        return [(e["data"]["action"], e["data"]["reason"]) for e in self.r.store.events(kind="policy_action")]
+
+    def held(self, words, refused=True):
+        """Two ticks merge nothing, the card says why, and a refusal is written once."""
+        self.tick()
+        self.tick()
+        self.assertEqual(self.merges(), [])
+        self.assertIn(words, self.why() or "")
+        self.assertEqual(self.actions(), [("refuse merge", self.why())] if refused else [])
+
+    def set_output(self, name, output):
+        seq = next(s["seq"] for s in self.r.store.stages(self.run_id) if s["name"] == name)
+        self.r.store.update_stage(self.run_id, seq, output=output)
+
+    # --- the merge -----------------------------------------------------------------------------------------------
+
+    def test_a_reviewed_green_pull_request_is_merged_once_at_its_head_and_never_with_admin(self):
+        self.reviewed()
+        self.assertEqual(self.run_row["outcome"], "review_ready")
+        self.tick()
+        self.tick()
+        (argv,) = self.merges()
+        self.assertEqual(argv[:6], ["pr", "merge", "7", "--squash", "--match-head-commit", self.head])
+        self.assertEqual(argv[6:8], ["--subject", "feat: add a file [L-1] (#7)"])
+        self.assertNotIn("--admin", argv)
+        self.assertEqual([action for action, _ in self.actions()], ["merge"])
+        event, opened = self.r.store.events(kind="policy_action")[0], self.r.store.events(kind="pr_created")[0]
+        self.assertEqual((event["run_id"], event["task"], event["data"]["ref"]), (self.run_id, opened["task"], "1"))
+        self.assertEqual(self.why(), automerge.SENT)
+
+    def test_the_squash_commit_closes_no_issue(self):
+        self.reviewed(title="fix: closes #12")
+        self.tick()
+        (argv,) = self.merges()
+        self.assertIn("closes \u200b#12", argv[argv.index("--subject") + 1])
+
+    def test_the_pull_request_body_says_the_setting_may_merge_it(self):
+        self.reviewed()
+        create = next(c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "create"])
+        body = create[create.index("--body") + 1]
+        self.assertIn("auto_merge setting", body)
+        self.assertNotIn("merge are yours", body)
+
+    def test_passed_tests_of_the_head_let_it_merge_also_without_checks(self):
+        self.reviewed(tests=TESTS)
+        self.view(statusCheckRollup=[])
+        self.tick()
+        self.assertEqual(len(self.merges()), 1)
+
+    # --- the setting and the pause -------------------------------------------------------------------------------
+
+    def test_nothing_is_merged_with_the_setting_off(self):
+        self.reviewed(auto=False)
+        self.tick()
+        self.assertEqual((self.merges(), self.actions(), self.sched.view()["enabled"]), ([], [], []))
+
+    def test_the_pause_stops_it(self):
+        self.reviewed(paused=True)
+        self.tick()
+        self.assertEqual((self.merges(), self.actions(), self.sched.view()["enabled"]), ([], [], ["ex"]))
+        self.sched.set_paused(False)
+        self.tick()
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_failing_crossing_check_stops_the_merge_of_that_tick(self):
+        self.reviewed()
+        with mock.patch.object(self.sched, "check_crossings", side_effect=OSError("disk")):
+            self.sched.tick(time.time() + 700)
+        self.assertEqual(self.merges(), [])
+        self.sched.tick(time.time() + 700)
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_the_setting_is_off_by_default_guarded_and_needs_the_two_states(self):
+        self.assertFalse(config.parse(self.raw).projects[0].auto_merge)
+        self.assertTrue(settings.is_guarded(("projects", "ex", "auto_merge")))
+        raw = copy.deepcopy(self.raw)
+        raw["projects"][0].update(auto_merge=True, auto_dispatch=False)
+        del raw["projects"][0]["state_in_review"]
+        with self.assertRaisesRegex(config.ConfigError, "auto_merge needs"):
+            config.parse(raw)
+
+    # --- the run -------------------------------------------------------------------------------------------------
+
+    def test_a_run_that_is_not_ready_for_review_is_not_merged(self):
+        self.reviewed({"review": {"text": FAIL}, "criteria": {"text": FAIL}})
+        self.held("the run ended checks_failed")
+
+    def test_a_refusal_is_said_once_also_after_a_restart(self):
+        self.reviewed({"review": {"text": FAIL}, "criteria": {"text": FAIL}})
+        self.tick()
+        self.sched = self.scheduler()
+        self.tick()
+        self.assertEqual(len(self.actions()), 1)
+        self.assertIn("checks_failed", self.why())
+
+    def test_a_failing_line_of_the_last_verdict(self):
+        self.reviewed()
+        self.set_output("second_review", "AC1: FAIL broken\n## Findings\n")
+        self.held("the last verdict has a failing line")
+
+    def test_an_open_finding(self):
+        self.reviewed()
+        self.set_output("second_review", PASS + "a defect in file.txt\n")
+        self.held("open findings")
+
+    def test_an_unverifiable_criterion_is_open(self):
+        self.reviewed()
+        self.set_output("second_review", "AC1: PASS a\nAC2: UNVERIFIABLE run it\n## Findings\n")
+        self.held("open findings")
+
+    def test_a_finding_the_summary_does_not_list_is_open_too(self):
+        deliver = pipelines()["deliver"]                   # a second review with no fix stage after it: its findings are in no open item
+        deliver["stages"][1]["work"] = "review"
+        deliver["stages"].append(dict(deliver["stages"][1], name="late_review"))
+        self.raw["pipelines"]["deliver"] = deliver
+        self.reviewed({**CLEAN, "review": {"texts": [PASS, "## Findings\na late defect\n"]}})
+        self.assertEqual(self.run_row["outcome"], "review_ready")
+        self.assertEqual(self.r.open_items(self.r.config.pipelines["deliver"], self.r.store.stages(self.run_id)), [])
+        self.held("open findings")
+
+    def test_a_pipeline_without_the_second_review(self):
+        self.raw["pipelines"] = pipelines()
+        self.raw["pipelines"]["deliver"]["stages"][1]["work"] = "review"
+        self.reviewed()
+        self.held("no second review")
+
+    def test_a_run_whose_second_review_did_not_run(self):
+        self.reviewed()
+        self.r.store.db.execute("DELETE FROM stages WHERE run_id = ? AND name = 'second_review'", (self.run_id,))
+        self.held("not every review")
+
+    def test_a_newer_run_of_the_task(self):
+        self.reviewed()
+        self.r.store.start_run("newer", "ex", "1", {}, "claude", "/w", "agent/newer", "base")
+        self.held("a run of the task is active", refused=False)
+        self.r.store.end_run("newer", "failed")
+        self.tick()
+        self.assertEqual(self.merges(), [])
+        self.assertIn("a newer run of the task", self.why())
+
+    def test_a_designs_pull_request_is_never_merged(self):
+        self.reviewed()
+        self.r.store.db.execute("UPDATE runs SET workflow_id = 'w1' WHERE id = ?", (self.run_id,))
+        self.held("design's pull request")
+
+    def test_a_pull_request_a_workflow_holds_as_its_design_is_never_merged(self):
+        self.reviewed()
+        self.r.store.db.execute("INSERT INTO workflows (id, project, task_ref, kind, state, design_pr, revisions, created_at)"
+                                " VALUES ('w1', 'ex', '9', 'feature', 'awaiting_owner', 7, 0, 0)")
+        self.held("design's pull request")
+
+    # --- the tests of the head -----------------------------------------------------------------------------------
+
+    def test_tests_that_did_not_pass(self):
+        self.reviewed(tests=TESTS)
+        (row,) = self.r.store.tests(self.run_id)
+        self.r.store.end_test(self.run_id, row["after_seq"], ["true"], "failed", "none")
+        self.held("no passed result for the head commit")
+
+    def test_no_test_row_is_not_a_pass(self):
+        self.reviewed(tests=TESTS)
+        self.r.store.db.execute("DELETE FROM test_runs")
+        self.held("no passed result for the head commit")
+
+    def test_a_passed_row_of_another_commit(self):
+        self.reviewed(tests=TESTS)
+        self.r.store.end_test(self.run_id, 99, ["true"], "passed", "none")     # the newest row follows a stage whose commit is not known
+        self.held("no passed result for the head commit")
+
+    def test_a_verdict_of_another_commit(self):
+        self.reviewed()
+        done = self.r.store.step_data(self.run_id, "publish")
+        self.r.store.done_step(self.run_id, "publish", dict(done, head="0" * 40))
+        self.view(headRefOid="0" * 40)
+        self.held("the last verdict is not known to be of the head commit")
+
+    # --- the diff ------------------------------------------------------------------------------------------------
+
+    def touching(self, path):
+        self.reviewed({**CLEAN, "author": {"touch": [path]}})
+
+    def test_a_diff_that_touches_claude(self):
+        self.touching(".claude/agents/x.md")
+        self.held(".claude/agents/x.md")
+
+    def test_a_diff_that_touches_a_workflow(self):
+        self.touching(".github/workflows/ci.yml")
+        self.held(".github/workflows/ci.yml")
+
+    def test_a_diff_that_touches_the_relative_hooks_directory(self):
+        self.touching(".githooks/extra")          # the scratch repository's core.hooksPath is .githooks
+        self.held(".githooks/extra")
+
+    def test_a_diff_that_touches_the_absolute_hooks_directory(self):
+        self.touching("myhooks/pre-commit")
+        subprocess.run(["git", "-C", self.repo, "config", "core.hooksPath", os.path.join(self.repo, "myhooks")], check=True)
+        self.held("myhooks/pre-commit")
+
+    def test_the_check_that_cannot_run_merges_nothing(self):
+        self.reviewed()
+        for name in ("fetch_origin", "configured_hooks_dir", "merge_base", "paths_between"):
+            with self.subTest(name), mock.patch.object(githost, name, side_effect=githost.GitHostError("boom")):
+                self.tick()
+                self.assertEqual((self.merges(), self.why()), ([], automerge.NO_DIFF_CHECK))
+
+    def test_an_unset_hooks_path_merges_nothing(self):
+        self.reviewed()
+        subprocess.run(["git", "-C", self.repo, "config", "--unset", "core.hooksPath"], check=True)
+        self.held("core.hooksPath is not set")
+
+    def test_the_protected_paths(self):
+        paths = [".claude/a", ".GitHub/b", ".githooks/c", "tools/hooks/d", "src/.github.py", "src/.claude/e", ".claude"]
+        fixed = [".claude/a", ".GitHub/b", ".claude"]
+        for hooks, more in ((".githooks", [".githooks/c"]), ("./tools/hooks/", ["tools/hooks/d"]),
+                            (os.path.join(self.repo, "tools", "hooks"), ["tools/hooks/d"]), ("/somewhere/else", []), ("../other", [])):
+            with self.subTest(hooks):
+                self.assertEqual(sorted(automerge.protected(paths, self.repo, hooks)), sorted(fixed + more))
+        self.assertEqual(automerge.protected(paths, self.repo, "."), paths)
+        os.symlink("tools/hooks", os.path.join(self.repo, "linked"))
+        self.assertIn("tools/hooks/d", automerge.protected(paths, self.repo, "linked"))
+        self.assertEqual(automerge.protected(["linked"], self.repo, "linked"), ["linked"])
+
+    # --- what GitHub says ----------------------------------------------------------------------------------------
+
+    def test_it_waits_ten_minutes_after_the_push(self):
+        self.reviewed()
+        self.tick(after=automerge.SETTLE_S - 30)
+        self.assertEqual((self.merges(), self.actions()), ([], []))
+        self.assertIn("10 minutes after the push", self.why())
+        self.tick()
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_what_the_pull_request_says_holds_the_merge(self):
+        self.reviewed()
+        bad = [{"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"}]
+        running = [{"__typename": "CheckRun", "name": "slow", "status": "IN_PROGRESS", "conclusion": ""}]
+        cases = [({"headRefOid": "0" * 40}, "head is not the commit"), ({"statusCheckRollup": GREEN + bad}, "a check fails: lint"),
+                 ({"statusCheckRollup": running}, "checks are pending"), ({"statusCheckRollup": []}, "no checks and the project has no tests"),
+                 ({"statusCheckRollup": None}, "no checks and the project has no tests"), ({"statusCheckRollup": MISSING}, automerge.UNREADABLE),
+                 ({"statusCheckRollup": "?"}, automerge.UNREADABLE), ({"mergeStateStatus": MISSING}, automerge.UNREADABLE),
+                 ({"mergeStateStatus": None}, automerge.UNREADABLE), ({"isDraft": MISSING}, automerge.UNREADABLE),
+                 *[({"mergeStateStatus": s}, f"merge state {s}") for s in ("BLOCKED", "BEHIND", "DIRTY", "UNSTABLE", "HAS_HOOKS", "UNKNOWN", "NEW")],
+                 ({"isDraft": True}, "draft"), ({"baseRefName": "release"}, "does not merge into main"), ({"state": "CLOSED"}, "not open"),
+                 ({"url": URL + "0"}, "not the run's"), ({"headRefName": "other"}, "not the run's")]
+        for changes, words in cases:
+            with self.subTest(changes=list(changes), words=words):
+                self.view(**changes)
+                self.tick()
+                self.assertEqual(self.merges(), [])
+                self.assertIn(words, self.why())
+
+    def test_an_answer_that_is_not_json_is_not_a_pass(self):
+        self.reviewed()
+        with open(os.path.join(self.bin, "view.json"), "w") as f:
+            f.write("not json")
+        self.held(automerge.UNREADABLE, refused=False)
+        self.assertEqual([e["data"]["what"] for e in self.r.store.events(kind="git_error")], ["auto merge: pull request"])
+
+    def test_a_merge_gh_refuses_is_said_once_and_tried_again(self):
+        self.reviewed()
+        path = os.path.join(self.bin, "merge-error.txt")
+        with open(path, "w") as f:
+            f.write("Pull request is not mergeable")
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.merges()), 2)
+        self.assertEqual(self.actions(), [("refuse merge", "gh did not merge the pull request: see the events")])
+        os.remove(path)
+        self.tick()
+        self.assertEqual([action for action, _ in self.actions()], ["refuse merge", "merge"])
+
+
+if __name__ == "__main__":
+    unittest.main()

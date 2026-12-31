@@ -1,6 +1,6 @@
 # Automation: what runs without a click
 
-Status: proposed. Nothing here is built except `auto_dispatch`, `auto_done` (M1, SWYD-109), `auto_approve` (M2, SWYD-110), `trust_tracker` (SWYD-111) and the second review of M3 (SWYD-121).
+Status: built: `auto_dispatch`, `auto_done` (M1, SWYD-109), `auto_approve` (M2, SWYD-110), `trust_tracker` (SWYD-111), the second review of M3 (SWYD-121) and `auto_merge` (M3, SWYD-123). The assistant's merge permission (`assistant.md` 8.3) is not built.
 
 ## 1. What the owner asked for
 
@@ -13,7 +13,7 @@ Per project, each off by default, each a guarded setting:
 ```python
 auto_approve:  bool = False   # exists (M2)
 auto_dispatch: bool = False   # exists: the scheduler starts approved tasks
-auto_merge:    bool = False   # new: needs auto_dispatch's states
+auto_merge:    bool = False   # exists (M3): needs auto_dispatch's states
 auto_done:     bool = False   # new: needs state_done
 trust_tracker: bool = False   # exists (SWYD-111): not an automation; the owner's statement about who writes tasks (section 3)
 ```
@@ -71,6 +71,17 @@ After a run ends, Switchyard merges its pull request when all hold:
 
 It never passes `--admin`. Tried on a private scratch repository (2026-12-30, `gh` 2.45.0, an admin login, a required check that never reported): under classic branch protection without `enforce_admins`, `gh pr merge` refused, but `PUT /repos/{owner}/{repo}/pulls/{n}/merge` merged, so the refusal is the client's and GitHub does not stop this login; `mergeStateStatus` read `BLOCKED` there, never `CLEAN`. Under a ruleset with no bypass actor both were refused (`mergeStateStatus` read `UNKNOWN` ten seconds after the ruleset was turned on). M3 therefore judges `mergeStateStatus` and the checks itself, merges only with `gh pr merge`, and does not count on GitHub to refuse. A repository with no checks qualifies only if the project has `tests` that passed and no check has appeared for 10 minutes. A condition that does not hold leaves the pull request for the owner, with the reason on the run's card. Agents still hold no credential: Switchyard merges.
 
+**As built** (SWYD-123, `runs/automerge.py`). The scheduler does this at its tick, after the observer, while it is not paused and the last check for gate crossings worked; it looks for crossings again right before a merge. It judges the pull requests that wait for the owner (5D.4: not merged or closed, not superseded, of a run that ended less than 30 days ago), at most 5 a tick, the least recently judged first. A run that ended before the setting was turned on is judged like any other. In addition to the table:
+
+- The run is the task's newest and no run of the task is active. The pull request is open, not a draft, into the default branch and from the run's branch.
+- **The second review** (section 7) is: the run's pipeline, as configured now, has at least two read stages with `work = "review"` that always run, and each of them succeeded in the run. A pipeline that does not say so does not qualify.
+- **No open finding**: the open items of the run's summary (`switchyard.md` 6.5), so an `UNVERIFIABLE` criterion holds the merge too, and no finding of a read stage after the last write stage, which the summary does not list when the pipeline has no fix after it.
+- **The head** is the commit the run ended at; the last verdict, and the passed test row of a project with `tests`, are of that commit. The 10 minutes are counted from the run's end, which is after the push.
+- **The diff** is read from git, from the merge base of `origin/<default_branch>` (fetched first) to the head, a renamed file under both names, without regard to case. The hooks directory is `core.hooksPath` as written and with its links resolved; with `core.hooksPath` unset nothing is merged.
+- **The merge** is `gh pr merge --squash --match-head-commit <head>` with a subject (the pull request's title) and a body of Switchyard's, neither of which closes an issue, so the commits' messages are not the squash commit's. A repository that does not allow squash merges is not merged. With a merge queue `gh` only queues the pull request; it is not sent again.
+
+**Answers.** A merge command that `gh` took writes `policy_action {action: "merge", ref, run_id, reason}`. A condition that does not hold writes `policy_action {action: "refuse merge", ...}`, once per run and reason. What may hold by itself at a later tick (the 10 minutes, pending checks, a merge state GitHub has not worked out, a read that failed) is said on the card and in the log, with no event; a failed read or merge is also a `git_error`, throttled to one in 5 minutes. The card shows the reason as last judged, not while paused.
+
 ## 5. Done
 
 When the observer records a merge into the default branch (`workflow.md` 5D.4), Switchyard does what Mark done does (5D.7). A design's own pull request never counts: the parent of a workflow is done only when the workflow is `ready` (every piece merged).
@@ -87,7 +98,7 @@ When the observer records a merge into the default branch (`workflow.md` 5D.4), 
 
 ## 6. What this changes in the rules
 
-`switchyard.md` section 1 and `workflow.md` 5B.3, 5D.7 and 5F.4 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. M1 changes what they say about Done, M2 what they say about approval (also `workflow.md` 5F.1); merging changes with M3. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
+`switchyard.md` section 1 and `workflow.md` 5B.3, 5D.7 and 5F.4 say Switchyard never merges and never sets a closed state. Both become: only under the project's setting. M1 changes what they say about Done, M2 what they say about approval (also `workflow.md` 5F.1), M3 what they say about merging. The engineering laws Switchyard's own agents follow reserve Done for the user; a project that turns `auto_done` on is that user's choice for that project.
 
 ## 7. Risk
 

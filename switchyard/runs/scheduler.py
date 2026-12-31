@@ -2,8 +2,8 @@
 
 One thread calls `tick` every 60 seconds. A tick observes (the PR observer, the loop guard, gate crossings) always, and dispatches
 only for projects with `auto_dispatch = true` while not paused. While not paused it also marks merged tasks done for the projects
-with `auto_done = true` (`autodone.py`, docs/designs/automation.md) and approves tasks for those with `auto_approve = true`
-(`autoapprove.py`). Every gate that holds for an owner-started run holds here: the
+with `auto_done = true` (`autodone.py`, docs/designs/automation.md), approves tasks for those with `auto_approve = true`
+(`autoapprove.py`) and merges reviewed pull requests for those with `auto_merge = true` (`automerge.py`). Every gate that holds for an owner-started run holds here: the
 scheduler only calls `Runner.dispatch(..., trigger="auto", quiet=True)` and adds its own filters (loop guard, backlog, daily cap,
 pause). It starts paused, and a gate crossing pauses it.
 """
@@ -17,6 +17,7 @@ from ..core import credentials, logs
 from ..integrations import githost
 from .autoapprove import AutoApprove
 from .autodone import AutoDone
+from .automerge import AutoMerge
 from .retention import sweep
 from .store import PR_OUTCOMES
 
@@ -63,6 +64,7 @@ class Scheduler:
         self.enabled = [p.id for p in config.projects if p.auto_dispatch]
         self.auto_done = AutoDone(self)
         self.auto_approve = AutoApprove(self)
+        self.auto_merge = AutoMerge(self)
 
     # --- the state file (5D.3) -----------------------------------------------------------------------------------
 
@@ -133,11 +135,11 @@ class Scheduler:
         failed = False
         # check_crossings is first and its failure stops the dispatch of this tick: a pause that could not be written fails closed
         duties: tuple[Callable[..., Any], ...] = (self.check_crossings, self.rearm, self.note_auto_done, self.observe_prs, self.ready_workflows,
-                                                self.mark_merged, self.approve_tasks, self.dispatch_ready, self.retention)
+                                                self.merge_reviewed, self.mark_merged, self.approve_tasks, self.dispatch_ready, self.retention)
         for duty in duties:
             if self.stopped.is_set():
                 return
-            if duty in (self.mark_merged, self.approve_tasks, self.dispatch_ready) and self.crossings_failed:
+            if duty in (self.merge_reviewed, self.mark_merged, self.approve_tasks, self.dispatch_ready) and self.crossings_failed:
                 continue
             try:
                 if duty == self.check_crossings:
@@ -169,6 +171,9 @@ class Scheduler:
 
     def note_auto_done(self, now):
         self.auto_done.ensure()
+
+    def merge_reviewed(self, now):
+        self.auto_merge.run(now)
 
     def mark_merged(self, now):
         self.auto_done.run(now)
@@ -465,6 +470,8 @@ class Scheduler:
         state = self.read_state()
         # every project the pause holds something back for: the page shows its Pause and Resume button for these
         enabled = [p.id for p in self.config.projects
-                   if p.id in self.enabled or p.id in self.auto_done.enabled or p.id in self.auto_approve.enabled]
+                   if p.id in self.enabled or p.id in self.auto_done.enabled or p.id in self.auto_approve.enabled
+                   or p.id in self.auto_merge.enabled]
         return {"enabled": enabled, "paused": state["paused"], "reason": state["reason"], "last_tick": self.last_tick,
-                "last_error": self.last_error, "observer_error": self.observer_error, "waiting": {**self.auto_approve.why, **self.waiting}}
+                "last_error": self.last_error, "observer_error": self.observer_error, "waiting": {**self.auto_approve.why, **self.waiting},
+                "merge": {} if state["paused"] else self.auto_merge.why}

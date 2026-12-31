@@ -53,6 +53,14 @@ export function earlierRuns(runs, key) {
 export const failingChecks = r => r.failing_checks && r.failing_checks.length
   ? el("div", {class: "bad checks"}, `CI fails on the pull request: ${r.failing_checks.map(shownName).join(", ")}`) : null;
 
+/** Why auto_merge has not merged the run's pull request, as the scheduler last judged it; null when it says nothing of the run.
+ * @param {Snapshot} st
+ * @param {{id: string}} r */
+export const mergeNote = (st, r) => {
+  const why = st.scheduler && st.scheduler.merge && st.scheduler.merge[r.id];
+  return why ? el("div", {class: "muted"}, `Not merged by auto_merge: ${why}`) : null;
+};
+
 // What a running row's badges hold: the badges, and the tooltip with the whole status line and what the run has cost.
 function badgeNodes(r, tip) {
   const all = [capsText(r), ...(r.figures ? [costText(r.figures, r.status), totalText(r.figures)] : [])].filter(Boolean);
