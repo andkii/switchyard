@@ -30,6 +30,18 @@ def open_to_policy(approval, lapsed):
     return approval is None or (approval["state"] == "approved" and approval["by"] == "policy" and lapsed)
 
 
+def policy_refusal(store, project_id, ref, marker, trusted, has_criteria):
+    """Why no one but the owner approves a task, or None: for `auto_approve` and for the assistant (assistant.md 8.3). `marker`:
+    what Switchyard writes on every task it creates; the store's refs catch one whose marker is gone."""
+    if marker or store.created_by_switchyard(project_id, ref):
+        return "Switchyard created it from a proposal or a design, so its approval is the owner's"
+    if not trusted:
+        return "its tracker does not say that only the owner's people can write it"
+    if not has_criteria:
+        return "it has no acceptance criteria"
+    return None
+
+
 class AutoApprove:
     def __init__(self, scheduler):
         self.sched, self.runner, self.store = scheduler, scheduler.runner, scheduler.store
@@ -48,15 +60,8 @@ class AutoApprove:
         return trusted_answer(answer, project_id in self.vouched)
 
     def refusal(self, project_id, ref, marker, trusted, has_criteria):
-        """Why a task that is not started is not approved, or None. `marker`: what Switchyard writes on every task it creates; the store's
-        refs catch one whose marker is gone."""
-        if marker or self.store.created_by_switchyard(project_id, ref):
-            return "Switchyard created it from a proposal or a design, so its approval is the owner's"
-        if not trusted:
-            return "its tracker does not say that only the owner's people can write it"
-        if not has_criteria:
-            return "it has no acceptance criteria"
-        return None
+        """Why a task that is not started is not approved, or None."""
+        return policy_refusal(self.store, project_id, ref, marker, trusted, has_criteria)
 
     def design_piece(self, project_id, ref, marker):
         """A design's piece: the design's approval is its approval, so it is not the setting's to decide and nothing is said of it. The

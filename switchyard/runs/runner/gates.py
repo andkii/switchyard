@@ -15,7 +15,7 @@ from typing import Any
 
 from ...agents.drivers import claude
 from ...core import logs
-from ...core.model import assistant_act
+from ...core.model import act_record, assistant_act
 from ...integrations import githost, tracker
 from ..store import PR_OUTCOMES, ActiveRun
 from . import sent_back
@@ -452,10 +452,9 @@ class Gates(RunnerBase):
             run_id = str(uuid.uuid4())
             # the event that carries the findings (`send_back_of` reads it) says who sent them
             sent = {"action": "send_back", "run": run_id, "text": text, "changes": changes}
-            kind, trigger = "owner_action", "send_back"
-            if by == "assistant":
-                kind, trigger = "policy_action", "assistant"        # the trigger counts against max_auto_runs_per_day
-                sent |= assistant_act("send_back", project.id, task.ref, run["id"])
+            kind, record = act_record(by, sent, "send_back", project.id, task.ref, run["id"])
+            trigger = "send_back" if by == "owner" else "assistant"        # the latter counts against max_auto_runs_per_day
+            sent = sent | record
             events = [(kind, sent, run["id"]), ("pr_created", {"url": url}, run_id)]
             with self.lock:
                 self.gate_slot(project.author)          # again, as a dispatch may have taken the slot, or made a run of this task, while git worked

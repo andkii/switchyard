@@ -7,7 +7,7 @@ import os
 import threading
 
 from ...core import logs
-from ...core.model import assistant_act
+from ...core.model import act_record, assistant_act
 from ...integrations import githost, tracker
 from .types import Active
 from .base import RunnerBase
@@ -144,10 +144,7 @@ class OwnerActions(RunnerBase):
             if self.restarting or (active is not None and active.closed):        # a run that ends now would be cut off by the exec; it waits, and is there after it
                 return {"error": "the server is stopping or restarting: stop the run once it is back"}
             if active is not None:
-                if by == "owner":
-                    self.event("owner_action", {"action": "stop"}, run_id)
-                else:               # before the flag: a record that cannot be written stops nothing
-                    self.record_stop(run_id)
+                self.record_stop(run_id, by, "stop")          # before the flag: a record that cannot be written stops nothing
                 active.stop.set()
         if active is not None:
             active.kill()
@@ -158,10 +155,7 @@ class OwnerActions(RunnerBase):
             run = self.waiting_run(run_id)
             if run is None:
                 return {"error": "no active run with that id"}
-            if by == "owner":
-                self.event("owner_action", {"action": "stop (waiting run)"}, run_id)
-            else:
-                self.record_stop(run_id)
+            self.record_stop(run_id, by, "stop (waiting run)")
             try:
                 project, task, pipeline = self.context(run)
                 self.finish(run, project, task, pipeline, "stopped", {})
@@ -171,10 +165,10 @@ class OwnerActions(RunnerBase):
                     self.store.end_run(run_id, "stopped")
             return {"stopped": run_id}
 
-    def record_stop(self, run_id):
-        """The `policy_action` of an assistant's stop."""
+    def record_stop(self, run_id, by, label):
         run = self.store.require_run(run_id)
-        self.event("policy_action", assistant_act("stop", run["project"], run["task_ref"], run_id), run_id)
+        kind, data = act_record(by, {"action": label}, "stop", run["project"], run["task_ref"], run_id)
+        self.event(kind, data, run_id)
 
     def answer(self, run_id, text, wait=False, by="owner"):
         """Run one stage of the asking agent with `--resume` and the owner's text, then go on (S§7.5). Only a stage with

@@ -4,17 +4,34 @@ The server decides from the session's key, never from the model, which project's
 `Handler.dispatch`). A permitted action on that project's own task or run goes to the route's own handler, as a confirmed card
 would, so every check of the page holds; anything else makes a card. A mixin of `Handler` (`web/__init__.py`).
 """
-from ...runs.autoapprove import trusted_answer
+import os
+
+from ...integrations import tracker
+from ...runs.autoapprove import policy_refusal, trusted_answer
 from ...runs.workflow import WorkflowError
 from .cards import CardError, CardRoutes
+
+
+def reads(command):
+    """What a tracker command reads, however it is spelled: the adapter's name and its arguments, existing paths resolved."""
+    for i, part in enumerate(command):
+        if part == "-m" and i + 1 < len(command):
+            name, args = command[i + 1].rsplit(".", 1)[-1], command[i + 2:]
+            break
+        if part.endswith(".py"):
+            name, args = os.path.basename(part)[:-3], command[i + 1:]
+            break
+    else:
+        name, args = os.path.realpath(command[0]), command[1:]
+    return name, tuple(os.path.realpath(a) if os.path.exists(a) else a for a in args)
 
 
 def shares_tasks(config, project):
     """Whether another project of the config reads the same tasks, so that a task of one is as much the other's: the same tracker
     command with the same tracker project, or the local tracker's one file, whose `tracker_project` nothing reads."""
-    command = tuple(config.trackers[project.tracker])
-    local = any(part == "switchyard.adapters.local" or part.endswith("adapters/local.py") for part in command)
-    return any(other.id != project.id and tuple(config.trackers[other.tracker]) == command
+    command = reads(config.trackers[project.tracker])
+    local = command[0] == "local"
+    return any(other.id != project.id and reads(config.trackers[other.tracker]) == command
                and (local or other.tracker_project.casefold() == project.tracker_project.casefold()) for other in config.projects)
 
 
@@ -117,8 +134,20 @@ class PermittedRoutes(CardRoutes):
             return "it would start a run too"
         task = self.read_task(project_id, ref, "approve")
         project = self.runner.projects[project_id]
-        if not trusted_answer(task.trusted, project.trust_tracker):
-            return "its tracker does not say that only the owner's people can write it"
-        if not task.criteria:
-            return "it has no acceptance criteria"
-        return None
+        row = self.need_runner().store.approval(project_id, task.ref)
+        if row and row["by"] == "owner" and (row["state"] == "withdrawn" or tracker.lapsed(row, task.digest)):
+            return "the owner withdrew its approval, or its text changed since the owner approved it: that is the owner's to settle"
+        return policy_refusal(self.need_runner().store, project_id, ref, task.marker,
+                              trusted_answer(task.trusted, project.trust_tracker), bool(task.criteria))
+
+    def unless_send_back(self, run_id, body):
+        """Why a send back is a card all the same: it starts an agent with a model's text, and the gates of a send back take the
+        owner's click for the approval (send-back.md B5), so without a click the task must be open and approved as it reads now."""
+        run = self.need_runner().store.require_run(run_id)
+        try:
+            task = self.read_task(run["project"], run["task_ref"], "send back")
+        except CardError as err:
+            return f"its task cannot be read as an open one: {err}"
+        row = self.need_runner().store.approval(run["project"], task.ref)
+        approved = row["state"] == "approved" and not tracker.lapsed(row, task.digest) if row else task.plan_approved
+        return None if approved else "its task has no current approval"

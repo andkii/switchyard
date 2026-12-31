@@ -245,8 +245,8 @@ Project.assistant_may: list[AssistantAction] = []     # guarded
 | Action | Covers | Checks that still hold |
 |---|---|---|
 | `tasks` | create, update, comment on a task | the tracker adapter's; see **Its own tasks** |
-| `approve` | approve, withdraw | those of the page's button, and for an approve also those of `auto_approve`: the task is trusted and has acceptance criteria, else a card |
-| `runs` | start, stop, answer, send back | the run gates and usage ceiling; a start or send back counts as automatic: `max_auto_runs_per_day`, `max_unreviewed` and the scheduler's pause hold it |
+| `approve` | approve, withdraw | those of the page's button, and for an approve also those of `auto_approve`: the task is trusted and has acceptance criteria and Switchyard did not create it (from a proposal or a design), else a card; an approval the owner withdrew, or one of theirs that lapsed, is a card |
+| `runs` | start, stop, answer, send back | the run gates and usage ceiling; a start or send back counts as automatic: `max_auto_runs_per_day`, `max_unreviewed` and the scheduler's pause hold it; a send back also needs the task open and approved as it reads now, else a card |
 | `merge` | merge a pull request | every condition of `automation.md` section 4 |
 | `done` | mark done | those of Mark done |
 

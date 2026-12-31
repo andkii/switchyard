@@ -33,6 +33,13 @@ def assistant_act(action: str, project: str, ref: str, run_id: str | None, **mor
             "reason": f"the project's assistant_may setting permits {ASSISTANT_ACTS[action]}", **more}
 
 
+def act_record(by: str, owner: dict, action: str, project: str, ref: str, run_id: str | None, **more) -> tuple[str, dict]:
+    """(kind, data) of the record of an act: the owner's click writes `owner`, the assistant's act a `policy_action`."""
+    if by == "owner":
+        return "owner_action", owner
+    return "policy_action", assistant_act(action, project, ref, run_id, **more)
+
+
 @dataclass(frozen=True)
 class Check:
     """One more command of the test step, run after the tests (docs/designs/test-step.md section 12)."""

@@ -23,7 +23,7 @@ from switchyard.agents import assistant  # noqa: E402
 from switchyard.configuration import config, settings  # noqa: E402
 from switchyard.core import endpoint, logs  # noqa: E402
 from switchyard.web import router  # noqa: E402
-from switchyard.web.routes.permitted import shares_tasks  # noqa: E402
+from switchyard.web.routes.permitted import reads, shares_tasks  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
 KEY, GENERAL_KEY, OTHER_KEY = "key-of-ex-0123456789", "key-of-general-0123456789", "key-of-two-0123456789"
@@ -212,6 +212,7 @@ class Cards(Permitted):
 
     def test_an_approval_that_auto_approve_would_not_make_is_a_card(self):
         for why, more, edit in (("no criteria", {"criteria": []}, None),
+                                ("made by Switchyard", {"marker": "switchyard-proposal r1/1"}, None),
                                 ("not trusted", {}, lambda raw: raw["projects"][0].update(trust_tracker=False))):
             with self.subTest(why=why):
                 self.unapproved(**more)
@@ -331,7 +332,8 @@ class Acts(Permitted):
             with self.subTest(gate=gate):
                 r = self.start_server(may=("runs",), edit=edit, paused=paused)
                 run_id = f"old-{gate}"
-                r.store.start_run(run_id, "ex", "1", runs.asdict_task(), "claude", "/w", "agent/L-1", "base", "assistant")
+                snapshot = dict(runs.asdict_task(), url="", brief="Add the file.", criteria=["add a file"], plan_approved=False, category="started")
+                r.store.start_run(run_id, "ex", "1", snapshot, "claude", "/w", "agent/L-1", "base", "assistant")
                 r.store.event("pr_created", {"url": runs.PR_URL}, run_id)
                 r.store.end_run(run_id, "review_ready")
                 self.held("send_back_run", {"id": run_id, "text": "Name the file."}, words)
@@ -417,6 +419,31 @@ class Acts(Permitted):
                 r.store.end_run(run_id, "review_ready")
                 self.held("start_run", {"project": "ex", "task_ref": "1"}, words)
                 self.assertEqual(len(r.store.runs()), 1)
+
+    def test_a_send_back_on_a_task_with_no_current_approval_is_a_card(self):
+        self.unapproved()
+        r = self.start_server(may=("runs",))
+        snapshot = dict(runs.asdict_task(), url="", brief="Add the file.", criteria=["add a file"], plan_approved=False, category="started")
+        r.store.start_run("r1", "ex", "1", snapshot, "claude", "/w", "agent/L-1", "base", "owner")
+        r.store.event("pr_created", {"url": runs.PR_URL}, "r1")
+        r.store.end_run("r1", "review_ready")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump([{"number": 7, "state": "OPEN", "url": runs.PR_URL}], f)
+        self.card("send_back_run", {"id": "r1", "text": "Name the file."})
+        self.assertEqual((len(r.store.runs()), self.acts()), (1, []))
+
+    def test_an_approval_the_owner_withdrew_or_let_lapse_is_the_owners(self):
+        for state, digest in (("withdrawn", None), ("approved", "another-text")):
+            with self.subTest(state=state):
+                self.unapproved()
+                r = self.start_server(may=("approve",))
+                r.store.put_approval("ex", "1", state, "owner", None, None, digest)
+                self.card("approve_task", {"project": "ex", "ref": "1"})
+                self.assertEqual(r.approvals.row("ex", "1")["by"], "owner")
+
+    def test_the_same_adapter_spelled_another_way_reads_the_same_tasks(self):
+        self.assertEqual(reads(("python3", "-m", "switchyard.adapters.local", __file__)),
+                         reads(("/usr/bin/python3", "-P", "-m", "switchyard.adapters.local", os.path.relpath(__file__))))
 
     def test_a_start_and_a_send_back_happen_and_count_as_automatic(self):
         self.behavior({"review": {"text": runs.PASS}})
