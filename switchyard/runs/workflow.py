@@ -696,12 +696,12 @@ class Workflows:
     # --- what the page shows ------------------------------------------------------------------------------------
 
     def listing(self):
-        """For `/api/state`: every workflow that has not ended, and the five that ended last."""
+        """For `/api/state`: every workflow, those that have not ended first, then the ended ones from the last that ended. The page counts and opens
+        the finished ones, and a failed design waits for Retry however long ago it ended (Needs you lists it)."""
         rows = self.store.workflows()
         live = [r for r in rows if not r["ended_at"]]
         ended = sorted((r for r in rows if r["ended_at"]), key=lambda r: r["ended_at"], reverse=True)
-        failed = [r for r in ended[5:] if r["state"] == "failed"]       # a failed design waits for Retry however long ago it ended: Needs you lists it
-        return [self.view(r) for r in [*live, *ended[:5], *failed]]
+        return [self.view(r) for r in [*live, *ended]]
 
     def view(self, row):
         runs = self.store.runs_of_workflow(row["id"])

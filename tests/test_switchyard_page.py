@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import config, schema, settings  # noqa: E402
+from switchyard.integrations import githost  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 JS = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "js")
@@ -916,6 +917,68 @@ class SendBackOnThePage(unittest.TestCase):
         self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks])", needs)        # drawn again when the offer or the checks change
         self.assertIn("const checks = failingChecks(d);\n  if (checks) nodes.push(checks);", modules()["runs"])          # the run view (the drawer)
         self.assertIn("nodes.push(...sentBackNodes(d, openRun));", modules()["runs"])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class DesignsPanel(unittest.TestCase):
+    """Finished designs are folded away in the Designs panel (SWYD-122), run in node."""
+
+    def run_page(self, body):
+        script = FAKE_DOM + (f'const {{renderFlows}} = await import("{os.path.abspath(os.path.join(JS, "designs.js"))}");'
+                             'const box = new N("div"), count = new N("span");'
+                             'document.getElementById = id => ({flows: box, "n-flows": count})[id];'
+                             'const design = (id, state, design_pr = null) => ({id, state, design_pr, project: "p", key: id, title: "T", revisions: 0, children: [],'
+                             '  ended_at: ["ready", "stopped", "failed"].includes(state) ? 1 : null});'
+                             'const snap = (...workflows) => ({workflows, prs: {p: [{number: 7}]}});'
+                             'const titles = node => all(node, "a").map(a => a.textContent);'
+                             'const folds = () => box.children.filter(c => c.tag === "details");'
+                             'const listed = () => box.children.filter(c => c.tag !== "details").flatMap(titles);') + body
+        done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_ready_and_stopped_designs_with_no_open_pull_request_are_folded_and_the_others_listed(self):
+        out = self.run_page("""
+            renderFlows(snap(design("A", "ready"), design("B", "stopped", 8), design("C", "ready", 7), design("D", "stopped", 7),
+                             design("E", "failed"), design("F", "implementing")));
+            const [fold] = folds();
+            console.log(JSON.stringify([listed(), folds().length, all(fold, "summary")[0].textContent, titles(fold), "open" in fold.attrs, count.textContent]));
+        """)
+        self.assertEqual(out, [["p C T", "p D T", "p E T", "p F T"], 1, "2 finished", ["p A T", "p B T"], False, "1"])
+
+    def test_with_only_finished_designs_it_says_none_is_in_progress_and_the_fold_stays_open_once_opened(self):
+        out = self.run_page("""
+            renderFlows(snap());
+            const none = [box.textContent, folds().length];
+            renderFlows(snap(design("A", "ready")));
+            const [first] = folds(), shown = [box.children[0].textContent, listed(), "open" in first.attrs];
+            first.open = true; first.on.toggle();
+            renderFlows(snap(design("A", "ready"), design("B", "stopped")));
+            const [again] = folds();
+            console.log(JSON.stringify([none, shown, again !== first, "open" in again.attrs, titles(again)]));
+        """)
+        self.assertEqual(out, [["No design started.", 0], ["No design in progress.", [], False], True, True, ["p A T", "p B T"]])
+
+    def test_a_design_with_a_pull_request_is_listed_until_the_pull_requests_are_read(self):
+        out = self.run_page("""
+            const seen = [{}, {p: {error: "gh failed"}}, {p: []}, {p: {error: "gh failed"}}].map(prs => {
+              renderFlows({workflows: [design("A", "stopped", 7)], prs});
+              return [listed(), folds().length];
+            });
+            console.log(JSON.stringify(seen));
+        """)
+        listed, folded = [["p A T"], 0], [[], 1]
+        self.assertEqual(out, [listed, listed, folded, listed])
+
+    def test_a_design_with_a_pull_request_is_listed_while_the_list_of_open_ones_may_be_cut(self):
+        out = self.run_page(f"""
+            const seen = [{githost.OPEN_PRS_LIMIT - 1}, {githost.OPEN_PRS_LIMIT}].map(n => {{
+              renderFlows({{workflows: [design("A", "ready", 7)], prs: {{p: Array.from({{length: n}}, (_, i) => ({{number: 1000 + i}}))}}}});
+              return [listed(), folds().length];
+            }});
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(out, [[[], 1], [["p A T"], 0]])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

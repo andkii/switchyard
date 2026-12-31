@@ -189,6 +189,22 @@ class Tables(unittest.TestCase):
         self.st.transition("w1", "designing", "owner", "retry", expect="failed")
         self.assertIsNone(self.st.workflow("w1")["ended_at"])
 
+    def test_the_listing_holds_every_design_however_many_have_ended(self):
+        def add(wid, state=None):
+            self.t[0] += 1
+            self.st.start_workflow(wid, "ex", wid, "design")
+            if state:
+                self.st.transition(wid, state, "switchyard", state, expect="designing")
+
+        for n in range(8):
+            add(f"ready{n}", "ready")
+        for n in range(6):
+            add(f"failed{n}", "failed")
+        add("live")
+        flows = workflow.Workflows(mock.Mock(store=self.st))
+        self.assertEqual([w["id"] for w in flows.listing()],
+                         ["live", *[f"failed{n}" for n in range(5, -1, -1)], *[f"ready{n}" for n in range(7, -1, -1)]])
+
     def test_expect_refuses_a_state_that_has_moved(self):
         self.st.start_workflow("w1", "ex", "1", "design")
         with self.assertRaisesRegex(store.StoreError, "not awaiting_owner"):

@@ -67,6 +67,13 @@ def finished_runs(runs):
             and not (r.get("task_ref") and newest.get(task(r), r["started_at"]) > r["started_at"])]
 
 
+def recent_designs(workflows):
+    """The designs the overview names: those that have not ended, the five that ended last and older failed ones. The state holds every design (the
+    page counts the finished ones) with the ended ones from the last that ended, and an answer to a model does not grow with each of them."""
+    ended = [w for w in workflows if w["ended_at"]]
+    return [w for w in workflows if not w["ended_at"]] + ended[:5] + [w for w in ended[5:] if w["state"] == "failed"]
+
+
 def view_overview(state, args):
     sessions = state["hand_sessions"]
     per_project = {}
@@ -87,7 +94,7 @@ def view_overview(state, args):
                               for r in finished_runs(state.get("runs", []))],
             "designs": [{k: w[k] for k in ("id", "project", "task_ref", "key", "title", "state", "design_pr")}
                         | {"pieces": [{"plan_id": c["plan_id"], "key": c["task_key"]} for c in w["children"] if not c["dropped"]]}
-                        for w in state.get("workflows", [])],
+                        for w in recent_designs(state.get("workflows", []))],
             "pending_actions": len(state.get("pending", [])),
             "usage": state["usage"], "usage_limits": state["usage_limits"], "errors": state["errors"]}
 

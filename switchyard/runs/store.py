@@ -367,6 +367,8 @@ class Store:
             for column, kind in RUN_POSITION_COLUMNS.items():
                 if column not in have:
                     self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} {kind}")
+            # the page's state reads each design's runs, ended designs included
+            self.db.execute("CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow_id, started_at, id)")
 
     def _migrate_events(self):
         """The level and task columns, their indexes and the backfill of the rows written before them, in one transaction: a

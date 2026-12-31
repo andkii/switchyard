@@ -80,10 +80,13 @@ def read_problem(repo, command="gh", timeout=30):
     return f"gh pr list: exit {proc.returncode}: {_said(proc.stderr, 300)}", NO_KNOWN_HOST in proc.stderr
 
 
+OPEN_PRS_LIMIT = 100        # the most `open_prs` lists; `taskmodel.js` holds the same number (a test compares them): a list that long may be cut
+
+
 def open_prs(repo, command="gh", timeout=60):
     """Open pull requests of the repository checked out at `repo`."""
     try:
-        proc = subprocess.run([command, "pr", "list", "--state", "open", "--limit", "100", "--json", PR_FIELDS],
+        proc = subprocess.run([command, "pr", "list", "--state", "open", "--limit", str(OPEN_PRS_LIMIT), "--json", PR_FIELDS],
                               cwd=repo, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise GitHostError(f"gh pr list: {err}") from None

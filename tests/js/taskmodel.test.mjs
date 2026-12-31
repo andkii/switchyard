@@ -1,7 +1,7 @@
 // The rules of taskmodel.js: approval, pieces of a design and their order, the tree of tasks. Run with `node --test tests/js/`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {piecesByDependency, afterText, approvable, approvalText, designPrOpen, designPrText, groupOf, parentNote, taskTree, withdrawable} from "../../switchyard/static/js/taskmodel.js";
+import {piecesByDependency, afterText, approvable, approvalText, designPrOpen, designPrText, designFinished, groupOf, parentNote, taskTree, withdrawable} from "../../switchyard/static/js/taskmodel.js";
 
 const task = (ref, over = {}) => ({ref, key: "K-" + ref, title: ref, state: "Todo", category: "unstarted", ready: false, parent_ref: null, plan_approved: false, approval: null, ...over});
 const child = (plan_id, ref, depends_on = [], dropped = false) => ({plan_id, task_ref: ref, task_key: "K-" + ref, depends_on, dropped});
@@ -105,6 +105,32 @@ test("while the design pull request is open no piece can run, and the text says 
   assert.equal(afterText(snap([7]), "p", task("c2")), "waits for design PR #7 to merge");
   assert.equal(afterText(snap([]), "p", task("c1")), "ready: first piece");
   assert.equal(afterText(snap([7], {"p/c1": true}), "p", task("c1")), "merged");
+});
+
+test("a ready or stopped design with no open design pull request is finished, and no other", () => {
+  const snap = {prs: {p: [{number: 7}]}};
+  const finished = (state, design_pr = null) => designFinished(snap, {...design([]), state, design_pr});
+  for (const state of ["ready", "stopped"]) assert.deepEqual([finished(state), finished(state, 8), finished(state, 7)], [true, true, false], state);
+  for (const state of ["designing", "awaiting_owner", "revising", "approved", "implementing", "rework", "failed"]) assert.equal(finished(state), false, state);
+});
+
+test("a design with a pull request is not finished while its project's pull requests are not read", () => {
+  for (const snap of [null, {}, {prs: {}}, {prs: {p: {error: "gh failed"}}}]) {
+    const finished = design_pr => designFinished(snap, {...design([]), state: "stopped", design_pr});
+    assert.deepEqual([finished(7), finished(null)], [false, true], JSON.stringify(snap));
+  }
+});
+
+test("a design of a project no longer in the config is finished, with a pull request too", () => {
+  const snap = {projects: [{id: "other"}], prs: {}};
+  assert.equal(designFinished(snap, {...design([]), state: "stopped", design_pr: 7}), true);
+  assert.equal(designFinished(snap, {...design([]), state: "failed", design_pr: 7}), false);
+});
+
+test("a design with a pull request is not finished while the list of open ones is as long as it can be", () => {
+  const listed = n => ({prs: {p: Array.from({length: n}, (_, i) => ({number: 1000 + i}))}});
+  const finished = (n, design_pr) => designFinished(listed(n), {...design([]), state: "ready", design_pr});
+  assert.deepEqual([finished(99, 7), finished(100, 7), finished(100, null)], [true, false, true]);
 });
 
 test("a design's pieces are listed by what they depend on, each with what blocks it", () => {

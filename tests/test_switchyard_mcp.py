@@ -346,6 +346,14 @@ class McpTools(Fixture):
         self.assertEqual([pr["number"] for pr in self.call("list_prs", project="ex")[1]["ex"]], [7, 8])
         self.assertEqual(set(self.call("get_usage")[1]), {"usage", "usage_limits"})
 
+    def test_the_overview_names_the_designs_not_ended_the_last_five_ended_and_older_failed_ones(self):
+        design = lambda wid, state, ended_at: {"id": wid, "project": "ex", "task_ref": wid, "key": wid, "title": "T", "state": state, "design_pr": None,
+                                               "children": [], "ended_at": ended_at}
+        ended = [design(f"ready{n}", "ready", 20 - n) for n in range(6)] + [design("old", "stopped", 2), design("broke", "failed", 1)]
+        state = {"projects": [], "hand_sessions": [], "tasks": {}, "prs": {}, "usage": {}, "usage_limits": {}, "errors": [],
+                 "workflows": [design("live", "designing", None), *ended]}
+        self.assertEqual([w["id"] for w in mcp.view_overview(state, {})["designs"]], ["live", "ready0", "ready1", "ready2", "ready3", "ready4", "broke"])
+
     def test_api_failures_are_tool_errors(self):
         self.assertEqual(self.call("get_task", project="nope", ref="r1"), (True, "HTTP 404: unknown project 'nope'"))
         err, text = self.call("get_task", project="ex", ref="r2")

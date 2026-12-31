@@ -6,22 +6,25 @@ import {act, notice} from "./notice.js";
 import {capsText, openRun} from "./runs.js";
 import {totalText} from "./runmodel.js";
 import {show, state} from "./state.js";
-import {designPrOpen, designPrText, piecesByDependency} from "./taskmodel.js";
+import {designFinished, designPrOpen, designPrText, piecesByDependency} from "./taskmodel.js";
 
 const FLOW_STATE = {designing: "designing", awaiting_owner: "waits for your review", revising: "revising", approved: "approved",
                     implementing: "implementing", rework: "needs rework", ready: "ready", stopped: "stopped", failed: "failed"};
 
 export function renderFlows(st) {
   const flows = (st.workflows || []).filter(w => show(w.project));
-  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions, w.key, w.title, w.design_pr, designPrOpen(st, w), (w.children || []).filter(c => !c.dropped).length]));
+  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions, w.key, w.title, w.design_pr, designPrOpen(st, w), designFinished(st, w), (w.children || []).filter(c => !c.dropped).length]));
   const box = document.getElementById("flows");
   document.getElementById("n-flows").textContent = flows.filter(w => !w.ended_at).length;
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
-  box.replaceChildren(...(flows.length ? flows.map(w => row(null,
+  const designRow = w => row(null,
     el("a", {href: "#", class: "title", onclick: e => { e.preventDefault(); openWorkflow(w.id); }}, [w.project, w.key ? ` ${w.key} ${w.title || ""}`.trimEnd() : ` ${w.task_ref} (${w.kind})`].join("")),
     [el("span", {class: w.state === "failed" ? "bad" : ""}, FLOW_STATE[w.state] || w.state), w.revisions ? `${w.revisions} revisions` : null,
-     (w.children || []).filter(c => !c.dropped).length ? `${w.children.filter(c => !c.dropped).length} pieces` : null, designPrText(st, w)])) : [empty("No design started.")]));
+     (w.children || []).filter(c => !c.dropped).length ? `${w.children.filter(c => !c.dropped).length} pieces` : null, designPrText(st, w)]);
+  const listed = flows.filter(w => !designFinished(st, w)), finished = flows.filter(w => designFinished(st, w));
+  box.replaceChildren(...(listed.length ? listed.map(designRow) : [empty(finished.length ? "No design in progress." : "No design started.")]),
+    ...(finished.length ? [fold("finished-designs", finished.length + " finished", finished.map(designRow))] : []));
 }
 
 export function openWorkflow(id) {
