@@ -191,6 +191,25 @@ TOOLS = (
             schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"]), "POST", "/api/runs/{id}/send_back", True, "P2"),
     McpTool("stop_session", "Propose stopping a hand-started background session (id from list_sessions). Nothing happens until the owner "
             "confirms it on the page.", schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/sessions/{id}/stop", True, "P2"),
+    McpTool("create_task", "Propose creating a task in a project's tracker. Nothing happens until the owner confirms it on the page, where "
+            "the whole text is shown. `kind` names a pipeline or workflow; leave it out for the project's default. The task is not "
+            "approved, and only the owner can approve it." + PERMITTED,
+            schema({"project": {"type": "string"}, "title": {"type": "string"}, "brief": {"type": "string"},
+                    "criteria": {"type": "array", "items": {"type": "string"}, "description": "acceptance criteria, one per element"},
+                    "kind": {"type": "string"}}, ["project", "title", "brief"]),
+            "POST", "/api/tasks/{project}", True, "P2"),
+    McpTool("update_task", "Propose changing the title, brief or acceptance criteria of an open task (ref from list_tasks); give only what "
+            "changes, `criteria` as the whole new list. Read the task with get_task first. An approval of it lapses, and only the owner "
+            "can approve it again. The owner's card shows old and new text; if the task changes before they confirm, nothing is written."
+            + PERMITTED,
+            schema({"project": {"type": "string"}, "ref": {"type": "string"}, "title": {"type": "string"}, "brief": {"type": "string"},
+                    "criteria": {"type": "array", "items": {"type": "string"}}}, ["project", "ref"]),
+            "POST", "/api/tasks/{project}/{ref}/update", True, "P2"),
+    McpTool("comment_task", "Propose a comment on a task (ref from list_tasks). It is posted as the assistant's, mentions and closing "
+            "keywords guarded. On a public GitHub repository with public_comments `limited`, only a fixed line that says the assistant "
+            "commented is posted." + PERMITTED,
+            schema({"project": {"type": "string"}, "ref": {"type": "string"}, "text": {"type": "string"}}, ["project", "ref", "text"]),
+            "POST", "/api/tasks/{project}/{ref}/comment", True, "P2"),
     McpTool("approve_task", "Propose approving a task, so that an agent may start it (project id and task ref from list_tasks). The owner's card "
             "shows the whole text; if it changes before the owner confirms, nothing is approved. Nothing happens until then." + PERMITTED,
             schema({"project": {"type": "string"}, "ref": {"type": "string"}}, ["project", "ref"]),
@@ -300,7 +319,7 @@ def api_call(method, path, body=None):
 def call_tool(tool, args):
     """Result of tools/call: one text block with JSON, or isError with the reason."""
     try:
-        kinds = {k: dict if spec["type"] == "object" else str for k, spec in tool.input_schema["properties"].items()}
+        kinds = {k: {"object": dict, "array": list}.get(spec["type"], str) for k, spec in tool.input_schema["properties"].items()}
         missing = [k for k in tool.input_schema["required"] if not isinstance(args.get(k), kinds[k]) or not args[k]]
         unknown = sorted(set(args) - set(tool.input_schema["properties"]))
         if missing or unknown:
@@ -313,6 +332,9 @@ def call_tool(tool, args):
             elif spec["type"] == "object":
                 if not isinstance(value, dict):
                     raise ApiError(f"argument {key} must be an object")
+            elif spec["type"] == "array":                           # every array here is one of strings
+                if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                    raise ApiError(f"argument {key} must be a list of strings")
             elif not isinstance(value, str) or ("enum" in spec and value not in spec["enum"]):
                 raise ApiError(f"argument {key} must be " + (f"one of {spec['enum']}" if "enum" in spec else "a string"))
         path = tool.path.format(**{k: urllib.parse.quote(v, safe="") for k, v in args.items() if isinstance(v, str)})

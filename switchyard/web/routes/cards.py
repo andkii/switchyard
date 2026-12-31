@@ -14,6 +14,7 @@ from ...core import credentials
 from ...integrations import githost, tracker
 from ...runs.approvals import ApprovalError
 from ...runs.pending import TooMany
+from ...runs.taskwrites import COMMENT_HEAD, PUBLIC_COMMENT, TaskWriteError, TaskWrites, Text
 from ...runs.workflow import WorkflowError
 from .runs import RunRoutes, unhidden
 from .sessions import SessionRoutes
@@ -93,7 +94,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
             if code:
                 return self.send_json(code, {"error": message})
             summary = getattr(self, proposal.summary)(*args, body | pin)
-        except (CardError, WorkflowError) as err:
+        except (CardError, WorkflowError, TaskWriteError) as err:
             return self.send_json(err.code, {"error": err.message})
         try:
             proposed = self.server.pending.propose(proposal.tool, "POST", path, body, summary, pin)
@@ -139,7 +140,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         self.card_reads = {}
         try:
             now = getattr(self, proposal.pin)(*args, action.body)
-        except (CardError, WorkflowError) as err:
+        except (CardError, WorkflowError, TaskWriteError) as err:
             return err.code, {"error": err.message}
         changed = next((name for name, value in now.items() if value != action.pin.get(name)), None)
         if changed is None:
@@ -215,7 +216,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         return {"key": child["task_key"], "title": next((e.title for e in entries if e.id == child["plan_id"]), "")}
 
     def full_text(self, task):
-        """The text an approval is for, all of it: it is what an agent will read."""
+        """The text an approval is for, or that a write gives a task, all of it: it is what an agent will read."""
         criteria = "".join(f"\n- {c}" for c in task.criteria)
         return unhidden(f"Title: {task.title}\n\n{task.brief}\n\nAcceptance criteria:{criteria or ' none'}")
 
@@ -260,6 +261,62 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         task = self.read_task(project_id, ref, "mark done")
         return (f"Mark done {self.task_name(task.key, task.title)} ({project_id}): PR #{self.card_reads['merged']} is merged; "
                 f"the task is moved to {self.plain(self.card_reads['state_done'], 60)}")
+
+    # --- writing a task (assistant.md 3.5) ------------------------------------------------------------------------
+
+    def task_writes(self):
+        return TaskWrites(self.need_runner().approvals)
+
+    def adapter_of(self, project):
+        return tracker.reads(self.server.collector.config.trackers[project.tracker])[0]
+
+    def check_create(self, project_id, body):
+        self.short(project_id, "project")
+        self.card_reads["create"] = self.task_writes().plan_create(project_id, body)
+        return None, None
+
+    def summary_create(self, project_id, body):
+        project, text, kind = self.card_reads["create"]
+        return (f"Create a task in {project.id}, of the kind {kind or project.default_kind}. It is not approved: only you can approve "
+                f"it. The text written, in full:\n{self.full_text(text)}")
+
+    def planned_update(self, project_id, ref, body):
+        """`TaskWrites.plan_update`, made once for a request."""
+        if "update" not in self.card_reads:
+            self.short(ref, "task_ref")
+            self.card_reads["update"] = self.task_writes().plan_update(project_id, ref, body)
+        return self.card_reads["update"]
+
+    def pin_update(self, project_id, ref, body):
+        return {"digest": self.planned_update(project_id, ref, body)[1].digest}
+
+    def check_update(self, project_id, ref, body):
+        self.planned_update(project_id, ref, body)
+        return None, None
+
+    def summary_update(self, project_id, ref, body):
+        project, task, new = self.planned_update(project_id, ref, body)
+        old = Text(task.title, task.brief, task.criteria)
+        lost = ""
+        if (new.brief, new.criteria) != (old.brief, old.criteria) and self.adapter_of(project) in ("plane", "github"):
+            lost = ("\nThe tracker's description is written anew from this text: what else the old one held, such as formatting, "
+                    "images or hidden comments, is lost.")
+        return (f"Change {self.task_name(task.key, task.title)} ({project.id}). An approval of it lapses, and only you can approve it "
+                f"again.{lost}\nOld text, in full:\n{self.full_text(old)}\n\nNew text, in full:\n{self.full_text(new)}")
+
+    def check_comment(self, project_id, ref, body):
+        self.short(ref, "task_ref")
+        self.card_reads["comment"] = self.task_writes().plan_comment(project_id, ref, body)
+        return None, None
+
+    def summary_comment_task(self, project_id, ref, body):
+        project, task, _ = self.card_reads["comment"]
+        public = ""
+        if self.adapter_of(project) == "github" and project.public_text(PUBLIC_COMMENT) is not None:
+            public = (f"\n\nIf the repository is not private, only this is posted instead (public_comments is limited):\n"
+                      f"{PUBLIC_COMMENT}")
+        written = f"{COMMENT_HEAD}\n\n{body['text'].strip()}"      # as typed: without the guard's zero-width spaces
+        return f"Comment on {self.task_name(task.key, task.title)} ({project.id}), in full:\n{unhidden(written)}{public}"
 
     # --- runs and sessions ----------------------------------------------------------------------------------------
 

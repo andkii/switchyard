@@ -4,7 +4,7 @@ Reads one JSON request on stdin, writes one JSON response on stdout. Exit 1 on f
 reason goes to stderr. `gh` holds the login: the adapter reads no credential.
 
 Ops: `states`, `list` (by state category), `fetch`, `list_children`, `projects`, `comment`, `set_state`, `mark_ready`,
-`create_child`, `update_child`.
+`create_child`, `update_child`, `create`, `update`.
 
 Environment (optional, defaults in brackets): SWYD_GITHUB_READY_LABEL [agent-ready], SWYD_GITHUB_KIND_PREFIX [kind:].
 
@@ -24,13 +24,13 @@ from dataclasses import dataclass
 if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from switchyard.adapters.common import MARKER, fields_problem, is_criteria_heading, scrub, scrubbed_criteria  # noqa: E402
+from switchyard.adapters.common import MARKER, fields_problem, is_criteria_heading, scrub, scrubbed_criteria, update_problem  # noqa: E402
 
 DESCRIPTION = {"name": "github", "env": [], "secrets": []}   # for the setup page: `gh` holds the login, so nothing to enter
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")
 CLOSED = ("completed", "cancelled")
 READS = ("states", "list", "fetch", "list_children", "projects")
-WRITES = ("comment", "set_state", "mark_ready", "create_child", "update_child")
+WRITES = ("comment", "set_state", "mark_ready", "create_child", "update_child", "create", "update")
 WRITE_GAP = 1.0                              # seconds between two writes of one adapter call (section 4)
 LABEL_COLOR = "ededed"                       # of a label the adapter creates
 BODY_LIMIT = 65536                           # characters of an issue's or a comment's body; GitHub refuses a longer one
@@ -765,7 +765,7 @@ def written_body(brief, listed, marker, cut=False):
     if listed:
         parts.append("## Acceptance criteria\n\n" + "\n".join(f"{n}. {unboxable(criterion)}" for n, criterion in enumerate(listed, 1)))
     body = undefined(quiet("\n\n".join(parts)).replace("<!--", "<\u200b!--"))
-    return "\n\n".join([*([body] if body else []), f"<!-- {marker} -->"])
+    return "\n\n".join([*([body] if body else []), *([f"<!-- {marker} -->"] if marker else [])])
 
 
 def label_path(project, name):
@@ -833,28 +833,29 @@ def mark_ready(project, ref, ready, repo_url):
 
 def create_child(req, repo_url):
     """A sub-issue of `parent_ref`, made in one call with its parent, with the kind's label and not the ready label (workflow.md
-    5F.2). {ref, key, url}."""
-    project = req["project"]
-    parent = one_issue(project, req["parent_ref"], repo_url)
+    5F.2). The `create` op makes an issue with no parent. {ref, key, url}."""
+    project, op = req["project"], req["op"]
+    parent = {"parent_issue_id": one_issue(project, req["parent_ref"], repo_url)["id"]} if op == "create_child" else {}
     labels = []
     if req["kind"] is not None:
         prefix = setting("SWYD_GITHUB_KIND_PREFIX", "kind:")
         name = prefix + req["kind"]
         found = find_label(project, name)
+        again = "approve again" if op == "create_child" else "propose it again"
         if found is None:       # a task without its kind's label would run as the default kind: not created
-            raise Refused(f"create_child: {project} has no label named {name!r}: create it on GitHub, then approve again")
+            raise Refused(f"{op}: {project} has no label named {name!r}: create it on GitHub, then {again}")
         # GitHub finds a label whatever its case, but the kind is read as the label writes it, and a pipeline's name is exact
         if found[len(prefix):] != req["kind"]:
-            raise Refused(f"create_child: the label {found!r} of {project} differs in case from the kind {req['kind']!r}: rename "
-                          f"it to {name!r} on GitHub, then approve again")
+            raise Refused(f"{op}: the label {found!r} of {project} differs in case from the kind {req['kind']!r}: rename "
+                          f"it to {name!r} on GitHub, then {again}")
         labels = [found]
     made = get_object(f"repos/{project}/issues", "POST", {
         "title": one_line(req["title"]), "body": child_body(req["brief"], req["criteria"], req["marker"]),
-        "parent_issue_id": parent["id"], "labels": labels})
+        **parent, "labels": labels})
     check_home(made, repo_url)
     number = made["number"]
     if labels and labels[0].casefold() not in folded_labels(made):
-        raise RuntimeError(f"create_child: #{number} was made without the label {labels[0]!r}: GitHub drops labels for a login "
+        raise RuntimeError(f"{op}: #{number} was made without the label {labels[0]!r}: GitHub drops labels for a login "
                            "without push access")
     return {"ref": str(number), "key": f"GH-{number}", "url": made["html_url"]}
 
@@ -870,6 +871,20 @@ def update_child(req, repo_url):
     return {}
 
 
+def update(req, repo_url):
+    """New title, or body, for any issue (assistant.md 3.5). The body is written as a child's is, so what reading leaves out of the
+    old one, such as its HTML comments, is lost; the marker is kept."""
+    issue = one_issue(req["project"], req["ref"], repo_url)
+    changed = {}
+    if "title" in req:
+        changed["title"] = one_line(req["title"])
+    if "brief" in req:
+        marker = pull_marker((issue.get("body") or "").replace("\r\n", "\n").replace("\r", "\n"))[1]
+        changed["body"] = child_body(req["brief"], req["criteria"], marker)
+    check_home(get_object(f"repos/{req['project']}/issues/{req['ref']}", "PATCH", changed), repo_url)
+    return {}
+
+
 def check_write(op, req):
     """Refuse a write request whose fields are wrong, before any call."""
     if op == "comment" and not isinstance(req.get("body"), str):
@@ -878,8 +893,8 @@ def check_write(op, req):
         raise Refused("comment: public_body must be a string")
     if op == "mark_ready" and not isinstance(req.get("ready"), bool):
         raise Refused("mark_ready: ready must be true or false")
-    if op in ("create_child", "update_child"):
-        problem = fields_problem(req)
+    if op in ("create_child", "update_child", "create", "update"):
+        problem = update_problem(req) if op == "update" else fields_problem(req)
         if problem:
             raise Refused(problem)
     if op == "set_state":
@@ -892,10 +907,12 @@ def check_write(op, req):
 
 def write(op, req, repo_url, private):
     project, ref = req["project"], req.get("ref")
-    if op == "create_child":
+    if op in ("create_child", "create"):
         return create_child(req, repo_url)
     if op == "update_child":
         return update_child(req, repo_url)
+    if op == "update":
+        return update(req, repo_url)
     if op == "set_state":
         set_state(project, ref, BY_NAME[req["state"]], repo_url)
     elif op == "mark_ready":
@@ -926,7 +943,7 @@ def handle(req):
     if not isinstance(project, str) or not PROJECT.fullmatch(project):
         raise Refused(f"project must be a repository as owner/name, not {project!r}")
     named = "parent_ref" if op == "create_child" else "ref"      # the issue the request is about
-    if op not in ("states", "list") and (not isinstance(req.get(named), str) or not REF.fullmatch(req[named])):
+    if op not in ("states", "list", "create") and (not isinstance(req.get(named), str) or not REF.fullmatch(req[named])):
         raise Refused(f"{named} must be an issue number, not {req.get(named)!r}")
     if op in WRITES:
         check_write(op, req)

@@ -21,7 +21,7 @@ import tempfile
 if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from switchyard.adapters.common import fields_problem, scrub, scrubbed_criteria  # noqa: E402
+from switchyard.adapters.common import fields_problem, scrub, scrubbed_criteria, update_problem  # noqa: E402
 
 DESCRIPTION = {"name": "local", "env": [], "secrets": [],      # what the setup page asks for (workflow.md 5C.3)
                "arguments": [{"name": "file", "kind": "file", "label": "JSON file of tasks and states (the format above)"}]}
@@ -75,21 +75,25 @@ def find(data, ref):
 
 
 def create_child(req, data, path):
-    """A task under `parent_ref` in the project's first backlog or unstarted state, not marked ready (workflow.md 5F.2)."""
-    find(data, req.get("parent_ref"))
+    """A task under `parent_ref` in the project's first backlog or unstarted state, not marked ready (workflow.md 5F.2). The
+    `create` op makes one with no parent."""
+    parent = None
+    if req["op"] == "create_child":
+        find(data, req.get("parent_ref"))
+        parent = req["parent_ref"]
     problem = fields_problem(req)
     if problem:
         raise Refused(problem)
     title, brief, criteria, kind, marker = (req.get(k) for k in ("title", "brief", "criteria", "kind", "marker"))
     start = next((s["name"] for s in data["states"] if s["category"] in ("backlog", "unstarted")), None)
     if start is None:
-        raise Refused("create_child: the project has no backlog or unstarted state")
+        raise Refused(f"{req['op']}: the project has no backlog or unstarted state")
     refs = {t["ref"] for t in data["tasks"]}
     n = len(refs) + 1
     while f"c{n}" in refs:
         n += 1
     task = {"ref": f"c{n}", "key": f"L-c{n}", "title": " ".join(title.split()), "state": start, "plan_approved": False,
-            "brief": scrub(brief), "criteria": scrubbed_criteria(criteria), "parent_ref": req["parent_ref"],
+            "brief": scrub(brief), "criteria": scrubbed_criteria(criteria), "parent_ref": parent,
             "kind": kind, "marker": marker}
     data["tasks"].append(task)
     save(path, data)
@@ -105,6 +109,20 @@ def update_child(req, data, path):
     if problem:
         raise Refused(problem)
     task.update(title=" ".join(req["title"].split()), brief=scrub(req["brief"]), criteria=scrubbed_criteria(req["criteria"]))
+    save(path, data)
+    return {}
+
+
+def update(req, data, path):
+    """New title, or brief and criteria, for any task (assistant.md 3.5); the rest of it, its marker included, is kept."""
+    task = find(data, req.get("ref"))
+    problem = update_problem(req)
+    if problem:
+        raise Refused(problem)
+    if "title" in req:
+        task["title"] = " ".join(req["title"].split())
+    if "brief" in req:
+        task.update(brief=scrub(req["brief"]), criteria=scrubbed_criteria(req["criteria"]))
     save(path, data)
     return {}
 
@@ -141,8 +159,10 @@ def handle(req, path):
         data["comments"].setdefault(req["ref"], []).append(req["body"])
         save(path, data)
         return {}
-    if op == "create_child":
+    if op in ("create_child", "create"):
         return create_child(req, data, path)
+    if op == "update":
+        return update(req, data, path)
     if op == "update_child":
         return update_child(req, data, path)
     if op == "mark_ready":

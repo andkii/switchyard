@@ -48,6 +48,7 @@ The tests use a fake `claude`; no real session was started.
 | `update_child` PATCH shape (`name`, `description_html`) | One real update, then read it back |
 | `list_children` filter and the marker's idempotence | Create twice with the same marker; expect one item |
 | Project list response shape | `switchyard doctor` against the real server |
+| `create` with no `parent`, and `update` with only `name` or only `description_html` (SWYD-118) | Ask an assistant to file a task and to retitle it, then read it back |
 
 ## GitHub (`gh`)
 
@@ -55,6 +56,7 @@ The tests use a fake `claude`; no real session was started.
 |---|---|
 | `gh pr view --json` fields `headRefOid`, `state`, `comments`, `reviews`, `headRefName`, `isDraft`, `baseRefName` against the `gh` docs | Compare with `gh pr view --help` JSON fields |
 | Owner comments only from the `gh api user` login | A real design PR with an owner comment and a third-party one |
+| The `create` and `update` ops of the GitHub adapter against real GitHub (SWYD-118) | File a task and edit it through the assistant on a scratch repository |
 
 ## Events
 

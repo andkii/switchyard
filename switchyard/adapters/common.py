@@ -22,16 +22,31 @@ def scrubbed_criteria(criteria):
 
 
 def fields_problem(req):
-    """What is wrong with the fields of a `create_child` or `update_child` request, as the message to refuse it with, or
-    None."""
+    """What is wrong with the fields of a `create_child`, `update_child` or `create` request, as the message to refuse it
+    with, or None."""
     op = req.get("op")
     title, brief, criteria, kind, marker = (req.get(k) for k in ("title", "brief", "criteria", "kind", "marker"))
     if not isinstance(title, str) or not title.strip() or not isinstance(brief, str):
         return f"{op}: title and brief must be strings, and the title not empty"
     if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria):
         return f"{op}: criteria must be a list of strings"
-    if op == "create_child" and kind is not None and not isinstance(kind, str):
-        return "create_child: kind must be a string or null"
-    if op == "create_child" and (not isinstance(marker, str) or not MARKER.fullmatch(marker)):
-        return "create_child: marker must look like `switchyard-proposal <run id>/<proposal id>`"
+    if op in ("create_child", "create") and kind is not None and not isinstance(kind, str):
+        return f"{op}: kind must be a string or null"
+    if op in ("create_child", "create") and (not isinstance(marker, str) or not MARKER.fullmatch(marker)):
+        return f"{op}: marker must look like `switchyard-proposal <run id>/<proposal id>`"
+    return None
+
+
+def update_problem(req):
+    """What is wrong with the fields of an `update` request, which holds a title, or brief and criteria, or all three."""
+    if not set(req) & {"title", "brief", "criteria"}:
+        return "update: nothing to change"
+    if ("brief" in req) != ("criteria" in req):
+        return "update: brief and criteria are given together"
+    if "title" in req and (not isinstance(req["title"], str) or not req["title"].strip()):
+        return "update: the title must be a string that is not empty"
+    if "brief" in req and not isinstance(req["brief"], str):
+        return "update: the brief must be a string"
+    if "criteria" in req and (not isinstance(req["criteria"], list) or not all(isinstance(c, str) for c in req["criteria"])):
+        return "update: criteria must be a list of strings"
     return None

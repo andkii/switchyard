@@ -5,7 +5,8 @@ docs/designs/workflow.md section 5B.
 Reads one JSON request on stdin, writes one JSON response on stdout. Exit 1 on failure, 2 on a
 refused request; the reason goes to stderr. Never prints the API key.
 
-Ops: `states`, `list` (by state category), `fetch`, `list_children`, `comment`, `set_state`, `projects`.
+Ops: `states`, `list` (by state category), `fetch`, `list_children`, `comment`, `set_state`, `projects`, `create` and `update`
+(assistant.md 3.5).
 
 Environment (required): PLANE_API_KEY, PLANE_BASE_URL, PLANE_WORKSPACE_SLUG.
 Environment (optional, defaults in brackets): SWYD_PLANE_READY_LABEL [agent-ready],
@@ -38,7 +39,7 @@ from html.parser import HTMLParser
 if not __package__:     # run or imported as a file: the directory that holds the `switchyard` package may not be on the path
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from switchyard.adapters.common import MARKER, fields_problem, is_criteria_heading, scrub, scrubbed_criteria  # noqa: E402
+from switchyard.adapters.common import MARKER, fields_problem, is_criteria_heading, scrub, scrubbed_criteria, update_problem  # noqa: E402
 
 DESCRIPTION = {"name": "plane", "env": ["PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"], "secrets": ["PLANE_API_KEY"]}   # for the setup page
 CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")   # Plane's state groups
@@ -306,7 +307,8 @@ def handle(req):
         if os.environ.get(name):
             raise RuntimeError(f"{name} is no longer read: set {key} on the project in switchyard.toml and unset it")
     op = req.get("op")
-    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready", "create_child", "update_child", "projects"):
+    if op not in ("states", "list", "fetch", "comment", "set_state", "list_children", "mark_ready", "create_child", "update_child", "create",
+                  "update", "projects"):
         raise Refused(f"unknown op {op!r}")
     if op == "projects":        # the workspace's projects, for the setup page; [U: that the v1 list answers `results` like the others]
         plane = Plane(None)
@@ -326,10 +328,14 @@ def handle(req):
     if op == "create_child":
         require_uuid(req, "parent_ref")
         check_fields(req)
+    elif op == "create":
+        check_fields(req)
     elif op not in ("list", "states"):
         require_uuid(req, "ref")
     if op == "update_child":
         check_fields(req)
+    if op == "update" and update_problem(req):
+        raise Refused(update_problem(req))
     if op == "comment" and not isinstance(req.get("body"), str):
         raise Refused("comment: body must be a string")
     if op == "mark_ready" and not isinstance(req.get("ready"), bool):
@@ -337,10 +343,12 @@ def handle(req):
     plane = Plane(req["project"])
     if op == "mark_ready":
         return mark_ready(plane, req["ref"], req["ready"])
-    if op == "create_child":
+    if op in ("create_child", "create"):
         return create_child(plane, req)
     if op == "update_child":
         return update_child(plane, req)
+    if op == "update":
+        return update(plane, req)
     if op == "comment":
         plane.call("POST", f"{plane.root}/work-items/{req['ref']}/comments/", {"comment_html": text_to_html(req["body"])})
         return {}
@@ -377,7 +385,27 @@ def child_description(brief, criteria, marker):
     description = text_to_html(scrub(brief))
     if criteria:
         description += "<h2>Acceptance criteria</h2><ol>" + "".join(f"<li>{html.escape(c)}</li>" for c in criteria) + "</ol>"
-    return description + f"<p>{html.escape(marker)}</p>"
+    return description + (f"<p>{html.escape(marker)}</p>" if marker else "")
+
+
+def paragraphs(brief):
+    """A brief with each line a paragraph of its own: `split_description` reads a `<br>` as a space, so a line break inside one
+    paragraph would be lost."""
+    return "\n\n".join(brief.splitlines())
+
+
+def update(plane, req):
+    """New name, or description, for any item (assistant.md 3.5); a marker it carries is kept. The description is written from
+    the brief and criteria, so what else the old one held is lost."""
+    changed = {}
+    if "title" in req:
+        changed["name"] = " ".join(req["title"].split())
+    if "brief" in req:
+        item = plane.call("GET", f"{plane.root}/work-items/{req['ref']}/")
+        marker = pull_marker(item.get("description_html"))[1]
+        changed["description_html"] = child_description(paragraphs(req["brief"]), req["criteria"], marker)
+    plane.call("PATCH", f"{plane.root}/work-items/{req['ref']}/", changed)
+    return {}
 
 
 def update_child(plane, req):
@@ -393,19 +421,21 @@ def update_child(plane, req):
 
 
 def create_child(plane, req):
-    """A work item under `parent_ref`, in the project's default state, with the kind's label and not the ready label; its
-    description ends with the marker (workflow.md 5F.2). [U: that a create accepts `parent` and `labels`.] {ref, key, url}."""
+    """A work item under `parent_ref` (the `create` op: with no parent), in the project's default state, with the kind's label and
+    not the ready label; its description ends with the marker (workflow.md 5F.2). [U: that a create accepts `parent` and
+    `labels`.] {ref, key, url}."""
     ctx = plane.context()
     labels = []
     if req["kind"] is not None:
         name = setting("SWYD_PLANE_KIND_PREFIX", "kind:") + req["kind"]
         ids = [label_id for label_id, label in ctx["labels"].items() if label == name]
         if len(ids) != 1:       # a task without its kind's label would run as the default kind: not created
-            raise Refused(f"create_child: expected one label named {name!r} in this project, found {len(ids)}: create it in Plane, then approve again")
+            raise Refused(f"{req['op']}: expected one label named {name!r} in this project, found {len(ids)}: create it in Plane, then {'approve' if req['op'] == 'create_child' else 'propose it'} again")
         labels = ids
-    description = child_description(req["brief"], req["criteria"], req["marker"])
+    child = req["op"] == "create_child"
+    description = child_description(req["brief"] if child else paragraphs(req["brief"]), req["criteria"], req["marker"])
     item = plane.call("POST", f"{plane.root}/work-items/", {"name": " ".join(req["title"].split()), "description_html": description,
-                                                            "parent": req["parent_ref"], "labels": labels})
+                                                            "labels": labels, **({"parent": req["parent_ref"]} if child else {})})
     key = f"{ctx['identifier']}-{item['sequence_id']}"
     template = os.environ.get("SWYD_PLANE_TASK_URL", "")
     return {"ref": item["id"], "key": key,

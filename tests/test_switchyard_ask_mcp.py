@@ -145,7 +145,8 @@ class McpProtocol(unittest.TestCase):
         self.assertTrue(P16_TOOLS <= {t["name"] for t in listed})
         actions = {"start_run", "stop_run", "answer_run", "send_back_run", "stop_session", "approve_task", "withdraw_task", "mark_task_done",
                    "mark_run_reviewed", "start_design", "request_design_changes", "approve_design", "stop_design", "retry_design",
-                   "run_design_child", "send_design_back", "dismiss_design_changes", "change_settings", "restart_server"}
+                   "run_design_child", "send_design_back", "dismiss_design_changes", "change_settings", "restart_server",
+                   "create_task", "update_task", "comment_task"}
         self.assertEqual({t["name"] for t in listed} - P16_TOOLS, {"get_run", "get_settings"} | actions)
         self.assertEqual({t["name"] for t in listed if not t["annotations"]["readOnlyHint"]}, actions)
 

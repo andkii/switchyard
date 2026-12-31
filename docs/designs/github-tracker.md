@@ -66,6 +66,8 @@ A merge closes an issue when the pull request body or a commit message has a clo
 | `mark_ready` | `GET` the issue, then `POST {r}/issues/{n}/labels` or `DELETE {r}/issues/{n}/labels/agent-ready`, or nothing when the issue is as asked |
 | `create_child` | `GET` the parent for its database `id`, `GET {r}/labels/{kind label}`, then `POST {r}/issues` with `parent_issue_id` |
 | `update_child` | `GET` the issue, check its marker, `PATCH` title and body |
+| `create` | as `create_child` without the parent: `GET {r}/labels/{kind label}`, then `POST {r}/issues` |
+| `update` | `GET` the issue, `PATCH` the title, the body, or both; a new body is written as a child's is, with the issue's marker when it has one |
 | `projects` | `GET user/repos`; entries with `has_issues`; `id` and `name` are `full_name` |
 
 - **Children are created in one call**, with the parent in the create request, so a crash leaves no orphan that a retry would not find. The field is the parent's database `id`, not its number [U1]. GitHub documents at most 100 sub-issues per parent and eight levels; follow-up proposals collect under one parent, and GitHub's refusal is reported as it is. GitHub drops `labels` without an error for a caller without push access, so the adapter checks the labels of the answer and fails when the `kind:` label was lost. That issue exists and carries its marker, so a second Approve of a follow-up proposal finds it; Switchyard refuses it until it has the proposal's kind, which the owner sets with the label on GitHub.
@@ -123,6 +125,7 @@ The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER
   | waiting for an answer | that the run waits, without the questions |
   | a usage limit | that the run is paused |
   | a design workflow record | the step only, with no text of the owner or an agent |
+  | a comment of the assistant | that the assistant commented, without its text |
 
   The other comments (a run's start, Mark done, a child dropped from a design) are fixed text and are not shortened. The limit covers tracker comments only. Owner decision: pull request text (its title and description, the review comments, the design workflow records posted there and the comment of a sent-back run) stays as it is on a public repository too, because reviewing a pull request needs it. The Plane and local adapters ignore `public_body`.
 

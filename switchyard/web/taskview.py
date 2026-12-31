@@ -39,8 +39,10 @@ class TaskViews:
     def drop(self, project_id, ref):
         """Forget a task's cached tracker part, after an action that changed the task."""
         with self.lock:
-            self.cache.pop((project_id, ref), None)
-            self.tasks.pop((project_id, ref), None)
+            key = (project_id, ref)
+            self.sightings[key] = self.sightings.get(key, 0) + 1          # a read in flight holds the old text: it is not kept
+            self.cache.pop(key, None)
+            self.tasks.pop(key, None)
 
     def saw(self, project_id, task):
         """A newer read of a task than what is cached or being read (an approval reads it): it is the cached one now."""
@@ -68,7 +70,7 @@ class TaskViews:
         command = self.collector.config.trackers[project.tracker]
         task = asdict(tracker.fetch_task(command, project.tracker_project, ref))   # TrackerError: no view
         with self.lock:
-            if self.sightings.get(key) != sighted:          # `saw` came while the tracker was read: what it was told is newer
+            if self.sightings.get(key) != sighted:          # `saw` or `drop` came while the tracker was read: not kept
                 kept = self.tasks.get(key)
                 return kept[1] if kept else task
             self.tasks = {k: v for k, v in self.tasks.items() if now - v[0] < TTL_S}

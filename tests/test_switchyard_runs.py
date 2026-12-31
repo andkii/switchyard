@@ -149,6 +149,22 @@ class LocalTracker(unittest.TestCase):
                 with self.assertRaises(tracker.TrackerError):
                     tracker.update_child(self.command, "P", ref, title, "b", [])
 
+    def test_create_adds_a_task_with_no_parent_and_update_changes_any_task(self):
+        marker = "switchyard-assistant 0a1b"
+        out = tracker.create_task(self.command, "P", "New", "Brief.\nswitchyard-child x/y", ["a"], None, marker)
+        made = next(t for t in self.read()["tasks"] if t["ref"] == out["ref"])
+        self.assertEqual((made["brief"], made["parent_ref"], made["state"], made["plan_approved"], made["marker"]),
+                         ("Brief.", None, "Backlog", False, marker))
+        tracker.update_task(self.command, "P", out["ref"], title=" Other  name ")
+        tracker.update_task(self.command, "P", "1", brief="c", criteria=["AC2 y"])          # a task Switchyard did not make
+        tasks = {t["ref"]: t for t in self.read()["tasks"]}
+        self.assertEqual((tasks[out["ref"]]["title"], tasks[out["ref"]]["brief"], tasks[out["ref"]]["marker"]), ("Other name", "Brief.", marker))
+        self.assertEqual((tasks["1"]["title"], tasks["1"]["brief"], tasks["1"]["criteria"], tasks["1"]["plan_approved"]),
+                         ("Task 1", "c", ["AC2 y"], True))
+        for more in ({}, {"brief": "b"}, {"title": " "}, {"criteria": [1], "brief": "b"}):
+            with self.subTest(more=more):
+                self.assertEqual(self.run_adapter(dict({"op": "update", "ref": "1"}, **more)).returncode, 2)
+
     def test_create_child_refuses_a_bad_request_and_creates_nothing(self):
         before = self.read()
         base = {"op": "create_child", "project": "P", "parent_ref": "1", "title": "t", "brief": "b", "criteria": [], "kind": None,

@@ -562,6 +562,36 @@ class CreateChild(unittest.TestCase):
                     self.make(**more)
 
 
+class CreateAndUpdate(unittest.TestCase):
+    """The `create` and `update` ops (assistant.md 3.5): a task with no parent, and new text for any item."""
+    MARKER = "switchyard-assistant 0a1b"
+
+    def test_create_sends_no_parent_and_the_brief_reads_back_line_by_line(self):
+        calls = []
+        out = handle_with([], {"op": "create", "project": PROJECT, "title": "t", "brief": "One.\nTwo.", "criteria": ["c"], "kind": None,
+                               "marker": self.MARKER}, calls=calls)
+        self.assertEqual(out["key"], "EX-9")
+        [(_, path, body)] = [c for c in calls if c[0] == "POST"]
+        self.assertEqual((path, "parent" in body), ("/work-items/", False))
+        task = plane.to_task(item(4, "s-todo", [], desc=body["description_html"]), CTX)
+        self.assertEqual((task["brief"], task["criteria"], task["marker"]), ("One.\nTwo.", ["c"], self.MARKER))
+
+    def update(self, desc, **more):
+        calls = []
+        handle_with([dict(item(4, "s-todo", [], desc=desc), id=PROJECT)], {"op": "update", "project": PROJECT, "ref": PROJECT, **more},
+                    calls=calls)
+        [(_, _, body)] = [c for c in calls if c[0] == "PATCH"]
+        return body
+
+    def test_update_of_the_title_leaves_the_description(self):
+        self.assertEqual(self.update("<p>Old.</p>", title=" New  title "), {"name": "New title"})
+
+    def test_update_of_the_text_keeps_a_marker_and_adds_none(self):
+        body = self.update("<p>Old.</p><p>switchyard-child w1/S1</p>", brief="New.", criteria=["c"])
+        self.assertTrue(body["description_html"].endswith("<p>switchyard-child w1/S1</p>"))
+        self.assertNotIn("switchyard-", self.update("<p>Old.</p>", brief="New.", criteria=[])["description_html"])
+
+
 class Projects(unittest.TestCase):
     """The `projects` op of the setup page (workflow.md 5C.3): the workspace's projects as {id, name}. The v1 list answering
     `results`, like the other lists, is [U] until the owner's first Check connection."""

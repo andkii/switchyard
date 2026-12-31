@@ -4,35 +4,17 @@ The server decides from the session's key, never from the model, which project's
 `Handler.dispatch`). A permitted action on that project's own task or run goes to the route's own handler, as a confirmed card
 would, so every check of the page holds; anything else makes a card. A mixin of `Handler` (`web/__init__.py`).
 """
-import os
-
 from ...integrations import tracker
 from ...runs.autoapprove import policy_refusal, trusted_answer
+from ...runs.taskwrites import TaskWriteError
 from ...runs.workflow import WorkflowError
 from .cards import CardError, CardRoutes
 
 
-def reads(command):
-    """What a tracker command reads, however it is spelled: the adapter's name and its arguments, existing paths resolved."""
-    for i, part in enumerate(command):
-        if part == "-m" and i + 1 < len(command):
-            name, args = command[i + 1].rsplit(".", 1)[-1], command[i + 2:]
-            break
-        if part.endswith(".py"):
-            name, args = os.path.basename(part)[:-3], command[i + 1:]
-            break
-    else:
-        name, args = os.path.realpath(command[0]), command[1:]
-    return name, tuple(os.path.realpath(a) if os.path.exists(a) else a for a in args)
-
-
 def shares_tasks(config, project):
-    """Whether another project of the config reads the same tasks, so that a task of one is as much the other's: the same tracker
-    command with the same tracker project, or the local tracker's one file, whose `tracker_project` nothing reads."""
-    command = reads(config.trackers[project.tracker])
-    local = command[0] == "local"
-    return any(other.id != project.id and reads(config.trackers[other.tracker]) == command
-               and (local or other.tracker_project.casefold() == project.tracker_project.casefold()) for other in config.projects)
+    """Whether another project of the config reads the same tasks, so that a task of one is as much the other's
+    (`tracker.sharing`)."""
+    return len(tracker.sharing(config, project)) > 1
 
 
 class PermittedRoutes(CardRoutes):
@@ -56,7 +38,7 @@ class PermittedRoutes(CardRoutes):
                 return self.propose(proposal, path, args, body)
             pin = getattr(self, proposal.pin)(*args, body) if proposal.pin else {}
             code, message = getattr(self, proposal.check)(*args, body | pin)
-        except (CardError, WorkflowError) as err:
+        except (CardError, WorkflowError, TaskWriteError) as err:
             return self.refused_act(project, proposal, err.code, err.message)
         if code:
             return self.refused_act(project, proposal, code, message)
@@ -120,6 +102,9 @@ class PermittedRoutes(CardRoutes):
     def target_task(self, project_id, ref, body):
         return project_id, ref, None
 
+    def target_new_task(self, project_id, body):
+        return project_id, None, None
+
     def target_start(self, body):
         project_id, ref = body.get("project"), body.get("task_ref")
         return (project_id, ref, None) if isinstance(project_id, str) and isinstance(ref, str) else None
@@ -137,7 +122,7 @@ class PermittedRoutes(CardRoutes):
         row = self.need_runner().store.approval(project_id, task.ref)
         if row and row["by"] == "owner" and (row["state"] == "withdrawn" or tracker.lapsed(row, task.digest)):
             return "the owner withdrew its approval, or its text changed since the owner approved it: that is the owner's to settle"
-        return policy_refusal(self.need_runner().store, project_id, ref, task.marker,
+        return policy_refusal(self.need_runner().store, self.server.collector.config, project_id, ref, task.marker,
                               trusted_answer(task.trusted, project.trust_tracker), bool(task.criteria))
 
     def unless_send_back(self, run_id, body):
