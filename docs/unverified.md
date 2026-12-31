@@ -57,6 +57,7 @@ The tests use a fake `claude`; no real session was started.
 | `gh pr view --json` fields `headRefOid`, `state`, `comments`, `reviews`, `headRefName`, `isDraft`, `baseRefName` against the `gh` docs | Compare with `gh pr view --help` JSON fields |
 | Owner comments only from the `gh api user` login | A real design PR with an owner comment and a third-party one |
 | The `create` and `update` ops of the GitHub adapter against real GitHub (SWYD-118) | File a task and edit it through the assistant on a scratch repository |
+| The reads of one pull request against real GitHub (SWYD-119; `gh` was not run): `pr view --json` with `url` and `statusCheckRollup`, the members of its entries, the fields `created_at`, `path`, `line`, `original_line` of a comment on a line, and that `pr diff` into a pipe prints no colour codes | Call the three tools on a pull request with a failing check and a comment on a line |
 
 ## Events
 

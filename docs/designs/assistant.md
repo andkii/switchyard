@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). Of A4, the session key and `assistant_may` with `approve`, `runs` and `done` are built (SWYD-117), and the task tools with `tasks` (SWYD-118); `merge` and the pull request tools are not. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). Of A4, the session key and `assistant_may` with `approve`, `runs` and `done` are built (SWYD-117), and the task tools with `tasks` (SWYD-118), and the tools that read a pull request (SWYD-119); `merge` is not. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
 
 ## 1. What the owner asked for
 
@@ -154,6 +154,16 @@ A restart card is refused at once for what the restart would be refused for, and
 | merge a pull request (pinned to its head sha, shown with its checks) | |
 
 New read tools: a pull request's diff, checks and review text; settings; the event log. A card shows the whole change: old and new for a setting, the full text of a task or a comment.
+
+**Pull requests** (SWYD-119, `web/routes/prs.py`). Three reads, for any MCP client, of any pull request (open or not) of a configured project's repository:
+
+| Tool | Request | Read with | Bound |
+|---|---|---|---|
+| `get_pr_diff` | `GET /api/prs/{project}/{number}/diff` | `gh pr diff` | the first 40,000 characters |
+| `get_pr_checks` | `GET /api/prs/{project}/{number}/checks` | `gh pr view` (`statusCheckRollup`) | 100 checks, failing first, then pending; a name 200 and a url 500 characters |
+| `get_pr_reviews` | `GET /api/prs/{project}/{number}/reviews` | `gh pr view` (`reviews`, `comments`) and `gh api` (the comments on lines) | of each of the three lists the newest that fit in 15,000 characters, a body 8,000 |
+
+The caller names a project of the config and a number, nothing else: the repository is that project's checkout, and only a positive number reaches `gh`, which would also take a branch or the URL of any repository. A number that is no pull request there is refused by GitHub. Each answer has `cut`, true when anything was left out. Nothing is written to the host.
 
 ### 3.6 What this changes in the rules
 

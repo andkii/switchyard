@@ -106,6 +106,7 @@ ROUTES = [
     route("GET", "/api/tasks/{}/{}", "task_detail"),
     route("GET", "/api/tasks/{}/{}/view", "task_view"),
     route("GET", "/api/closed/{}", "closed_tasks"),
+    route("GET", "/api/prs/{}/{}/(diff|checks|reviews)", "show_pr"),
     route("GET", "/api/sessions/{}/logs", "session_logs"),
     route("GET", "/api/sessions/{}/transcript", "show_transcript"),
     route("GET", "/api/sessions/{}/term", "terminal", token=False),

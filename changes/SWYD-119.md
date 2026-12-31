@@ -1,0 +1,1 @@
+- The assistant, and any MCP client, can read a pull request of a configured project: its diff (`get_pr_diff`), its checks (`get_pr_checks`) and its review text with the comments on lines of the diff (`get_pr_reviews`). Each answer is bounded and says when it was cut. Nothing is written to GitHub.

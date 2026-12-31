@@ -1,0 +1,86 @@
+"""One pull request of a configured project, read from the git host: its diff, checks and review text (docs/designs/assistant.md
+section 3.5). Nothing is written there. The text is written by others, and each answer is bounded and has `cut`: true when any of it
+was left out.
+
+A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
+"""
+import re
+
+from ...integrations import githost
+from .base import RouteBase
+
+NUMBER = re.compile(r"[1-9][0-9]{0,9}")     # and nothing else reaches `gh`, which also takes a branch or any repository's URL
+DIFF_LIMIT = 40000          # characters of a diff
+CHECKS_LIMIT = 100          # checks in one answer
+NAME_LIMIT = 200            # characters of a check's name
+URL_LIMIT = 500             # and of its address
+BODY_LIMIT = 8000           # characters of one review or comment
+LIST_LIMIT = 15000          # and of each list of them, with what names them
+ENTRY_COST = 100            # what an entry counts for besides its text, so that empty ones are bounded too
+FIRST_SHOWN = {"failing": 0, "pending": 1, "passing": 2}
+
+
+def check_list(rollup):
+    """(checks, cut): the entries of a statusCheckRollup, failing first, so that a cut keeps them."""
+    entries = sorted(githost.check_entries(rollup), key=lambda e: FIRST_SHOWN[e["state"]])
+    shown = [{"name": e["name"][:NAME_LIMIT], "state": e["state"], "url": e["url"][:URL_LIMIT]} for e in entries[:CHECKS_LIMIT]]
+    return shown, len(entries) > CHECKS_LIMIT or shown != entries
+
+
+def newest(entries):
+    """(entries, cut): the newest of them (by `at`) that fit in LIST_LIMIT, oldest first, each `body` cut at BODY_LIMIT."""
+    kept, used, cut = [], 0, False
+    for entry in reversed(sorted(entries, key=lambda e: e["at"])):
+        body = entry["body"][:BODY_LIMIT]
+        used += len(body) + len(entry.get("path", "")) + ENTRY_COST
+        if used > LIST_LIMIT:
+            return kept[::-1], True
+        cut = cut or len(body) < len(entry["body"])
+        kept.append(dict(entry, body=body))
+    return kept[::-1], cut
+
+
+def entry_of(item, at, **more):
+    author = item.get("author") or item.get("user") or {}
+    return {"author": author.get("login") or "", "at": item.get(at) or "", **more, "body": item.get("body") or ""}
+
+
+class PullRequestRoutes(RouteBase):
+    def show_pr(self, project_id, number, what):
+        """GET /api/prs/<project>/<number>/diff, /checks and /reviews."""
+        project = next((p for p in self.server.collector.config.projects if p.id == project_id), None)
+        if project is None:
+            return self.send_json(404, {"error": f"unknown project {project_id!r}"})
+        if not NUMBER.fullmatch(number):
+            return self.send_json(400, {"error": "a pull request is named by its number"})
+        command = self.server.runner.gh if self.server.runner is not None else "gh"
+        read = {"diff": self.read_pr_diff, "checks": self.read_pr_checks, "reviews": self.read_pr_reviews}[what]
+        try:
+            answer = read(project.repo, int(number), command)
+        except githost.GitHostError as err:
+            self.log_message("pull request %s/%s %s: %s", project_id, number, what, err)
+            return self.send_json(502, {"error": str(err)})
+        return self.send_json(200, {"project": project_id, "number": int(number), **answer})
+
+    def read_pr_diff(self, repo, number, command):
+        text = githost.pr_diff(repo, number, command=command)
+        return {"diff": text[:DIFF_LIMIT], "chars": len(text), "cut": len(text) > DIFF_LIMIT}
+
+    def read_pr_checks(self, repo, number, command):
+        view = githost.pr_view(repo, number, command=command, fields="url,state,headRefOid,statusCheckRollup")
+        rollup = view.get("statusCheckRollup") or []
+        checks, cut = check_list(rollup)
+        return {"url": view.get("url"), "state": view.get("state"), "head": view.get("headRefOid"),
+                "summary": githost.checks_summary(rollup), "total": len(rollup), "checks": checks, "cut": cut}
+
+    def read_pr_reviews(self, repo, number, command):
+        view = githost.pr_view(repo, number, command=command, fields="url,state,reviewDecision,reviews,comments")
+        lists = {"reviews": [entry_of(r, "submittedAt", state=r.get("state") or "") for r in view.get("reviews") or []],
+                 "comments": [entry_of(c, "createdAt") for c in view.get("comments") or []],
+                 "line_comments": [entry_of(c, "created_at", path=(c.get("path") or "")[:URL_LIMIT],
+                                            line=c.get("line") or c.get("original_line"))
+                                   for c in githost.pr_line_comments(repo, view.get("url"), command=command)]}
+        shown = {name: newest(entries) for name, entries in lists.items()}
+        return {"url": view.get("url"), "state": view.get("state"), "review_decision": view.get("reviewDecision") or "",
+                "total": {name: len(entries) for name, entries in lists.items()},
+                **{name: kept for name, (kept, _) in shown.items()}, "cut": any(cut for _, cut in shown.values())}
