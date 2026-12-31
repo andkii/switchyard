@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with; nothing starts it yet. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b's server is built (SWYD-113): read-only assistants are started, listed and stopped over the page's API; the page has no button yet. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
 
 ## 1. What the owner asked for
 
@@ -22,6 +22,8 @@ Switchyard starts `claude --bg` and the page shows it in the existing terminal. 
 It runs on the owner's subscription, so starting it is refused above the usage ceiling, as the Ask box is now. A new `[assistant] model` setting names its model. It has no turn or time cap, like a session the owner starts by hand.
 
 ### 3.2 How it is started
+
+Section 8 changes this: the tools are `Read,Glob,Grep`, `--model <[assistant] model>` is passed, the working directory and `--name` differ between assistants, the MCP config of a project's assistant is `assistant-mcp-<project>.json`, and there is no write deny rule. The command and the table below are of 2026-12-28.
 
 ```
 claude --bg --restricted --permission-mode manual
@@ -182,6 +184,21 @@ The assistant creates, orchestrates and follows work through Switchyard. It edit
 | general | `<state_dir>/assistant` | the granted folders | setup and questions across projects |
 
 Each is started when the owner opens it, not before. Claude Code must trust the working directory; Switchyard never sets trust. The deny rules that keep `Read` from `SECRET_FILES` hold in the repository too. Since nothing is written, `REFUSED_FOLDERS` keeps the folders that hold logins and tokens (the state and config directories and the home folders of 3.4); Switchyard's install and `sys.prefix` leave the list, so Switchyard's own repository can have an assistant. The same rule holds for the working directory: a project whose repository is, contains, or lies inside a refused folder gets no assistant, and the page says why. The write deny rules of A1a go.
+
+**Starting, listing, stopping** (A1b). `GET /api/assistants`, `POST /api/assistants` `{project}` (a project's id, or `null` for the general one) and `POST /api/assistants/<id>/stop`, all page only. Every assistant gets every grant (a grant names no project). Sessions are started as `switchyard-assistant` (general) or `switchyard-assistant-<project>`, with the environment allow-list of `switchyard.md` section 7.2 and no first prompt. Switchyard finds the new session in `claude agents --json --all` (a background session not listed before, with that name and directory) and records it in `<state_dir>/assistants.json` (mode 0600; `assistants.json.lock` held for a start or stop):
+
+```python
+@dataclass(frozen=True)
+class Assistant:
+    project: str | None    # None: the general one
+    id: str                # for `claude attach` and `claude stop`
+    session_id: str
+    name: str
+    cwd: str               # resolved
+    started_at: float
+```
+
+A recorded session is **running** while the listing gives it a `status` (its process lives). A second start returns a running one, also above the usage ceiling; one that is not running is replaced by a new session. A running one whose project now has another repository is stopped and a new one started. Stop takes only a recorded id; a session no longer listed is only forgotten. A refusal for trust names the folders that Claude Code's message names, or all folders of the start when it names none of them.
 
 ### 8.3 What it may do without a card
 

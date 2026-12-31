@@ -4,7 +4,7 @@
 
 export const WORK_KINDS = ["design", "investigate", "implement", "fix", "review", "check"];
 
-const FREE_TOP = ["usage", "limits", "ask", "term", "work", "retention"];
+const FREE_TOP = ["usage", "limits", "ask", "assistant", "term", "work", "retention"];
 
 const FREE_PROJECT = ["tracker_project", "state_in_progress", "state_in_review", "default_kind"];
 
@@ -110,6 +110,7 @@ const SECTIONS = [
   {id: "rubrics", title: "Review rubrics"},
   {id: "trackers", title: "Trackers"},
   {id: "ask", title: "Ask Switchyard"},
+  {id: "assistant", title: "Assistant"},
   {id: "term", title: "Terminal"},
   {id: "server", title: "Remote access"},
 ];

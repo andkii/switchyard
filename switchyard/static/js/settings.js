@@ -312,6 +312,7 @@ function configNodes(data) {
     const all = leaves(merged).filter(([path]) => onPage(path));
     for (const [key, unset] of /** @type {[string, any][]} */ ([["public_origin", null], ["local_network", false]]))
       if (!all.some(([path]) => path[0] === "server" && path[1] === key)) all.push([["server", key], unset]);          // offered while nothing sets it
+    if (!all.some(([path]) => path[0] === "assistant" && path[1] === "model")) all.push([["assistant", "model"], data.schema.properties.assistant.properties.model.default]);
     for (const kind of WORK_KINDS) for (const key of ["model", "effort"])         // a kind of work with no value yet can still be given one here
       if (!all.some(([path]) => path[0] === "work" && path[1] === kind && path[2] === key)) all.push([["work", kind, key], ""]);
     all.push(...unsetRetention(all, data.schema), ...unsetProjectValues(all, data.schema));

@@ -177,6 +177,7 @@ test("a project or retention value the file does not set is the model's default 
   assert.equal(fileValueOf(["projects", "b", "auto_dispatch"], true, flag, file), false);
   assert.equal(fileValueOf(["retention", "events_days"], 5, {type: "integer", default: 30}, file), 30);
   assert.equal(fileValueOf(["usage", "max_age_s"], 5, {type: "integer", default: 30}, file), 5);
+  assert.equal(fileValueOf(["assistant", "model"], "opus", {type: "string", default: "sonnet"}, file), "sonnet");
   assert.equal(fileValueOf(["projects", "b", "x"], "shown", undefined, file), "shown");
 });
 

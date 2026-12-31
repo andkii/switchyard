@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.agents import grants  # noqa: E402
 from switchyard.core import credentials  # noqa: E402
-from switchyard.core.paths import PACKAGE_DIR  # noqa: E402
 from test_switchyard_settings import Fixture  # noqa: E402
 
 
@@ -73,13 +72,11 @@ class Storage(Folders):
 
 
 class Refused(Folders):
-    def test_a_moved_login_folder_and_the_python_environment_are_refused(self):
+    def test_a_moved_login_folder_is_refused(self):
         moved = self.make("home/moved/codex")
         xdg = self.make("home/xdg/gh")
-        env = self.make("home/work/venv")
-        with mock.patch.dict(os.environ, {"CODEX_HOME": moved, "XDG_CONFIG_HOME": os.path.dirname(xdg)}), \
-                mock.patch.object(grants.sys, "prefix", env):
-            for folder in (moved, xdg, env, self.make("home/.codex"), self.make("home/work/app (old)")):
+        with mock.patch.dict(os.environ, {"CODEX_HOME": moved, "XDG_CONFIG_HOME": os.path.dirname(xdg)}):
+            for folder in (moved, xdg, self.make("home/.codex"), self.make("home/work/app (old)")):
                 with self.subTest(folder=folder), self.assertRaises(grants.GrantError):
                     self.add(folder)
 
@@ -150,8 +147,6 @@ class Refusals(Folders):
         self.refused(self.make("home/.config"), "contains")
         self.refused(self.state_dir, "is " + self.state_dir)
         self.refused(os.path.dirname(self.config_path), "may not reach")
-        self.refused(PACKAGE_DIR, "may not reach")
-        self.refused(os.path.dirname(PACKAGE_DIR), "contains")
         self.refused(self.root, "contains")                      # above the home directory
         self.refused("/", "contains")
 

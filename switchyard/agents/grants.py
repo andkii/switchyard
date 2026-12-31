@@ -3,16 +3,14 @@ import contextlib
 import fcntl
 import json
 import os
-import sys
 import time
 from dataclasses import asdict, dataclass
 
 from ..core import credentials
-from ..core.paths import PACKAGE_DIR
 
 FILE = "grants.json"
 LOCK_FILE = FILE + ".lock"
-# Refused besides the state directory, the config's directory and Switchyard's own install, which are known only at run time.
+# Refused besides the state directory and the config's directory, which are known only at run time.
 REFUSED_HOME_FOLDERS = ("~/.claude", "~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.codex")
 # Where these variables move a login folder of the same kind (the second part is the path under the variable's folder)
 MOVED_FOLDERS = (("CLAUDE_CONFIG_DIR", ""), ("CODEX_HOME", ""), ("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh"))
@@ -43,12 +41,12 @@ def path(state_dir):
 def refused_folders(state_dir, config_path):
     """REFUSED_FOLDERS of assistant.md 3.4, resolved. The config's directory is both the one `config_path` names and the one a
     symbolic link there points into; one that holds the home directory is not listed, or nothing under it could be granted.
-    `sys.prefix`: the Python environment whose code the server imports."""
+    Switchyard's install is not refused: the assistant writes nothing (assistant.md 8.2)."""
     home = os.path.realpath(os.path.expanduser("~"))
     configs = [os.path.dirname(os.path.abspath(config_path)), os.path.dirname(os.path.realpath(config_path))]
     named = [state_dir, *(f for f in configs if not inside(home, os.path.realpath(f))),
              *(os.path.expanduser(f) for f in REFUSED_HOME_FOLDERS),
-             *(os.path.join(os.environ[name], under) for name, under in MOVED_FOLDERS if os.environ.get(name)), PACKAGE_DIR, sys.prefix]
+             *(os.path.join(os.environ[name], under) for name, under in MOVED_FOLDERS if os.environ.get(name))]
     return tuple(dict.fromkeys(os.path.realpath(f) for f in named))
 
 

@@ -1,63 +1,98 @@
-"""What the assistant's background session is started with: its argument list, its MCP config and its deny rules (assistant.md
-3.2, 3.4). Nothing here starts a process.
+"""The assistant's background session (assistant.md sections 8, 3.2 and 3.4): what it is started with (its argument list, MCP
+config and deny rules), and starting, listing and stopping the sessions Switchyard started, kept in `state_dir/assistants.json`.
+
+There is one assistant per project, in the project's repository, and a general one (project None) in `<state_dir>/assistant`.
 """
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import asdict, dataclass
 
-from . import grants
+from . import grants, term
+from .drivers import claude
 from ..core import credentials, logs
 from ..core.paths import PACKAGE_PARENT, PROMPT_DIR
+from ..configuration import schema
 
 LOG = logs.logger("web")
 PROMPT_FILE = os.path.join(PROMPT_DIR, "assistant.md")
 NAME = "switchyard-assistant"
-TOOLS = "Read,Glob,Grep,Edit,Write"
+TOOLS = "Read,Glob,Grep"                      # no tool that writes (assistant.md 8.1)
 MCP_TOOLS = "mcp__switchyard__*"
-DIRECTORY = "assistant"                       # <state_dir>/assistant: the session's empty working directory
-MCP_FILE = "assistant-mcp.json"               # both files are in state_dir, outside the working directory
+DIRECTORY = "assistant"                       # <state_dir>/assistant: the general assistant's empty working directory
+MCP_FILE = "assistant-mcp{}.json"             # this and the settings are in state_dir, outside the general working directory
 SETTINGS_FILE = "assistant-settings-{}.json"   # named by its content: a later start cannot change the rules an argv points at
-SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*credentials*.json")      # no Read in any grant
-NO_WRITE_DIRS = (".git", ".claude", ".githooks", ".github/workflows")          # no Edit or Write in any grant
+SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*credentials*.json")      # no Read in the working directory or any grant
+FILE = "assistants.json"                      # the sessions Switchyard started
+LOCK_FILE = FILE + ".lock"
+START_TIMEOUT_S = 60
+LIST_TRIES, LIST_WAIT_S = 5, 0.5              # for a session just started to appear in `claude agents`
+
+
+class Refused(ValueError):
+    """Why no assistant is started here: the folder of its working directory may not be read by it."""
+
+
+class StartError(RuntimeError):
+    """`claude` did not start the session, or the session cannot be found. The text is for the owner."""
+
+
+class AssistantFileError(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
 class Launch:
     argv: tuple[str, ...]
     cwd: str
+    name: str
+    folders: tuple[str, ...]                  # the granted folders in argv
     left_out: tuple[tuple[str, str], ...]     # (granted path, why it is not in argv)
+
+
+@dataclass(frozen=True)
+class Assistant:
+    project: str | None        # None: the general one
+    id: str                    # the background session's id, for `claude attach` and `claude stop`
+    session_id: str
+    name: str
+    cwd: str                   # resolved
+    started_at: float
+
+
+def session_name(project):
+    return NAME if project is None else f"{NAME}-{project}"
+
+
+def mcp_file(project):
+    """A file of its own for each assistant. A project id is any string, so one that is no plain file name is named by its digest;
+    `~` is in no plain id."""
+    if project is None:
+        return MCP_FILE.format("")
+    plain = re.fullmatch(schema.NAME_PATTERN, project)
+    return MCP_FILE.format("-" + (project if plain else "~" + hashlib.sha256(project.encode()).hexdigest()[:16]))
 
 
 def mcp_config(config_path):
     """The one MCP server. It reads the URL and token from the endpoint file, so no token is here. PYTHONPATH: the package is
-    found from the empty working directory, installed or not. `-P`: the working directory, where the assistant may be allowed
-    to write, is not searched for modules."""
+    found from the working directory, installed or not. `-P`: the working directory, a repository others write to, is not
+    searched for modules."""
     return {"mcpServers": {"switchyard": {"command": sys.executable,
                                           "args": ["-P", "-m", "switchyard", "mcp", "--config", os.path.abspath(config_path)],
                                           "env": {"PYTHONPATH": PACKAGE_PARENT}}}}
 
 
 def deny_rules(folders):
-    """The `permissions.deny` rules for the granted folders, in the syntax of `core.enforce.deny_rules`: `//` marks an absolute
-    path. `**/` also matches no directory at all (gitignore(5)), so the top of a grant is covered. A grant that is itself inside
-    one of NO_WRITE_DIRS takes no write at all. A grant that ends with the first part of one (`.github`) holds the rest at its
-    top. `.git` is also denied as a file: a linked worktree or a submodule names its git directory in one."""
-    rules = []
-    for folder in folders:
-        root = folder.rstrip("/")
-        rules += [f"Read(/{root}/**/{name})" for name in SECRET_FILES]
-        if any(f"/{name}/" in f"{root}/" for name in NO_WRITE_DIRS):
-            targets = [f"{root}/**"]
-        else:
-            targets = [f"{root}/**/{name}/**" for name in NO_WRITE_DIRS]
-            targets.append(f"{root}/**/.git")
-            for parts in (name.split("/") for name in NO_WRITE_DIRS):
-                targets += [f"{root}/{'/'.join(parts[i:])}/**" for i in range(1, len(parts))
-                            if root.endswith("/" + "/".join(parts[:i]))]
-        rules += [f"{tool}(/{target})" for target in targets for tool in ("Edit", "Write")]
-    return rules
+    """The `permissions.deny` rules for the folders the session reads, in the syntax of `core.enforce.deny_rules`: `//` marks an
+    absolute path. `**/` also matches no directory at all (gitignore(5)), so the top of a folder is covered. There is no rule for
+    writing: the session has no tool that writes."""
+    return [f"Read(/{folder.rstrip('/')}/**/{name})" for folder in dict.fromkeys(folders) for name in SECRET_FILES]
 
 
 def usable(state_dir, config_path):
@@ -76,21 +111,170 @@ def usable(state_dir, config_path):
     return folders, left_out
 
 
-def build(claude_command, state_dir, config_path):
-    """Write the MCP config and the settings (0600) and the working directory, and return the Launch."""
+def working_directory(state_dir, config_path, repo):
+    """The session's working directory, resolved: `<state_dir>/assistant` for the general one (repo None), else the project's
+    repository, which must be a folder that could be granted (assistant.md 8.2); else Refused with the reason."""
+    if repo is None:
+        return os.path.realpath(os.path.join(state_dir, DIRECTORY))
+    try:
+        return grants.resolve(repo, state_dir, config_path)
+    except grants.GrantError as err:
+        raise Refused(f"no assistant for this project: {err}") from None
+
+
+def build(claude_command, state_dir, config_path, model, project=None, repo=None):
+    """Write the MCP config and the settings (0600), make the general working directory, and return the Launch."""
+    cwd = working_directory(state_dir, config_path, repo)
     with grants.locked(state_dir):
         folders, left_out = usable(state_dir, config_path)
-        settings = {"permissions": {"deny": deny_rules(folders)}}
+        settings = {"permissions": {"deny": deny_rules([cwd, *folders])}}
         settings_file = SETTINGS_FILE.format(hashlib.sha256(json.dumps(settings).encode()).hexdigest()[:16])
-        credentials.write_private(state_dir, MCP_FILE, mcp_config(config_path))
+        credentials.write_private(state_dir, mcp_file(project), mcp_config(config_path))
         credentials.write_private(state_dir, settings_file, settings)
-    cwd = os.path.join(state_dir, DIRECTORY)
-    os.makedirs(cwd, mode=0o700, exist_ok=True)
+    if repo is None:
+        os.makedirs(cwd, mode=0o700, exist_ok=True)
     with open(PROMPT_FILE, encoding="utf-8") as f:
         system_prompt = f.read()
+    name = session_name(project)
+    folders = tuple(f for f in folders if f != cwd)        # the working directory is read without being added
     argv = [claude_command, "--bg", "--restricted", "--permission-mode", "manual", "--tools", TOOLS,
-            "--strict-mcp-config", "--mcp-config", os.path.join(state_dir, MCP_FILE), "--allowedTools", MCP_TOOLS]
+            "--strict-mcp-config", "--mcp-config", os.path.join(state_dir, mcp_file(project)), "--allowedTools", MCP_TOOLS,
+            "--model", model]
     for folder in folders:
         argv += ["--add-dir", folder]
-    argv += ["--settings", os.path.join(state_dir, settings_file), "--append-system-prompt", system_prompt, "--name", NAME]
-    return Launch(argv=tuple(argv), cwd=cwd, left_out=tuple(left_out))
+    argv += ["--settings", os.path.join(state_dir, settings_file), "--append-system-prompt", system_prompt, "--name", name]
+    return Launch(argv=tuple(argv), cwd=cwd, name=name, folders=folders, left_out=tuple(left_out))
+
+
+def trust_message(output, folders):
+    """What to tell the owner when Claude Code refused a folder it does not trust: the folders to run `claude` in once. Those
+    the refusal names; when it names none of ours, all of them, since which one it means is then not known."""
+    named = [f for f in folders if re.search(re.escape(f) + r"""/?(?=$|[\s`'",:;)]|\.(?:\s|$))""", output)]
+    listed = ", ".join(named or folders)
+    return (f"Claude Code does not trust a folder yet. Run `claude` once in {listed} and accept the trust prompt, then start the "
+            f"assistant again. Switchyard never sets trust. Claude Code said: {output}")
+
+
+def read(state_dir):
+    """The recorded assistants; [] when there is no file."""
+    path = os.path.join(state_dir, FILE)
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            raise ValueError("not a list")
+        found = [Assistant(**entry) for entry in data]
+        if not all(isinstance(a.id, str) and isinstance(a.cwd, str) for a in found):
+            raise ValueError("an id or a directory that is not a string")
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError) as err:
+        raise AssistantFileError(f"cannot read {path}: {type(err).__name__}; correct or delete it") from None
+    return found
+
+
+def write(state_dir, assistants):
+    credentials.write_private(state_dir, FILE, [asdict(a) for a in assistants])
+
+
+@contextlib.contextmanager
+def locked(state_dir):
+    """Held for a start or a stop, so two at once, also from a second `serve`, do not start two sessions of one assistant."""
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    with open(os.path.join(state_dir, LOCK_FILE), "a") as lock:
+        os.chmod(lock.fileno(), 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def session_of(assistant, sessions):
+    """The listed background session that is this assistant, or None."""
+    return next((s for s in sessions if s.kind == "background" and s.id == assistant.id
+                 and os.path.realpath(s.cwd) == assistant.cwd), None)
+
+
+def listing(state_dir, claude_command):
+    """Every recorded assistant with what `claude agents` says of it now. `running`: its process lives (it has a `status`)."""
+    recorded = read(state_dir)
+    sessions = claude.hand_sessions(claude_command) if recorded else []
+    out = []
+    for assistant in recorded:
+        session = session_of(assistant, sessions)
+        out.append(dict(asdict(assistant), running=session is not None and session.status is not None,
+                        state=session and session.state, status=session and session.status, waiting_for=session and session.waiting_for))
+    return out
+
+
+def start(claude_command, state_dir, config_path, model, project=None, repo=None, refusal=lambda: None):
+    """(the Assistant, the Launch, or None when it was running already). `refusal()` says why no new session may start now, or
+    None; it is asked only when one would. Raises Refused, StartError, ClaudeError, or what the files raise."""
+    cwd = working_directory(state_dir, config_path, repo)
+    with locked(state_dir):
+        recorded = read(state_dir)
+        old = next((a for a in recorded if a.project == project), None)
+        sessions = claude.hand_sessions(claude_command)
+        session = session_of(old, sessions) if old else None
+        if old and session and session.status is not None:
+            if old.cwd == cwd:
+                return old, None
+        why = refusal()
+        if why:
+            raise StartError(why)
+        if old and session and session.status is not None:      # the project's repository changed: one assistant per project
+            claude.stop_session(old.id, claude_command)
+            LOG.info(f"assistant {old.name}: stopped session {old.id}, which ran in another directory")
+        launch = build(claude_command, state_dir, config_path, model, project, repo)
+        output = run(launch)
+        session = started(claude_command, launch, {s.id for s in sessions}, output)
+        assert session.id is not None          # `started` returns a session with an id only
+        assistant = Assistant(project=project, id=session.id, session_id=session.session_id, name=launch.name, cwd=launch.cwd,
+                              started_at=time.time())
+        write(state_dir, [*(a for a in recorded if a.project != project), assistant])
+    return assistant, launch
+
+
+def run(launch):
+    """Run the start command and return what it printed, without terminal escapes. The environment is the allow-list the stages
+    and the terminal run with (S§7.2): no tracker secret reaches the session."""
+    try:
+        proc = subprocess.run(list(launch.argv), cwd=launch.cwd, env=term.pty_env(), capture_output=True, text=True,
+                              errors="replace", timeout=START_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise StartError(f"cannot start claude: {type(err).__name__}: {getattr(err, 'strerror', None) or 'no answer in time'}") from None
+    output = claude.strip_terminal(f"{proc.stdout}\n{proc.stderr}").strip()[-1000:]
+    if proc.returncode != 0:
+        if "trust" in output.lower():
+            raise StartError(trust_message(output, [launch.cwd, *launch.folders]))
+        raise StartError(f"claude exited {proc.returncode}: {output}")
+    return output
+
+
+def started(claude_command, launch, before, output):
+    """The session the start made: a background session that was not listed before, with our name and directory."""
+    for attempt in range(LIST_TRIES):
+        if attempt:
+            time.sleep(LIST_WAIT_S)
+        found = [s for s in claude.hand_sessions(claude_command) if s.kind == "background" and s.id and s.id not in before
+                 and s.name == launch.name and os.path.realpath(s.cwd) == launch.cwd]
+        if len(found) > 1:
+            found = [s for s in found if s.id in output]
+        if len(found) == 1:
+            return found[0]
+    raise StartError(f"claude reported a start, but `claude agents` lists no one new session named {launch.name}: look for it "
+                     f"there and stop it by hand. Claude Code said: {output}")
+
+
+def stop(claude_command, state_dir, session):
+    """Stop the recorded assistant with the session id `session` (the short id) and forget it. Returns the Assistant, or None
+    when Switchyard started no assistant with this id. One that `claude agents` no longer lists is only forgotten."""
+    with locked(state_dir):
+        recorded = read(state_dir)
+        assistant = next((a for a in recorded if a.id == session), None)
+        if assistant is None:
+            return None
+        if session_of(assistant, claude.hand_sessions(claude_command)) is not None:
+            claude.stop_session(assistant.id, claude_command)
+        else:
+            LOG.info(f"assistant {assistant.name}: session {assistant.id} is listed no longer; forgotten")
+        write(state_dir, [a for a in recorded if a != assistant])
+    return assistant
