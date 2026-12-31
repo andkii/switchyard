@@ -74,8 +74,8 @@ def to_task(d):
         marker = d.get("marker")
         if marker is not None and not isinstance(marker, str):
             raise TypeError("marker must be a string or null")
-        trusted = d.get("trusted", False)
-        if not isinstance(trusted, bool):
+        trusted = d.get("trusted")
+        if "trusted" in d and not isinstance(trusted, bool):
             raise TypeError("trusted must be a boolean")
         digest = content_digest(fields["title"], fields["brief"], criteria) if "brief" in d and "criteria" in d else None
         return Task(**fields, kind=kind, criteria=tuple(criteria), plan_approved=d["plan_approved"],

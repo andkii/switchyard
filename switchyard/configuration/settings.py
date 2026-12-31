@@ -144,10 +144,12 @@ def is_guarded(where):
 def changes(old_raw, new_raw):
     """What a save changes: [{path, old, new, guarded}], by path. A value that is not there is None (a config value never is)."""
     old, new = flatten(old_raw), flatten(new_raw)
+    # `trust_tracker` is the owner's statement about one tracker project: while it is on, pointing the project at another is confirmed
+    vouched = {("projects", w[1], "tracker_project") for w, v in new.items() if w[0] == "projects" and w[2:] == ("trust_tracker",) and v is True}
     out = []
     for where in sorted(set(old) | set(new), key=lambda w: [str(p) for p in w]):
         if old.get(where) != new.get(where):
-            out.append({"path": list(where), "old": old.get(where), "new": new.get(where), "guarded": is_guarded(where)})
+            out.append({"path": list(where), "old": old.get(where), "new": new.get(where), "guarded": is_guarded(where) or where in vouched})
     return out
 
 

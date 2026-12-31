@@ -17,8 +17,11 @@ export const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // models of the quality gates.
 const GUARDED_UNDER_FREE = [["usage", "claude_snapshot"], ["work", "review"], ["work", "check"]];
 
-/** Whether saving a change to this path asks the owner to confirm it. @param {string[]} path */
-export const isGuarded = path => GUARDED_UNDER_FREE.some(p => p[0] === path[0] && p[1] === path[1]) || (path[0] === "work" && path[2] === "plugins")
+// `tracker_project` of a project whose `trust_tracker` is on: the owner's statement was about that tracker project (settings.changes)
+const vouched = (path, config) => path[0] === "projects" && path[2] === "tracker_project" && !!config?.projects?.some(p => p.id === path[1] && p.trust_tracker);
+
+/** Whether saving a change to this path asks the owner to confirm it. @param {string[]} path @param {any} [config] the merged config */
+export const isGuarded = (path, config) => vouched(path, config) || GUARDED_UNDER_FREE.some(p => p[0] === path[0] && p[1] === path[1]) || (path[0] === "work" && path[2] === "plugins")
   || !(FREE_TOP.includes(path[0]) || (path[0] === "projects" && path.length >= 3 && FREE_PROJECT.includes(path[2])));
 
 

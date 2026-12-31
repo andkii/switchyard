@@ -252,7 +252,7 @@ class Task:                        # from the tracker; stored only as Run.task_s
     brief: str                     # problem, rationale, constraints
     criteria: tuple[str, ...]      # pr pipelines: checkable criteria; report pipelines: questions to answer
     plan_approved: bool            # gate 1; the adapter decides how the tracker marks it
-    trusted: bool = False          # optional in an answer: only the owner's people can write the task (automation.md section 3)
+    trusted: bool | None = None    # optional in an answer: only the owner's people can write the task; None: it does not say (automation.md section 3)
 
 @dataclass(frozen=True)
 class UsageReading:

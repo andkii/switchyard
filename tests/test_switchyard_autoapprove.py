@@ -63,10 +63,10 @@ def a_task(ref, state="Todo", **more):
 
 
 class AutoApprove(Base):
-    def setup_auto(self, *tasks, auto=True, paused=False):
+    def setup_auto(self, *tasks, auto=True, paused=False, vouch=False):
         self.raw["trackers"]["t"]["command"] = ["env", f"PYTHONPATH={ROOT}", sys.executable, "-S", "-c", TRUSTING, self.tracker_file]
         self.write_tracker(list(tasks) or [a_task("1")])
-        self.r = self.make(lambda raw: raw["projects"][0].update(auto_approve=auto, auto_dispatch=False))
+        self.r = self.make(lambda raw: raw["projects"][0].update(auto_approve=auto, auto_dispatch=False, trust_tracker=vouch))
         os.makedirs(self.r.config.server.state_dir, exist_ok=True)
         self.sched = scheduler.Scheduler(self.r.config, self.r, Listed(self.r), gh=self.r.gh)
         self.sched.write_state(paused=paused, reason="")
@@ -136,13 +136,54 @@ class AutoApprove(Base):
     def test_the_local_adapter_does_not_set_trusted(self):
         self.write_tracker([a_task("1")])                     # the field in the file is not the adapter's to pass on
         command = self.make().config.trackers["t"]
-        self.assertIs(tracker.fetch_task(command, "P", "1").trusted, False)
+        self.assertIsNone(tracker.fetch_task(command, "P", "1").trusted)
 
     def test_an_unreadable_trusted_is_refused(self):
         task = {"ref": "1", "key": "L-1", "title": "t", "url": "", "state": "Todo", "category": "unstarted", "plan_approved": False}
-        self.assertIs(tracker.to_task(task).trusted, False)
-        with self.assertRaises(tracker.TrackerError):
-            tracker.to_task(task | {"trusted": "yes"})
+        self.assertIsNone(tracker.to_task(task).trusted)
+        self.assertIs(tracker.to_task(task | {"trusted": False}).trusted, False)
+        for unreadable in ("yes", None):
+            with self.subTest(unreadable=unreadable), self.assertRaises(tracker.TrackerError):
+                tracker.to_task(task | {"trusted": unreadable})
+
+    def unsaid(self, ref="1", **more):
+        """A task as Plane and `local` answer it: no word on `trusted`."""
+        return {k: v for k, v in a_task(ref, **more).items() if k != "trusted"}
+
+    def test_trust_tracker_approves_a_task_its_tracker_says_nothing_of(self):
+        self.setup_auto(self.unsaid(), vouch=True)
+        self.go()
+        self.assertEqual((self.row()["by"], self.row()["rule"]), ("policy", "auto_approve"))
+        self.assertEqual(self.actions(), [("approve", "1", None, autoapprove.WHY_VOUCHED)])
+
+    def test_trust_tracker_keeps_every_other_condition(self):
+        self.setup_auto(self.unsaid("1", state="Backlog"), self.unsaid("2", state="Doing"), self.unsaid("3", criteria=[]),
+                        self.unsaid("4"), self.unsaid("5", marker="switchyard-proposal r1/p1"), vouch=True)
+        self.r.approvals.approve("ex", "4")
+        self.r.approvals.withdraw("ex", "4")
+        self.go()
+        self.assertEqual([self.row(ref) for ref in ("1", "2", "3", "5")], [None] * 4)
+        self.assertEqual(self.row("4")["state"], "withdrawn")
+        self.assertEqual(sorted(self.actions()), [("refuse approve", "3", None, NO_CRITERIA), ("refuse approve", "5", None, MADE)])
+        # trusted by the setting, so a refusal is also said on the ticket
+        self.assertEqual(self.said("3"), [f"Not approved by the project's auto_approve setting: {NO_CRITERIA}."])
+
+    def test_trust_tracker_does_not_override_a_tracker_that_says_not_trusted(self):
+        # the GitHub adapter always answers: a public repository or a stranger's issue stays untrusted
+        self.setup_auto(a_task("1", trusted=False), vouch=True)
+        self.go()
+        self.assertIsNone(self.row())
+        self.assertEqual(self.actions(), [("refuse approve", "1", None, UNTRUSTED)])
+        self.assertEqual(self.said(), [])
+
+    def test_trust_tracker_alone_approves_nothing(self):
+        self.setup_auto(self.unsaid(), auto=False, vouch=True)
+        self.go()
+        self.assertEqual((self.row(), self.actions()), (None, []))
+
+    def test_trust_tracker_is_off_by_default_and_guarded(self):
+        self.assertIs(self.make().projects["ex"].trust_tracker, False)
+        self.assertTrue(settings.is_guarded(("projects", "ex", "trust_tracker")))
 
     def test_a_withdrawn_approval_and_an_owners_lapsed_one_stay(self):
         self.setup_auto(a_task("1"), a_task("2"))

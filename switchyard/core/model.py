@@ -57,6 +57,7 @@ class Project:
     auto_dispatch: bool = False
     auto_done: bool = False                 # after a merge the task is moved to `state_done` without a click (docs/designs/automation.md)
     auto_approve: bool = False              # unstarted, trusted tasks with criteria are approved without a click (automation.md section 3)
+    trust_tracker: bool = False             # the owner's statement that only people they trust write tasks there (automation.md section 3)
     default_kind: str = "deliver"           # pipeline for tasks the tracker does not tag with a kind
     worktree_dir: str = ".claude/worktrees"  # relative to repo
     branch: str = "agent/{key}-{run8}"       # must contain {run8}: every run, re-runs included, gets a new branch
@@ -166,7 +167,7 @@ class Task:                        # from the tracker command, section 6.3
     parent_ref: str | None = None            # the ref of the parent task, when it has one
     marker: str | None = None                # the idempotence marker Switchyard wrote when it created the task (workflow.md 5F.2)
     digest: str | None = None                # of the title, brief and criteria (5F.1); None when the answer left the brief or criteria out
-    trusted: bool = False                    # the adapter says only the owner's people can write it (automation.md section 3)
+    trusted: bool | None = None              # the adapter's answer: only the owner's people can write it; None: it does not say (automation.md section 3)
 
 
 @dataclass(frozen=True)
