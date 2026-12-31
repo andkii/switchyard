@@ -24,6 +24,11 @@ class Proposals:
         self.projects = {p.id: p for p in config.projects}
         self.lock = threading.RLock()
 
+    def reconfigure(self, config):
+        """Take a saved config (S§6.1)."""
+        self.projects = {p.id: p for p in config.projects}
+        self.config = config
+
     def kinds(self):
         return set(self.config.pipelines)
 

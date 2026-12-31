@@ -81,8 +81,8 @@ function checkButton(tracker) {
 }
 
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
-// guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart, except the usage
-// ceilings and the oldest reading used, which the server applies at the save (the response's restart_pending says which).
+// guarded value is shown with its old and new values and saved only after Confirm. The server applies it at the save; the few
+// settings that wait for a restart are told by the response's restart_pending (S§6.1).
 
 /** A select of `options`; a value that is not among them is kept as the first, so a name that is wrong stays visible. A setting that may be unset has an empty choice. */
 function chooser(label, options, current, onChange, nullable) {
@@ -374,6 +374,15 @@ function configNodes(data) {
     review.hidden = false;
   }
 
+  /** Asks for a restart once no run is active, or takes that back; the panel then says which it is. */
+  async function whenIdle(when) {
+    if (when === "idle" && !confirm("Restart once no run is active? Until then nothing starts without your click. Pending confirmations and open terminals are dropped by the restart.")) return;
+    try {
+      await api("/api/restart", "POST", {when});
+      await reloadDrawer();
+    } catch (err) { say(err.message, true); }
+  }
+
   async function restart() {
     if (!confirm("Restart the server now? Pending confirmations and open terminals are dropped. The page reconnects by itself.")) return;
     try {
@@ -392,14 +401,24 @@ function configNodes(data) {
   actions.append(unsaved, status, el("button", {type: "button", onclick: () => save()}, "Save"),
                  el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: async () => {
                    let r = await save(); if (r) await restart();
-                 }}, "Save and restart"), restartBtn, review);          // the review of guarded changes is in the bar, so it is seen wherever the list is scrolled to
+                 }}, "Save and restart"), restartBtn);
+  const why = text => el("div", {class: "note bad"}, text);          // beside the buttons, each on its own line of the bar
+  if (data.restart_why) actions.append(why("Waiting for a restart: " + data.restart_why));
+  if (data.restart_note) actions.append(why("The restart that waited was not made: " + data.restart_note));
+  if (data.restart_waiting) {
+    actions.append(why("A restart is waiting for the active runs to end; nothing starts without your click meanwhile."),
+                   el("button", {type: "button", onclick: () => whenIdle("cancel")}, "Cancel the waiting restart"));
+  } else if (data.restart_blocker) {
+    actions.append(why("Restart is not possible now: " + data.restart_blocker));
+    if (data.restart_can_wait) actions.append(el("button", {type: "button", onclick: () => whenIdle("idle")}, "Restart when no run is active"));
+  }
+  actions.append(review);                  // the review of guarded changes is in the bar, so it is seen wherever the list is scrolled to
   return [actions,                       // the bar stays in view while the list scrolls (app.css .settings-bar)
           el("h3", null, "Configuration"),
           el("div", {class: "muted"}, "Values come from your switchyard.toml unless marked overlay. Edits are saved to an overlay beside the state; your file is never changed. " +
                                      "A value of a project that nothing sets is shown with its default and can be set here. " +
                                      "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Projects, stages, agents, trackers, pipelines, rubrics and workflows are added and removed here; the first entry of a table that has none is written in the file."),
           data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
-          data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
           parts,
           el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", "))];
 }

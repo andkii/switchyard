@@ -2,8 +2,12 @@
 
 Every part (gates, finish, views, owner, recovery) derives from `RunnerBase`, so a type checker knows that `self.store` is a `Store`
 in each of them. The attributes are declarations only (no value, so nothing runs); the method stubs exist for the checker alone and
-the real methods are in `Runner` and in the parts that define them.
+the real methods are in `Runner` and in the parts that define them. The exception is `config` and `projects`, which are real here: a
+save of the settings replaces them while runs are going, and each thread of a run reads the ones it started with (S§6.1).
 """
+import contextlib
+import dataclasses
+import functools
 import threading
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -17,14 +21,56 @@ from ..workflow import Workflows
 from .types import Active
 
 
+def one_config(method):
+    """A method that starts a run reads one config from its first gate to the claim, the newest there is (also when a run's thread calls it)."""
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.pinned():
+            return method(self, *args, **kwargs)
+    return wrapped
+
+
 class RunnerBase:
-    config: Config
+    _config: Config
+    _projects: dict[str, Project]
+    pins: threading.local                # per thread: `held`, (config, projects) of the run this thread works on
+
+    @property
+    def config(self) -> Config:
+        held = getattr(self.pins, "held", None)
+        if held is None:
+            return self._config
+        return dataclasses.replace(held[0], usage=self._config.usage)         # the usage gate's settings are live for every run
+
+    @config.setter
+    def config(self, value: Config) -> None:
+        self._config = value
+
+    @property
+    def projects(self) -> dict[str, Project]:
+        held = getattr(self.pins, "held", None)
+        return self._projects if held is None else held[1]
+
+    @projects.setter
+    def projects(self, value: dict[str, Project]) -> None:
+        self._projects = value
+
+    @contextlib.contextmanager
+    def pinned(self, config: Config | None = None):
+        """While in the block, this thread reads `config` (the newest when None), whatever is saved meanwhile."""
+        before = getattr(self.pins, "held", None)
+        config = config or self._config
+        self.pins.held = (config, self._projects if config is self._config else {p.id: p for p in config.projects})
+        try:
+            yield
+        finally:
+            self.pins.held = before
+
     store: Store
     collector: Collector | None
     gh: str
     clock: Callable[[], float]
     marker_current: Callable[[], Any]
-    projects: dict[str, Project]
     active: dict[str, Active]            # run id -> Active
     threads: dict[str, threading.Thread]
     lock: threading.RLock

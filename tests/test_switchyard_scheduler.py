@@ -2,6 +2,7 @@
 Run: python3 -m unittest discover -s tests -p "test_switchyard_scheduler.py"
 """
 import copy
+import dataclasses
 import json
 import os
 import sqlite3
@@ -107,6 +108,28 @@ class Dispatch(Base):
                 with open(os.path.join(self.cfg.server.state_dir, scheduler.FILE), "w") as f:
                     f.write(text)
                 self.assertTrue(self.sched.read_state()["paused"])
+
+    def test_nothing_starts_while_a_restart_waits_for_the_active_runs(self):
+        waiting = [True]
+        self.sched.restart_waiting = lambda: waiting[0]
+        self.ready("1")
+        self.resume()
+        self.tick()
+        self.assertEqual(self.runner.calls, [])
+        self.assertEqual(self.sched.held(self.now)[0], "restarting")
+        waiting[0] = False
+        self.tick()
+        self.assertEqual(self.runner.calls, [("ex", "1", "auto", True)])
+
+    def test_a_saved_config_changes_which_projects_are_dispatched(self):
+        self.ready("1")
+        self.resume()
+        self.sched.reconfigure(dataclasses.replace(self.cfg, projects=tuple(dataclasses.replace(p, auto_dispatch=False) for p in self.cfg.projects)))
+        self.tick()
+        self.assertEqual(self.runner.calls, [])
+        self.sched.reconfigure(self.cfg)
+        self.tick()
+        self.assertEqual(self.runner.calls, [("ex", "1", "auto", True)])
 
     def test_the_run_is_recorded_as_started_by_the_scheduler(self):
         self.ready("1")

@@ -20,7 +20,7 @@ from ...integrations import githost, tracker
 from ..store import PR_OUTCOMES, ActiveRun
 from . import sent_back
 from .types import Active, Refused
-from .base import RunnerBase
+from .base import RunnerBase, one_config
 
 LOG = logs.logger("runner")
 
@@ -190,6 +190,7 @@ class Gates(RunnerBase):
         with self.lock:
             return len([r for r in self.store.runs(active_only=True) if r["id"] in self.active])
 
+    @one_config
     def dispatch(self, project_id, task_ref, wait=False, trigger="owner", quiet=False, workflow=None):
         """Gates in order (workflow.md P2c adjustments), then a run in its own thread. {"run_id"} or {"refused", "message"}."""
         project = self.projects.get(project_id)
@@ -320,7 +321,7 @@ class Gates(RunnerBase):
                                      workflow_id=workflow_id, plan_id=child, events=events, reused_worktree=os.path.isdir(worktree))
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
-            self.active[run_id] = Active(author, run_id)
+            self.active[run_id] = Active(author, run_id, self.config)
         return self.store.require_run(run_id)
 
     def gate_slot(self, author):
@@ -339,6 +340,7 @@ class Gates(RunnerBase):
 
     # --- send back (docs/designs/send-back.md) --------------------------------------------------------------------
 
+    @one_config
     def send_back(self, run_id: str, text: str, keep_changes: bool = False, by: str = "owner") -> dict:
         """A finished run sent back with the owner's findings: the gates of B5 to B7, then a new run on the same branch and worktree, in its own
         thread. {"run_id"} or {"refused", "message", "changes"?}; `changes` are the uncommitted paths that `keep_changes` hands to the agent.
@@ -465,7 +467,7 @@ class Gates(RunnerBase):
                                          reused_worktree=os.path.isdir(run["worktree"]))
                 except ActiveRun:
                     raise Refused("claim", f"{task.key} already has an active run", task.key) from None
-                self.active[run_id] = Active(project.author, run_id)
+                self.active[run_id] = Active(project.author, run_id, self.config)
         return self.store.require_run(run_id)
 
     def gate_branch(self, project, run, keep_changes):

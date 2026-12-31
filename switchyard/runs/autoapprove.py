@@ -137,6 +137,8 @@ class AutoApprove:
             with self.sched.lock:                   # as for a dispatch: once Pause has answered, nothing more is approved
                 if self.stopped():
                     return
+                if key[0] not in self.enabled:          # a save turned it off since the candidates were listed
+                    continue
                 self.attempted[key] = now
                 try:
                     self.act(*key)

@@ -53,6 +53,9 @@ def project_of(cwd, projects):
 class Collector:
     def __init__(self, config, sources=None):
         self.config = config
+        self.given = sources is not None          # sources handed in (a test's) are not made again for a saved config
+        self.started = False
+        self.loops: dict[str, threading.Event] = {}       # source name -> what wakes the sleep of its thread
         self.sources = sources if sources is not None else self.default_sources()
         self.values, self.errors, self.refreshed_at = {}, {}, {}
         self.good_prs: dict[str, list | None] | None = None      # per project, the pull requests of its last read that did not fail
@@ -178,13 +181,18 @@ class Collector:
     def run_source(self, name):
         with self.cond:
             sighted = self.sightings          # what `saw_task` is told from here on may be newer than this read
+            source = self.sources.get(name)
+        if source is None:                    # a saved config has no such source any more
+            return
         try:
-            value, error = self.sources[name](), None
+            value, error = source(), None
         except Exception as err:
             error = describe(err)
             value = None if name in CLEARED_ON_ERROR else self.values.get(name)
             log(f"{name}: {error}")
         with self.cond:
+            if name not in self.sources:      # removed while it was read: nothing of it is kept
+                return
             if name == "tasks":
                 self.seen = {key: kept for key, kept in self.seen.items() if kept[0] > sighted}
                 for (project_id, _), (_, task) in self.seen.items():
@@ -206,18 +214,64 @@ class Collector:
         self.note(name, error)
 
     def loop(self, name):
+        wake = self.loops.setdefault(name, threading.Event())
         while True:
+            with self.cond:
+                if name not in self.sources:          # a saved config has no such source any more
+                    del self.loops[name]
+                    return
+            wake.clear()                    # a save from here on wakes the sleep below: this read may be of the old config
             started = time.monotonic()
             try:
                 self.run_source(name)
             except Exception as err:    # raised after the source's own `try` (a value JSON cannot hold): the thread goes on
                 log(f"{name}: {describe(err)}")
                 self.background_error(name, err)
-            time.sleep(max(0.0, INTERVALS[name] - (time.monotonic() - started)))
+            wake.wait(max(0.0, INTERVALS[name] - (time.monotonic() - started)))
 
     def start(self):
+        self.started = True
         for name in self.sources:
-            threading.Thread(target=self.loop, args=(name,), name=f"collector-{name}", daemon=True).start()
+            self.start_loop(name)
+
+    def start_loop(self, name):
+        self.loops[name] = threading.Event()
+        threading.Thread(target=self.loop, args=(name,), name=f"collector-{name}", daemon=True).start()
+
+    def reconfigure(self, config):
+        """Take a saved config (S§6.1): its sources, without what was read for a project that is gone or reads another tracker project now, and
+        every source read again at once."""
+        old = self.config
+        self.config = config
+        moved = {p.id for p in old.projects} - {p.id for p in config.projects if any(
+            (p.id, p.tracker, p.tracker_project, p.repo) == (o.id, o.tracker, o.tracker_project, o.repo)
+            and config.trackers[p.tracker] == old.trackers[o.tracker] for o in old.projects)}
+        sources = self.sources if self.given else self.default_sources()
+        with self.cond:
+            removed = set(self.sources) - set(sources)
+            self.sources = sources
+            for name in removed:
+                self.values.pop(name, None)
+                self.errors.pop(name, None)
+                self.refreshed_at.pop(name, None)
+            for name in ("tasks", "prs"):
+                if self.values.get(name) is not None:
+                    self.values[name] = {pid: v for pid, v in self.values[name].items() if pid not in moved}
+            if self.good_prs is not None:
+                self.good_prs = {pid: v for pid, v in self.good_prs.items() if pid not in moved}
+            self.seen = {key: kept for key, kept in self.seen.items() if key[0] not in moved}
+            self.version += 1
+            self.cond.notify_all()
+        gone = {p.id for p in old.projects} - {p.id for p in config.projects}
+        for key in [*removed, *(f"{name}:{pid}" for name in ("tasks", "prs") for pid in gone)]:
+            if key in self.failing and (self.recovered is None or self.recovered(key)):          # as `record_in` forgets what is not configured
+                del self.failing[key]
+        if self.started:
+            for name in self.sources:
+                if name not in self.loops:
+                    self.start_loop(name)
+        for wake in list(self.loops.values()):
+            wake.set()
 
     def poke(self):
         """Something outside the sources changed (a run, a pending action): the page reads the state again."""

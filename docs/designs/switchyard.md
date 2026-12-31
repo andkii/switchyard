@@ -177,7 +177,29 @@ stages = [
 
 Each review stage is a new process with no `--resume`, so it shares no history with the author (D10).
 
-**Which settings apply live (SWYD-37).** The server reads the config at start. A setting saved on the page applies at the next restart, with two exceptions, the ones the usage gate reads: `usage.ceiling_pct` and `usage.max_age_s`. A save puts them into the running config, so the next gate check uses them (a stage waiting at the gate is checked again within 30 s), as do the gate of an assistant's start, `auto`'s choice of model and the page's usage meters, and they are not reported as waiting for a restart. The values are those of the saved config, the file with the overlay over it: an edit of them in the file takes effect at the next save on the page (or at a restart), not by itself. A save that is refused, or that still waits for its confirmation, changes nothing.
+**Which settings apply at the save (SWYD-37, SWYD-124).** The server reads the config at start, and a save on the page puts the saved config into the running server. What is applied is the whole saved config, the file with the overlay over it: an edit of the file takes effect at the next save on the page (or at a restart), not by itself. A save that is refused, or that still waits for its confirmation, changes nothing; a guarded value that the save would put into use, an edit of the file included, is in the confirmation.
+
+| Setting | Applies at the save? | Why not, or what takes it |
+|---|---|---|
+| `server.port` | no | the listening socket and the endpoint file are made at start; set in the file only |
+| `server.state_dir` | no | the database, the logs, the overlay and the run files are opened under it; set in the file only, and a save is refused while the file names another |
+| `server.local_network` | yes | the listening socket is opened again on the same port. Off: the connections from other devices are closed. A port that cannot be opened keeps the old address, and the setting waits for a restart |
+| `server.public_origin` | yes | read at each request |
+| `usage.ceiling_pct`, `usage.max_age_s` | yes, also for runs that are going | the usage gate reads them at each check (a stage waiting at the gate is checked again within 30 s), as do an assistant's start, `auto` and the page's meters |
+| `usage.claude_snapshot` | yes | the collector's sources are made again |
+| `limits.*` | yes | read at each dispatch, tick or view. `max_diff_bytes` is read by a run: a run that is going keeps its own |
+| `agents.*` (command, roles, guard plugin, plugins) | yes, for new runs | the collector's sources and the terminals take the new command. A change the selftest marker covers refuses dispatch until `switchyard selftest` passes again, as after a restart |
+| `trackers.*` | yes | the tasks are read again at once |
+| `projects[*]`, every field: `id`, `repo`, `default_branch`, `tracker`, `tracker_project`, `author`, the three states, `worktree_setup`, `auto_dispatch`, `auto_merge`, `auto_done`, `auto_approve`, `trust_tracker`, `assistant_may`, `default_kind`, `worktree_dir`, `branch`, `extra_allow`, `public_comments`, `tests` | yes, for new runs | the runner, the approvals, the proposals and the scheduler take the new projects; `assistant_may` is read at each action |
+| `pipelines.*`, `work.*`, `rubrics.*`, `workflows.*` | yes, for new runs | read at dispatch |
+| `assistant.model` | yes | read when an assistant is started |
+| `term.max_open` | yes | read at each new terminal |
+| `retention.*` | yes | read at the next sweep |
+| `laws.*` | yes | nothing reads it |
+
+**When something still waits for a restart.** `server.port` edited in the file; a `local_network` whose port could not be opened; the first pipeline or Claude agent of a server that started without them (it has no runner, store or scheduler: `pipelines` and `agents` wait); setup mode, where only the two usage values apply and Finish needs a restart; and a save that a run waiting for an answer could not go on with (its project, pipeline or asking stage is gone): then `projects`, `pipelines`, `agents`, `trackers`, `work`, `rubrics` and `workflows` wait together, so that they stay consistent, and the page says why. The page says "restart to apply" only for these.
+
+**A run that is going keeps the settings it started with.** A run takes the config of its dispatch, send back, answer or recovery, and its thread reads that one until it ends, the two usage values excepted. A run waiting for an answer holds no thread and takes the config of the time it is answered.
 
 ### 6.2 Types (`switchyard/core/model.py`)
 

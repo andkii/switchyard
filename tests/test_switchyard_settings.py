@@ -363,7 +363,7 @@ class SettingsRoutes(Fixture):
         self.assertEqual([(c["path"], c["old"], c["new"]) for c in out["guarded"]], [(["server", "public_origin"], None, origin)])
         self.assertFalse(os.path.exists(settings.path(self.state_dir)))
         status, saved = self.save(overlay, out["digest"])
-        self.assertEqual((status, saved["changed"], saved["restart_pending"]), (200, ["server.public_origin"], True))
+        self.assertEqual((status, saved["changed"], saved["restart_pending"]), (200, ["server.public_origin"], False))
         self.assertEqual(config.load(self.path).server.public_origin, origin)
         self.assertEqual(self.file_bytes(), before)
         status, out = self.save({})                                                       # taking it away is confirmed too
@@ -380,7 +380,7 @@ class SettingsRoutes(Fixture):
         self.assertEqual(status, 409, out)
         self.assertEqual([(c["path"], c["old"], c["new"]) for c in out["guarded"]], [(["server", "local_network"], None, True)])
         status, saved = self.save(overlay, out["digest"])
-        self.assertEqual((status, saved["restart_pending"]), (200, True))
+        self.assertEqual((status, saved["restart_pending"]), (200, False))
         self.assertTrue(config.load(self.path).server.local_network)
 
     def test_a_new_agent_and_a_new_tracker_are_guarded_with_their_commands_shown_and_saved_once_confirmed(self):
@@ -491,7 +491,7 @@ class SettingsRoutes(Fixture):
 
 
 class LiveUsage(Fixture):
-    """The usage gate's settings apply at the save, without a restart (S§6.1); the rest wait for one."""
+    """The usage gate's settings apply at the save, without a restart (S§6.1), also to a run that is going."""
 
     def reading(self, pct=85.0, age=0):
         now = int(time.time())
@@ -560,27 +560,21 @@ class LiveUsage(Fixture):
         self.assertEqual(status, 409, out)
         self.assertEqual(self.runner.config.usage.ceiling_pct["five_hour"], 80)
         status, saved = self.save(overlay, out["digest"])
-        self.assertEqual((status, saved["restart_pending"]), (200, True), saved)          # the command waits for the restart
+        self.assertEqual((status, saved["restart_pending"]), (200, False), saved)
         self.assertEqual(self.runner.config.usage.ceiling_pct["five_hour"], 70)
+        self.assertEqual(self.runner.config.agents["claude"].command, "other")
 
-    def test_a_setting_the_gate_does_not_read_still_needs_a_restart(self):
-        self.serve()
-        before = self.runner.config.limits
-        status, out = self.save({"limits": {"max_parallel": before.max_parallel + 1}})
-        self.assertEqual((status, out["restart_pending"]), (200, True), out)
-        self.assertEqual(self.runner.config.limits, before)
-        self.assertTrue(self.call("GET", "/api/settings")[1]["restart_pending"])
-
-    def test_the_usage_snapshot_path_still_needs_a_restart(self):
+    def test_the_usage_snapshot_path_applies_at_the_save(self):
         self.serve()
         overlay = {"usage": {"ceiling_pct": {"five_hour": 70}, "claude_snapshot": os.path.join(self.dir, "snapshot.json")}}
         status, out = self.save(overlay)
         self.assertEqual(status, 409, out)
         status, saved = self.save(overlay, out["digest"])
-        self.assertEqual((status, saved["restart_pending"]), (200, True), saved)
+        self.assertEqual((status, saved["restart_pending"]), (200, False), saved)
         for holder in (self.runner, self.collector):
-            self.assertEqual((holder.config.usage.ceiling_pct["five_hour"], holder.config.usage.claude_snapshot), (70, None))
-        self.assertTrue(self.call("GET", "/api/settings")[1]["restart_pending"])
+            self.assertEqual((holder.config.usage.ceiling_pct["five_hour"], holder.config.usage.claude_snapshot),
+                             (70, os.path.join(self.dir, "snapshot.json")))
+        self.assertFalse(self.call("GET", "/api/settings")[1]["restart_pending"])
 
     def test_a_save_whose_write_fails_applies_nothing(self):
         self.serve()
@@ -633,6 +627,185 @@ class LiveUsage(Fixture):
             with mock.patch.object(self.runner, "fresh_readings", side_effect=saved_meanwhile):
                 self.assertIn("no fresh usage reading", self.runner.usage_gate("claude") or "")        # all of the old config
             self.assertIn("at or over the ceiling 70%", self.runner.usage_gate("claude") or "")        # and then all of the new
+
+
+class AppliedAtTheSave(Fixture):
+    """Every setting a running server can take is in use once the save has answered (S§6.1)."""
+
+    def apply(self, overlay):
+        status, out = self.save(overlay)
+        if status == 409:
+            status, out = self.save(overlay, out["digest"])
+        self.assertEqual((status, out["restart_pending"]), (200, False), out)
+        return out
+
+    def test_local_network_is_turned_on_and_off_on_the_same_port(self):
+        self.serve()
+        port = self.server.server_address[1]
+        for wanted in (True, False):
+            self.apply({"server": {"local_network": wanted}})
+            self.assertEqual(self.server.lan_names is not None, wanted)
+            self.assertEqual(self.server.server_address[1], port)
+            self.assertEqual(self.call("GET", "/api/settings")[0], 200)
+
+    def test_local_network_that_cannot_be_opened_waits_and_says_why(self):
+        self.serve()
+        real = self.server.open_socket
+
+        def refused(local, port):
+            if local:
+                raise OSError("address in use")
+            real(local, port)
+
+        overlay = {"server": {"local_network": True}}
+        digest = self.save(overlay)[1]["digest"]
+        with mock.patch.object(self.server, "open_socket", side_effect=refused):
+            status, out = self.save(overlay, digest)
+        self.assertEqual((status, out["restart_pending"]), (200, True), out)
+        self.assertIsNone(self.server.lan_names)
+        self.assertFalse(self.collector.config.server.local_network)
+        self.assertIn("Local network", self.call("GET", "/api/settings")[1]["restart_why"])
+
+    def test_the_public_origin_is_accepted_as_the_host(self):
+        self.serve()
+        host = "box.tailnet.example"
+        self.assertNotEqual(self.call("GET", "/api/settings", host=host)[0], 200)
+        self.apply({"server": {"public_origin": "https://" + host}})
+        self.assertEqual(self.call("GET", "/api/settings", host=host)[0], 200)
+
+    def test_limits_and_retention(self):
+        self.serve()
+        self.apply({"limits": {"max_parallel": 7}, "retention": {"run_files_days": 3}})
+        for holder in (self.runner, self.collector):
+            self.assertEqual((holder.config.limits.max_parallel, holder.config.retention.run_files_days), (7, 3))
+
+    def test_agents_and_trackers(self):
+        self.serve()
+        self.apply({"agents": {"codex": {"command": "codex-new"}}, "trackers": {"extra": {"command": ["x"]}}})
+        for holder in (self.runner, self.collector):
+            self.assertEqual(holder.config.agents["codex"].command, "codex-new")
+            self.assertIn("extra", holder.config.trackers)
+
+    def test_project_settings(self):
+        self.serve()
+        self.apply({"projects": [{"id": "ex", "worktree_setup": [["make"]], "auto_dispatch": False}]})
+        for projects in (self.runner.projects, self.runner.approvals.projects, self.runner.proposals.projects):
+            self.assertEqual((projects["ex"].worktree_setup, projects["ex"].auto_dispatch), ((("make",),), False))
+
+    def test_pipelines_work_rubrics_and_workflows(self):
+        self.serve()
+        stage = {"name": "write", "role": "write", "agent": "author", "prompt": "Do {task}", "caps": {"turns": 10, "seconds": 100}}
+        self.apply({"pipelines": {"docs": {"output": "design", "run_caps": {"turns": 30, "seconds": 300}, "stages": [stage]}},
+                    "rubrics": {"fit": {"dimensions": [{"id": "fit", "question": "Fits?", "high_means": "every part maps"}]}},
+                    "workflows": {"flow": {"phases": [{"name": "design", "pipeline": "docs", "rubric": "fit"}]}},
+                    "work": {"implement": {"model": "opus", "effort": "high"}}})
+        config_now = self.runner.config
+        self.assertIn("docs", config_now.pipelines)
+        self.assertIn("docs", self.runner.proposals.kinds())
+        self.assertIn("fit", config_now.rubrics)
+        self.assertIn("flow", config_now.workflows)
+        self.assertEqual(config_now.work["implement"].model, "opus")
+
+    def test_the_assistant_model_and_the_open_terminals(self):
+        self.serve()
+        self.apply({"assistant": {"model": "opus"}, "term": {"max_open": 9}})
+        self.assertEqual(self.collector.config.assistant_model, "opus")
+        self.assertEqual(self.server.terminals.max_open, 9)
+
+    def test_a_run_that_is_going_keeps_the_settings_it_started_with(self):
+        self.behavior({"author": {"sleep": 60}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1")["run_id"]
+        before = self.runner.config.limits.max_diff_bytes
+        with self.runner.pinned():
+            self.apply({"limits": {"max_diff_bytes": before + 1}})
+            self.assertEqual(self.runner.config.limits.max_diff_bytes, before)
+        self.assertEqual(self.runner.config.limits.max_diff_bytes, before + 1)
+        self.assertEqual(self.runner.active[run_id].config.limits.max_diff_bytes, before)
+        self.runner.stop(run_id)
+        self.runner.join(run_id, 15)
+
+    def test_a_guarded_edit_of_the_file_is_confirmed_before_a_save_puts_it_into_use(self):
+        self.serve()
+        self.raw["agents"]["claude"]["command"] = "edited"
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        status, out = self.save({})
+        self.assertEqual((status, [c["path"] for c in out["guarded"]]), (409, [["agents", "claude", "command"]]))
+        self.assertNotEqual(self.runner.config.agents["claude"].command, "edited")
+        self.assertEqual(self.save({}, out["digest"])[0], 200)
+        self.assertEqual(self.runner.config.agents["claude"].command, "edited")
+
+    def test_a_waiting_run_the_save_would_strand_holds_back_what_runs_use_and_says_why(self):
+        self.behavior({"author": {"texts": ["## Questions for the owner\nWhich?\n"]}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1", wait=True)["run_id"]
+        self.raw["projects"][0]["id"] = "renamed"
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        status, out = self.save({})
+        self.assertEqual((status, out["restart_pending"]), (200, True), out)
+        self.assertEqual(list(self.runner.projects), ["ex"])
+        self.assertIn(run_id[:8], self.call("GET", "/api/settings")[1]["restart_why"])
+
+
+class RestartWhenIdle(Fixture):
+    """The restart the owner asks for while a run is active (workflow.md 5C.2)."""
+
+    def active(self):
+        self.behavior({"author": {"sleep": 60}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1")["run_id"]
+        deadline = time.time() + 20
+        while not self.runner.store.stages(run_id):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        return run_id
+
+    def stop(self, run_id):
+        self.runner.stop(run_id)
+        self.runner.join(run_id, 15)
+
+    def test_it_waits_for_the_run_to_end_and_then_restarts(self):
+        run_id = self.active()
+        out = self.call("GET", "/api/settings")[1]
+        self.assertEqual((out["restart_possible"], out["restart_can_wait"], out["restart_waiting"]), (False, True, False))
+        self.assertEqual(self.call("POST", "/api/restart", {"when": "idle"}), (200, {"waiting": True}))
+        self.assertTrue(self.call("GET", "/api/settings")[1]["restart_waiting"])
+        self.assertFalse(self.server.restart_requested)
+        self.stop(run_id)
+        self.thread.join(10)
+        self.assertFalse(self.thread.is_alive())
+        self.assertTrue(self.server.restart_requested)
+
+    def test_it_can_be_cancelled(self):
+        run_id = self.active()
+        self.call("POST", "/api/restart", {"when": "idle"})
+        self.assertEqual(self.call("POST", "/api/restart", {"when": "cancel"}), (200, {"waiting": False}))
+        self.stop(run_id)
+        self.thread.join(1.5)
+        self.assertTrue(self.thread.is_alive())
+        self.assertFalse(self.server.restart_requested)
+
+    def test_a_check_that_refuses_then_drops_it_and_says_why(self):
+        run_id = self.active()
+        self.call("POST", "/api/restart", {"when": "idle"})
+        with open(self.path, "w") as f:
+            f.write("not toml [")
+        self.stop(run_id)
+        deadline = time.time() + 20
+        while self.server.restart_waiting:
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        self.assertIn("not valid", self.server.restart_note)
+        self.assertFalse(self.server.restart_requested)
+        self.assertFalse(self.runner.restarting)
+
+    def test_with_nothing_active_it_restarts_at_once_and_another_word_is_refused(self):
+        self.serve()
+        self.assertEqual(self.call("POST", "/api/restart", {"when": "later"})[0], 400)
+        status, out = self.call("POST", "/api/restart", {"when": "idle"})
+        self.assertEqual((status, out["restarting"]), (200, True), out)
 
 
 class RemoveEntry(Fixture):

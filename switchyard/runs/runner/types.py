@@ -69,8 +69,9 @@ class Refused(Exception):
 class Active:
     """The live process of the stage a run is in, and the owner's stop flag."""
 
-    def __init__(self, agent, run_id=None):
+    def __init__(self, agent, run_id=None, config=None):
         self.agent = agent
+        self.config = config               # the config the run was claimed with, which its thread reads (S§6.1)
         self.run_id = run_id               # the run its process belongs to, for the log
         self.proc = None
         self.stop = threading.Event()

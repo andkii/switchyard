@@ -102,15 +102,16 @@ def criteria_text(task):
 
 class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def __init__(self, config, store, collector=None, gh="gh", clock=time.time, marker_current=None, usage_wait_s=30, poll_s=0.1):
+        self.pins = threading.local()
         self.config, self.store, self.collector, self.gh, self.clock = config, store, collector, gh, clock
         self.usage_wait_s, self.poll_s = usage_wait_s, poll_s
-        self.marker_current = marker_current or (lambda: selftest.marker_current(config))
+        self.marker_current = marker_current or (lambda: selftest.marker_current(self.config))
         self.projects = {p.id: p for p in config.projects}
         self.active = {}                      # run id -> Active
         self.threads = {}
         self.lock = threading.RLock()
         self.worktree_lock = threading.Lock() # one send-back or worktree removal at a time, held across git; taken before `lock`, never while holding it
-        self.laws = None
+        self.laws = {}                        # (command, guard plugin) of an author agent -> the laws its plugin gives
         self.start_lock = threading.Lock()    # the usage check and the process start of a stage are one step
         self.marking = set()                  # (project, task) being marked done, so a double click writes once
         self.hold = None                      # a callable giving a reason to start nothing now (a selftest running), or None
@@ -119,6 +120,33 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         self.approvals = Approvals(config, store, clock)
         self.workflows = Workflows(self)
         self.proposals = Proposals(config, store, self.approvals, dispatch=lambda project, ref: self.dispatch(project, ref))
+
+    # --- a saved config -----------------------------------------------------------------------------------------
+
+    def reconfigure(self, config):
+        """Take a saved config (S§6.1). A run that is going reads on in the one it started with (`pinned`)."""
+        self.approvals.reconfigure(config)
+        self.proposals.reconfigure(config)
+        with self.lock:
+            self.projects = {p.id: p for p in config.projects}
+            self.config = config
+        self.runs_cache = None
+        self.store.changed()
+
+    def stranded_waiting(self, saved):
+        """Why a run that waits for an answer could not be answered with the config `saved`, or None: its project, pipeline or asking stage is
+        gone. A run with a thread is not asked about: it reads on in its own config."""
+        for run in self.store.runs(active_only=True):
+            if run["id"] in self.active or self.waiting_run(run["id"]) is None:
+                continue
+            why = self.stranded(run, saved)
+            if why:
+                return why
+            try:
+                self.spec_of(self.context(run, saved)[2], self.store.stages(run["id"])[-1])
+            except (LookupError, TypeError, ValueError, StopIteration):
+                return f"run {run['id'][:8]} waits for an answer, but the stage that asked is not in the saved config: answer or stop it first"
+        return None
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
@@ -156,7 +184,13 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
     def execute(self, run, project, task, pipeline, ending=None):
         """The thread of a run, for a start, an answer and a restart alike (docs/designs/durable-runs.md R2): `advance` until it says how the
         run ends, then `finish`. Where the run is comes from its stored row, not from arguments. `ending` is the (outcome, summary) of a run
-        that had begun to end. A run LEFT at the usage gate by the server's stop does not end: the thread ends without `finish`."""
+        that had begun to end. A run LEFT at the usage gate by the server's stop does not end: the thread ends without `finish`. The thread reads
+        the config the run was claimed with, whatever is saved meanwhile (S§6.1)."""
+        held = self.active.get(run["id"])
+        with self.pinned(held.config if held else None):
+            self.execute_pinned(run, project, task, pipeline, ending)
+
+    def execute_pinned(self, run, project, task, pipeline, ending):
         run_id = run["id"]
         outcome, summary = "failed", {}
         try:
@@ -414,10 +448,11 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         return self.laws_preamble(project) + tools_text(*self.configured_lists(project, agent, spec.role)) + render(template, values)
 
     def laws_preamble(self, project):
-        if self.laws is None:
-            agent = self.config.agents[project.author]
-            self.laws = claude.laws_text(agent.command, agent.guard_plugin)
-        return f"The engineering laws you work under follow. They bind this session.\n\n{self.laws}\n\n---\n\n"
+        agent = self.config.agents[project.author]
+        key = (agent.command, agent.guard_plugin)
+        if key not in self.laws:
+            self.laws[key] = claude.laws_text(agent.command, agent.guard_plugin)
+        return f"The engineering laws you work under follow. They bind this session.\n\n{self.laws[key]}\n\n---\n\n"
 
     def start_stage_process(self, agent_name, argv, run, spec, active, errlog, run_id):
         """Start the process when the usage gate allows it, checking the gate and starting under one lock so that, with no usage

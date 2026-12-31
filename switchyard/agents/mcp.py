@@ -276,7 +276,7 @@ TOOLS = (
             "which shows every old and new value. `changes` has the shape of the config and names only what changes. `projects` and a pipeline's "
             "`stages` are lists whose elements are named by `id` and `name`: a new project is {\"projects\": [{\"id\", \"repo\", "
             "\"default_branch\", \"tracker\", \"tracker_project\"}]}, with the other project keys as needed. null unsets a key, and "
-            "\"_remove\": true in an element removes it. Credentials cannot be set here. Most settings apply at a restart. Propose only what "
+            "\"_remove\": true in an element removes it. Credentials cannot be set here. Settings apply at the save; get_settings says when one waits for a restart. Propose only what "
             "the owner asked for.", schema({"changes": {"type": "object"}}, ["changes"]), "POST", "/api/settings", True, "P2"),
     McpTool("restart_server", "Propose restarting the Switchyard server, which applies the saved settings. Nothing happens until the owner "
             "confirms it on the page. Refused while a run is active.", schema(), "POST", "/api/restart", True, "P2"),

@@ -7,9 +7,11 @@ public_origin, or with local_network a local address (web/lan.py), and then a cl
 WebSocket upgrade whose Origin is present must be this server's own (section 9.2).
 Every response is logged: send_response calls log_request, which writes through `core.logs` (source web).
 """
+import copy
 import dataclasses
 import hmac
 import io
+import ipaddress
 import json
 import os
 import re
@@ -24,6 +26,7 @@ import urllib.parse
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer
+from typing import Any
 
 from ..configuration import config as config_module
 from ..core import credentials, endpoint, logs
@@ -80,6 +83,8 @@ KEEPALIVE_S = 15
 MAX_BODY = 262144          # 20,000 characters of a send-back or a design change, 12 bytes each at most in JSON's escapes, and room for the rest
 REQUEST_WAIT_S = 30        # for the request line with the headers, and again for a body
 RESPONSE_WAIT_S = 30       # for a client to take a response
+RELISTEN_WAIT_S = 10       # for the serve thread to open the listening socket again
+IDLE_POLL_S = 0.5          # how often a restart that waits looks whether a run is still active
 LOG = logs.logger("web")
 
 
@@ -467,6 +472,84 @@ class Server(ThreadingHTTPServer):
         endpoint.dual_stack(self.socket)
         super().server_bind()
 
+    def process_request(self, request, client_address):
+        self.connections.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.connections.discard(request)
+        super().shutdown_request(request)
+
+    def serve_forever(self, poll_interval=0.5):
+        """As the standard one, but a `shutdown` that `relisten` asked for opens the listening socket again and serves on."""
+        while True:
+            self.serving = True
+            try:
+                super().serve_forever(poll_interval)
+            finally:
+                self.serving = False
+            local, self.relisten_to = self.relisten_to, None
+            if local is None:
+                return
+            try:
+                self.listen(local)
+            finally:
+                self.relistened.set()
+
+    def relisten(self, local, keep=None):
+        """Listen on every interface (`local`) or on the loopback address only, on the same port; True when it does. Not for the thread
+        that serves. Turned off, the connections from other devices are closed, but `keep`, which is being answered."""
+        if not self.serving:
+            self.listen(local)
+        else:
+            self.relistened.clear()
+            self.relisten_to = local
+            self.shutdown()
+            self.relistened.wait(RELISTEN_WAIT_S)
+        ok = (self.lan_names is not None) == local
+        if ok and not local:
+            self.drop_remote(keep)
+        return ok
+
+    def listen(self, local):
+        """Close the listening socket and open it for `local`; when that cannot be done, the one it was, again."""
+        was = self.lan_names is not None
+        port = self.server_address[1]
+        self.socket.close()
+        try:
+            self.open_socket(local, port)
+        except OSError as err:
+            LOG.error(f"the server cannot listen on {endpoint.listens_on(local, port)}: {err}")
+            self.open_socket(was, port)
+        else:
+            LOG.info(f"switchyard listening on {endpoint.listens_on(local, port)}")
+
+    def open_socket(self, local, port):
+        self.address_family, address = endpoint.listen_address(local)
+        self.server_address = (address, port)
+        before, self.lan_names = self.lan_names, lan.names(socket.gethostname()) if local else None       # before the first accept
+        self.socket = socket.socket(self.address_family, self.socket_type)
+        try:
+            self.server_bind()
+            self.server_activate()
+        except OSError:
+            self.socket.close()
+            self.lan_names = before
+            raise
+
+    def drop_remote(self, keep):
+        for connection in list(self.connections):
+            if connection is keep:
+                continue
+            try:
+                address = ipaddress.ip_address(connection.getpeername()[0].partition("%")[0])
+                if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+                    address = address.ipv4_mapped
+                if not address.is_loopback:
+                    connection.shutdown(socket.SHUT_RDWR)
+            except (OSError, ValueError) as err:          # it ended meanwhile
+                LOG.info(f"a connection was not closed: {err}")
+
     def verify_request(self, request, client_address):
         """With [server] local_network the client is on the local network, whatever `Host` it would send; without it the bind sees
         to that. Asked before a thread starts: any other client is closed unread."""
@@ -511,9 +594,82 @@ class Server(ThreadingHTTPServer):
         if self.restarting:
             return "already restarting"
         if self.runner is not None and self.runner.busy():
-            enabled = self.scheduler is not None and self.scheduler.enabled
-            return "a run is active or being set up: wait for it or stop it" + (" (pause auto-dispatch first, or it starts more)" if enabled else "")
+            return self.busy_reason()
         return None
+
+    def busy_reason(self):
+        """The blocker that passes by itself: the one a restart can wait out (`restart_when_idle`)."""
+        enabled = self.scheduler is not None and self.scheduler.enabled
+        return "a run is active or being set up: wait for it or stop it" + (" (pause auto-dispatch first, or it starts more)" if enabled else "")
+
+    def orphaned_runs(self):
+        """Why a restart would strand a waiting run (`Runner.stranded`): its project or pipeline is gone from the saved config, for one. None when
+        every one can go on."""
+        try:
+            saved = config_module.load(self.config_path)
+        except config_module.ConfigError as err:
+            return f"the saved config is not valid: {err}"
+        runner = self.runner
+        if runner is None:
+            return None
+        return next((why for run in runner.store.runs(active_only=True) if (why := runner.stranded(run, saved))), None)
+
+    def prepare_restart(self, orphaned, changed=None):
+        """The checks of a restart, and the flags that hold every run from then on: (None, None) when the server is to shut down and start
+        again, else (status, why). `orphaned` is `orphaned_runs`; `changed` says whether what a card was made from has changed."""
+        why = self.restart_blocker()
+        if why:
+            return 409, why
+        if self.runner is not None and not self.runner.begin_restart():
+            return 409, "a run is active or being set up: wait for it or stop it"
+        with self.settings_lock:
+            # A confirmed card said what a restart would apply: compared under the lock, so that no save lands in between.
+            problem = changed() if changed is not None else None
+            if problem is None and self.runner is not None:
+                try:
+                    orphan = orphaned()
+                    problem = (409, orphan) if orphan else None
+                except Exception as err:                 # no restart comes: a flag left set would hold every stage at the gate and refuse Stop
+                    self.runner.restarting = False
+                    self.runner.store.failure("background_error", {"where": "restart check", "error_type": type(err).__name__, "error": str(err)})
+                    return 500, f"the check of the waiting runs failed, the server was not restarted: {type(err).__name__}: {err}"
+            if problem is not None:
+                if self.runner is not None:
+                    self.runner.restarting = False
+                return problem
+            self.restarting = True
+        self.restart_requested = True
+        return None, None
+
+    def restart_when_idle(self, wanted):
+        """The owner's "restart once no run is active", or its withdrawal. While it waits, nothing starts without a click."""
+        with self.idle_lock:
+            self.restart_waiting, self.restart_note = wanted, None
+            if wanted and self.idle_thread is None:
+                self.idle_thread = threading.Thread(target=self.wait_for_idle, name="restart-when-idle", daemon=True)
+                self.idle_thread.start()
+        self.collector.poke()
+
+    def wait_for_idle(self):
+        while not self.closing.wait(IDLE_POLL_S):
+            with self.idle_lock:
+                if not self.restart_waiting:
+                    self.idle_thread = None
+                    return
+            if self.runner is not None and self.runner.busy():
+                continue
+            status, why = self.prepare_restart(self.orphaned_runs)
+            if status is not None and self.runner is not None and self.runner.busy():
+                continue                        # a run started between the two: it is waited for as the others were
+            with self.idle_lock:
+                self.restart_waiting, self.restart_note, self.idle_thread = False, why, None
+            if status is None:
+                LOG.info("no run is active: restarting, as the owner asked")
+                self.shutdown()
+            else:
+                LOG.warn(f"the restart that waited for the active runs was not made: {why}")
+                self.collector.poke()
+            return
 
     def exec_self(self):
         """The end of a restart: every stage is killed (none is running; one that waits at the usage gate is left for the new process), terminals closed, then the same program again, in this process."""
@@ -529,24 +685,93 @@ class Server(ThreadingHTTPServer):
         sys.stderr.flush()
         self.execv(sys.executable, sys.orig_argv)
 
-    def apply_live(self, merged, saved):
-        """Put the usage gate's settings of a saved config (`merged` raw, `saved` parsed) into the running one (S§6.1), so the next gate
-        check reads them; `running` takes them too, so they are not reported as waiting for a restart. The paths of the values that changed."""
-        old = self.collector.config.usage
-        changed = []
-        for name in settings.LIVE_USAGE:
-            was, new = getattr(old, name), getattr(saved.usage, name)
-            if isinstance(new, dict):                        # ceiling_pct: a path for each window, as `settings.changes` names them
-                changed += [f"usage.{name}.{key}" for key in sorted({*was, *new}) if was.get(key) != new.get(key)]
-            elif was != new:
-                changed.append(f"usage.{name}")
-        usage = dataclasses.replace(old, **{name: getattr(saved.usage, name) for name in settings.LIVE_USAGE})
-        for holder in (self.collector, self.runner):         # the config is frozen: each holder gets a new one, in one assignment
-            if holder is not None:
-                holder.config = dataclasses.replace(holder.config, usage=usage)
+    def live_target(self, merged, saved):
+        """What a save of the config (`merged` raw, `saved` parsed) puts into the running server (S§6.1): (the raw config the server then runs,
+        it parsed, why something waits for a restart or None). Parsed is None when only the usage gate's settings can be taken."""
         running = self.running or {}
-        self.running = {**running, "usage": {**running.get("usage", {}), **{name: merged["usage"][name] for name in settings.LIVE_USAGE}}}
-        return changed
+        usage_only = {**running, "usage": {**running.get("usage", {}), **{name: merged["usage"][name] for name in settings.LIVE_USAGE}}}
+        if self.setup:                  # the runner, the store and the scheduler are made at the start after Finish
+            return usage_only, None, "the server is in setup mode: Finish, then restart"
+        target = copy.deepcopy(merged)
+
+        def keep(table, was, key):
+            if key in was:
+                table[key] = copy.deepcopy(was[key])
+            else:
+                table.pop(key, None)
+        server = target.setdefault("server", {})
+        for key in settings.RESTART_ONLY:
+            keep(server, running.get("server", {}), key)
+        if not server and "server" not in merged:          # an empty table of our own would read as a difference
+            del target["server"]
+        why = None
+        if self.runner is None:
+            if saved.pipelines and "claude" in saved.agents and not (running.get("pipelines") and "claude" in running.get("agents", {})):
+                why = "the server started without a pipeline and a Claude agent, so it has no runner: restart to start runs"
+                for section in ("pipelines", "agents"):
+                    keep(target, running, section)
+        else:
+            why = self.runner.stranded_waiting(saved)
+            if why:
+                for section in settings.RUN_SECTIONS:
+                    keep(target, running, section)
+        try:
+            return target, config_module.parse(target), why
+        except config_module.ConfigError as err:          # what was kept does not agree with what is new: it all waits
+            return usage_only, None, f"{why}; {err}" if why else str(err)
+
+    def plan_save(self, overlay):
+        """`settings.plan` against what this server runs: what the page's save and a settings card both confirm."""
+        def running(merged, saved):
+            return self.running, self.live_target(merged, saved)[0]
+        return settings.plan(self.config_path, overlay, running=None if self.running is None else running)
+
+    def apply_live(self, merged, saved, keep=None):
+        """Put a saved config into the running server (S§6.1), under `settings_lock`; `running` takes what was applied, so that only the rest
+        is reported as waiting for a restart. `keep` is the connection being answered. The paths of the values that changed."""
+        target, live, why = self.live_target(merged, saved)
+        before = self.running or {}
+        if live is None:
+            usage = dataclasses.replace(self.collector.config.usage, **{name: getattr(saved.usage, name) for name in settings.LIVE_USAGE})
+            for holder in (self.collector, self.runner):         # the config is frozen: each holder gets a new one, in one assignment
+                if holder is not None:
+                    holder.config = dataclasses.replace(holder.config, usage=usage)
+        else:
+            local = live.server.local_network
+            if local != (self.lan_names is not None) and not self.relisten(local, keep):
+                why = "the port could not be opened for the new Local network setting: see the log, then restart"
+                local = not local
+                server = {**target.get("server", {})}
+                server.pop("local_network", None)
+                if "local_network" in before.get("server", {}):
+                    server["local_network"] = before["server"]["local_network"]
+                target = {**target, "server": server}
+                live = dataclasses.replace(live, server=dataclasses.replace(live.server, local_network=local))
+            self.reconfigure(live)
+        applied = [".".join(c["path"]) for c in settings.changes(before, target)]
+        self.running, self.kept_why = target, why
+        if why:
+            LOG.warn(f"a saved setting waits for a restart: {why}")
+        return applied
+
+    def reconfigure(self, config):
+        """Hand a saved config to everything that holds one. A run that is going keeps its own (`Runner.pinned`)."""
+        self.collector.reconfigure(config)
+        if self.runner is not None:
+            self.runner.reconfigure(config)
+        if self.scheduler is not None:
+            self.scheduler.reconfigure(config)
+        self.task_views.clear()
+        if self.terminals is not None:
+            self.terminals.max_open = config.term_max_open
+            if "claude" in config.agents:
+                self.terminals.command = config.agents["claude"].command
+        elif "claude" in config.agents:
+            self.terminals = term.Terminals(config.term_max_open, config.agents["claude"].command, self.token)
+
+    def server_close(self):
+        self.closing.set()
+        super().server_close()
 
     def refresh_setup(self):
         """Setup mode: the running config is what the file and overlay hold with the draft over it (workflow.md 5C.3), so the
@@ -559,6 +784,15 @@ class Server(ThreadingHTTPServer):
         local = collector.config.server.local_network
         self.address_family, address = endpoint.listen_address(local)
         self.lan_names = lan.names(socket.gethostname()) if local else None       # None: no local address is accepted
+        self.connections: set[Any] = set()             # the sockets being served
+        self.serving, self.relistened = False, threading.Event()
+        self.relisten_to: bool | None = None
+        self.closing = threading.Event()               # set by `server_close`
+        self.restart_waiting = False
+        self.restart_note: str | None = None           # why a restart that waited was not made
+        self.kept_why: str | None = None               # why a saved setting waits for a restart
+        self.idle_lock = threading.Lock()
+        self.idle_thread: threading.Thread | None = None
         super().__init__((address, port), Handler)
         self.selftest_job = preflight.SelftestJob()
         self.scheduler: Scheduler | None = None
@@ -618,7 +852,8 @@ def make_scheduler(config, runner, collector, server):
     """The scheduler, when runs are configured (workflow.md 5D.2); it observes always and dispatches only for `auto_dispatch` projects."""
     if runner is None:
         return None
-    scheduler = Scheduler(config, runner, collector, gh=runner.gh, is_restarting=lambda: server.restarting)
+    scheduler = Scheduler(config, runner, collector, gh=runner.gh, is_restarting=lambda: server.restarting,
+                          restart_waiting=lambda: server.restart_waiting)
     server.scheduler = scheduler
     collector.extras["scheduler"] = scheduler.view
     return scheduler

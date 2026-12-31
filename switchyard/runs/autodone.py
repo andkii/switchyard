@@ -215,6 +215,8 @@ class AutoDone:
             with self.sched.lock:                   # as for a dispatch: once Pause has answered, nothing more is moved
                 if self.stopped():
                     return
+                if key[0] not in self.enabled:          # a save turned it off since the candidates were listed
+                    continue
                 with self.runner.lock:
                     if key in self.runner.marking:
                         self.wait(key, "it is being marked done")
@@ -302,7 +304,8 @@ class AutoDone:
     def tell(self, key, answer):
         """Post the comment a move still owes the ticket, and forget it once the tracker has it."""
         owed = answer["owed"]
-        if self.comment(self.runner.projects[key[0]], key, owed["run"], owed["text"]):
+        project = self.runner.projects.get(key[0])          # None: a save removed it since the tick began
+        if project is not None and self.comment(project, key, owed["run"], owed["text"]):
             del answer["owed"]
             self.unwritten[key] = answer
             self.flush()

@@ -279,6 +279,8 @@ class AutoMerge:
         try:
             with self.sched.lock:
                 self.sched.check_crossings()
+                if run["project"] not in self.enabled:          # a save turned it off while the pull request was judged
+                    raise Held("auto_merge was turned off for the project", refused=False)
                 if (self.stopped() or self.store.active_run(run["project"], run["task_ref"])
                         or (self.store.newest_run(run["project"], run["task_ref"]) or run)["id"] != run["id"]):
                     raise Held("unattended runs were paused, or a run of the task started", refused=False)
