@@ -7,6 +7,7 @@ import os
 import threading
 
 from ...core import logs
+from ...core.model import assistant_act
 from ...integrations import githost, tracker
 from .types import Active
 from .base import RunnerBase
@@ -61,9 +62,15 @@ class OwnerActions(RunnerBase):
         if error is not None:
             return error
         number = merged[0].get("number")
-        who = "the owner" if by == "owner" else "the assistant, which the project's assistant_may setting permits, not by the owner"
+        if by == "assistant":       # right after the tracker took the move, which no transaction can hold
+            try:
+                self.event("policy_action", assistant_act("mark done", project.id, task_ref, run["id"],
+                                                          prs=[p.get("number") for p in merged]), run["id"])
+            except Exception as err:        # the task has moved: the comment and the answer must still follow
+                self.store.failure("background_error", {"where": "mark done record", "error_type": type(err).__name__, "error": str(err)}, run["id"])
+        who ="the owner" if by == "owner" else "the assistant, which the project's assistant_may setting permits, not by the owner"
         self.tracker_step(project, run["id"], "comment", tracker.comment, task_ref, f"Marked done by {who}: PR #{number} merged.")
-        if by == "owner":       # the assistant's caller writes `policy_action`
+        if by == "owner":
             self.event("owner_action", {"action": "mark done", "ref": task_ref, "prs": [p.get("number") for p in merged]}, run["id"])
         return {"done": task_ref, "pr": number}
 
@@ -139,6 +146,8 @@ class OwnerActions(RunnerBase):
             if active is not None:
                 if by == "owner":
                     self.event("owner_action", {"action": "stop"}, run_id)
+                else:               # before the flag: a record that cannot be written stops nothing
+                    self.record_stop(run_id)
                 active.stop.set()
         if active is not None:
             active.kill()
@@ -151,6 +160,8 @@ class OwnerActions(RunnerBase):
                 return {"error": "no active run with that id"}
             if by == "owner":
                 self.event("owner_action", {"action": "stop (waiting run)"}, run_id)
+            else:
+                self.record_stop(run_id)
             try:
                 project, task, pipeline = self.context(run)
                 self.finish(run, project, task, pipeline, "stopped", {})
@@ -159,6 +170,11 @@ class OwnerActions(RunnerBase):
                 if not self.store.require_run(run_id)["ended_at"]:
                     self.store.end_run(run_id, "stopped")
             return {"stopped": run_id}
+
+    def record_stop(self, run_id):
+        """The `policy_action` of an assistant's stop."""
+        run = self.store.require_run(run_id)
+        self.event("policy_action", assistant_act("stop", run["project"], run["task_ref"], run_id), run_id)
 
     def answer(self, run_id, text, wait=False, by="owner"):
         """Run one stage of the asking agent with `--resume` and the owner's text, then go on (S§7.5). Only a stage with
@@ -181,7 +197,8 @@ class OwnerActions(RunnerBase):
                 return {"error": "the stage that stopped does not ask; it is never resumed"}
             if self.session_running(run["worktree"], asking["session_id"]):          # started by a server that died before it could record it, or by hand
                 return {"error": "a process of this session still runs in the run's worktree: answer again once it has ended"}
-            if not self.store.begin_answer(run_id, pipeline.stages.index(self.spec_of(pipeline, asking)), text):
+            events = [] if by == "owner" else [("policy_action", assistant_act("answer", run["project"], run["task_ref"], run_id), run_id)]
+            if not self.store.begin_answer(run_id, pipeline.stages.index(self.spec_of(pipeline, asking)), text, events):
                 return {"error": "that run is not waiting for an answer"}
             self.active[run_id] = Active(project.author, run_id)
         if by == "owner":

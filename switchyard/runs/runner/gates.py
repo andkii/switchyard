@@ -15,7 +15,7 @@ from typing import Any
 
 from ...agents.drivers import claude
 from ...core import logs
-from ...core.model import assistant_reason
+from ...core.model import assistant_act
 from ...integrations import githost, tracker
 from ..store import PR_OUTCOMES, ActiveRun
 from . import sent_back
@@ -313,9 +313,11 @@ class Gates(RunnerBase):
                     base = githost.rev(project.repo, f"origin/{project.default_branch}")
             except githost.GitHostError as err:
                 raise Refused("fetch", f"origin/{project.default_branch} or the design branch cannot be resolved: {err}") from None
+            # a start without a card is recorded with its row (assistant.md 8.3)
+            events = [("policy_action", assistant_act("start", project.id, task.ref, run_id), run_id)] if trigger == "assistant" else []
             try:
                 self.store.start_run(run_id, project.id, task.ref, asdict(task), author, worktree, branch, base, trigger,
-                                     workflow_id=workflow_id, plan_id=child, reused_worktree=os.path.isdir(worktree))
+                                     workflow_id=workflow_id, plan_id=child, events=events, reused_worktree=os.path.isdir(worktree))
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author, run_id)
@@ -453,7 +455,7 @@ class Gates(RunnerBase):
             kind, trigger = "owner_action", "send_back"
             if by == "assistant":
                 kind, trigger = "policy_action", "assistant"        # the trigger counts against max_auto_runs_per_day
-                sent |= {"project": project.id, "ref": task.ref, "run_id": run["id"], "by": by, "reason": assistant_reason("runs")}
+                sent |= assistant_act("send_back", project.id, task.ref, run["id"])
             events = [(kind, sent, run["id"]), ("pr_created", {"url": url}, run_id)]
             with self.lock:
                 self.gate_slot(project.author)          # again, as a dispatch may have taken the slot, or made a run of this task, while git worked

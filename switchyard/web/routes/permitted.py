@@ -4,9 +4,6 @@ The server decides from the session's key, never from the model, which project's
 `Handler.dispatch`). A permitted action on that project's own task or run goes to the route's own handler, as a confirmed card
 would, so every check of the page holds; anything else makes a card. A mixin of `Handler` (`web/__init__.py`).
 """
-from typing import Any
-
-from ...core.model import assistant_reason
 from ...runs.autoapprove import trusted_answer
 from ...runs.workflow import WorkflowError
 from .cards import CardError, CardRoutes
@@ -27,6 +24,7 @@ class PermittedRoutes(CardRoutes):
         body, error = self.proposed_body()
         if error:
             return self.send_json(error[0], {"error": error[1]})
+        assert body is not None          # `proposed_body` gives a body or an error
         project = self.permitting_project(proposal)
         if project is None or proposal.target is None:
             return self.propose(proposal, path, args, body)
@@ -42,14 +40,18 @@ class PermittedRoutes(CardRoutes):
             pin = getattr(self, proposal.pin)(*args, body) if proposal.pin else {}
             code, message = getattr(self, proposal.check)(*args, body | pin)
         except (CardError, WorkflowError) as err:
-            code, message = err.code, err.message
+            return self.refused_act(project, proposal, err.code, err.message)
         if code:
-            self.log_message("assistant of %s: %s refused: %s", project.id, proposal.tool, message)
-            return self.send_json(code, {"error": message})
+            return self.refused_act(project, proposal, code, message)
         return self.act(route, words, proposal, project, target, body | pin)
 
+    def refused_act(self, project, proposal, code, message):
+        self.log_message("assistant of %s: %s refused: %s", project.id, proposal.tool, message)
+        return self.send_json(code, {"error": message})
+
     def act(self, route, words, proposal, project, target, body):
-        """Run the route's handler as the assistant, holding a start as the scheduler's are held, and record what was done."""
+        """Run the route's handler as the assistant, holding a start as the scheduler's are held. What it does records itself where
+        the owner's click writes `owner_action`, as a `policy_action`."""
         self.actor = "assistant"
         try:
             if not proposal.automatic:
@@ -73,26 +75,11 @@ class PermittedRoutes(CardRoutes):
                 value = dict(value, error=f"{value['refused']}: {value['message']}")
             self.log_message("assistant of %s: %s refused: %s", project.id, proposal.tool, value.get("error"))
             return self.send_json(code, value)
-        self.record_act(proposal, project, target, value)
+        if value.get("unchanged"):          # it was so already: nothing was done, so nothing says it was
+            self.log_message("assistant of %s: %s changes nothing", project.id, proposal.tool)
+            return self.send_json(200, value)
         self.log_message("assistant of %s: %s done without a card", project.id, proposal.tool)
         return self.send_json(200, dict(value, done_without_card=True))
-
-    def record_act(self, proposal, project, target, value):
-        """The `policy_action` of an act without a card. A send back's is written with its run (`gate_send_back_start`), since it
-        carries the findings."""
-        if proposal.tool == "send_back_run":
-            return
-        _, ref, run_id = target
-        action = {"approve_task": "approve", "withdraw_task": "withdraw", "mark_task_done": "mark done", "start_run": "start",
-                  "stop_run": "stop", "answer_run": "answer"}[proposal.tool]
-        run_id = value.get("run_id") or run_id or self.card_reads.get("run_id")
-        data: dict[str, Any] = {"action": action, "project": project.id, "ref": ref, "run_id": run_id, "by": "assistant",
-                                "reason": assistant_reason(proposal.may or "")}
-        if value.get("key"):
-            data["key"] = value["key"]
-        if action == "mark done":
-            data["prs"] = [value["pr"]]          # `auto_done` answers these no more
-        self.runner.store.event("policy_action", data, run_id, task=value.get("key") or (None if run_id else ref))
 
     # --- who may, and on what -------------------------------------------------------------------------------------
 

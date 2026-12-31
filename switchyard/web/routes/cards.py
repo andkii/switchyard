@@ -252,7 +252,6 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         merged, error = runner.done_checks(found["project"], found["run"], ref, "mark done")
         if error is not None:
             return error["code"], error["error"]
-        self.card_reads["run_id"] = found["run"]["id"]
         self.card_reads["merged"] = merged[0].get("number")
         self.card_reads["state_done"] = runner.projects[project_id].state_done
         return None, None

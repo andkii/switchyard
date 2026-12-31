@@ -482,7 +482,7 @@ A chain is a task, the work it proposed, the work those proposed, and so on. Own
 
 ### 5F.5 Not in this section
 
-A chain view, per-task approval policy, approving by MCP without the owner's click (never), and any change to the `agent-ready` label's meaning in the tracker.
+A chain view, per-task approval policy, approving by MCP without the owner's click or a permission the owner gave (5F.1: a project's `assistant_may` with `approve`), and any change to the `agent-ready` label's meaning in the tracker.
 
 ## 6. Task workflow
 

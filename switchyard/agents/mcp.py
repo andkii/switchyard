@@ -144,7 +144,8 @@ def schema(properties=None, required=()):
 PROJECT = {"type": "string", "description": "project id from get_overview; omit for all projects"}
 # On the tools a project's `assistant_may` can cover (assistant.md 8.3)
 PERMITTED = (" Only in a project's assistant whose owner permits it (the project's assistant_may), and only for that project's own tasks "
-             "and runs, it is done at once instead: the answer then has `done_without_card` true, or says why it was refused.")
+             "and runs, it is done at once instead: the answer then has `done_without_card` true, "
+             "or `unchanged` true where it was so already, or says why it was refused.")
 TOOLS = (
     McpTool("get_overview", "Start here. Per project: task counts by state, open PRs and the numbers of those with "
             "failing checks. Also the sessions that need the owner, busy and not-running session counts, the agent runs "

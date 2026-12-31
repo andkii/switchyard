@@ -26,6 +26,7 @@ test("approval says where it was recorded", () => {
   assert.equal(approvalText(task("a", {plan_approved: true})), "approved in the tracker");
   assert.equal(approvalText(task("a", {approval: {state: "approved", by: "owner"}})), "approved");
   assert.equal(approvalText(task("a", {approval: {state: "approved", by: "policy"}})), "approved by policy");
+  assert.equal(approvalText(task("a", {approval: {state: "approved", by: "assistant"}})), "approved by the assistant");
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", mirror: "pending"}})), /not yet marked in the tracker$/);
   assert.match(approvalText(task("a", {approval: {state: "approved", by: "owner", mirror: "pending", tries: 8}})), /gave up copying it/);
   assert.equal(approvalText(task("a", {approval: {state: "withdrawn", by: "owner"}})), "not approved (withdrawn)");

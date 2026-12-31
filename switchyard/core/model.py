@@ -22,9 +22,15 @@ CLOSED_CATEGORIES = ("completed", "cancelled")
 FINDINGS_FIX = "findings_fix"       # the stage a sent-back run adds (docs/designs/send-back.md B2); no configured stage may have this name
 
 
-def assistant_reason(may: str) -> str:
-    """Why an act had no card, as its `policy_action` event says it."""
-    return f"the project's assistant_may setting permits {may}"
+# The `action` of the `policy_action` of an act without a card -> the `assistant_may` entry that covers it
+ASSISTANT_ACTS: dict[str, AssistantAction] = {"approve": "approve", "withdraw": "approve", "mark done": "done",
+                                              "start": "runs", "stop": "runs", "answer": "runs", "send_back": "runs"}
+
+
+def assistant_act(action: str, project: str, ref: str, run_id: str | None, **more) -> dict:
+    """The data of the `policy_action` of an act without a card (assistant.md 8.3). `ref`: the task the target belongs to."""
+    return {"action": action, "project": project, "ref": ref, "run_id": run_id, "by": "assistant",
+            "reason": f"the project's assistant_may setting permits {ASSISTANT_ACTS[action]}", **more}
 
 
 @dataclass(frozen=True)

@@ -483,12 +483,16 @@ class Store:
             raise StoreError(f"run {run_id!r} does not exist or has ended")
         self.changed()
 
-    def begin_answer(self, run_id, next_stage, text):
-        """The owner's answer, stored with the run's move from `waiting` back to `stages` (the asking stage's turn again), so that a restart before
+    def begin_answer(self, run_id, next_stage, text, events=()):
+        """`events`: (kind, data, run id), written in the same transaction when the answer is taken.
+        The owner's answer, stored with the run's move from `waiting` back to `stages` (the asking stage's turn again), so that a restart before
         the answer's process has started still has the text. False when the run is not waiting (a run that began waiting before positions were stored has none and counts as waiting: its rows say so)."""
         with self.transaction():
             cur = self.db.execute("UPDATE runs SET phase = 'stages', next_stage = ?, pending_answer = ? WHERE id = ? AND ended_at IS NULL AND (phase = 'waiting' OR phase IS NULL)",
                                   (next_stage, text, run_id))
+            if cur.rowcount == 1:
+                for kind, data, of_run in events:
+                    self.event(kind, data, of_run)
         self.changed()
         return cur.rowcount == 1
 

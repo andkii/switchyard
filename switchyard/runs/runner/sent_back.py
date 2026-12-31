@@ -3,7 +3,7 @@ import dataclasses
 
 from ...core.model import FINDINGS_FIX, Pipeline, Task
 
-CRITERION = "Every finding the owner sent back is fixed"
+CRITERION = "Every finding the {} sent back is fixed"       # {}: who sent them, `owner` or `assistant`
 
 
 def derive(pipeline: Pipeline) -> Pipeline | None:
@@ -17,6 +17,6 @@ def derive(pipeline: Pipeline) -> Pipeline | None:
     return dataclasses.replace(pipeline, stages=stages, proposals_from=source)
 
 
-def with_findings(task: Task, text: str) -> Task:
+def with_findings(task: Task, text: str, by: str = "owner") -> Task:
     """The task with the criterion of B4 added last: what every stage of a sent-back run is told. Not stored in the run's snapshot."""
-    return dataclasses.replace(task, criteria=(*task.criteria, f"{CRITERION}: {text}"))
+    return dataclasses.replace(task, criteria=(*task.criteria, f"{CRITERION.format(by)}: {text}"))

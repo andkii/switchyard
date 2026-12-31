@@ -45,6 +45,7 @@ class Scheduler:
         self.store = runner.store
         self.lock = threading.Lock()         # held around a dispatch and by Pause (5D.2), so a Pause answered means no further start
         self.state_lock = threading.Lock()   # one read-modify-write of scheduler.json at a time: a crossing's pause and the owner's click
+        self.crossings_lock = threading.Lock()   # one look for crossings at a time: a tick's and an assistant's start's (`held`)
         self.stopped = threading.Event()
         self.thread = None
         self.last_tick: float | None = None
@@ -210,6 +211,10 @@ class Scheduler:
 
     def check_crossings(self):
         """A run_audit event beyond `crossings_seen` with `crossing: true` pauses the scheduler, with the reason."""
+        with self.crossings_lock:
+            self.look_for_crossings()
+
+    def look_for_crossings(self):
         self.ensure_state()
         state = self.read_state()
         newest, reason = state["crossings_seen"], None
@@ -353,8 +358,16 @@ class Scheduler:
         return None
 
     def held(self, now):
-        """(gate, message) when an automatic start may not happen now, else None: the pause, then `limit_held`. For an assistant's
-        start or send back without a card (assistant.md 8.3), asked under `lock`, which the start is made under."""
+        """(gate, message) when an automatic start may not happen now, else None: a check for gate crossings that fails, the pause, then
+        `limit_held`. For an assistant's start or send back without a card (assistant.md 8.3), asked under `lock`, which the start is
+        made under. Crossings are looked for here, as a tick does before it dispatches: one that no tick has handled yet pauses now."""
+        try:
+            self.check_crossings()
+            self.crossings_failed = False
+        except Exception as err:            # as in a tick: a pause that could not be written fails closed
+            self.crossings_failed = True
+            self.duty_failed("check_crossings", err)
+            return "crossings", f"the check for gate crossings failed, so nothing starts without a click: {type(err).__name__}: {err}"
         state = self.read_state()
         if state["paused"]:
             return "paused", "unattended runs are paused" + (f": {state['reason']}" if state["reason"] else "")

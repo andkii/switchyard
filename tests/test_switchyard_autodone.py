@@ -102,6 +102,15 @@ class AutoDone(Base):
         self.move()
         self.assertEqual((self.task_state("1"), self.actions()), ("Todo", []))
 
+    def test_the_assistants_mark_done_covers_the_merge_as_the_owners_does(self):
+        self.setup_auto()
+        self.ended("r1")
+        self.assertEqual(self.r.mark_done("ex", "1", by="assistant")["pr"], 7)
+        self.reopen()
+        self.seen("r1")
+        self.move()
+        self.assertEqual((self.task_state("1"), [a["by"] for a in self.actions()]), ("Todo", ["assistant"]))
+
     def test_a_task_closed_by_hand_gets_no_word_and_stays_open_when_reopened(self):
         self.setup_auto()
         self.ended("r1")

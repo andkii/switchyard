@@ -3,9 +3,12 @@ permissions and the checks that still hold.
 
 The server, runner, local tracker and fake `claude` and `gh` are those of the runner's and the running panel's tests, taken as
 modules so that their test classes do not run a second time here. The assistant is a record with a key, as a start leaves it."""
+import contextlib
 import json
 import os
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -18,13 +21,14 @@ import test_switchyard_running as running  # noqa: E402
 from switchyard import web  # noqa: E402
 from switchyard.agents import assistant  # noqa: E402
 from switchyard.configuration import config, settings  # noqa: E402
-from switchyard.core import endpoint  # noqa: E402
+from switchyard.core import endpoint, logs  # noqa: E402
 from switchyard.web import router  # noqa: E402
 from switchyard.web.routes.permitted import shares_tasks  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
 KEY, GENERAL_KEY, OTHER_KEY = "key-of-ex-0123456789", "key-of-general-0123456789", "key-of-two-0123456789"
 MCP = {"X-Switchyard-Origin": "mcp"}
+DONE_BY_ASSISTANT = "Marked done by the assistant, which the project's assistant_may setting permits, not by the owner: PR #7 merged."
 
 
 def keyed(key):
@@ -78,6 +82,26 @@ class Permitted(running.Fixture):
         self.assertTrue(error and words in said, said)
         self.assertEqual(self.state()["pending"], [])          # refused, not turned into a card
 
+    def merged_run_of_task(self, r):
+        """A run of task 1 that ended with a pull request which is merged."""
+        r.store.start_run("r1", "ex", "1", runs.asdict_task(), "claude", "/w", "agent/L-1", "base", "owner")
+        r.store.event("pr_created", {"url": runs.PR_URL}, "r1")
+        r.store.end_run("r1", "review_ready")
+        with open(os.path.join(self.bin, "prs.json"), "w") as f:
+            json.dump(runs.MarkDone.PR, f)
+
+    @contextlib.contextmanager
+    def records_refused(self, r):
+        """The store takes every event but a `policy_action`."""
+        write = r.store.event
+
+        def event(kind, *args, **kw):
+            if kind == "policy_action":
+                raise RuntimeError("disk full")
+            return write(kind, *args, **kw)
+        with mock.patch.object(r.store, "event", event):
+            yield
+
     def acts(self):
         return [e["data"] for e in self.runner.store.events(kind="policy_action")]
 
@@ -116,6 +140,15 @@ class Keys(Permitted):
         self.assertEqual(self.call("GET", "/api/state", headers=keyed("not-a-key"))[0], 401)
         self.record((None, GENERAL_KEY))          # as after a stop of `ex`
         self.assertEqual(self.call("GET", "/api/state", token=None, headers=keyed(KEY))[0], 401)
+
+    def test_a_key_is_refused_and_it_is_logged_while_the_record_cannot_be_read(self):
+        self.start_server()
+        with open(os.path.join(self.state_dir, assistant.FILE), "w") as f:
+            f.write("{")
+        lines = []
+        with mock.patch.object(logs.Logger, "_write", lambda _, level, message, *rest: lines.append((level, message))):
+            self.assertEqual(self.call("GET", "/api/state", headers=keyed(KEY))[0], 401)
+        self.assertTrue(any(level == "ERROR" and "key was not checked" in message for level, message in lines), lines)
 
     def test_the_tool_sends_the_key_and_no_token(self):
         self.start_server()
@@ -206,8 +239,167 @@ class Acts(Permitted):
         self.unapproved()
         r = self.start_server(may=("approve",))
         self.assertEqual(self.call("POST", "/api/tasks/ex/1/approve", {})[0], 200)
-        self.done("approve_task", {"project": "ex", "ref": "1"})
+        error, out = self.tool("approve_task", {"project": "ex", "ref": "1"})
+        self.assertFalse(error, out)
+        self.assertEqual((out.get("unchanged"), out.get("done_without_card")), (True, None), out)
         self.assertEqual(r.approvals.row("ex", "1")["by"], "owner")
+        self.assertEqual(self.acts(), [])          # nothing was done, so nothing says the assistant did it
+
+    def test_an_approval_that_would_start_a_run_too_is_a_card(self):
+        self.unapproved()
+        r = self.start_server(may=("approve", "runs"))
+        status, out = self.call("POST", "/api/tasks/ex/1/approve", {"run": True}, token=None, headers=keyed(KEY))
+        self.assertEqual(status, 200, out)
+        self.assertIn("pending", out)
+        self.assertEqual((r.approvals.row("ex", "1"), r.store.runs(), self.acts()), (None, [], []))
+
+    def test_an_approval_lapses_with_the_text_and_auto_approve_leaves_it_alone(self):
+        self.unapproved()
+        r = self.start_server(may=("approve",), edit=lambda raw: raw["projects"][0].update(auto_approve=True))
+        self.done("approve_task", {"project": "ex", "ref": "1"})
+        approved = r.approvals.row("ex", "1")
+        self.unapproved(brief="Add another file instead.")
+        self.collector.run_source("tasks")
+        self.assertTrue(next(t for t in self.state()["tasks"]["ex"] if t["ref"] == "1")["approval"]["lapsed"])
+        self.sched.auto_approve.run(self.sched.clock())
+        row = r.approvals.row("ex", "1")
+        self.assertEqual((row["by"], row["digest"]), ("assistant", approved["digest"]))
+        self.assertEqual([a["action"] for a in self.acts()], ["approve"])
+        self.assertEqual(r.dispatch("ex", "1")["refused"], "is_ready")
+
+    def test_an_act_whose_record_cannot_be_written_is_not_made(self):
+        self.unapproved()
+        r = self.start_server(may=("approve",))
+        write = r.store.event
+
+        def refuse_records(kind, *args, **kw):
+            if kind == "policy_action":
+                raise RuntimeError("disk full")
+            return write(kind, *args, **kw)
+        with self.records_refused(r):
+            with self.assertRaisesRegex(RuntimeError, "disk full"):
+                r.approvals.approve("ex", "1", by="assistant")
+        self.assertIsNone(r.approvals.row("ex", "1"))
+
+    def test_a_start_whose_record_cannot_be_written_claims_nothing(self):
+        r = self.start_server(may=("runs",))
+        with self.records_refused(r):
+            with self.assertRaisesRegex(RuntimeError, "disk full"):
+                r.dispatch("ex", "1", trigger="assistant")
+        self.assertEqual((r.store.runs(), dict(r.active)), ([], {}))
+
+    def test_a_stop_whose_record_cannot_be_written_stops_nothing(self):
+        self.behavior({"author": {"sleep": 60}})
+        r = self.start_server(may=("runs",))
+        run_id = self.start_over_http()
+        with self.records_refused(r):
+            with self.assertRaisesRegex(RuntimeError, "disk full"):
+                r.stop(run_id, by="assistant")
+            self.assertFalse(r.active[run_id].stop.is_set())
+
+    def test_an_answer_whose_record_cannot_be_written_is_not_taken(self):
+        self.behavior({"author": {"text": running.ASKS}})
+        r = self.start_server(may=("runs",))
+        run_id = self.start_over_http()
+        r.join(run_id, 30)
+        with self.records_refused(r):
+            with self.assertRaisesRegex(RuntimeError, "disk full"):
+                r.answer(run_id, "file.txt", by="assistant")
+        self.assertEqual(r.run_status(r.store.run(run_id)), "waiting")
+
+    def test_a_mark_done_whose_record_cannot_be_written_is_said_and_the_ticket_still_tells(self):
+        r = self.start_server(may=("done",), edit=lambda raw: raw["projects"][0].update(state_done="Shipped"))
+        self.merged_run_of_task(r)
+        with self.records_refused(r):
+            self.assertEqual(r.mark_done("ex", "1", by="assistant"), {"done": "1", "pr": 7})
+        self.assertEqual(self.comments("1"), [DONE_BY_ASSISTANT])
+        self.assertEqual([e["data"]["where"] for e in r.store.events(kind="background_error")], ["mark done record"])
+
+    def test_a_permitted_start_is_held_by_the_usage_ceiling(self):
+        r = self.start_server(may=("runs",))
+        r.store.event("usage", {"agent": "claude", "window": "five_hour", "used_pct": 95.0, "resets_at": 2000000000,
+                                "source": "claude_rate_limit_event", "observed_at": int(time.time()) + 60})
+        self.held("start_run", {"project": "ex", "task_ref": "1"}, "at or over the ceiling")
+        self.assertEqual((r.store.runs(), self.acts()), ([], []))
+
+    def test_a_send_back_is_held_by_the_pause_the_backlog_and_the_daily_cap(self):
+        def limits(name, value):
+            return lambda raw: raw.setdefault("limits", {}).update({name: value})
+        for gate, edit, paused, words in (("paused", None, True, "unattended runs are paused"),
+                                          ("backlog", limits("max_unreviewed", 1), False, "await your review"),
+                                          ("daily", limits("max_auto_runs_per_day", 1), False, "without a click in 24 hours")):
+            with self.subTest(gate=gate):
+                r = self.start_server(may=("runs",), edit=edit, paused=paused)
+                run_id = f"old-{gate}"
+                r.store.start_run(run_id, "ex", "1", runs.asdict_task(), "claude", "/w", "agent/L-1", "base", "assistant")
+                r.store.event("pr_created", {"url": runs.PR_URL}, run_id)
+                r.store.end_run(run_id, "review_ready")
+                self.held("send_back_run", {"id": run_id, "text": "Name the file."}, words)
+                self.assertEqual((len(r.store.runs()), self.acts()), (1, []))
+
+    def test_a_crossing_no_tick_has_handled_and_a_check_that_fails_hold_a_start(self):
+        r = self.start_server(may=("runs",))
+        r.store.start_run("r0", "ex", "2", runs.asdict_task(), "claude", "/w", "agent/L-2", "base", "owner")
+        r.store.event("run_audit", {"crossing": True, "reasons": ["it pushed"]}, "r0")
+        r.store.end_run("r0", "review_ready")
+        with mock.patch.object(self.sched, "check_crossings", side_effect=OSError("disk full")):
+            self.held("start_run", {"project": "ex", "task_ref": "1"}, "the check for gate crossings failed")
+        self.held("start_run", {"project": "ex", "task_ref": "1"}, "crossed a gate: it pushed")
+        self.assertTrue(self.sched.read_state()["paused"])
+        self.assertEqual((len(r.store.runs()), self.acts()), (1, []))
+
+    @contextlib.contextmanager
+    def start_under_way(self, r):
+        """A permitted start of task 1 that has passed `held` and is in its dispatch, under `scheduler.lock`, until the block ends."""
+        inside, release, answers, dispatch = threading.Event(), threading.Event(), [], r.dispatch
+
+        def slow(*args, **kw):
+            inside.set()
+            release.wait(30)
+            return dispatch(*args, **kw)
+
+        def start():
+            answers.append(self.call("POST", "/api/runs", {"project": "ex", "task_ref": "1"}, token=None, headers=keyed(KEY)))
+        with mock.patch.object(r, "dispatch", slow):
+            first = threading.Thread(target=start)
+            first.start()
+            try:
+                self.assertTrue(inside.wait(30))
+                yield
+            finally:
+                release.set()
+                first.join(60)
+        status, out = answers[0]
+        self.assertEqual(status, 200, out)
+        r.join(out["run_id"], 60)
+
+    def test_a_pause_waits_for_a_start_under_way_and_holds_the_next(self):
+        r = self.start_server(may=("runs",))
+        pause = threading.Thread(target=self.sched.set_paused, args=(True,))
+        with self.start_under_way(r):
+            pause.start()
+            pause.join(0.3)
+            self.assertTrue(pause.is_alive())          # not answered while a start is being made
+        pause.join(30)
+        self.assertFalse(pause.is_alive())
+        self.held("start_run", {"project": "ex", "task_ref": "2"}, "unattended runs are paused")
+
+    def test_a_second_start_waits_for_the_first_and_counts_it(self):
+        r = self.start_server(may=("runs",), edit=lambda raw: raw.setdefault("limits", {}).update(max_auto_runs_per_day=1))
+        answers = []
+
+        def start():
+            answers.append(self.call("POST", "/api/runs", {"project": "ex", "task_ref": "2"}, token=None, headers=keyed(KEY)))
+        second = threading.Thread(target=start)
+        with self.start_under_way(r):
+            second.start()
+            second.join(0.3)
+            self.assertTrue(second.is_alive())
+        second.join(30)
+        status, out = answers[0]
+        self.assertEqual(status, 409, out)
+        self.assertIn("max_auto_runs_per_day", out["error"])
+        self.assertEqual(len(r.store.runs()), 1)
 
     def test_a_start_is_held_by_the_pause_the_backlog_and_the_daily_cap(self):
         def limits(name, value):
@@ -241,6 +433,15 @@ class Acts(Permitted):
                          [("start", run_id, "assistant"), ("send_back", run_id, "assistant")])
         self.assertNotIn("send_back", self.owner_actions())
         self.assertEqual(self.sched.started_without_click(self.sched.clock()), 2)
+        # the text is a model's, and nothing says it is the owner's
+        prompt = self.records("fix")[-1]["prompt"]
+        self.assertIn("The project's assistant, a model, sent this finished run back with these findings", prompt)
+        self.assertNotIn("The owner sent this finished run back", prompt)
+        self.assertIn("Every finding the assistant sent back is fixed: Name the file.", self.records("review")[-1]["prompt"])
+        said = {verb: [c["argv"][c["argv"].index("--body") + 1] for c in self.gh_calls() if c["argv"][:2] == ["pr", verb]]
+                for verb in ("create", "comment")}
+        self.assertIn(", started by the assistant.", said["create"][0])
+        self.assertTrue(any("which the assistant's findings started" in body for body in said["comment"]), said["comment"])
 
     def test_a_run_gate_still_refuses_with_its_reason(self):
         self.unapproved()
@@ -278,6 +479,7 @@ class Acts(Permitted):
             json.dump(runs.MarkDone.PR, f)
         self.done("mark_task_done", {"project": "ex", "ref": "1"})
         self.assertEqual(self.task_state("1"), "Shipped")
+        self.assertEqual(self.comments("1"), [DONE_BY_ASSISTANT])
         self.assertEqual([(a["action"], a["run_id"], a["prs"]) for a in self.acts()], [("mark done", "r1", [7])])
         self.assertNotIn("mark done", self.owner_actions())
 
