@@ -188,6 +188,32 @@ class AutoMerge(Base):
         self.assertEqual(self.r.open_items(self.r.config.pipelines["deliver"], self.r.store.stages(self.run_id)), [])
         self.held("open findings")
 
+    def two_reviews_then_a_write(self, *after):
+        """author, two reviews, a write stage that always runs and so is no fix, a check, then `after`."""
+        deliver = pipelines()["deliver"]
+        author, review, _, check = deliver["stages"]
+        review["work"] = "review"
+        check.pop("when")
+        deliver["stages"] = [author, review, dict(review, name="late_review"), dict(author, name="polish", asks=False), check, *after]
+        self.raw["pipelines"]["deliver"] = deliver
+
+    def test_a_write_stage_that_is_no_fix_settles_no_finding(self):
+        self.two_reviews_then_a_write()
+        self.reviewed({**CLEAN, "review": {"texts": [PASS + "a defect in file.txt\n", PASS]}})
+        self.assertEqual(self.run_row["outcome"], "review_ready")
+        self.assertEqual(self.r.open_items(self.r.config.pipelines["deliver"], self.r.store.stages(self.run_id)), [])
+        self.held("open findings")
+
+    def test_a_fix_judged_from_a_later_stage_settles_no_earlier_finding(self):
+        _, _, fix, check = pipelines()["deliver"]["stages"]
+        self.two_reviews_then_a_write(dict(fix, since="final_check"), dict(check, name="last_check", when="after_fix", since="fix"))
+        self.reviewed({"review": {"texts": [PASS + "a defect in file.txt\n", PASS]},
+                       "criteria": {"texts": ["AC1: FAIL no\nAC2: PASS a\n## Findings\n", PASS]}})
+        self.assertEqual(self.run_row["outcome"], "review_ready")
+        self.assertEqual([s["status"] for s in self.r.store.stages(self.run_id) if s["name"] == "fix"], ["succeeded"])
+        self.assertEqual(self.r.open_items(self.r.config.pipelines["deliver"], self.r.store.stages(self.run_id)), [])
+        self.held("open findings")
+
     def test_a_pipeline_without_the_second_review(self):
         self.raw["pipelines"] = pipelines()
         self.raw["pipelines"]["deliver"]["stages"][1]["work"] = "review"
@@ -327,18 +353,101 @@ class AutoMerge(Base):
         self.held(automerge.UNREADABLE, refused=False)
         self.assertEqual([e["data"]["what"] for e in self.r.store.events(kind="git_error")], ["auto merge: pull request"])
 
-    def test_a_merge_gh_refuses_is_said_once_and_tried_again(self):
+    def test_a_merge_gh_refuses_is_said_once_and_sent_again_ever_later(self):
         self.reviewed()
         path = os.path.join(self.bin, "merge-error.txt")
         with open(path, "w") as f:
             f.write("Pull request is not mergeable")
-        self.tick()
-        self.tick()
-        self.assertEqual(len(self.merges()), 2)
-        self.assertEqual(self.actions(), [("refuse merge", "gh did not report a merge of the pull request: see the events")])
+        start, wait = automerge.SETTLE_S + 1, automerge.RETRY_S
+        # (seconds after the first send, merges sent by then): the wait doubles after each failure
+        for after, sent in ((0, 1), (60, 1), (wait - 30, 1), (wait + 30, 2), (2 * wait, 2), (3 * wait + 60, 3)):
+            with self.subTest(after=after):
+                self.tick(after=start + after)
+                self.assertEqual((len(self.merges()), self.why()), (sent, automerge.NOT_TAKEN))
+        self.assertEqual(self.actions(), [("refuse merge", automerge.NOT_TAKEN)])
         os.remove(path)
-        self.tick()
+        self.tick(after=start + automerge.RETRY_MAX_S)
         self.assertEqual([action for action, _ in self.actions()], ["refuse merge", "merge"])
+
+    # --- more than one run waits ---------------------------------------------------------------------------------
+
+    def second(self):
+        """A second run that every condition holds for, of task 2: (its row, its head)."""
+        row, run_id = self.run_to_end(self.r, "2")
+        return row, self.r.store.step_data(run_id, "publish")["head"]
+
+    def one_fails_and_the_other_is_merged(self, patch):
+        """`patch(see_second)` makes the check of the run judged first raise, after `see_second` made `gh` answer for the other run."""
+        self.reviewed()
+        other = self.second()
+        rows = {self.run_id: (self.run_row, self.head)}
+        rows[other[0]["id"]] = other
+        first, then = [r["id"] for r in self.sched.awaiting_runs(time.time())[1]]
+        self.view(headRefName=rows[first][0]["branch"], headRefOid=rows[first][1])
+
+        def see_second():
+            self.view(headRefName=rows[then][0]["branch"], headRefOid=rows[then][1])
+        with patch(see_second):
+            self.tick()
+        (argv,) = self.merges()
+        self.assertEqual(argv[argv.index("--match-head-commit") + 1], rows[then][1])
+        self.assertEqual(self.sched.view()["merge"][first], "the check of this pull request failed: see the events")
+        self.assertEqual([e["run_id"] for e in self.r.store.events(kind="policy_action")], [then])
+        self.assertEqual([e["data"]["where"] for e in self.r.store.events(kind="background_error")], ["scheduler.auto_merge"])
+
+    def test_a_bug_in_the_judgement_of_one_run_merges_nothing_of_it_and_the_other_gets_its_turn(self):
+        real, calls = githost.pr_view, []
+
+        def patch(see_second):
+            def view(*args, **kwargs):
+                calls.append(1)
+                if len(calls) == 1:
+                    see_second()
+                    raise RuntimeError("bug")
+                return real(*args, **kwargs)
+            return mock.patch.object(githost, "pr_view", view)
+        self.one_fails_and_the_other_is_merged(patch)
+
+    def test_a_crossing_check_that_raises_right_before_a_merge_holds_it_and_the_other_gets_its_turn(self):
+        calls = []
+
+        def patch(see_second):
+            def crossings():
+                calls.append(1)
+                if len(calls) == 1:
+                    see_second()
+                    raise OSError("disk")
+            return mock.patch.object(self.sched, "check_crossings", crossings)
+        self.one_fails_and_the_other_is_merged(patch)
+
+    def waiting_runs(self, count, act):
+        """`count` waiting runs and `act` in the place of their judgement: the loop of `AutoMerge.run` alone."""
+        self.reviewed()
+        rows = [{"id": str(n), "project": "ex", "task_ref": str(n), "workflow_id": None, "plan_id": None} for n in range(count)]
+        for patch in (mock.patch.object(self.sched, "awaiting_runs", return_value=([], rows)),
+                      mock.patch.object(automerge.AutoMerge, "act", act)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_tick_judges_a_few_runs_the_least_recently_judged_first(self):
+        judged = []
+        self.waiting_runs(automerge.PER_TICK + 2, lambda auto, run, now: judged.append(run["id"]) or "held")
+        self.tick()
+        self.assertEqual(judged, ["0", "1", "2", "3", "4"])
+        judged.clear()
+        self.tick(after=automerge.SETTLE_S + 61)
+        self.assertEqual(judged, ["5", "6", "0", "1", "2"])
+
+    def test_a_pause_between_two_runs_of_a_tick_stops_the_rest(self):
+        judged = []
+
+        def act(auto, run, now):
+            judged.append(run["id"])
+            self.sched.set_paused(True)
+            return "held"
+        self.waiting_runs(2, act)
+        self.tick()
+        self.assertEqual(judged, ["0"])
 
     # --- right before the merge ----------------------------------------------------------------------------------
 
@@ -413,6 +522,17 @@ class AutoMerge(Base):
         self.tick()
         self.tick()
         self.assertEqual([action for action, _ in self.actions()], ["refuse merge", "merge"])
+
+    def test_a_read_that_fails_leaves_the_merge_to_be_recorded_at_a_later_tick(self):
+        self.reviewed(paused=True)
+        self.merged_on_main(f"{automerge.MARK}{self.run_id}).")
+        for name in ("fetch_origin", "messages_holding"):
+            with self.subTest(name), mock.patch.object(githost, name, side_effect=githost.GitHostError("boom")):
+                self.tick()
+                self.assertEqual((self.actions(), self.run_id in self.sched.auto_merge.looked), ([], False))
+        self.assertIn("auto merge: record a merge", [e["data"]["what"] for e in self.r.store.events(kind="git_error")])
+        self.tick()
+        self.assertEqual([action for action, _ in self.actions()], ["merge"])
 
     def test_a_merge_by_the_owner_is_not_recorded_as_one_of_auto_merge(self):
         self.reviewed(paused=True)

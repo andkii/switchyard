@@ -481,7 +481,7 @@ def messages_holding(repo, ref, text):
     return git(repo, "log", "--fixed-strings", f"--grep={text}", "--format=%B", ref, "--", errors="replace").stdout
 
 
-BRANCH_PRS_LIMIT = 1000     # `--head` also matches forks' pull requests of the same branch name, so the list holds more than the run's own
+BRANCH_PRS_LIMIT = 1000      # `--head` also matches forks' pull requests of the same branch name, so the list holds more than the run's own
 
 
 def prs_of_branch(repo, branch, command="gh"):

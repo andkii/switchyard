@@ -13,11 +13,13 @@ from . import verdict
 
 PER_TICK = 5                    # runs judged per tick
 SETTLE_S = 600                  # after the run ended, so after its push: late checks have appeared
+RETRY_S, RETRY_MAX_S = 600, 86400       # after a merge `gh` did not take: the wait before it is sent again, doubled at each failure up to the cap
 MERGE, REFUSE = "merge", "refuse merge"
 FIELDS = "url,title,state,isDraft,headRefName,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup"
 DESIGN = "a design's pull request is merged by you, not by auto_merge"
 SENT = "the merge was sent to GitHub, and the pull request is not seen as merged yet"
 UNREADABLE = "the pull request could not be read"
+NOT_TAKEN = "gh did not report a merge of the pull request: see the events"
 NO_DIFF_CHECK = "the check of the changed files could not run"
 LATER = ("UNKNOWN",)            # a mergeStateStatus GitHub has not worked out yet
 MARK = "(Switchyard run "       # in the squash commit's body, before the run's id: how `record` knows a merge of its own
@@ -57,6 +59,7 @@ class AutoMerge:
         self.why = {}                   # run id (and a design's workflow id) -> why its pull request is not merged, for /api/state
         self.said = set()               # (run id, reason) of the waits logged
         self.looked = set()             # run ids whose seen merge `record` has looked at
+        self.unsent: dict[str, tuple[int, float]] = {}      # run id -> (merges `gh` did not take, time of the last); a restart forgets it
 
     def stopped(self):
         return (self.sched.read_state()["paused"] or self.sched.stopped.is_set() or self.sched.is_restarting()
@@ -156,6 +159,9 @@ class AutoMerge:
             raise Held("the pull request's number is not known") from None
         if any(w["project"] == run["project"] and (w["design_branch"] == run["branch"] or w["design_pr"] == number) for w in self.store.workflows()):
             raise Held(DESIGN)
+        failures, at = self.unsent.get(run["id"], (0, 0))
+        if failures and now - at < min(RETRY_S * 2 ** (failures - 1), RETRY_MAX_S):
+            raise Held(NOT_TAKEN, refused=False)           # before anything is asked of GitHub
         self.changed_files(run, project, head)
         return number, head, self.pull_request(run, project, url, number, head)
 
@@ -174,10 +180,7 @@ class AutoMerge:
             found = self.runner.verdict_row(pipeline, stages)
             if found is None or found[1].with_status("FAIL") or not found[1].with_status("PASS"):
                 raise Held("the last verdict has a failing line, or no passing one")
-            last_write = max((r["seq"] for r in stages if r["status"] == "succeeded" and self.runner.spec_of(pipeline, r).role == "write"), default=0)
-            # `open_items` is what the run's summary lists; a review with no fix stage after it in the pipeline is not in it
-            unfixed = any(verdict.parse(r["output"] or "").findings for r in stages if r["status"] == "succeeded" and r["seq"] > last_write)
-            if unfixed or self.runner.open_items(pipeline, stages):
+            if self.unfixed(pipeline, stages) or self.runner.open_items(pipeline, stages):
                 raise Held("the run has open findings: see its summary")
         except (LookupError, TypeError, ValueError, StopIteration):
             raise Held("the run cannot be judged by the pipeline as it is configured now") from None
@@ -192,6 +195,15 @@ class AutoMerge:
             if not tests or tests[-1]["status"] != "passed" or ended.get(tests[-1]["after_seq"]) != head:
                 raise Held("the project's tests have no passed result for the head commit")
         return head
+
+    def unfixed(self, pipeline, stages):
+        """Whether a read stage has findings that no fix was given: no `on_findings` write stage that is judged on it (its `since`) succeeded
+        after it. `open_items`, what the run's summary lists, does not have these; a write stage that always runs is not a fix."""
+        names = [s.name for s in pipeline.stages]
+        rows = [(r, self.runner.spec_of(pipeline, r)) for r in stages if r["status"] == "succeeded"]
+        fixes = [(r["seq"], names.index(sp.since) if sp.since in names else 0) for r, sp in rows if sp.role == "write" and sp.when == "on_findings"]
+        return any(verdict.parse(r["output"] or "").findings and not any(seq > r["seq"] and names.index(sp.name) >= first for seq, first in fixes)
+                   for r, sp in rows if sp.role == "read")
 
     def changed_files(self, run, project, head):
         """Held unless the pull request changes nothing in `.claude/`, the hooks directory or `.github/`, and that check ran."""
@@ -260,7 +272,8 @@ class AutoMerge:
             githost.finish_merge(sent)
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": "auto merge", "error": str(err)}, run["id"], throttle=True)
-            raise Held("gh did not report a merge of the pull request: see the events") from None
+            self.unsent[run["id"]] = (self.unsent.get(run["id"], (0, 0))[0] + 1, self.attempted[run["id"]])
+            raise Held(NOT_TAKEN) from None
         why = f"every condition held for PR #{number} at {head[:12]}"
         LOG.info(f"auto_merge of {run['project']}/{run['task_ref']}: {why}: merge sent", run=run["id"])
         self.sched.observed.pop(run["id"], None)        # the next tick looks at the pull request and records the merge
