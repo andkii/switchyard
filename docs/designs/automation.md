@@ -1,6 +1,6 @@
 # Automation: what runs without a click
 
-Status: proposed. Nothing here is built except `auto_dispatch`, `auto_done` (M1, SWYD-109), `auto_approve` (M2, SWYD-110) and `trust_tracker` (SWYD-111).
+Status: proposed. Nothing here is built except `auto_dispatch`, `auto_done` (M1, SWYD-109), `auto_approve` (M2, SWYD-110), `trust_tracker` (SWYD-111) and the second review of M3 (SWYD-121).
 
 ## 1. What the owner asked for
 
@@ -91,7 +91,7 @@ When the observer records a merge into the default branch (`workflow.md` 5D.4), 
 
 ## 7. Risk
 
-With all four on, a task written in the tracker reaches the default branch with no person reading the code. Cold review is not a guarantee: on 2026-12-28 and 29 a second review after the pipeline passed found important defects in several of Switchyard's own pull requests, one of them a path to losing uncommitted work. So `auto_merge` should follow a second review stage in the pipeline, and is built last.
+With all four on, a task written in the tracker reaches the default branch with no person reading the code. Cold review is not a guarantee: on 2026-12-28 and 29 a second review after the pipeline passed found important defects in several of Switchyard's own pull requests, one of them a path to losing uncommitted work. So `auto_merge` should follow a second review stage in the pipeline, and is built last. The standard `deliver` pipeline has that stage (SWYD-121, `switchyard.md` section 6.5); a project's own pipeline has it only if its owner adds it.
 
 ## 8. Slices
 

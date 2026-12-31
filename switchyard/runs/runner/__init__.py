@@ -319,13 +319,23 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         """`when` of S§6.5, judged on the stages already in the store, and for `on_findings` on the test run too: a red run is a finding."""
         if spec.when == "always":
             return True
-        rows = [(r, self.spec_of(pipeline, r)) for r in self.store.stages(run_id)]
+        rows = self.judged_rows(pipeline, spec, run_id)
         if spec.when == "on_findings":
             return (any(verdict.parse(r["output"] or "").has_findings for r, sp in rows if sp.role == "read" and r["status"] == "succeeded")
                     or self.tests_failing(run_id, project, pipeline) is not None)
         if spec.when == "after_fix":
+            if spec.since:
+                return any(sp.role == "write" and sp.when == "on_findings" and r["status"] == "succeeded" for r, sp in rows)
             return any(sp.name == "fix" and r["status"] == "succeeded" for r, sp in rows)
         return False
+
+    def judged_rows(self, pipeline, spec, run_id):
+        """[(row, its stage spec)] that `spec` is judged on: the run's rows of stage `since` and of those after it in the pipeline, and all of them
+        with no `since`, or when the pipeline has no stage of that name (a sent-back run's, whose author stage is gone)."""
+        names = [s.name for s in pipeline.stages]
+        first = names.index(spec.since) if spec.since in names else 0
+        rows = [(r, self.spec_of(pipeline, r)) for r in self.store.stages(run_id)]
+        return [(r, sp) for r, sp in rows if names.index(sp.name) >= first]
 
     def run_caps_left(self, run_id, pipeline):
         stages = self.store.stages(run_id)
@@ -385,7 +395,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if failed:
                 how = "exited " + str(failed["exit_code"]) if failed["status"] == "failed" else "was killed at the time limit"
                 found.append(f"tests: {did_not_pass(failed) or f'`{shlex.join(project.tests.command)}` {how}'}: see the test output")
-            for r, sp in rows:
+            for r, sp in self.judged_rows(pipeline, spec, run["id"]):
                 if sp.role == "read" and r["status"] == "succeeded":
                     v = verdict.parse(r["output"] or "")
                     found += [f"{cid}: FAIL {ev}" for cid, _, ev in v.with_status("FAIL")] + list(v.findings)
@@ -763,6 +773,51 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         """The output of the last read stage that has at least one criterion line (S§6.5), parsed; None when there is none."""
         found = self.verdict_row(pipeline, stages)
         return found[1] if found else None
+
+    def open_design_change(self, pipeline, stages):
+        """The `## Design change needed` note of a succeeded write stage that no later one settled. A later write stage settles it by not
+        repeating it, but one with `since` only settles a note made from that stage on: it is not given what came before."""
+        names = [s.name for s in pipeline.stages]
+        change, noted = "", 0
+        for row in stages:
+            spec = self.spec_of(pipeline, row)
+            if row["status"] != "succeeded" or spec.role != "write":
+                continue
+            note = verdict.design_change(row["output"] or "")
+            if note:
+                change, noted = note, names.index(spec.name)
+            elif spec.since not in names or noted >= names.index(spec.since):
+                change = ""
+        return change
+
+    def open_items(self, pipeline, stages):
+        """What a run leaves open, for its summary and its pull request: the last verdict's lines that are not PASS and its findings, and, for a
+        fix stage that did not succeed or has `since`, what the other read stages it is judged on had (S§6.5): their FAILs and findings when no verdict follows a
+        succeeded fix, else their findings, which the check after the fix is not given."""
+        found = self.verdict_row(pipeline, stages)
+        items = [f"{c} {s}: {e}" for c, s, e in found[1].lines if s != "PASS"] + list(found[1].findings) if found else []
+        listed = set(items)
+        rows = [(r, self.spec_of(pipeline, r)) for r in stages]
+        names = [s.name for s in pipeline.stages]
+        for end, spec in enumerate(pipeline.stages):
+            if spec.role != "write" or spec.when != "on_findings":
+                continue
+            first = names.index(spec.since) if spec.since in names else 0
+            fix = next((r for r, sp in rows if sp.name == spec.name and r["status"] == "succeeded"), None)
+            if fix and not spec.since:        # a fix of the whole run so far, which the check after it settles
+                continue
+            checked = bool(fix and found and found[0]["seq"] > fix["seq"])
+            for row, sp in rows:
+                if sp.role != "read" or row["status"] != "succeeded" or not first <= names.index(sp.name) < end:
+                    continue
+                v = verdict.parse(row["output"] or "")
+                fails = [] if checked else [f"{c} {s}: {e}" for c, s, e in v.with_status("FAIL")]
+                why = f"given to {spec.name}, not checked one by one" if checked else "not fixed and checked"
+                for item in [*fails, *v.findings]:
+                    if item not in listed:
+                        listed.add(item)
+                        items.append(f"{item} (from {sp.name}: {why})")
+        return items
 
     def outcome_of(self, pipeline, stages):
         """`checks_failed` when the last verdict has a FAIL or no PASS; `review_ready` when it has no FAIL and a PASS."""

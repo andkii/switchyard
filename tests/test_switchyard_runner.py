@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from switchyard.runs import collector, records, runner, scheduler, store, verdict
 from switchyard.runs.runner import recovery
 from switchyard.runs.runner import types as run_types
-from switchyard.configuration import config
+from switchyard.configuration import config, defaults
 from switchyard.integrations import githost, tracker
 from switchyard.agents import mcp, selftest
 from switchyard import web  # noqa: E402
@@ -4676,6 +4676,150 @@ class ContinuedSession(Dying):
         self.assertEqual(self.rows(r2, run_id), [("author", "succeeded"), ("review", "succeeded"), ("fix", "succeeded"), ("final_check", "succeeded")])
         self.assert_continues_the_author(self.records("fix")[0])
         self.assertEqual(r2.store.run(run_id)["outcome"], "review_ready")
+
+
+class SecondReview(Base):
+    """The standard pipeline's second defect review (docs/designs/automation.md section 7), with the stages as they are shipped."""
+
+    FIRST = PASS + "FIRST-FINDING in file.txt\n"
+    SECOND = PASS + "SECOND-FINDING in file.txt\n"
+    ROUND_ONE = ["author", "defect_review", "criteria_check", "fix", "final_check"]
+    ROUND_TWO = ["second_review", "second_fix", "second_final_check"]
+
+    def setUp(self):
+        super().setUp()
+        self.raw["pipelines"]["deliver"] = copy.deepcopy(defaults.PIPELINES["deliver"])
+
+    def reviews(self, first, second, checks=(PASS,)):
+        """`review` answers defect_review then second_review; `criteria` answers criteria_check, final_check and second_final_check in the order they run."""
+        self.behavior({"review": {"texts": [first, second]}, "criteria": {"texts": list(checks)}})
+        r = self.make()
+        run, run_id = self.run_to_end(r)
+        return r, run, [s["name"] for s in r.store.stages(run_id)]
+
+    def summary(self, r, run):
+        return r.store.events(run["id"], "run_summary")[-1]["data"]["body"]
+
+    def test_the_second_review_follows_the_fix_of_the_first_and_its_findings_are_fixed_and_checked(self):
+        r, run, names = self.reviews(self.FIRST, self.SECOND)
+        self.assertEqual(names, self.ROUND_ONE + self.ROUND_TWO)
+        self.assertEqual(run["outcome"], "review_ready")
+        fix = self.records("fix")[1]["prompt"]
+        self.assertIn("SECOND-FINDING", fix)
+        self.assertNotIn("FIRST-FINDING", fix)                                  # fixed and checked in the first round
+
+    def test_the_second_review_is_cold_and_is_given_the_diff_and_the_criteria(self):
+        self.reviews(self.FIRST, self.SECOND)
+        first, second = self.records("review")
+        self.assertIn("AC1: add a file\nAC2: test it", second["prompt"])
+        self.assertIn("fix-0.txt", second["prompt"])                            # the diff with the first fix in it
+        self.assertNotIn("FIRST-FINDING", second["prompt"])
+        self.assertNotIn("--resume", second["argv"])
+        sessions = [rec["argv"][rec["argv"].index("--session-id") + 1] for rec in self.records() if "--session-id" in rec["argv"]]
+        self.assertEqual(sessions.count(second["argv"][second["argv"].index("--session-id") + 1]), 1)      # no other stage's session
+
+    def test_a_design_change_the_author_noted_is_not_settled_by_the_second_fix(self):
+        r = self.make()
+        pipeline = r.config.pipelines["deliver"]
+        note = "## Design change needed\nSection 2 is wrong."
+
+        def rows(*stages):
+            return [{"name": name, "status": "succeeded", "output": output} for name, output in stages]
+        for stages, kept in ((rows(("author", note), ("second_fix", "done")), True),
+                             (rows(("author", note), ("fix", "done"), ("second_fix", "done")), False),
+                             (rows(("author", "done"), ("second_fix", note)), True),
+                             (rows(("author", note), ("second_review", "clean")), True)):
+            with self.subTest(stages=[s["name"] for s in stages]):
+                self.assertEqual("Section 2" in r.open_design_change(pipeline, stages), kept)
+
+    def test_a_capped_first_fix_leaves_the_defect_review_s_findings_listed(self):
+        r = self.make()
+        pipeline = r.config.pipelines["deliver"]
+        stages = [{"seq": n, "name": name, "status": status, "output": output} for n, (name, status, output) in enumerate(
+            (("defect_review", "succeeded", self.FIRST), ("criteria_check", "succeeded", PASS), ("fix", "capped", "")), 1)]
+        self.assertIn("FIRST-FINDING in file.txt (from defect_review: not fixed and checked)", r.open_items(pipeline, stages))
+
+    def test_an_after_fix_stage_that_could_never_run_is_refused(self):
+        stages = self.raw["pipelines"]["deliver"]["stages"]
+        stages.append(dict(stages[-1], name="recheck", since="second_final_check"))
+        with self.assertRaisesRegex(config.ConfigError, "would never run"):
+            self.make()
+
+    def test_a_clean_second_review_ends_the_run(self):
+        _, run, names = self.reviews(PASS, PASS)
+        self.assertEqual(names, ["author", "defect_review", "criteria_check", "second_review"])
+        self.assertEqual(run["outcome"], "review_ready")
+
+    def test_the_second_review_can_find_what_the_first_round_did_not(self):
+        _, run, names = self.reviews(PASS, self.SECOND)
+        self.assertEqual(names, ["author", "defect_review", "criteria_check", *self.ROUND_TWO])
+        self.assertEqual(run["outcome"], "review_ready")
+
+    def test_a_finding_the_first_check_left_open_is_fixed_in_the_second_round(self):
+        left = "AC1: PASS file.txt:1\nAC2: FAIL LEFT-OPEN\n## Findings\n"
+        _, run, names = self.reviews(self.FIRST, PASS, checks=(PASS, left, PASS))
+        self.assertEqual(names, self.ROUND_ONE + self.ROUND_TWO)
+        fix = self.records("fix")[1]["prompt"]
+        self.assertIn("LEFT-OPEN", fix)
+        self.assertNotIn("FIRST-FINDING", fix)
+        self.assertEqual(run["outcome"], "review_ready")
+
+    def test_an_open_finding_is_in_the_summary_and_no_third_round_runs(self):
+        still = "AC1: PASS file.txt:1\nAC2: FAIL STILL-OPEN\n## Findings\nSTILL-OPEN-TOO\n"
+        r, run, names = self.reviews(PASS, self.SECOND, checks=(PASS, still))
+        self.assertEqual(names, ["author", "defect_review", "criteria_check", *self.ROUND_TWO])
+        self.assertEqual(run["outcome"], "checks_failed")
+        open_items = self.summary(r, run).split("Open items:\n")[1]
+        self.assertIn("AC2 FAIL: STILL-OPEN", open_items)
+        self.assertIn("STILL-OPEN-TOO", open_items)
+
+    def test_a_second_fix_that_is_capped_leaves_the_second_reviews_finding_in_the_summary(self):
+        self.behavior({"review": {"texts": [PASS, self.SECOND]}, "criteria": {"text": PASS}, "fix": TURN_CAPPED})
+        r = self.make()
+        run, _ = self.run_to_end(r)
+        self.assertEqual(run["outcome"], "capped")
+        self.assertIn("SECOND-FINDING", self.summary(r, run).split("Open items:\n")[1])
+
+    def test_the_first_reviews_findings_do_not_start_the_second_fix_after_a_clean_second_review(self):
+        r, run, names = self.reviews(self.FIRST, PASS)
+        self.assertEqual(names, self.ROUND_ONE + ["second_review"])             # no second_fix, no second_final_check
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertNotIn("Open items", self.summary(r, run))
+
+    def test_a_finding_the_check_of_the_second_fix_does_not_report_is_still_in_the_summary(self):
+        r, run, _ = self.reviews(PASS, self.SECOND)                            # the last check is clean and was not given the finding
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertIn("SECOND-FINDING in file.txt (from second_review: given to second_fix, not checked one by one)", self.summary(r, run))
+
+    def test_a_fail_of_the_first_check_stays_open_when_the_second_fix_does_not_run(self):
+        left = "AC1: PASS file.txt:1\nAC2: FAIL LEFT-OPEN\n## Findings\n"
+        self.raw["pipelines"]["deliver"]["run_caps"]["turns"] = 18             # six stages of 3 turns: the cap is reached before second_fix
+        r, run, names = self.reviews(self.FIRST, PASS, checks=(PASS, left))
+        self.assertEqual(names, self.ROUND_ONE + ["second_review"])
+        self.assertEqual(run["outcome"], "capped")
+        item = "AC2 FAIL: LEFT-OPEN (from final_check: not fixed and checked)"  # second_review, the last verdict, passed AC2
+        self.assertIn(item, self.summary(r, run).split("Open items:\n")[1])
+        created = next(c["argv"] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "create"])
+        self.assertIn(f"- Deferred or open: {item}", "\n".join(created))
+
+    def test_a_stage_judged_from_a_stage_the_pipeline_lacks_is_judged_on_the_whole_run(self):
+        r, run, _ = self.reviews(self.FIRST, PASS)
+        pipeline = r.config.pipelines["deliver"]
+        spec = next(s for s in pipeline.stages if s.name == "second_fix")
+        project = r.projects["ex"]
+        self.assertFalse(r.stage_applies(pipeline, spec, run["id"], project))  # from final_check on: nothing found
+        gone = dataclasses.replace(spec, since="gone")
+        self.assertEqual(len(r.judged_rows(pipeline, gone, run["id"])), len(r.store.stages(run["id"])))
+        self.assertTrue(r.stage_applies(pipeline, gone, run["id"], project))   # the first review's finding counts
+
+    def test_a_sent_back_run_keeps_the_second_round(self):
+        derived = runner.sent_back.derive(config.parse(self.raw).pipelines["deliver"])
+        self.assertEqual([s.name for s in derived.stages], ["findings_fix", *self.ROUND_ONE[1:], *self.ROUND_TWO])
+
+    def test_the_run_caps_leave_room_for_the_second_round(self):
+        deliver = config.parse(self.raw).pipelines["deliver"]
+        self.assertEqual(deliver.run_caps.turns, 600)                             # measured runs, not the stage caps (switchyard.md 14.2)
+        self.assertEqual(deliver.run_caps.seconds, sum(s.caps.seconds for s in deliver.stages) + deliver.stages[0].caps.seconds)
 
 
 class Units(unittest.TestCase):

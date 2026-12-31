@@ -76,6 +76,9 @@ For `deliver`:
 | 1, 2 | `defect_review`, `criteria_check` | `always` |
 | 3 | `fix` | `on_findings`: 1 or 2 has findings, or the tests fail |
 | 4 | `final_check` | `after_fix`: 3 ran |
+| 5 | `second_review` | `always` |
+| 6 | `second_fix` | `on_findings`, from 4 on |
+| 7 | `second_final_check` | `after_fix`: 6 ran |
 
 In general: `findings_fix`, then every stage of the pipeline in its order except the write stages whose `when` is `always`. The tests run after each write stage, as now. The turn and time caps of the run are the pipeline's. A pipeline with no `on_findings` write stage, or whose output is not `pr`, cannot be sent back, and the page says so.
 

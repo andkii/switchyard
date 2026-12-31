@@ -309,12 +309,14 @@ class Caps(Model):
 
 
 class Stage(Model):
-    name: str = Field(title="Name", description="Run history and other settings refer to a stage by its name (a stage named fix decides whether an after_fix stage runs); it cannot be changed once saved.", json_schema_extra=IDENTITY)
+    name: str = Field(title="Name", description="Run history and other settings refer to a stage by its name (a stage named fix decides whether an after_fix stage with no 'Judged from stage' runs); it cannot be changed once saved.", json_schema_extra=IDENTITY)
     role: Role = Field(title="Role", description="write: may change files; read: reviews and checks.")
     agent: Literal["author", "claude", "codex"] = Field(title="Agent", description="author: the project's author agent; or one of the agents defined in [agents].", json_schema_extra=refers_to("agents", "author"))
     prompt: str = Field(title="Prompt", description="Path of the prompt template.")
     caps: Caps = Field(title="Caps", description="A missing or zero cap is refused.")
     when: When = Field("always", title="Runs", description="always; on_findings: when a read stage found something; after_fix: after the fix stage succeeded.")
+    since: str | None = Field(None, title="Judged from stage", description="An earlier stage, for a stage that runs on findings or after a fix: only that stage and those after it are judged, and a fix is given only their findings. after_fix then means that a write stage of them that runs on findings succeeded. Unset: the whole run.",
+                              json_schema_extra=refers_to("stages", here=True))
     asks: bool = Field(False, title="May ask you", description="May stop with questions for the owner; only such stages are resumed by an answer.")
     model: ModelName | None = Field(None, title="Model", description="Unset means the CLI's default (or the kind of work's).")
     effort: Effort | None = Field(None, title="Effort", description="Unset means the CLI's default (or the kind of work's).")
@@ -343,6 +345,15 @@ class Pipeline(Model):
         if self.proposals_from is not None and self.proposals_from not in names:
             raise ValueError("proposals_from must name one of the pipeline's stages")
         for index, stage in enumerate(self.stages):
+            if stage.since is not None:
+                where = f"stages {stage.name!r}.since {stage.since!r}"
+                if stage.when == "always":
+                    raise ValueError(f"{where}: only a stage that runs on findings or after a fix takes it")
+                if stage.since not in names[:index]:
+                    raise ValueError(f"{where}: must name an earlier stage")
+                if stage.when == "after_fix" and not any(s.role == "write" and s.when == "on_findings"
+                                                         for s in self.stages[names.index(stage.since):index]):
+                    raise ValueError(f"{where}: no write stage that runs on findings is between them, so this stage would never run")
             if stage.continues is None:
                 continue
             where = f"stages {stage.name!r}.continues {stage.continues!r}"

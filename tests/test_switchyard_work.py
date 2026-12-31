@@ -292,7 +292,7 @@ class StandardPipelines(unittest.TestCase):
         self.addCleanup(db.close)
         choose = runner.Runner(cfg, db).choose_model
         got = {name: [choose(stage, None, "claude")[0] for stage in p.stages] for name, p in cfg.pipelines.items()}
-        want = {"deliver": ["implement", "review", "check", "fix", "check"], "investigate": ["investigate", "check"], "design": ["design"] * 4}
+        want = {"deliver": ["implement", "review", "check", "fix", "check", "review", "fix", "check"], "investigate": ["investigate", "check"], "design": ["design"] * 4}
         self.assertEqual(got, {name: [f"model-{kind}" for kind in kinds] for name, kinds in want.items()})
 
     def test_a_config_with_its_own_copy_of_the_pipelines_is_not_changed(self):
