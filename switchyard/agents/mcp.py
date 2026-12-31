@@ -53,6 +53,20 @@ def count_by_state(tasks):
     return counts
 
 
+def finished_runs(runs):
+    """The finished runs the page offers for review: the rules of `needsRuns` (static/js/runmodel.js)."""
+    def task(r):
+        return r["project"], r.get("task_ref"), r.get("plan_id") or ""
+    newest: dict[tuple, float] = {}        # task -> when the newest run of it that ended review_ready started
+    for r in runs:
+        if r.get("task_ref") and r["outcome"] == "review_ready":
+            newest[task(r)] = max(newest.get(task(r), r["started_at"]), r["started_at"])
+    return [r for r in runs if r["status"] == "ended" and r["outcome"] == "review_ready" and not r.get("reviewed") and not r.get("superseded")
+            and not (r.get("pr_url") and r.get("merged"))
+            and not (r.get("workflow_id") and not r.get("plan_id") and r.get("workflow_state") not in ("designing", "revising", None))
+            and not (r.get("task_ref") and newest.get(task(r), r["started_at"]) > r["started_at"])]
+
+
 def view_overview(state, args):
     sessions = state["hand_sessions"]
     per_project = {}
@@ -69,8 +83,8 @@ def view_overview(state, args):
             "not_running_sessions": sum(1 for s in sessions if not live(s) and s.get("state") not in ("done", "stopped", "failed")),
             "runs": [{"id": r["id"], "project": r["project"], "key": r["key"], "status": r["status"], "stage": (r["stage"] or {}).get("name"),
                       "outcome": r["outcome"]} for r in state.get("runs", []) if r["status"] != "ended"],
-            "finished_runs": [{"id": r["id"], "project": r["project"], "key": r["key"], "outcome": r["outcome"]} for r in state.get("runs", [])
-                              if r["status"] == "ended" and not (r.get("reviewed") or r.get("superseded") or r.get("merged"))],
+            "finished_runs": [{"id": r["id"], "project": r["project"], "key": r["key"], "outcome": r["outcome"]}
+                              for r in finished_runs(state.get("runs", []))],
             "designs": [{k: w[k] for k in ("id", "project", "task_ref", "key", "title", "state", "design_pr")}
                         | {"pieces": [{"plan_id": c["plan_id"], "key": c["task_key"]} for c in w["children"] if not c["dropped"]]}
                         for w in state.get("workflows", [])],

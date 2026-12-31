@@ -147,10 +147,11 @@ export const expiry = p => { const left = Math.max(0, Math.round(p.expires_at - 
 function pendingCard(p) {
   const once = how => async e => {                      // one press: the action is spent whatever comes of it
     for (const b of e.target.parentNode.querySelectorAll("button")) b.disabled = true;
-    await act(`/api/pending/${encodeURIComponent(p.id)}/${how}`, undefined, how === "confirm" ? "Confirmed." : "Cancelled.", err => {
+    const out = await act(`/api/pending/${encodeURIComponent(p.id)}/${how}`, undefined, how === "confirm" ? "Confirmed." : "Cancelled.", err => {
       const back = err.body && err.body.proposed;       // a refused send-back: its text goes to the run's field, so that it is not lost with the card
       if (back) keepProposal(back.run, back.text, err.message, err.body.changes);
     });
+    if (out && out.children_error) notice(out.children_error, true);     // approved, but some children are missing: say why
   };
   return el("div", {class: "pending"},
             el("div", null, el("b", null, "A model proposed:")),

@@ -149,6 +149,16 @@ class TaskCards(running.Fixture):
         self.assertEqual(r.store.reviewed_runs(), {run_id})
 
 
+class Overview(unittest.TestCase):
+    def test_only_the_runs_the_page_offers_for_review_are_listed_as_finished(self):
+        def run(id, started, outcome="review_ready", **more):
+            return dict({"id": id, "project": "ex", "task_ref": "1", "outcome": outcome, "status": "ended", "started_at": started}, **more)
+        runs = [run("old", 1), run("new", 2), run("stopped", 3, "stopped", task_ref="2"),
+                run("design", 4, task_ref="3", workflow_id="w", workflow_state="awaiting_owner"),
+                run("merged", 5, task_ref="4", pr_url="u", merged=True)]
+        self.assertEqual([r["id"] for r in mcp.finished_runs(runs)], ["new"])
+
+
 class DesignCards(design.DesignBase):
     TOKEN, serve, post = runs.Api.TOKEN, runs.Api.serve, runs.Api.post
     approved = design.Children.approved
@@ -191,7 +201,8 @@ class DesignCards(design.DesignBase):
         sha = self.head(wid)
         self.view(sha=sha)
         card = self.propose("approve_design", {"id": wid})
-        for part in ("Approve the design of L-1 Task 1 (ex)", sha[:8], "- S1: First", "- S2: Second"):
+        entries = self.r.workflows.gate_approve(wid, sha)[2]
+        for part in ("Approve the design of L-1 Task 1 (ex)", sha[:8], "- S1: First", "- S2: Second", entries[0].brief, entries[0].criteria[0]):
             self.assertIn(part, card["summary"])
         self.assertEqual(self.state(wid)["state"], "awaiting_owner")
         self.view(sha="0" * 40)                                                  # pushed to while the card waited
@@ -215,6 +226,21 @@ class DesignCards(design.DesignBase):
         self.assertEqual(status, 200, done)
         self.r.join(done["run_id"], 60)
         self.assertEqual(self.state(wid)["revisions"], 1)
+
+    def test_a_card_to_request_changes_is_refused_after_another_revision(self):
+        wid = self.start()["workflow_id"]
+        card = self.propose("request_design_changes", {"id": wid, "text": "Say how it fails."})
+        self.r.store.transition(wid, "awaiting_owner", "switchyard", "revised meanwhile", None, expect=("awaiting_owner",), revisions=1)
+        status, done = self.confirm(card)
+        self.assertEqual(status, 409, done)
+        self.assertIn("has been revised", done["error"])
+        self.assertEqual(self.state(wid)["revisions"], 1)
+
+    def test_a_reason_longer_than_the_record_keeps_is_refused(self):
+        wid = self.start()["workflow_id"]
+        error, out = call_tool(self.port, self.TOKEN, "stop_design", {"id": wid, "reason": "x" * 2001})
+        self.assertTrue(error, out)
+        self.assertIn("at most 2000", str(out))
 
     def test_stopping_and_retrying_a_design_are_cards_until_confirmed(self):
         wid = self.start()["workflow_id"]

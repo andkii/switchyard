@@ -90,6 +90,8 @@ class RunRoutes(RouteBase):
         for key in ("text", "head_sha", "reason", "plan_id"):
             if key in body and not isinstance(body[key], str):
                 return f"{key} must be a string"
+        if len(body.get("reason", "")) > 2000:           # the record keeps this much, so no more is taken
+            return "reason is at most 2000 characters"
         return "text is at most 20000 characters" if len(body.get("text", "")) > 20000 else None
 
     def workflow_result(self, call, what):

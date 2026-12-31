@@ -77,7 +77,7 @@ TASK_PROPOSALS = {"approve": Proposal("approve_task", "check_approve", "summary_
                   "done": Proposal("mark_task_done", "check_done", "summary_done")}
 RUN_PROPOSALS = {"stop": Proposal("stop_run", "check_stop_run", "summary_stop_run"),
                  "answer": Proposal("answer_run", "check_answer_run", "summary_answer_run")}
-DESIGN_PROPOSALS = {"request_changes": design("request_design_changes", "request_changes"),
+DESIGN_PROPOSALS = {"request_changes": design("request_design_changes", "request_changes", "pin_design_request_changes"),
                     "approve": design("approve_design", "approve", "pin_design_approve"),
                     "stop": design("stop_design", "stop"),
                     "retry": design("retry_design", "retry", "pin_design_retry"),

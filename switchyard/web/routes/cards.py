@@ -19,6 +19,7 @@ from .tasks import TaskRoutes
 # Why a Confirm is refused when a pinned value is not what it was when the card was made, by the pin's name.
 PIN_CHANGED = {"digest": "the task's title, brief or criteria changed since the card was made: propose it again",
                "head_sha": "the design pull request has moved since the card was made: propose it again",
+               "revisions": "the design has been revised since the card was made: propose it again",
                "state": "the design is no longer in the state the card showed: propose it again",
                "design_changes": "the design changes are not those the card showed: propose it again"}
 
@@ -247,14 +248,13 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
 
     def summary_reviewed(self, run_id, body):
         outcome = self.runner.store.require_run(run_id)["outcome"]
-        return (f"Mark {self.run_label(run_id)} as reviewed. It ended {outcome}; it leaves Needs you and no longer counts as unreviewed "
-                "(max_unreviewed)")
+        return (f"Mark {self.run_label(run_id)} as reviewed. It ended {outcome}; it leaves Needs you")
 
     def check_stop_session(self, session_id, body):
         return self.check_session(session_id)
 
     def summary_stop_session(self, session_id, body):
-        return f"Stop the session {(self.session(lambda s: s.get('id') == session_id) or {}).get('name') or session_id}"
+        return f"Stop the session {self.plain((self.session(lambda s: s.get('id') == session_id) or {}).get('name') or session_id, 200)}"
 
     # --- designs --------------------------------------------------------------------------------------------------
 
@@ -284,6 +284,10 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
         task = self.card_reads["design_task"]
         return (f"Start a design for {self.task_name(task.key, task.title)} ({body['project']}): a design run, which opens a draft "
                 "pull request")
+
+    def pin_design_request_changes(self, workflow_id, body):
+        _, row, _ = self.design_card(workflow_id, body)
+        return {"revisions": row["revisions"]}
 
     def check_design_request_changes(self, workflow_id, body):
         flows, _, _ = self.design_card(workflow_id, body)
@@ -317,7 +321,11 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
     def summary_design_approve(self, workflow_id, body):
         flows, row, name = self.design_card(workflow_id, body)
         entries = self.card_reads["entries"]
-        lines = [f"- {e.id}: {self.plain(e.title, 200)}" for e in entries]
+        lines = []
+        for e in entries:                  # the whole of each piece: it is what its child task will say and its agent will read
+            lines.append(f"- {e.id}: {self.plain(e.title, 200)}" + (f" (after {', '.join(e.depends_on)})" if e.depends_on else ""))
+            lines.append(unhidden(e.brief))
+            lines += [f"  * {unhidden(c)}" for c in e.criteria]
         kept = {e.id for e in entries}
         lines += [f"- {c['plan_id']} ({c['task_key']}): removed, its ticket is told" for c in flows.store.children_of(workflow_id)
                   if c["plan_id"] not in kept and not c["dropped_at"]]
@@ -356,6 +364,8 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
         cause = flows.child_blocked(row, flows.project_of(row), children, child)
         if cause:
             return 409, f"{child['task_key']} cannot run: {cause}"
+        if flows.store.active_run(row["project"], child["task_ref"]):
+            return 409, f"{child['task_key']} already has an active run"
         self.card_reads["child"] = child
         return None, None
 
