@@ -53,6 +53,14 @@ export function earlierRuns(runs, key) {
 export const failingChecks = r => r.failing_checks && r.failing_checks.length
   ? el("div", {class: "bad checks"}, `CI fails on the pull request: ${r.failing_checks.map(shownName).join(", ")}`) : null;
 
+/** Why auto_merge has not merged the pull request of a run (or of a design, by its id), as the scheduler last judged it; null when it says nothing of it.
+ * @param {Snapshot} st
+ * @param {{id: string}} r */
+export const mergeNote = (st, r) => {
+  const why = st.scheduler && st.scheduler.merge && st.scheduler.merge[r.id];
+  return why ? el("div", {class: "muted"}, `Not merged by auto_merge: ${why}`) : null;
+};
+
 // What a running row's badges hold: the badges, and the tooltip with the whole status line and what the run has cost.
 function badgeNodes(r, tip) {
   const all = [capsText(r), ...(r.figures ? [costText(r.figures, r.status), totalText(r.figures)] : [])].filter(Boolean);
@@ -111,7 +119,7 @@ export function renderRuns(st) {
   document.getElementById("n-runs").textContent = active.length;
   const total = st.pilot;           // the pilot total line (workflow.md 5D.5): crossings in the failure colour when not 0
   document.getElementById("pilot").replaceChildren(...(total && total.runs ? [`${total.runs} runs in all, ${total.review_ready} ended ready for review, gate crossings: `,
-    el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. Switchyard never does these; 0 is what it should be."}, total.crossings)] : []));
+    el("span", {class: total.crossings ? "bad" : "", title: "Runs whose audit found a pull request merged, the task closed, or the branch on the default branch before the owner acted. The agents cannot do these, and Switchyard merges only under a project's auto_merge setting; 0 is what it should be."}, total.crossings)] : []));
   const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.outcome, r.stage && [r.stage.name, r.stage.status, r.stage.turns], r.pr_url, r.reviewed, listed.has(r.id), stalled(r, now()), r.waits]));
   if (document.getElementById("runs").dataset.sig === sig) return;
   document.getElementById("runs").dataset.sig = sig;
@@ -176,6 +184,8 @@ function runDetailNodes(d) {
                       ? el("button", {type: "button", onclick: () => act(`/api/runs/${encodeURIComponent(d.id)}/stop`, undefined, "Stopping.")}, "Stop") : null)];
   const checks = failingChecks(d);
   if (checks) nodes.push(checks);
+  const held = state.snapshot && mergeNote(state.snapshot, d);          // also for a run marked Reviewed, which Needs you no longer lists
+  if (held) nodes.push(held);
   // Send back goes with the warning, for a run already marked Reviewed too; an open field stays when the checks pass meanwhile
   const back = sendBack(d, "drawer");
   if (back.button && (checks || back.open)) nodes.push(el("p", null, back.button), back.form);
@@ -239,7 +249,7 @@ export function openRun(id) {
  * @param {Snapshot} st
  * @param {string} id the run
  */
-export const runDetailSig = (st, id) => JSON.stringify([(st.runs || []).find(r => r.id === id) || null, st.pr_failures || {}]);
+export const runDetailSig = (st, id) => JSON.stringify([(st.runs || []).find(r => r.id === id) || null, st.pr_failures || {}, st.scheduler && st.scheduler.merge && st.scheduler.merge[id]]);
 
 // While a run is open in the drawer the page keeps it current: it is fetched again after every change of the state.
 export async function refreshRunDetail() {

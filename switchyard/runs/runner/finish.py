@@ -396,7 +396,9 @@ class Finishing(RunnerBase):
             lines.append("- Last verdict: " + "; ".join(f"{c} {s}" for c, s, _ in last.lines))
             deferred = self.open_items(pipeline, stages)
             lines.append("- Deferred or open: " + ("; ".join(deferred) if deferred else "none"))
-        lines += ["", "Switchyard pushed this branch and opened this pull request; the agents did not. Review and merge are yours."]
+        lines += ["", "Switchyard pushed this branch and opened this pull request; the agents did not. "
+                  + ("The project's auto_merge setting lets Switchyard merge it when its conditions hold." if project.auto_merge
+                     else "Review and merge are yours.")]
         return "\n".join(lines)
 
     def diff_warnings(self, run, project):

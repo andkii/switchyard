@@ -78,6 +78,7 @@ class Project:
     auto_done: bool = False                 # after a merge the task is moved to `state_done` without a click (docs/designs/automation.md)
     auto_approve: bool = False              # unstarted, trusted tasks with criteria are approved without a click (automation.md section 3)
     trust_tracker: bool = False             # the owner's statement that only people they trust write tasks there (automation.md section 3)
+    auto_merge: bool = False                # a reviewed, green pull request is merged without a click (automation.md section 4)
     default_kind: str = "deliver"           # pipeline for tasks the tracker does not tag with a kind
     worktree_dir: str = ".claude/worktrees"  # relative to repo
     branch: str = "agent/{key}-{run8}"       # must contain {run8}: every run, re-runs included, gets a new branch

@@ -116,6 +116,10 @@ elif sys.argv[1:3] == ["api", "user"]:
 elif sys.argv[1:3] == ["pr", "view"]:
     path = os.path.join(here, "view.json")
     print(open(path).read() if os.path.exists(path) else json.dumps({"headRefOid": "", "state": "OPEN", "comments": [], "reviews": []}))
+elif sys.argv[1:3] == ["pr", "merge"]:
+    path = os.path.join(here, "merge-error.txt")
+    if os.path.exists(path):
+        sys.stderr.write(open(path).read()); sys.exit(1)
 elif sys.argv[1:3] == ["pr", "comment"]:
     path = os.path.join(here, "comment-error.txt")
     if os.path.exists(path):

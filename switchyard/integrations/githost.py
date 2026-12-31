@@ -282,6 +282,21 @@ def hooks_path(repo):
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def configured_hooks_dir(repo):
+    """`core.hooksPath` with `~` expanded, or None when it is unset; a GitHostError when git cannot say (`hooks_path` answers None for that too)."""
+    proc = git(repo, "config", "--type=path", "--get", "core.hooksPath", check=False, names=True)
+    if proc.returncode == 1:
+        return None
+    if proc.returncode != 0:
+        raise GitHostError(f"git config: exit {proc.returncode}: {_said(proc.stderr, 200)}")
+    return proc.stdout.removesuffix("\n")
+
+
+def paths_between(repo, base, head):
+    """The files that differ between two commits, a renamed one under both names, each path as it is (`git`, `names`)."""
+    return [p for p in git(repo, "diff", "--name-only", "--no-renames", "-z", base, head, "--", names=True).stdout.split("\0") if p]
+
+
 def is_ancestor(repo, ancestor, descendant):
     proc = git(repo, "merge-base", "--is-ancestor", ancestor, descendant, check=False)
     if proc.returncode not in (0, 1):
@@ -436,6 +451,37 @@ def create_pr(repo, branch, base, title, body, command="gh", draft=False):
         raise GitHostError(f"gh pr create: exit {proc.returncode}: {_said(proc.stderr, 300)}")
     lines = proc.stdout.strip().splitlines()
     return lines[-1].strip() if lines else ""
+
+
+def start_merge(repo, number, head, subject, body, command="gh"):
+    """Start `gh pr merge --squash` of the pull request, which merges only while its head is `head`; never `--admin`. No closing keyword of
+    `subject` or `body` closes an issue (`not_closing`), and they are given, so that the commits' messages are not the squash commit's. The
+    process, for `finish_merge`: apart from it, so that a caller's lock is held only while the command starts."""
+    try:
+        return subprocess.Popen([command, "pr", "merge", str(int(number)), "--squash", "--match-head-commit", head,
+                                 "--subject", not_closing(subject), "--body", not_closing(body)],
+                                cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
+                                stdin=subprocess.DEVNULL)
+    except OSError as err:
+        raise GitHostError(f"gh pr merge: {err}") from None
+
+
+def finish_merge(proc, timeout: float = 120):
+    """Wait for `start_merge`'s command: a GitHostError when `gh` does not report that it took the merge. After one, GitHub may have merged
+    all the same. With a merge queue `gh` only queues it."""
+    with proc:
+        try:
+            _, said = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as err:
+            proc.kill()
+            raise GitHostError(f"gh pr merge: {err}") from None
+    if proc.returncode != 0:
+        raise GitHostError(f"gh pr merge: exit {proc.returncode}: {_said(said, 300)}")
+
+
+def messages_holding(repo, ref, text):
+    """The messages of the commits of `ref` that hold `text`, as one string."""
+    return git(repo, "log", "--fixed-strings", f"--grep={text}", "--format=%B", ref, "--", errors="replace").stdout
 
 
 BRANCH_PRS_LIMIT = 1000      # `--head` also matches forks' pull requests of the same branch name, so the list holds more than the run's own

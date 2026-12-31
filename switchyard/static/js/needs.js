@@ -4,7 +4,7 @@ import {el, empty, fold, lamp, link, row} from "./dom.js";
 import {errorLines} from "./events.js";
 import {act, notice} from "./notice.js";
 import {needsOwner, needsRuns} from "./runmodel.js";
-import {answerForm, earlierRuns, failingChecks, openRun, runLabel, runRow} from "./runs.js";
+import {answerForm, earlierRuns, failingChecks, mergeNote, openRun, runLabel, runRow} from "./runs.js";
 import {keepProposal, sendBack} from "./sendback.js";
 import {needsYou, notRunning, sessionRow, sessionsShown} from "./sessions.js";
 import {now, projectPrefix, show, state} from "./state.js";
@@ -20,7 +20,7 @@ export function renderNeeds(st) {
   const total = pending.length + runs.length + designs.length + finished.length + proposed.length + needs.length + st.events.count;     // errors belong to no project: the filter does not hide them
   document.getElementById("n-needs").textContent = total;
   const box = document.getElementById("needs");
-  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title, designFailing(st, w)]), finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks]), proposed, needs, stale.map(s => s.id), st.events.count, st.events.events.map(e => e.id)]);
+  const sig = JSON.stringify([pending.map(p => [p.id, p.summary]), runs, designs.map(w => [w.id, w.project, w.state, w.revisions, w.design_pr, w.key, w.title, designFailing(st, w)]), finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks]), st.scheduler && st.scheduler.merge, proposed, needs, stale.map(s => s.id), st.events.count, st.events.events.map(e => e.id)]);
   if (box.dataset.sig === sig) return;                 // nothing in it changed: leave it, so a click or a half-typed answer is not lost
   box.dataset.sig = sig;
   const typed = new Map([.../** @type {NodeListOf<HTMLTextAreaElement>} */ (box.querySelectorAll(".answer textarea"))].map(t => [t.dataset.run, {v: t.value, focus: document.activeElement === t,
@@ -29,11 +29,11 @@ export function renderNeeds(st) {
                                                                                                          from: f.selectionStart, to: f.selectionEnd}]));
   box.replaceChildren(
     ...pending.map(pendingCard),
-    ...runs.map(endedOrWaitingRow(newest)),
-    ...designs.map(w => el("div", null, workflowRow(w), failingChecks({failing_checks: designFailing(st, w)}))),
+    ...runs.map(endedOrWaitingRow(st, newest)),
+    ...designs.map(w => el("div", null, workflowRow(w), failingChecks({failing_checks: designFailing(st, w)}), mergeNote(st, w))),
     ...finished.map(r => {
       const back = sendBack(r);
-      return el("div", null, finishedRow(r, back.button), failingChecks(r), back.form, earlierRuns(newest.earlier(r), r.id));
+      return el("div", null, finishedRow(r, back.button), failingChecks(r), mergeNote(st, r), back.form, earlierRuns(newest.earlier(r), r.id));
     }),
     ...proposed.map(proposalCard),
     ...(needs.length ? needs.map(sessionRow) : total ? [] : [empty("Nothing is waiting for you.")]),
@@ -122,12 +122,12 @@ function workflowRow(w) {
 }
 
 // A run in Needs you that waits for an answer (the field is under its row) or ended badly (Reviewed, and Send back when it can be sent back).
-const endedOrWaitingRow = newest => r => {
+const endedOrWaitingRow = (st, newest) => r => {
   const back = sendBack(r);          // nothing for a run that has not ended: the server offers none
   const actions = r.status === "ended" ? el("span", {class: "pending-act"}, reviewedButton(r), back.button) : null;
   const main = runRow(r, undefined, actions);
   if (back.button) main.className += " acts";          // three buttons do not fit beside the title
-  return el("div", null, main, failingChecks(r), r.status === "waiting" ? answerForm(r) : null, back.form, earlierRuns(newest.earlier(r), r.id));
+  return el("div", null, main, failingChecks(r), mergeNote(st, r), r.status === "waiting" ? answerForm(r) : null, back.form, earlierRuns(newest.earlier(r), r.id));
 };
 
 function finishedRow(r, sendBackButton) {
