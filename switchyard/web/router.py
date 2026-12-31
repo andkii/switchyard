@@ -34,6 +34,7 @@ DESIGN = "starting, approving and stopping a design are for the page only"
 PENDING = "a pending action is confirmed on the page only"
 SEEN = "marking events seen is for the page only"
 TRY_NOW = "ending a wait for a usage limit is for the page only"
+GRANTS = "folder grants are for the page only"
 DESIGN_ACTIONS = "request_changes|approve|stop|retry|run_child|send_back|dismiss"
 
 ROUTES = [
@@ -57,7 +58,10 @@ ROUTES = [
     route("GET", "/api/setup", "show_setup", only=SETUP),
     route("GET", "/api/setup/checks", "show_checks", only=SETUP),
     route("GET", "/api/setup/selftest", "show_selftest", only=SETUP),
+    route("GET", "/api/grants", "show_grants", only=GRANTS),
 
+    route("POST", "/api/grants", "add_grant", only=GRANTS),
+    route("POST", "/api/grants/remove", "remove_grant", only=GRANTS),
     route("POST", "/api/settings", "save_settings", only=SETTINGS),
     route("POST", "/api/restart", "restart", only=SETTINGS),
     route("POST", "/api/credentials", "set_credential", only=SETTINGS),

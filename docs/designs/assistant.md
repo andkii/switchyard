@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4); the rest is not built.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with; nothing starts it yet. The rest is not built.
 
 ## 1. What the owner asked for
 
@@ -32,7 +32,11 @@ claude --bg --restricted --permission-mode manual
        --append-system-prompt <prompts/assistant.md> --name switchyard-assistant
 ```
 
-Its working directory is an empty directory of its own, `<state_dir>/assistant`, as the Ask box uses `<state_dir>/ask`. `--restricted` lets it read that directory and the granted folders only. The MCP server is `python -m switchyard --config <the server's config> mcp`, which reads the URL and token from the endpoint file, so no token is on a command line. A1 checks that Claude Code accepts this directory without a trust prompt and that the MCP server finds the running serve.
+Its working directory is an empty directory of its own, `<state_dir>/assistant`, as the Ask box uses `<state_dir>/ask`. `--restricted` lets it read that directory and the granted folders only. The MCP server is `python -m switchyard mcp --config <the server's config>` (the option after the subcommand: before it, the parser fails with "invalid choice"), which reads the URL and token from the endpoint file, so no token is on a command line. A1b checks that the MCP server finds the running serve.
+
+The MCP config and the settings are files, `<state_dir>/assistant-mcp.json` and `assistant-settings.json` (mode 0600), outside the working directory; `agents/assistant.py` `build` writes them and returns the argument list.
+
+**Trust.** Claude Code must trust the working directory too: an untrusted empty `<state_dir>/assistant` is refused with "Workspace not trusted. Run `claude` in ... once". The page says so (A1b); Switchyard never sets trust.
 
 Probed on Claude Code 2.1.358 on 2026-12-28, in background sessions:
 
@@ -45,9 +49,18 @@ Probed on Claude Code 2.1.358 on 2026-12-28, in background sessions:
 | `--add-dir` of a folder that Claude Code does not trust | the start is refused |
 | Switchyard's MCP tools in the first turn | not yet connected, so not called |
 
+Probed on Claude Code 2.1.358 on 2026-12-30:
+
+| Observation | Result |
+|---|---|
+| start in an empty, untrusted `<state_dir>/assistant` | refused: "Workspace not trusted. Run `claude` in ... once" |
+| Switchyard's MCP tools in later turns | connected (U1) |
+| after `claude respawn` | the same five tools plus the MCP ones; the deny rule holds; a write still waits at a permission prompt (U2) |
+| a `Read` deny rule of `--settings` | `Read` refused; `Grep` and `Glob` did not find the file |
+
 So both `--permission-mode manual` and `--tools` are required, and a test reads the argument list for them.
 
-**What a write prompt does not guarantee.** The prompt offers to allow edits for the rest of the session, and Switchyard cannot remove that choice from the terminal. If the owner takes it, later writes in the granted folders are not asked about. `claude --help` states that `--restricted` ignores user, project and local settings files, so an allow rule there does not apply; A1 checks it. The deny rules of `--settings` also cover writes to `.git/`, `.claude/`, `.githooks/` and `.github/workflows/` in every grant, which hold whatever the mode; A1 checks that too.
+**What a write prompt does not guarantee.** The prompt offers to allow edits for the rest of the session, and Switchyard cannot remove that choice from the terminal. If the owner takes it, later writes in the granted folders are not asked about. `claude --help` states that `--restricted` ignores user, project and local settings files, so an allow rule there does not apply; A1 checks it. The deny rules of `--settings` also cover writes to `.git/`, `.claude/`, `.githooks/` and `.github/workflows/` in every grant, at any depth, which hold whatever the mode; A1 checks that too. A grant that is itself inside one of these (a worktree under `.claude/worktrees/`) takes no write at all.
 
 ### 3.3 No shell, no web (section 7)
 
@@ -57,7 +70,7 @@ What this costs: it cannot run tests, `git` or `gh` itself. Code changes are tas
 
 ### 3.4 Folders
 
-The owner grants folders on the page (page only). Switchyard refuses the home directory itself, and a folder that is, contains, or lies inside one in `REFUSED_FOLDERS`. Claude Code must already trust the folder; if not, the page says to run `claude` there once. Switchyard never sets that trust. The deny rules of `--settings` keep `Read` from the files in `SECRET_FILES`. The documentation calls the effect of a `Read` rule on `Grep` and `Glob` best-effort (<https://code.claude.com/docs/en/permissions>), so A1 probes that neither returns a denied file's contents; if one does, that tool is dropped. A secret kept in a file with another name is readable: grant folders with that in mind.
+The owner grants folders on the page (page only): `GET` and `POST /api/grants` `{path}`, `POST /api/grants/remove` `{path}`. The grants are stored in `<state_dir>/grants.json` (mode 0600). Symbolic links and `..` are resolved first. Switchyard refuses a path that is not an existing directory, the home directory itself, and a folder that is, contains, or lies inside one in `REFUSED_FOLDERS`; `config_dir` is both the directory of the config's path and that of the file a link there points to, and `switchyard_install` is the `switchyard/` package directory. It also refuses a folder with `*`, `?`, `[`, `]`, `\` or an unprintable character in its path: the path goes into the deny rules, which are gitignore patterns, and the permission documentation gives no way to escape these there. When the session is started each grant is checked again; one that is gone, or now leads elsewhere, is left out and reported. Claude Code must already trust the folder; if not, the page says to run `claude` there once. Switchyard never sets that trust. The deny rules of `--settings` keep `Read` from the files in `SECRET_FILES`, at any depth, as `Read(//<folder>/**/<name>)`. The documentation calls the effect of a `Read` rule on `Grep` and `Glob` best-effort (<https://code.claude.com/docs/en/permissions>); probed on 2.1.358 (3.2), neither found a denied file, so both stay. A secret kept in a file with another name is readable: grant folders with that in mind.
 
 ```python
 @dataclass(frozen=True)
@@ -130,8 +143,8 @@ The computer running Switchyard must be on and awake. R1 also updates `switchyar
 
 | | Question | Settled by |
 |---|---|---|
-| U1 | Do the MCP tools connect for later turns of a background session? | slice A1, first step |
-| U2 | Do `--restricted`, `--tools` and `--append-system-prompt` survive `claude respawn` and a supervisor restart? The documentation does not say. | A1; if not, Switchyard never respawns it and starts a new one |
+| U1 | Do the MCP tools connect for later turns of a background session? | settled 2026-12-30: yes (3.2) |
+| U2 | Do `--restricted`, `--tools` and `--append-system-prompt` survive `claude respawn` and a supervisor restart? The documentation does not say. | respawn settled 2026-12-30: the tools, the deny rule and the permission prompt hold (3.2). `--append-system-prompt` and a supervisor restart were not probed: A1b; if they do not survive, Switchyard starts a new one |
 | U3 | What `Host` and `Origin` does Tailscale Serve send, and does it pass WebSockets? The documentation does not say. | R1, by trying it |
 | U4 | Can the terminal's permission prompt be answered on a phone? | R1, on a phone |
 | U5 | Do the terminal and the assistant work in setup mode, before any project exists? | A1 |
@@ -141,7 +154,8 @@ The computer running Switchyard must be on and awake. R1 also updates `switchyar
 | Slice | Content | Done when |
 |---|---|---|
 | R1 | Remote access (section 4) | the dashboard and a terminal work from a second device over the tailnet; a foreign `Host` is still refused |
-| A1 | Start, show and stop the assistant; folder grants; today's tools | it answers a question and edits a granted file after a prompt; a read outside the grants is refused |
+| A1a | Folder grants; the argument list, MCP config and deny rules; `prompts/assistant.md` (built, SWYD-112) | tests read the argument list and the rules; a model is refused the grant routes |
+| A1b | Start, show and stop the assistant; today's tools | it answers a question and edits a granted file after a prompt; a read outside the grants is refused |
 | A2 | `Proposal` in the route table; task, run and design actions | each has a test that a model gets a card and the page's request performs it |
 | A3 | Settings and project setup | on a new install it sets up a project, with cards only |
 | A4 | Tracker and pull request tools, merge | a merge is refused if the head moved after the proposal |
