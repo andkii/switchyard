@@ -409,7 +409,8 @@ class SendBackOnThePage(unittest.TestCase):
         out = self.run_panel("""
             globalThis.fetch = async () => ({ok: true, status: 200, json: async () => ({children_error: "tracker is down"})});
             renderNeeds({...st, runs: [], pending: [proposal]});
-            await press(box, "Confirm");
+            const confirm = all(box, "button").find(b => b.textContent === "Confirm");
+            await confirm.on.click({target: {parentNode: {querySelectorAll: () => []}}});
             for (let i = 0; i < 5; i++) await new Promise(done => setImmediate(done));
             console.log(JSON.stringify([noticeLine.textContent, noticeLine.className]));
         """)
