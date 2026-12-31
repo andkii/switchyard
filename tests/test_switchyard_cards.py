@@ -230,7 +230,7 @@ class DesignCards(design.DesignBase):
         status, done = self.confirm(card)
         self.assertEqual(status, 200, done)
         self.r.join(done["run_id"], 60)
-        self.assertNotEqual(self.state(wid)["state"], "failed")
+        self.assertIn(("designing", "retry"), [(t["to_state"], t["reason"]) for t in self.r.store.transitions_of(wid)])
 
     def test_running_a_piece_is_a_card_until_confirmed(self):
         wid, _ = self.approved()
