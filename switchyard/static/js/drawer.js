@@ -5,7 +5,7 @@ import {state} from "./state.js";
 let drawerLoad = null;             // reloads what the drawer shows
 
 // Shows the drawer with a title.
-export function showDrawer(title, reloadable) {
+function showDrawer(title, reloadable) {
   state.runDetail = null;
   state.flowOpen = null;
   state.drawerSeq++;
