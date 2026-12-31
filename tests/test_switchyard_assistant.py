@@ -304,6 +304,37 @@ class Routes(Fixture):
             json.dump(sessions, f)
         self.assertNotEqual(self.start()[1]["id"], own["id"])
 
+    def test_removing_a_grant_stops_the_assistants_that_read_it(self):
+        self.serve()
+        folder = os.path.join(self.dir, "shared")
+        os.makedirs(folder)
+        self.assertEqual(self.call("POST", "/api/grants", {"path": folder, "project": "ex"})[0], 200)
+        _, own = self.start()
+        _, general = self.start(None)
+        status, out = self.call("POST", "/api/grants/remove", {"path": os.path.realpath(folder), "project": "ex"})
+        self.assertEqual((status, sorted(out["stopped"])), (200, sorted([own["name"], general["name"]])))
+        self.assertEqual(sorted(c["args"][1] for c in self.calls("stop")), sorted([own["id"], general["id"]]))
+
+    def test_a_projects_assistant_is_told_its_project(self):
+        self.serve()
+        self.start()
+        args = self.calls("--bg")[0]["args"]
+        self.assertIn("You manage one project: 'ex'", args[args.index("--append-system-prompt") + 1])
+
+    def test_the_config_folder_of_claude_reaches_the_session(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/elsewhere"}):
+            self.serve()
+            self.start()
+        self.assertIn("CLAUDE_CONFIG_DIR", self.calls("--bg")[0]["env"])
+
+    def test_a_failure_that_names_trust_in_a_path_is_not_a_trust_refusal(self):
+        self.serve()
+        with open(os.path.join(self.fake, "refuse"), "w") as f:
+            f.write("cannot open /work/trust-service: boom")
+        status, out = self.start()
+        self.assertEqual(status, 502)
+        self.assertNotIn("does not trust", out["error"])
+
     def test_a_session_whose_process_is_gone_is_replaced(self):
         self.serve()
         _, own = self.start()

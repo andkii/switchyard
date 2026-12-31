@@ -19,14 +19,23 @@ class AssistantRoutes(RouteBase):
                      {"where": "assistant", "what": what, "error_type": type(err).__name__, "error": str(err)})
         return self.send_json(code, {"error": str(err)})
 
+    def claude_command(self, what):
+        """The configured `claude`, or None with the 404 sent."""
+        agents = self.server.collector.config.agents
+        if "claude" in agents:
+            return agents["claude"].command
+        self.log_message("%s: no claude agent is configured", what)
+        self.send_json(404, {"error": "no claude agent in the config"})
+        return None
+
     def show_assistants(self):
         """GET /api/assistants."""
         config = self.server.collector.config
-        if "claude" not in config.agents:
-            self.log_message("assistants not listed: no claude agent is configured")
-            return self.send_json(404, {"error": "no claude agent in the config"})
+        command = self.claude_command("assistants not listed")
+        if command is None:
+            return
         try:
-            found = assistant.listing(config.server.state_dir, config.agents["claude"].command)
+            found = assistant.listing(config.server.state_dir, command)
         except claude.ClaudeError as err:
             return self.assistant_failure("list the assistants", err, 502)
         except FAILURES as err:
@@ -43,8 +52,9 @@ class AssistantRoutes(RouteBase):
 
         if config_path is None:
             return refused(404, "the server was not started from a config file")
-        if "claude" not in config.agents:
-            return refused(404, "no claude agent in the config")
+        command = self.claude_command("assistant not started")
+        if command is None:
+            return
         if self.server.restarting:
             return refused(409, "the server is restarting to apply settings")
         body, problem = self.read_json_body()
@@ -66,7 +76,7 @@ class AssistantRoutes(RouteBase):
             return why
 
         try:
-            started, launch = assistant.start(config.agents["claude"].command, config.server.state_dir, config_path,
+            started, launch = assistant.start(command, config.server.state_dir, config_path,
                                               config.assistant_model, project=project.id if project else None,
                                               repo=project.repo if project else None, refusal=usage)
         except assistant.Refused as err:
@@ -87,11 +97,11 @@ class AssistantRoutes(RouteBase):
     def stop_assistant(self, session_id):
         """POST /api/assistants/<id>/stop: `claude stop <id>` for a session Switchyard started as an assistant, and no other."""
         config = self.server.collector.config
-        if "claude" not in config.agents:
-            self.log_message("assistant not stopped: no claude agent is configured")
-            return self.send_json(404, {"error": "no claude agent in the config"})
+        command = self.claude_command("assistant not stopped")
+        if command is None:
+            return
         try:
-            stopped = assistant.stop(config.agents["claude"].command, config.server.state_dir, session_id)
+            stopped = assistant.stop(command, config.server.state_dir, session_id)
         except claude.ClaudeError as err:
             return self.assistant_failure("stop", err, 502)
         except FAILURES as err:

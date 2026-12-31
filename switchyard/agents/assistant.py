@@ -136,6 +136,8 @@ def build(claude_command, state_dir, config_path, model, project=None, repo=None
         os.makedirs(cwd, mode=0o700, exist_ok=True)
     with open(PROMPT_FILE, encoding="utf-8") as f:
         system_prompt = f.read()
+    if project is not None:
+        system_prompt += f"\nYou manage one project: {project!r}, its id in Switchyard. Act on no other project unless the owner names it.\n"
     name = session_name(project)
     folders = tuple(f for f in folders if f != cwd)        # the working directory is read without being added
     argv = [claude_command, "--bg", "--restricted", "--permission-mode", "manual", "--tools", TOOLS,
@@ -257,7 +259,7 @@ def run(launch):
         raise StartError(f"cannot start claude: {type(err).__name__}: {err.strerror}") from None
     output = claude.strip_terminal(f"{proc.stdout}\n{proc.stderr}").strip()[-1000:]
     if proc.returncode != 0:
-        if "trust" in output.lower():
+        if "not trusted" in output.lower():          # a path that names "trust" is no refusal
             raise StartError(trust_message(output, [launch.cwd, *launch.folders]))
         raise StartError(f"claude exited {proc.returncode}: {output}")
     return output
@@ -313,6 +315,16 @@ def abandon_unanswered(claude_command, launch, before):
         return str(err)
     assert session.id is not None
     return abandon(claude_command, session.id, launch.name)
+
+
+def stop_reading(claude_command, state_dir, project):
+    """Stop the assistants that read the grants of `project` (its own, and the general one, which reads every grant), after one
+    of them was removed. Returns their names."""
+    stopped = []
+    for assistant in read(state_dir):
+        if assistant.project in (project, None) and stop(claude_command, state_dir, assistant.id):
+            stopped.append(assistant.name)
+    return stopped
 
 
 def stop(claude_command, state_dir, session):

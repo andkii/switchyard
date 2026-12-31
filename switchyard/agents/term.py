@@ -124,6 +124,8 @@ def close_frame(code, reason=""):
 
 def pty_env():
     env = {k: os.environ[k] for k in ENV_KEYS if k in os.environ}
+    if os.environ.get("CLAUDE_CONFIG_DIR"):       # the sessions live there, and `claude agents` and `stop` inherit it
+        env["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
     env["TERM"] = "xterm-256color"
     return env
 

@@ -4,7 +4,8 @@ A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (reque
 """
 from dataclasses import asdict
 
-from ...agents import grants
+from ...agents import assistant, grants
+from ...agents.drivers import claude
 from ...core import credentials
 from .base import RouteBase
 
@@ -71,4 +72,19 @@ class GrantRoutes(RouteBase):
         if not removed:
             return self.send_json(404, {"error": "no grant of this folder to this project"})
         self.log_message("folder grant removed: %s, project %s", folder, project)
-        return self.send_json(200, {"removed": folder})
+        return self.send_json(200, dict(self.stop_readers(project), removed=folder))
+
+    def stop_readers(self, project):
+        """A running assistant keeps the folders it started with, so those that read a removed grant are stopped."""
+        config = self.server.collector.config
+        if "claude" not in config.agents:
+            return {}
+        try:
+            stopped = assistant.stop_reading(config.agents["claude"].command, config.server.state_dir, project)
+        except (claude.ClaudeError, assistant.AssistantFileError, credentials.CredentialsError, OSError) as err:
+            self.failure("background_error", {"where": "assistant", "what": "stop after a grant was removed",
+                                              "error_type": type(err).__name__, "error": str(err)})
+            return {"warning": f"a running assistant may still read the folder; stop it by hand ({err})"}
+        for name in stopped:
+            self.log_message("assistant %s stopped: a folder grant was removed", name)
+        return {"stopped": stopped} if stopped else {}

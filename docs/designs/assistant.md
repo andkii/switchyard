@@ -250,3 +250,4 @@ Without the permission the same tool makes a card. An action goes without a card
 |---|---|---|
 | U6 | Does a `--restricted` session load the repository's `CLAUDE.md`? | A1b, by trying it |
 
+Removing a grant stops the assistants that read it (that project's and the general one), since a running session keeps the folders it started with; a new grant is read from the next start.
