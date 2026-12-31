@@ -126,6 +126,21 @@ class Merge(unittest.TestCase):
         self.assertEqual(found, {"usage.max_age_s": False, "projects.a.tracker_project": False, "projects.a.default_kind": False,
                                  "projects.a.repo": True, "agents.claude.command": True, "ask.seconds": False, "laws.repo": True})
 
+    def test_the_tracker_project_is_guarded_while_trust_tracker_is_on(self):
+        def guarded(before, over):
+            old = self.merged({"projects": [{"id": "a", "trust_tracker": before}]})
+            new = settings.merge(old, {"projects": [{"id": "a"} | over]})
+            return {".".join(c["path"]): c["guarded"] for c in settings.changes(old, new)}
+        moved = {"tracker_project": "Z"}
+        self.assertEqual(guarded(True, moved), {"projects.a.tracker_project": True})
+        self.assertEqual(guarded(False, moved), {"projects.a.tracker_project": False})
+        self.assertEqual(guarded(False, moved | {"trust_tracker": True}), {"projects.a.tracker_project": True, "projects.a.trust_tracker": True})
+        self.assertEqual(guarded(True, moved | {"trust_tracker": False}), {"projects.a.tracker_project": False, "projects.a.trust_tracker": True})
+        # one project's statement says nothing of another's
+        old = self.merged({"projects": [{"id": "a", "trust_tracker": True}]})
+        new = settings.merge(old, {"projects": [{"id": "b", "tracker_project": "Y"}]})
+        self.assertEqual([c["guarded"] for c in settings.changes(old, new)], [False])
+
     def test_removing_a_project_or_a_stage_is_guarded_and_the_digest_follows_the_values(self):
         new = self.merged({"projects": [{"id": "b", "_remove": True}], "pipelines": {"deliver": {"stages": [{"name": "review", "_remove": True}]}}})
         guarded = [c for c in settings.changes(self.FILE, new) if c["guarded"]]
