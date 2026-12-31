@@ -154,13 +154,16 @@ extra_allow = { write = [], read = [] }   # project tools added to the agent's r
 # A write stage may set continues = "<earlier write stage>" to resume that stage's session (section 7.2).
 [pipelines.deliver]
 output = "pr"                     # must contain a write stage; Switchyard pushes and opens the PR
-run_caps = { turns = 215, seconds = 9900 }
+run_caps = { turns = 305, seconds = 13500 }
 stages = [
   { name = "author",         role = "write", agent = "author", prompt = "prompts/author.md",   caps = { turns = 50, seconds = 2700 }, asks = true, work = "implement" },
   { name = "defect_review",  role = "read",  agent = "claude", prompt = "prompts/review.md",   caps = { turns = 25, seconds = 900 }, work = "review" },
   { name = "criteria_check", role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, work = "check" },
   { name = "fix",            role = "write", agent = "author", prompt = "prompts/fix.md",      caps = { turns = 40, seconds = 1800 }, when = "on_findings", asks = true, work = "fix" },
   { name = "final_check",    role = "read",  agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, when = "after_fix", work = "check" },
+  { name = "second_review",  role = "read",  agent = "claude", prompt = "prompts/review.md",   caps = { turns = 25, seconds = 900 }, work = "review" },
+  { name = "second_fix",     role = "write", agent = "author", prompt = "prompts/fix.md",      caps = { turns = 40, seconds = 1800 }, when = "on_findings", since = "final_check", asks = true, work = "fix" },
+  { name = "second_final_check", role = "read", agent = "claude", prompt = "prompts/criteria.md", caps = { turns = 25, seconds = 900 }, when = "after_fix", since = "second_fix", work = "check" },
 ]
 
 [pipelines.investigate]
@@ -203,6 +206,7 @@ class StageSpec:
     model: str | None = None       # Claude --model, Codex -m (P4); None = the CLI's default
     effort: str | None = None      # Claude --effort; Codex: P4; None = the CLI's default
     continues: str | None = None   # write stages only: an earlier write stage of the same agent, whose session is resumed (section 7.2)
+    since: str | None = None       # not with when = "always": an earlier stage; `when` and {findings} are judged on it and the later stages (section 6.5)
 
 @dataclass(frozen=True)
 class Pipeline:                    # one per task kind, from [pipelines.<kind>]
@@ -365,7 +369,9 @@ Event kinds (the registry, `store.EVENT_KINDS`, is the full list; section 16): `
 
 Stage: `queued -> running -> succeeded | needs_input | capped | failed | stopped`. Mapping from the CLI: exit 0 with a `result` line and no questions -> `succeeded`; a stage with `asks = true` wrote questions in its final message (a fixed heading its prompt requires) -> `needs_input`; a stage with `asks = false` that writes that heading -> `failed`; `max_turns` error or the wall-clock kill -> `capped`; `rate_limited` with a reset time -> cut off: the row ends `failed` saying so and the session is continued after the reset (the plan limit was hit while the stage ran; before a stage starts the usage gate makes it wait instead, section 7.2; `docs/designs/usage-limit.md` U1 to U3); `rate_limited` with no reset time, or the fifth cut-off of one stage -> `capped` (U5); owner stop -> `stopped`; anything else -> `failed`. Empty review output from a non-empty diff -> `failed`.
 
-Verdicts: read-stage prompts require the laws' fixed output, one line `<criterion id>: PASS|FAIL|UNVERIFIABLE <evidence>` per criterion, then finding lines under the heading `## Findings`. A stage's output has *findings* when it has a `FAIL` line or at least one line under `## Findings`. `when = "on_findings"` holds when any earlier stage of the run has findings; `when = "after_fix"` holds when a `fix` stage of the run succeeded. The *last verdict* is the output of the last read stage that has at least one criterion line.
+Verdicts: read-stage prompts require the laws' fixed output, one line `<criterion id>: PASS|FAIL|UNVERIFIABLE <evidence>` per criterion, then finding lines under the heading `## Findings`. A stage's output has *findings* when it has a `FAIL` line or at least one line under `## Findings`. `when = "on_findings"` holds when any earlier stage of the run has findings; `when = "after_fix"` holds when a `fix` stage of the run succeeded. A stage with `since = "<earlier stage>"` (SWYD-121) judges only the rows of that stage and of the stages after it in the pipeline: `on_findings` looks at their findings, its `{findings}` lists only theirs (and the failing tests), and `after_fix` holds when a write stage among them whose `when` is `on_findings` succeeded. In a pipeline that has no stage of that name (a sent-back run whose author stage is gone) it judges the whole run. A pipeline with no `since` behaves as before.
+
+The standard `deliver` pipeline has two review rounds and no loop: each stage runs at most once (an answer or a continuation is the same stage going on). The second round is `second_review` (always; the prompt and input of `defect_review`, in a new session, so it is not given the first review's findings, the author's plan or a session), `second_fix` (`since = "final_check"`: the second review's findings and any that `final_check` left open) and `second_final_check`. What the last check still finds is in the summary's open items and, when it is a `FAIL`, makes the run `checks_failed`; nothing fixes it again. The *last verdict* is the output of the last read stage that has at least one criterion line.
 
 A run whose last stage is `needs_input` is waiting: it has no outcome, keeps its claim and holds no stage slot. Run outcome when the run ends, in precedence order (adapted from the earlier design): `stopped` > `failed` > `capped` > `checks_failed` (the last verdict has a `FAIL` or no `PASS`) > `review_ready` (the last verdict has no `FAIL` and at least one `PASS`).
 
@@ -664,7 +670,8 @@ These are initial values, not measurements. The pilot measures of P3 (turns and 
 | author stage | 50 turns, 45 min | SWE-Bench Pro (Deng et al., arXiv:2509.16941 v2) evaluated agents in a unified SWE-Agent scaffold capped at 50 turns (read 2026-11-05); the time is the author's estimate |
 | review and check stages | 25 turns, 15 min each | half the author cap: they read a diff and write a verdict, they do not build |
 | fix stage | 40 turns, 30 min | addresses listed findings only |
-| run, deliver | 215 turns, 2 h 45 min | the stage caps (165 turns, 2 h) plus one answer stage of author size (50 turns, 45 min); stage time only, waits excluded |
+| second review round (SWYD-121) | as the review, fix and check stages: 25, 40, 25 turns; 15, 30, 15 min | the same work a second time, on the same prompts. The one stage figure on record, a mean of 18.7 turns for `defect_review` (`docs/measurements/review-recall.md`), is under its 25 |
+| run, deliver | 305 turns, 3 h 45 min | the eight stage caps (255 turns, 3 h) plus one answer stage of author size (50 turns, 45 min); stage time only, waits excluded. So the run cap does not end a run whose stages each keep their cap and that asks at most once (the run of SWYD-42 ended on the run's turn cap, `usage-limit.md` section 1). No record here shows how many turns or seconds `fix` uses, so its cap is unchanged |
 | run, investigate | 125 turns, 1 h 45 min | its two stages (75 turns, 1 h) plus one answer stage of author size |
 | `max_diff_bytes` | 200,000 | the author's estimate of a reviewable diff inline in a prompt; larger diffs fail the review stage and need a smaller task |
 | `max_parallel` | 2 (Claude 2) | one owner reviews the PRs; human review of agent code got slower (+3.5x latency) with fewer inline comments (-22%) as workload grew (Yu et al., arXiv:2606.22721, abstract). Raise only with P3 review-time data |

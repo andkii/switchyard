@@ -125,6 +125,7 @@ class StageSpec:
     effort: str | None = None
     work: str | None = None        # the kind of work, one of schema.WORK_KINDS: takes model and effort from [work.<kind>] (workflow.md 5E)
     continues: str | None = None   # an earlier write stage of this pipeline, of the same agent: its session is resumed (author-loop.md L4, L8)
+    since: str | None = None       # an earlier stage: `when` and `{findings}` are judged on it and the stages after it only; None: on the whole run
 
 
 @dataclass(frozen=True)

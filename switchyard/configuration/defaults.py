@@ -18,7 +18,7 @@ ROLES = {
 PIPELINES = {
     "deliver": {
         "output": "pr",
-        "run_caps": {"turns": 215, "seconds": 9900},
+        "run_caps": {"turns": 305, "seconds": 13500},      # every stage at its cap, and one answer stage of author size (switchyard.md 14.2)
         "stages": [
             {"name": "author", "role": "write", "agent": "author", "prompt": "prompts/author.md",
              "caps": {"turns": 50, "seconds": 2700}, "asks": True, "work": "implement"},
@@ -30,6 +30,14 @@ PIPELINES = {
              "caps": {"turns": 40, "seconds": 1800}, "when": "on_findings", "asks": True, "work": "fix"},
             {"name": "final_check", "role": "read", "agent": "claude", "prompt": "prompts/criteria.md",
              "caps": {"turns": 25, "seconds": 900}, "when": "after_fix", "work": "check"},
+            # A second cold review of the fixed diff, its findings fixed and checked once (docs/designs/automation.md section 7). `second_fix`
+            # is judged from `final_check` on, so a finding that check left open is fixed with the second review's, and the first review's are not.
+            {"name": "second_review", "role": "read", "agent": "claude", "prompt": "prompts/review.md",
+             "caps": {"turns": 25, "seconds": 900}, "work": "review"},
+            {"name": "second_fix", "role": "write", "agent": "author", "prompt": "prompts/fix.md",
+             "caps": {"turns": 40, "seconds": 1800}, "when": "on_findings", "since": "final_check", "asks": True, "work": "fix"},
+            {"name": "second_final_check", "role": "read", "agent": "claude", "prompt": "prompts/criteria.md",
+             "caps": {"turns": 25, "seconds": 900}, "when": "after_fix", "since": "second_fix", "work": "check"},
         ],
     },
     "investigate": {

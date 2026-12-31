@@ -319,13 +319,23 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         """`when` of S§6.5, judged on the stages already in the store, and for `on_findings` on the test run too: a red run is a finding."""
         if spec.when == "always":
             return True
-        rows = [(r, self.spec_of(pipeline, r)) for r in self.store.stages(run_id)]
+        rows = self.judged_rows(pipeline, spec, run_id)
         if spec.when == "on_findings":
             return (any(verdict.parse(r["output"] or "").has_findings for r, sp in rows if sp.role == "read" and r["status"] == "succeeded")
                     or self.tests_failing(run_id, project, pipeline) is not None)
         if spec.when == "after_fix":
+            if spec.since:
+                return any(sp.role == "write" and sp.when == "on_findings" and r["status"] == "succeeded" for r, sp in rows)
             return any(sp.name == "fix" and r["status"] == "succeeded" for r, sp in rows)
         return False
+
+    def judged_rows(self, pipeline, spec, run_id):
+        """[(row, its stage spec)] that `spec` is judged on: the run's rows of stage `since` and of those after it in the pipeline, and all of them
+        with no `since`, or when the pipeline has no stage of that name (a sent-back run's, whose author stage is gone)."""
+        names = [s.name for s in pipeline.stages]
+        first = names.index(spec.since) if spec.since in names else 0
+        rows = [(r, self.spec_of(pipeline, r)) for r in self.store.stages(run_id)]
+        return [(r, sp) for r, sp in rows if names.index(sp.name) >= first]
 
     def run_caps_left(self, run_id, pipeline):
         stages = self.store.stages(run_id)
@@ -385,7 +395,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if failed:
                 how = "exited " + str(failed["exit_code"]) if failed["status"] == "failed" else "was killed at the time limit"
                 found.append(f"tests: {did_not_pass(failed) or f'`{shlex.join(project.tests.command)}` {how}'}: see the test output")
-            for r, sp in rows:
+            for r, sp in self.judged_rows(pipeline, spec, run["id"]):
                 if sp.role == "read" and r["status"] == "succeeded":
                     v = verdict.parse(r["output"] or "")
                     found += [f"{cid}: FAIL {ev}" for cid, _, ev in v.with_status("FAIL")] + list(v.findings)

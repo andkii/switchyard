@@ -87,6 +87,19 @@ class PipelinesWorkRubricsWorkflows(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, "must name an earlier stage"):          # itself
             pipeline(a, self.stage("b", continues="b"))
 
+    def test_a_stage_is_judged_from_an_earlier_stage_and_only_when_it_has_a_condition(self):
+        a, read = self.stage("a"), self.stage("r", "read")
+        self.assertEqual(self.pipeline(stages=[a, read, self.stage("b", when="on_findings", since="r")]).stages[2].since, "r")
+        cases = {
+            "only a stage that runs on findings or after a fix takes it": (a, self.stage("b", since="a")),
+            "must name an earlier stage": (self.stage("b", when="on_findings", since="a"), a),
+        }
+        for message, stages in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]: stages 'b'\.since 'a': " + message + "$"):
+                self.pipeline(stages=list(stages))
+        with self.assertRaisesRegex(config.ConfigError, "must name an earlier stage"):          # no such stage
+            self.pipeline(stages=[a, self.stage("b", when="after_fix", since="nope")])
+
     def test_a_stage_with_an_unknown_role_is_refused_with_its_path(self):
         with self.assertRaisesRegex(config.ConfigError, r"^\[pipelines\.x\]\.stages\[0\]\.role: Input should be 'write' or 'read'$"):
             self.pipeline(stages=[self.stage("a", "root")])
@@ -129,7 +142,7 @@ class Kinds(unittest.TestCase):
     EXPECTED = {("projects", "id"): ("identity", True), ("projects", "tracker"): ("refers_to", "trackers"), ("projects", "author"): ("refers_to", "agents"),
                 ("projects", "default_kind"): ("refers_to", "pipelines"),
                 ("pipelines", "output"): ("identity", True), ("pipelines", "stages", "name"): ("identity", True), ("pipelines", "stages", "agent"): ("refers_to", "agents"),
-                ("pipelines", "stages", "continues"): ("refers_to", "stages"),
+                ("pipelines", "stages", "continues"): ("refers_to", "stages"), ("pipelines", "stages", "since"): ("refers_to", "stages"),
                 ("pipelines", "proposals_from"): ("refers_to", "stages"), ("rubrics", "dimensions", "id"): ("identity", True),
                 ("workflows", "phases", "name"): ("identity", True), ("workflows", "phases", "pipeline"): ("refers_to", "pipelines"), ("workflows", "phases", "rubric"): ("refers_to", "rubrics")}
 
