@@ -1,7 +1,8 @@
 """The folders the owner grants to the assistant: what may be granted, and `state_dir/grants.json` (assistant.md 3.4)."""
+import contextlib
+import fcntl
 import json
 import os
-import threading
 import time
 from dataclasses import asdict, dataclass
 
@@ -9,12 +10,12 @@ from ..core import credentials
 from ..core.paths import PACKAGE_DIR
 
 FILE = "grants.json"
+LOCK_FILE = FILE + ".lock"
 # Refused besides the state directory, the config's directory and Switchyard's own install, which are known only at run time.
 REFUSED_HOME_FOLDERS = ("~/.claude", "~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh")
 # A grant's path is put into gitignore-style permission rules, and the permission docs give no way to escape these there: a
 # deny rule of such a path could match nothing.
 PATTERN_CHARS = "*?[]\\"
-LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,7 @@ def read(state_dir):
             data = json.load(f)
         if not isinstance(data, list):
             raise ValueError("not a list")
-        grants =[Grant(path=entry["path"], granted_at=float(entry["granted_at"])) for entry in data]
+        grants = [Grant(path=entry["path"], granted_at=float(entry["granted_at"])) for entry in data]
         if not all(isinstance(g.path, str) and os.path.isabs(g.path) for g in grants):
             raise ValueError("a path that is not absolute")
     except FileNotFoundError:
@@ -90,10 +91,22 @@ def write(state_dir, grants):
     credentials.write_private(state_dir, FILE, [asdict(g) for g in grants])
 
 
+@contextlib.contextmanager
+def locked(state_dir):
+    """Held for a read-modify-write of the grants and while the session's files are written: `write_private` removes another
+    writer's temporary file. Each holder opens the file itself, so this excludes other threads as well as a second `serve`
+    (flock(2))."""
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    with open(os.path.join(state_dir, LOCK_FILE), "a") as lock:
+        os.chmod(lock.fileno(), 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def add(state_dir, config_path, text):
     """Grant the folder `text` names and return its Grant; a folder already granted keeps its time."""
     folder = resolve(text, state_dir, config_path)
-    with LOCK:
+    with locked(state_dir):
         grants = read(state_dir)
         for grant in grants:
             if grant.path == folder:
@@ -105,7 +118,7 @@ def add(state_dir, config_path, text):
 
 def remove(state_dir, folder):
     """Remove the grant of exactly this stored path (the folder may be gone from disk). False when there is none."""
-    with LOCK:
+    with locked(state_dir):
         grants = read(state_dir)
         kept = [g for g in grants if g.path != folder]
         if len(kept) == len(grants):

@@ -1,10 +1,13 @@
 """The assistant's folder grants (switchyard/agents/grants.py and web/routes/grants.py, assistant.md 3.4).
 Run: python3 -m unittest discover -s tests -v
 """
+import fcntl
 import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -12,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.agents import grants  # noqa: E402
+from switchyard.core import credentials  # noqa: E402
 from switchyard.core.paths import PACKAGE_DIR  # noqa: E402
 from test_switchyard_settings import Fixture  # noqa: E402
 
@@ -66,6 +70,47 @@ class Storage(Folders):
                     self.add(self.project)
                 with open(grants.path(self.state_dir)) as f:
                     self.assertEqual(f.read(), text)
+
+
+class Concurrency(Folders):
+    def at_once(self, change, folders):
+        """`change(folder)` for every folder in its own thread, with time between each read of the file and its write."""
+        real = grants.read
+
+        def slow(state_dir):
+            found = real(state_dir)
+            time.sleep(0.05)
+            return found
+
+        with mock.patch.object(grants, "read", slow):
+            threads = [threading.Thread(target=change, args=(folder,)) for folder in folders]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+
+    def test_no_add_or_remove_is_lost(self):
+        folders = [self.make(f"home/work/p{i}") for i in range(4)]
+        self.at_once(self.add, folders)
+        self.assertEqual(sorted(g.path for g in grants.read(self.state_dir)), folders)
+        self.at_once(lambda folder: grants.remove(self.state_dir, folder), folders)
+        self.assertEqual(grants.read(self.state_dir), [])
+
+    def test_a_change_waits_for_the_lock_a_second_process_would_hold(self):
+        self.add(self.project)
+        other_folder = self.make("home/work/other")
+        for change in (lambda: self.add(other_folder), lambda: grants.remove(self.state_dir, self.project)):
+            before = grants.read(self.state_dir)
+            with open(os.path.join(self.state_dir, grants.LOCK_FILE), "a") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                thread = threading.Thread(target=change, daemon=True)
+                thread.start()
+                thread.join(0.3)
+                self.assertTrue(thread.is_alive())
+                self.assertEqual(grants.read(self.state_dir), before)
+                fcntl.flock(other, fcntl.LOCK_UN)
+            thread.join(10)
+            self.assertNotEqual(grants.read(self.state_dir), before)
 
 
 class Refusals(Folders):
@@ -151,6 +196,28 @@ class Routes(Fixture):
         for path in ("/api/grants", "/api/grants/remove"):
             for body in ({}, {"path": 1}, []):
                 self.assertEqual(self.call("POST", path, body)[0], 400)
+
+    def test_a_damaged_file_answers_500_on_every_route(self):
+        self.serve()
+        folder = self.folder()
+        with open(grants.path(self.state_dir), "w") as f:
+            f.write("not json")
+        for method, path, body in (("GET", "/api/grants", None), ("POST", "/api/grants", {"path": folder}),
+                                   ("POST", "/api/grants/remove", {"path": folder})):
+            with self.subTest(route=f"{method} {path}"):
+                status, out = self.call(method, path, body)
+                self.assertEqual(status, 500)
+                self.assertIn("cannot read", out["error"])
+
+    def test_a_failed_write_answers_500_and_changes_nothing(self):
+        self.serve()
+        kept, new = self.folder(), self.folder()
+        self.assertEqual(self.call("POST", "/api/grants", {"path": kept})[0], 200)
+        before = grants.read(self.state_dir)
+        with mock.patch.object(credentials, "write_private", side_effect=OSError("disk full")):
+            for path, folder in (("/api/grants", new), ("/api/grants/remove", kept)):
+                self.assertEqual(self.call("POST", path, {"path": folder}), (500, {"error": "disk full"}))
+        self.assertEqual(grants.read(self.state_dir), before)
 
     def test_a_model_and_a_foreign_request_are_refused(self):
         self.serve()
