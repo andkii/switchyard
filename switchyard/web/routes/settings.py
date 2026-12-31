@@ -125,8 +125,7 @@ class SettingsRoutes(RouteBase):
             except (credentials.CredentialsError, OSError) as err:
                 self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
-            logs.forget_secrets()
-            applied = server.apply_live(plan["new_merged"], plan["config"], self.connection)        # under the lock: the last save written is the one in use
+            applied = server.apply_live(plan["new_merged"], plan["config"], self.connection, plan["live"])        # under the lock: the last save written is the one in use
         paths = [".".join(c["path"]) for c in plan["changes"]]
         paths += [p for p in applied if p not in paths]        # an edit of the file that this save applied is a change too
         self.log_message("settings saved: %s", ", ".join(paths) or "no change")
@@ -150,7 +149,8 @@ class SettingsRoutes(RouteBase):
             if when not in (None, "idle", "cancel"):
                 return self.send_json(400, {"error": 'body must be empty, or {when: "idle" or "cancel"}'})
             if when == "cancel" or (when == "idle" and server.restart_blocker() == server.busy_reason()):
-                server.restart_when_idle(when == "idle")
+                if not server.restart_when_idle(when == "idle"):
+                    return self.send_json(409, {"error": "the restart is already under way: it can no longer be cancelled"})
                 self.log_message("restart once no run is active: %s", "asked for" if when == "idle" else "cancelled")
                 return self.send_json(200, {"waiting": server.restart_waiting})
             # nothing is active (or something else holds it): as a restart asked for now

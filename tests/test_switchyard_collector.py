@@ -2,6 +2,7 @@
 Run: python3 -m unittest discover -s tests -v
 """
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -568,6 +569,47 @@ class Threads(unittest.TestCase):
             self.assertTrue(fast_done.wait(2))         # not held up by the slow source
             names = {t.name for t in threading.enumerate()}
             self.assertTrue({"collector-tasks", "collector-hand_sessions"} <= names)
+
+
+class Reconfigure(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_what_was_read_for_a_project_that_moved_is_dropped(self):
+        one, two = project("one", "/w/one"), project("two", "/w/two")
+        cfg = dataclasses.replace(make_config(self.tmp.name, ["true"]), projects=(one, two))
+        c = collector.Collector(cfg, sources={})
+        c.values = {"tasks": {"one": {"tasks": []}, "two": {"tasks": []}}, "prs": {"one": [], "two": []}}
+        c.good_prs = {"one": [], "two": []}
+        c.reconfigure(dataclasses.replace(cfg, projects=(dataclasses.replace(one, tracker_project="Q"), two)))
+        self.assertEqual((list(c.values["tasks"]), list(c.values["prs"]), list(c.good_prs)), (["two"], ["two"], ["two"]))
+
+    def test_a_read_that_began_before_a_save_is_not_kept(self):
+        cfg = make_config(self.tmp.name, ["true"])
+
+        def saved_meanwhile():
+            c.reconfigure(cfg)
+            return {"ex": ["of the old config"]}
+        c = collector.Collector(cfg, sources={"tasks": saved_meanwhile})
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.run_source("tasks")
+        self.assertNotIn("tasks", c.values)
+
+    def test_the_sources_are_made_again_for_the_snapshot_path(self):
+        without = make_config(self.tmp.name, ["true"])
+        c = collector.Collector(without)
+        c.reconfigure(make_config(self.tmp.name, ["true"], claude_snapshot=os.path.join(self.tmp.name, "snap.json")))
+        self.assertIn("claude_usage", c.sources)
+        c.reconfigure(without)
+        self.assertNotIn("claude_usage", c.sources)
+
+    def test_the_tasks_are_read_with_the_new_tracker_command(self):
+        c = collector.Collector(make_config(self.tmp.name, ["true"]))
+        c.reconfigure(make_config(self.tmp.name, ["other"]))
+        with mock.patch("switchyard.integrations.tracker.list_tasks", return_value=([], [])) as listed:
+            c.run_source("tasks")
+        self.assertEqual(list(listed.call_args.args[0]), ["other"])
 
 
 class DefaultSources(unittest.TestCase):

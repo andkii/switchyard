@@ -260,7 +260,7 @@ class Finishing(RunnerBase):
     def step_proposals(self, run, project, task, pipeline, outcome, summary):
         if self.published(run["id"])["outcome"] == "review_ready":
             try:
-                self.proposals.record(run, pipeline, self.store.stages(run["id"]))
+                self.proposals.record(run, pipeline, self.store.stages(run["id"]), set(self.config.pipelines))
             except Exception as err:               # the report stands whatever happened to the proposals
                 self.event("run_error", {"error": f"proposals: {type(err).__name__}: {err}"}, run["id"])
         self.store.done_step(run["id"], "proposals")

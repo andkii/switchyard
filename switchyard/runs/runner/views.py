@@ -97,8 +97,10 @@ class RunViews(RunnerBase):
         """One run as the Running panel and the run detail show it: the stage now, its turns and seconds against the caps."""
         run_id, stages = run["id"], self.store.stages(run["id"])
         snap = json.loads(run["task_snapshot"])
+        active = self.active.get(run_id)
+        config = (active.config if active is not None else None) or self.config          # a going run shows the caps and stages of its own
         try:
-            pipeline = self.context(run)[2]
+            pipeline = self.context(run, config)[2]
         except (LookupError, TypeError, ValueError, StopIteration):      # the project or the pipeline is gone from the config: no caps to show
             pipeline = None
         current = next((s for s in reversed(stages) if s["status"] in ("running", "queued")), stages[-1] if stages else None)
@@ -118,7 +120,7 @@ class RunViews(RunnerBase):
                 "outcome": run["outcome"], "status": status, "workflow_id": run["workflow_id"], "plan_id": run["plan_id"], "workflow_state": flow["state"] if flow else None,
                 "stage": {"seq": current["seq"], "name": current["name"], "agent": current["agent"], "status": current["status"],
                           "started_at": current["started_at"], "turns": current["turns"], "last_output_at": self.last_output_at(run_id, current),
-                          "tool": self.tool_in_use(run_id, current), "tokens": self.tokens_so_far(run_id, current), "stall_after": self.config.limits.stall_seconds,
+                          "tool": self.tool_in_use(run_id, current), "tokens": self.tokens_so_far(run_id, current), "stall_after": config.limits.stall_seconds,
                           "caps": {"turns": spec.caps.turns, "seconds": spec.caps.seconds} if spec else None} if current else None,
                 "turns": sum(s["turns"] or 0 for s in stages),
                 "figures": self.figures_of(stages),

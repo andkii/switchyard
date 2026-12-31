@@ -60,6 +60,7 @@ class Collector:
         self.values, self.errors, self.refreshed_at = {}, {}, {}
         self.good_prs: dict[str, list | None] | None = None      # per project, the pull requests of its last read that did not fail
         self.version = 0
+        self.saves = 0                  # how many saved configs `reconfigure` has taken: a read that began before one is not kept
         self.cond = threading.Condition()
         self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
         self.sightings = 0                # how many tasks `saw_task` has been told of
@@ -182,6 +183,7 @@ class Collector:
         with self.cond:
             sighted = self.sightings          # what `saw_task` is told from here on may be newer than this read
             source = self.sources.get(name)
+            saves = self.saves
         if source is None:                    # a saved config has no such source any more
             return
         try:
@@ -192,6 +194,9 @@ class Collector:
             log(f"{name}: {error}")
         with self.cond:
             if name not in self.sources:      # removed while it was read: nothing of it is kept
+                return
+            if saves != self.saves:           # it may be of the old tracker project or repository; `reconfigure` woke the thread to read again
+                LOG.info(f"a read of {name} that began before a save is not kept")
                 return
             if name == "tasks":
                 self.seen = {key: kept for key, kept in self.seen.items() if kept[0] > sighted}
@@ -250,6 +255,7 @@ class Collector:
         with self.cond:
             removed = set(self.sources) - set(sources)
             self.sources = sources
+            self.saves += 1
             for name in removed:
                 self.values.pop(name, None)
                 self.errors.pop(name, None)

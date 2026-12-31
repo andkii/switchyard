@@ -713,17 +713,144 @@ class AppliedAtTheSave(Fixture):
         self.assertEqual(self.server.terminals.max_open, 9)
 
     def test_a_run_that_is_going_keeps_the_settings_it_started_with(self):
+        self.serve()
+        before = self.runner.config.limits.max_diff_bytes
+        saved, seen = threading.Event(), []
+
+        def advance(runner_, *args):             # in the run's own thread, after the save has answered
+            saved.wait(20)
+            seen.append(runner_.config.limits.max_diff_bytes)
+            return "failed", {}
+
+        with mock.patch.object(runner.Runner, "advance", advance):
+            run_id = self.runner.dispatch("ex", "1")["run_id"]
+            self.apply({"limits": {"max_diff_bytes": before + 1}})
+            self.assertEqual(self.runner.config.limits.max_diff_bytes, before + 1)
+            saved.set()
+            self.runner.join(run_id, 15)
+        self.assertEqual(seen, [before])
+
+    def test_the_follow_ups_of_a_run_are_checked_against_the_kinds_it_started_with(self):
+        self.serve()
+        stage = {"name": "write", "role": "write", "agent": "author", "prompt": "Do {task}", "caps": {"turns": 10, "seconds": 100}}
+        docs = {"output": "design", "run_caps": {"turns": 30, "seconds": 300}, "stages": [stage]}
+        with self.runner.pinned():               # as the run's thread
+            self.apply({"pipelines": {"docs": docs}})
+            with mock.patch.object(self.runner, "published", return_value={"outcome": "review_ready"}), \
+                    mock.patch.object(self.runner.proposals, "record") as record, mock.patch.object(self.runner.store, "done_step"):
+                self.runner.step_proposals({"id": "r"}, None, None, None, "review_ready", {})
+        self.assertIn("docs", self.runner.proposals.kinds())
+        self.assertNotIn("docs", record.call_args.args[3])
+
+    def test_a_going_run_shows_its_own_caps(self):
         self.behavior({"author": {"sleep": 60}})
         self.serve()
         run_id = self.runner.dispatch("ex", "1")["run_id"]
-        before = self.runner.config.limits.max_diff_bytes
-        with self.runner.pinned():
-            self.apply({"limits": {"max_diff_bytes": before + 1}})
-            self.assertEqual(self.runner.config.limits.max_diff_bytes, before)
-        self.assertEqual(self.runner.config.limits.max_diff_bytes, before + 1)
-        self.assertEqual(self.runner.active[run_id].config.limits.max_diff_bytes, before)
+        deadline = time.time() + 20
+        while not self.runner.store.stages(run_id):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        before = self.runner.run_view(self.runner.store.run(run_id))
+        self.apply({"pipelines": {"deliver": {"run_caps": {"turns": before["run_caps"]["turns"] + 1}}},
+                    "limits": {"stall_seconds": before["stage"]["stall_after"] + 1}})
+        after = self.runner.run_view(self.runner.store.run(run_id))
+        self.assertEqual((after["run_caps"], after["stage"]["stall_after"]), (before["run_caps"], before["stage"]["stall_after"]))
         self.runner.stop(run_id)
         self.runner.join(run_id, 15)
+
+    def test_a_save_that_would_strand_a_going_run_that_may_ask_waits_for_it_and_then_applies(self):
+        self.behavior({"author": {"sleep": 60}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1")["run_id"]
+        self.raw["projects"][0]["id"] = "renamed"
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        status, out = self.save({})
+        self.assertEqual(status, 409, out)                  # what is applied later is confirmed now
+        self.assertIn(["projects", "renamed", "repo"], [c["path"] for c in out["guarded"]])
+        status, out = self.save({}, out["digest"])
+        self.assertEqual((status, out["restart_pending"]), (200, True), out)
+        self.assertEqual(list(self.runner.projects), ["ex"])
+        self.assertIn(run_id[:8], self.call("GET", "/api/settings")[1]["restart_why"])
+        self.runner.stop(run_id)
+        self.runner.join(run_id, 15)
+        deadline = time.time() + 20
+        while self.server.kept_why is not None:
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        self.assertEqual(list(self.runner.projects), ["renamed"])
+        out = self.call("GET", "/api/settings")[1]
+        self.assertEqual((out["restart_pending"], out["restart_why"]), (False, None))
+
+    def test_what_is_applied_is_what_was_confirmed_when_the_run_is_stopped_meanwhile(self):
+        self.behavior({"author": {"sleep": 60}})
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1")["run_id"]
+        self.raw["projects"][0]["id"] = "renamed"
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        digest = self.save({})[1]["digest"]
+        real = settings.write
+
+        def stopped_meanwhile(*args):                       # between the plan and the apply
+            self.runner.stop(run_id)
+            self.runner.join(run_id, 15)
+            real(*args)
+
+        with mock.patch.object(web, "IDLE_POLL_S", 60), mock.patch.object(settings, "write", side_effect=stopped_meanwhile):
+            status, out = self.save({}, digest)
+        self.assertEqual((status, out["restart_pending"]), (200, True), out)
+        self.assertEqual(list(self.runner.projects), ["ex"])
+
+    def test_the_secret_names_are_forgotten_after_the_config_is_swapped(self):
+        self.serve()
+        seen = []
+        with mock.patch.object(logs, "forget_secrets", side_effect=lambda: seen.append(sorted(self.collector.config.trackers))):
+            self.apply({"trackers": {"extra": {"command": ["x"]}}})
+        self.assertIn("extra", seen[-1])
+
+    def test_the_terminals_take_a_new_claude_command(self):
+        self.serve()
+        self.apply({"agents": {"claude": {"command": "claude-new"}}})
+        self.assertEqual(self.server.terminals.command, "claude-new")
+
+    def test_the_old_address_is_tried_until_it_opens(self):
+        self.serve()
+        port = self.server.server_address[1]
+        real, tries = self.server.open_socket, []
+
+        def taken(local, port_):
+            tries.append(local)
+            if len(tries) < 4:
+                raise OSError("address in use")
+            real(local, port_)
+
+        with mock.patch.object(web, "RELISTEN_RETRY_S", 0.01), mock.patch.object(self.server, "open_socket", side_effect=taken):
+            self.assertFalse(self.server.relisten(True))
+        self.assertEqual(tries, [True, False, False, False])
+        self.assertEqual(self.server.server_address[1], port)
+        self.assertEqual(self.call("GET", "/api/settings")[0], 200)
+
+    def test_turning_local_network_off_closes_the_other_devices_connections_but_the_one_answered(self):
+        class Connection:
+            def __init__(self, address):
+                self.address, self.closed = address, False
+
+            def getpeername(self):
+                return (self.address, 1)
+
+            def shutdown(self, how):
+                self.closed = True
+
+        self.serve()
+        self.apply({"server": {"local_network": True}})
+        remote, mapped = Connection("192.168.1.9"), Connection("::ffff:192.168.1.10")
+        here, here_mapped, kept = Connection("127.0.0.1"), Connection("::ffff:127.0.0.1"), Connection("192.168.1.11")
+        all_of_them = (remote, mapped, here, here_mapped, kept)
+        self.server.connections.update(all_of_them)
+        self.addCleanup(self.server.connections.difference_update, all_of_them)
+        self.assertTrue(self.server.relisten(False, keep=kept))
+        self.assertEqual([c.closed for c in all_of_them], [True, True, False, False, False])
 
     def test_a_guarded_edit_of_the_file_is_confirmed_before_a_save_puts_it_into_use(self):
         self.serve()
@@ -744,6 +871,8 @@ class AppliedAtTheSave(Fixture):
         with open(self.path, "w") as f:
             f.write(toml(self.raw))
         status, out = self.save({})
+        self.assertEqual(status, 409, out)
+        status, out = self.save({}, out["digest"])
         self.assertEqual((status, out["restart_pending"]), (200, True), out)
         self.assertEqual(list(self.runner.projects), ["ex"])
         self.assertIn(run_id[:8], self.call("GET", "/api/settings")[1]["restart_why"])
@@ -786,6 +915,28 @@ class RestartWhenIdle(Fixture):
         self.thread.join(1.5)
         self.assertTrue(self.thread.is_alive())
         self.assertFalse(self.server.restart_requested)
+
+    def test_a_cancel_while_the_restart_is_being_decided_is_not_answered_as_cancelled(self):
+        run_id = self.active()
+        inside, release, answers = threading.Event(), threading.Event(), []
+
+        def checking():
+            inside.set()
+            release.wait(20)
+
+        with mock.patch.object(self.server, "orphaned_runs", side_effect=checking):
+            self.call("POST", "/api/restart", {"when": "idle"})
+            self.stop(run_id)
+            self.assertTrue(inside.wait(20))
+            cancel = threading.Thread(target=lambda: answers.append(self.server.restart_when_idle(False)))
+            cancel.start()
+            cancel.join(0.5)                                 # it waits for the decision
+            self.assertEqual(answers, [])
+            release.set()
+            cancel.join(20)
+        self.assertEqual(answers, [False])
+        self.thread.join(10)
+        self.assertTrue(self.server.restart_requested)
 
     def test_a_check_that_refuses_then_drops_it_and_says_why(self):
         run_id = self.active()

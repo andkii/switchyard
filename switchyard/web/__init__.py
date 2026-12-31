@@ -84,7 +84,8 @@ MAX_BODY = 262144          # 20,000 characters of a send-back or a design change
 REQUEST_WAIT_S = 30        # for the request line with the headers, and again for a body
 RESPONSE_WAIT_S = 30       # for a client to take a response
 RELISTEN_WAIT_S = 10       # for the serve thread to open the listening socket again
-IDLE_POLL_S = 0.5          # how often a restart that waits looks whether a run is still active
+RELISTEN_RETRY_S = 2       # between tries while neither the new address nor the old one can be opened
+IDLE_POLL_S = 0.5          # how often a restart or a saved setting that waits for a run looks again
 LOG = logs.logger("web")
 
 
@@ -492,7 +493,8 @@ class Server(ThreadingHTTPServer):
             if local is None:
                 return
             try:
-                self.listen(local)
+                if not self.listen(local):
+                    return
             finally:
                 self.relistened.set()
 
@@ -512,7 +514,8 @@ class Server(ThreadingHTTPServer):
         return ok
 
     def listen(self, local):
-        """Close the listening socket and open it for `local`; when that cannot be done, the one it was, again."""
+        """Close the listening socket and open it for `local`; when that cannot be done, the one it was, again, tried until it opens: the
+        server does not go away over a port that another program took. True when it listens; False when it is to restart or close first."""
         was = self.lan_names is not None
         port = self.server_address[1]
         self.socket.close()
@@ -520,9 +523,19 @@ class Server(ThreadingHTTPServer):
             self.open_socket(local, port)
         except OSError as err:
             LOG.error(f"the server cannot listen on {endpoint.listens_on(local, port)}: {err}")
-            self.open_socket(was, port)
         else:
             LOG.info(f"switchyard listening on {endpoint.listens_on(local, port)}")
+            return True
+        while True:
+            try:
+                self.open_socket(was, port)
+                return True
+            except OSError as err:
+                LOG.error(f"the server cannot listen on {endpoint.listens_on(was, port)} again: {err}: tried again in {RELISTEN_RETRY_S} s")
+            if self.restart_requested or self.closing.wait(RELISTEN_RETRY_S):
+                LOG.warn("the server stops listening: it restarts or closes")
+                return False
+            self.service_actions()                  # SIGTERM is acted on here too
 
     def open_socket(self, local, port):
         self.address_family, address = endpoint.listen_address(local)
@@ -642,13 +655,17 @@ class Server(ThreadingHTTPServer):
         return None, None
 
     def restart_when_idle(self, wanted):
-        """The owner's "restart once no run is active", or its withdrawal. While it waits, nothing starts without a click."""
-        with self.idle_lock:
+        """The owner's "restart once no run is active", or its withdrawal. While it waits, nothing starts without a click. False when the
+        restart is already under way, which a withdrawal cannot stop."""
+        with self.idle_lock:                    # also held while the waiting restart is decided, so a withdrawal is before it or after it
+            if self.restarting:
+                return False
             self.restart_waiting, self.restart_note = wanted, None
             if wanted and self.idle_thread is None:
                 self.idle_thread = threading.Thread(target=self.wait_for_idle, name="restart-when-idle", daemon=True)
                 self.idle_thread.start()
         self.collector.poke()
+        return True
 
     def wait_for_idle(self):
         while not self.closing.wait(IDLE_POLL_S):
@@ -658,10 +675,13 @@ class Server(ThreadingHTTPServer):
                     return
             if self.runner is not None and self.runner.busy():
                 continue
-            status, why = self.prepare_restart(self.orphaned_runs)
-            if status is not None and self.runner is not None and self.runner.busy():
-                continue                        # a run started between the two: it is waited for as the others were
             with self.idle_lock:
+                if not self.restart_waiting:        # withdrawn since the look above
+                    self.idle_thread = None
+                    return
+                status, why = self.prepare_restart(self.orphaned_runs)
+                if status is not None and self.runner is not None and self.runner.busy():
+                    continue                    # a run started between the two: it is waited for as the others were
                 self.restart_waiting, self.restart_note, self.idle_thread = False, why, None
             if status is None:
                 LOG.info("no run is active: restarting, as the owner asked")
@@ -721,16 +741,32 @@ class Server(ThreadingHTTPServer):
             return usage_only, None, f"{why}; {err}" if why else str(err)
 
     def plan_save(self, overlay):
-        """`settings.plan` against what this server runs: what the page's save and a settings card both confirm."""
-        def running(merged, saved):
-            return self.running, self.live_target(merged, saved)[0]
-        return settings.plan(self.config_path, overlay, running=None if self.running is None else running)
+        """`settings.plan` against what this server runs: what the page's save and a settings card both confirm. `live` in it is what
+        `live_target` said then, which `apply_live` takes, so that what is applied is what was confirmed whatever the runs do meanwhile."""
+        taken = []
 
-    def apply_live(self, merged, saved, keep=None):
+        def running(merged, saved):
+            taken.append(self.live_target(merged, saved))
+            if self.setup:
+                return self.running, taken[-1][0]
+            # also what waits for a run: it is applied later without another question, so it is confirmed now
+            server = {**merged.get("server", {})}
+            was = (self.running or {}).get("server", {})
+            for key in settings.RESTART_ONLY:
+                server.pop(key, None)
+                if key in was:
+                    server[key] = was[key]
+            return self.running, {**merged, "server": server} if server or "server" in merged else merged
+        plan = settings.plan(self.config_path, overlay, running=None if self.running is None else running)
+        return {**plan, "live": taken[-1] if taken else None}
+
+    def apply_live(self, merged, saved, keep=None, planned=None):
         """Put a saved config into the running server (S§6.1), under `settings_lock`; `running` takes what was applied, so that only the rest
-        is reported as waiting for a restart. `keep` is the connection being answered. The paths of the values that changed."""
-        target, live, why = self.live_target(merged, saved)
+        is reported as waiting for a restart. `keep` is the connection being answered; `planned` is what `plan_save` found. What waits for a
+        run is kept and applied once that run no longer holds it (`wait_for_runs`). The paths of the values that changed."""
+        target, live, why = planned or self.live_target(merged, saved)
         before = self.running or {}
+        held = (merged, saved) if why and self.runner is not None and not self.setup else None
         if live is None:
             usage = dataclasses.replace(self.collector.config.usage, **{name: getattr(saved.usage, name) for name in settings.LIVE_USAGE})
             for holder in (self.collector, self.runner):         # the config is frozen: each holder gets a new one, in one assignment
@@ -748,11 +784,41 @@ class Server(ThreadingHTTPServer):
                 target = {**target, "server": server}
                 live = dataclasses.replace(live, server=dataclasses.replace(live.server, local_network=local))
             self.reconfigure(live)
+        logs.forget_secrets()               # after the swap: a line logged during it would cache the old config's secret names again
         applied = [".".join(c["path"]) for c in settings.changes(before, target)]
-        self.running, self.kept_why = target, why
+        self.running, self.kept_why, self.held = target, why, held
         if why:
             LOG.warn(f"a saved setting waits for a restart: {why}")
+        if held is not None and self.held_thread is None:
+            self.held_thread = threading.Thread(target=self.wait_for_runs, name="held-settings", daemon=True)
+            self.held_thread.start()
         return applied
+
+    def wait_for_runs(self):
+        """Apply what a save held back for a run, once the run has been answered, stopped or has ended."""
+        while not self.closing.wait(IDLE_POLL_S):
+            with self.settings_lock:
+                held = self.held
+                if held is None or self.restarting:
+                    self.held_thread = None
+                    return
+                try:
+                    why = self.live_target(*held)[2]
+                    if why is not None:
+                        if why != self.kept_why:           # another run holds it now
+                            self.kept_why = why
+                            self.collector.poke()
+                        continue
+                    applied = self.apply_live(*held)
+                    LOG.info(f"the settings that waited for a run are applied: {', '.join(applied) or 'no change'}")
+                    if self.runner is not None:
+                        self.runner.store.event("settings_changed", {"what": "settings", "paths": applied})
+                except Exception as err:            # the next save applies them: the thread must not end silently
+                    self.held, self.held_thread = None, None
+                    if self.runner is not None:
+                        self.runner.store.failure("background_error", {"where": "held settings", "error_type": type(err).__name__, "error": str(err)})
+                    return
+                self.collector.poke()
 
     def reconfigure(self, config):
         """Hand a saved config to everything that holds one. A run that is going keeps its own (`Runner.pinned`)."""
@@ -791,6 +857,8 @@ class Server(ThreadingHTTPServer):
         self.restart_waiting = False
         self.restart_note: str | None = None           # why a restart that waited was not made
         self.kept_why: str | None = None               # why a saved setting waits for a restart
+        self.held: tuple[dict, Any] | None = None      # (merged, parsed) of a save that waits for a run (`wait_for_runs`)
+        self.held_thread: threading.Thread | None = None
         self.idle_lock = threading.Lock()
         self.idle_thread: threading.Thread | None = None
         super().__init__((address, port), Handler)

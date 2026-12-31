@@ -85,7 +85,10 @@ class AutoMerge:
             if run and run["project"] in self.enabled:
                 due.setdefault(run["project"], []).append(run)
         for project_id, runs in due.items():
-            project = self.runner.projects[project_id]
+            project = self.runner.projects.get(project_id)
+            if project is None:                      # a save removed it since the tick began
+                LOG.info(f"auto_merge of {project_id}: no merge is recorded, the project is no longer in the config")
+                continue
             try:
                 githost.fetch_origin(project.repo)
                 messages = githost.messages_holding(project.repo, f"refs/remotes/origin/{project.default_branch}", MARK)
@@ -126,8 +129,9 @@ class AutoMerge:
     def act(self, run, now):
         """Merge the pull request of the run, or say why not: what the run's card says from now on."""
         try:
+            config = self.runner.config                 # what it is judged by: a save from here on holds the merge
             number, head, title = self.judge(run, now)
-            self.merge(run, number, head, title)
+            self.merge(run, number, head, title, config)
             return SENT
         except Held as held:
             if held.refused:
@@ -139,7 +143,9 @@ class AutoMerge:
 
     def judge(self, run, now):
         """(number, head, title) of the pull request when every condition holds (automation.md section 4), else Held."""
-        project = self.runner.projects[run["project"]]
+        project = self.runner.projects.get(run["project"])
+        if project is None:
+            raise Held("the project is no longer in the config", refused=False)
         key = (run["project"], run["task_ref"])
         sent = next((e for e in self.store.events(run["id"], "policy_action") if e["data"]["action"] == MERGE), None)
         if sent:
@@ -272,10 +278,11 @@ class AutoMerge:
             raise Held(f"GitHub reports the merge state {githost.printable(state)}, not CLEAN", refused=state not in LATER)
         return view["title"]
 
-    def merge(self, run, number, head, title):
+    def merge(self, run, number, head, title, config):
         """Send the merge. Gate crossings are looked for again first: one that no tick has handled yet pauses now. The lock is Pause's: it
-        is held for that look and while the command starts, so once Pause has answered no further merge is sent; one already sent goes on."""
-        project = self.runner.projects[run["project"]]
+        is held for that look and while the command starts, so once Pause has answered no further merge is sent; one already sent goes on.
+        `config` is the one the pull request was judged by: after a save it is judged again at a later tick. A save takes the same lock
+        (`Scheduler.reconfigure`) before it is answered."""
         try:
             with self.sched.lock:
                 self.sched.check_crossings()
@@ -284,6 +291,9 @@ class AutoMerge:
                 if (self.stopped() or self.store.active_run(run["project"], run["task_ref"])
                         or (self.store.newest_run(run["project"], run["task_ref"]) or run)["id"] != run["id"]):
                     raise Held("unattended runs were paused, or a run of the task started", refused=False)
+                if self.runner.config is not config:
+                    raise Held("the settings were saved while the pull request was judged", refused=False)
+                project = self.runner.projects[run["project"]]
                 sent = githost.start_merge(project.repo, number, head, f"{title} (#{number})",
                                            f"Merged by the project's auto_merge setting, not by the owner {MARK}{run['id']}).",
                                            command=self.sched.gh)

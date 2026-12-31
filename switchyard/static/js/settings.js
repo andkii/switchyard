@@ -403,7 +403,7 @@ function configNodes(data) {
                    let r = await save(); if (r) await restart();
                  }}, "Save and restart"), restartBtn);
   const why = text => el("div", {class: "note bad"}, text);          // beside the buttons, each on its own line of the bar
-  if (data.restart_why) actions.append(why("Waiting for a restart: " + data.restart_why));
+  if (data.restart_why) actions.append(why("Saved, not applied yet: " + data.restart_why));
   if (data.restart_note) actions.append(why("The restart that waited was not made: " + data.restart_note));
   if (data.restart_waiting) {
     actions.append(why("A restart is waiting for the active runs to end; nothing starts without your click meanwhile."),

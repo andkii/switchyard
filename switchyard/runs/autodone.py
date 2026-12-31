@@ -243,7 +243,10 @@ class AutoDone:
     def act(self, key, record, runs, row, done, acted):
         """Make Mark done's checks and move the task, or say on it why not. A tracker or `gh` failure answers nothing, so it is tried again.
         A task that is closed already needs neither: its merges are answered without a word."""
-        project = self.runner.projects[key[0]]
+        project = self.runner.projects.get(key[0])
+        if project is None:                      # a save removed it since the tick began
+            self.wait(key, "its project is no longer in the config")
+            return
         if self.store.active_run(*key):
             self.wait(key, "a run of it is active")
             return

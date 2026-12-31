@@ -131,6 +131,42 @@ class Dispatch(Base):
         self.tick()
         self.assertEqual(self.runner.calls, [("ex", "1", "auto", True)])
 
+    def saved(self, **project):
+        self.sched.reconfigure(dataclasses.replace(self.cfg, projects=tuple(dataclasses.replace(p, **project) for p in self.cfg.projects)))
+
+    def test_a_saved_config_turns_each_unattended_setting_on_and_off(self):
+        duties = (self.sched.auto_done, self.sched.auto_approve, self.sched.auto_merge)
+        for on in (True, False):
+            with self.subTest(on=on):
+                self.saved(auto_done=on, auto_approve=on, auto_merge=on, trust_tracker=on)
+                self.assertEqual([duty.enabled for duty in duties], [["ex"] if on else []] * 3)
+                self.assertEqual(self.sched.auto_approve.vouched, {"ex"} if on else set())
+
+    def test_a_task_listed_before_a_save_turned_auto_approve_off_is_not_approved(self):
+        self.resume()
+        self.saved(auto_approve=True)
+
+        def listed():
+            self.saved(auto_approve=False)
+            return [("ex", "1")], {}
+
+        with mock.patch.object(self.sched.auto_approve, "candidates", listed), mock.patch.object(self.sched.auto_approve, "act") as act:
+            self.sched.auto_approve.run(self.now)
+        act.assert_not_called()
+
+    def test_a_task_listed_before_a_save_turned_auto_done_off_is_not_marked(self):
+        self.resume()
+        self.saved(auto_done=True)
+
+        def listed(data):
+            self.saved(auto_done=False)
+            return [(("ex", "1"), 1, [], None)]
+
+        with mock.patch.object(self.sched.auto_done, "read", return_value={"ex": {"since": 0, "done": {}}}), \
+                mock.patch.object(self.sched.auto_done, "candidates", listed), mock.patch.object(self.sched.auto_done, "act") as act:
+            self.sched.auto_done.run(self.now)
+        act.assert_not_called()
+
     def test_the_run_is_recorded_as_started_by_the_scheduler(self):
         self.ready("1")
         self.resume()

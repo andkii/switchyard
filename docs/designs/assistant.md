@@ -274,7 +274,7 @@ Project.assistant_may: list[AssistantAction] = []     # guarded
 
 Without the permission the same tool makes a card. An action goes without a card only when its target (task, run or pull request) belongs to the assistant's own project, which the server resolves from the target itself; any other target gets a card. `merge` is offered only once `auto_merge`'s checks are built. Never without a card: settings (so it cannot widen its own permission), setup, restart, design actions, marking a run reviewed (it releases the `max_unreviewed` hold, and only a person has reviewed). Never at all: credentials, folder grants, confirming or cancelling a proposal. The automation settings of `automation.md` are separate: they are what Switchyard does with no one asking.
 
-**As built** (SWYD-117, `tasks` SWYD-118). The setting accepts `tasks`, `approve`, `runs` and `done`; it applies at a restart, taking it away too. A proposal (3.5) names what covers it, so an action no `may` covers is always a card (`stop_session` is one: it is no run):
+**As built** (SWYD-117, `tasks` SWYD-118). The setting accepts `tasks`, `approve`, `runs` and `done`; it applies at the save, taking it away too (S§6.1). A proposal (3.5) names what covers it, so an action no `may` covers is always a card (`stop_session` is one: it is no run):
 
 ```python
 Proposal.may: str | None          # the `assistant_may` entry

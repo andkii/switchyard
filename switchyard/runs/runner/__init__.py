@@ -134,10 +134,16 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         self.store.changed()
 
     def stranded_waiting(self, saved):
-        """Why a run that waits for an answer could not be answered with the config `saved`, or None: its project, pipeline or asking stage is
-        gone. A run with a thread is not asked about: it reads on in its own config."""
+        """Why a run that waits for an answer, or is going and may come to wait for one, could not be answered with the config `saved`, or
+        None: its project, pipeline or asking stage is gone."""
         for run in self.store.runs(active_only=True):
-            if run["id"] in self.active or self.waiting_run(run["id"]) is None:
+            active = self.active.get(run["id"])
+            if active is not None:
+                why = self.stranded_going(run, active, saved)
+                if why:
+                    return why
+                continue
+            if self.waiting_run(run["id"]) is None:
                 continue
             why = self.stranded(run, saved)
             if why:
@@ -147,6 +153,25 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             except (LookupError, TypeError, ValueError, StopIteration):
                 return f"run {run['id'][:8]} waits for an answer, but the stage that asked is not in the saved config: answer or stop it first"
         return None
+
+    def stranded_going(self, run, active, saved):
+        """`stranded_waiting` for a run with a thread: it reads on in its own config, but a question it asks is answered with the newest, so
+        each stage of its pipeline that may ask has to be in `saved`."""
+        try:
+            asks = {s.name for s in self.context(run, active.config)[2].stages if s.asks}
+        except (LookupError, TypeError, ValueError, StopIteration) as err:          # its own config cannot name its pipeline: nothing to compare
+            LOG.warn(f"the pipeline of a going run is not known: {type(err).__name__}: {err}", run=run["id"])
+            return None
+        if not asks:
+            return None
+        try:
+            kept = {s.name for s in self.context(run, saved)[2].stages if s.asks}
+        except (LookupError, TypeError, ValueError, StopIteration):
+            kept = set()
+        if asks <= kept:
+            return None
+        return (f"run {run['id'][:8]} is going and may ask a question that could not be answered with the saved config (its project, pipeline "
+                "or asking stage is gone): wait for it or stop it first")
 
     # --- small helpers ----------------------------------------------------------------------------------------
 
