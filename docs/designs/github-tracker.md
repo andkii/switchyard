@@ -125,6 +125,7 @@ The marker pattern is in `plane.py` and `local.py`; a third copy is due. `MARKER
   | waiting for an answer | that the run waits, without the questions |
   | a usage limit | that the run is paused |
   | a design workflow record | the step only, with no text of the owner or an agent |
+  | a comment of the assistant | that the assistant commented, without its text |
 
   The other comments (a run's start, Mark done, a child dropped from a design) are fixed text and are not shortened. The limit covers tracker comments only. Owner decision: pull request text (its title and description, the review comments, the design workflow records posted there and the comment of a sent-back run) stays as it is on a public repository too, because reviewing a pull request needs it. The Plane and local adapters ignore `public_body`.
 

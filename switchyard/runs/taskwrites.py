@@ -6,6 +6,7 @@ new task carries a marker, which holds until the ref is stored.
 
 Each `plan_` method reads and checks what would be written and writes nothing, so that the card shows what the write then writes.
 """
+import contextlib
 import threading
 import uuid
 from dataclasses import dataclass
@@ -126,10 +127,13 @@ class TaskWrites:
         task = self.read(project, ref)
         if task.category not in OPEN_CATEGORIES:
             raise TaskWriteError(409, f"{task.key} is in a {task.category} state: only an open task can be changed")
+        text = "brief" in body or "criteria" in body
+        # The brief and criteria are written together, each criterion on one line: also the kept ones, so the card shows that.
+        kept = list(task.criteria)
         new = Text(cleaned_title(body["title"]) if "title" in body else task.title,
                    cleaned_brief(body["brief"]) if "brief" in body else task.brief,
-                   cleaned_criteria(body["criteria"]) if "criteria" in body else task.criteria)
-        if "brief" in body or "criteria" in body:
+                   cleaned_criteria(body.get("criteria", kept)) if text else task.criteria)
+        if text:
             check_length(new.brief, new.criteria)
         if new == Text(task.title, task.brief, task.criteria):
             raise TaskWriteError(409, "these changes change nothing")
@@ -139,15 +143,19 @@ class TaskWrites:
         """Write the change. The ref is stored and the approval lapsed before the tracker is asked, so a write that half happens
         leaves no approval standing. {key, ref, lapsed}."""
         project = self.project(project_id)
-        with self.approvals.approving.setdefault((project.id, ref), threading.Lock()):       # not between an approval's read and record
+        with self.approval_locks(tracker.sharing(self.config, project), ref):       # not between an approval's read and record
             project, task, new = self.plan_update(project_id, ref, body)
             if body.get("digest") not in (None, task.digest):
                 raise TaskWriteError(409, f"the title, brief or criteria of {task.key} changed since the card was made: propose it again")
             lapsed = False
+            others = tracker.sharing(self.config, project)
             with self.store.transaction():
-                for other in tracker.sharing(self.config, project):
+                # An approval in one project may not have reached the tracker's mark yet: the others get a lapsed record all the
+                # same, or the mark, once copied, would approve the new text for them.
+                marked = task.plan_approved or any((self.store.approval(p, task.ref) or {}).get("state") == "approved" for p in others)
+                for other in others:
                     self.store.add_assistant_task(other, task.ref)
-                    lapsed = self.store.lapse_approval(other, task.ref, task.plan_approved) or lapsed
+                    lapsed = self.store.lapse_approval(other, task.ref, marked) or lapsed
             text = new.brief != task.brief or new.criteria != task.criteria
             try:
                 tracker.update_task(self.approvals.command(project), project.tracker_project, task.ref,
@@ -157,6 +165,14 @@ class TaskWrites:
                 self.failed("update task", project, err, task.key)
         self.record(by, "update task", project, task.ref, task.key)
         return {"key": task.key, "ref": task.ref, "lapsed": lapsed}
+
+    @contextlib.contextmanager
+    def approval_locks(self, projects, ref):
+        """The per-task approval lock of each of `projects`, taken in one order."""
+        with contextlib.ExitStack() as held:
+            for project_id in sorted(projects):
+                held.enter_context(self.approvals.approving.setdefault((project_id, ref), threading.Lock()))
+            yield
 
     # --- a comment ------------------------------------------------------------------------------------------------
 

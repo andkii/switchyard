@@ -6,11 +6,13 @@ do not run a second time here."""
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 import test_switchyard_permitted as permitted  # noqa: E402
+from switchyard.integrations import tracker  # noqa: E402
 from switchyard.runs.autoapprove import policy_refusal  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
@@ -92,6 +94,42 @@ class Cards(Writes):
         # the limited text is what a public repository gets (github-tracker.md section 6); the GitHub adapter guards mentions
         self.assertEqual(said, [(f"{HEAD}\n\nThis fixes \u200b#12.", "Switchyard: the assistant commented on this task.")])
         self.assertEqual(r.config.projects[0].public_comments, "limited")
+
+
+class Failures(Writes):
+    def down(self, name):
+        return mock.patch.object(tracker, name, side_effect=tracker.TrackerError("down"))
+
+    def test_an_edit_the_tracker_refuses_has_still_lapsed_the_approval(self):
+        self.unapproved()
+        r = self.start_server()
+        card = self.card("update_task", {"project": "ex", "ref": "1", "brief": "Add two files."})
+        digest = tracker.fetch_task(r.approvals.command(r.approvals.projects["ex"]), r.approvals.projects["ex"].tracker_project, "1").digest
+        r.store.put_approval("ex", "1", "approved", "owner", None, None, digest)
+        with self.down("update_task"):
+            status, out = self.confirm(card)
+        self.assertEqual(status, 502, out)
+        self.assertTrue(r.store.assistant_wrote("ex", "1"))
+        self.assertTrue(tracker.lapsed(r.approvals.row("ex", "1"), digest))
+
+    def test_a_create_or_a_comment_the_tracker_refuses_records_nothing(self):
+        self.unapproved()
+        self.start_server()
+        for name, args, call in (("create_task", NEW, "create_task"),
+                                 ("comment_task", {"project": "ex", "ref": "1", "text": "Hello."}, "comment")):
+            with self.subTest(tool=name):
+                card = self.card(name, args, key=None)
+                with self.down(call):
+                    status, out = self.confirm(card)
+                self.assertEqual(status, 502, out)
+                self.assertEqual((self.acts(), [a for a in self.owner_actions() if "task" in a]), ([], []))
+
+    def test_a_kept_criterion_is_shown_on_the_card_as_it_will_be_written(self):
+        self.unapproved(criteria=["add a file\n  - with a line"])
+        self.start_server()
+        card = self.card("update_task", {"project": "ex", "ref": "1", "brief": "Add two files."})
+        new = card["summary"].split("New text, in full:")[1]
+        self.assertIn("- add a file - with a line", new)
 
 
 class Permission(Writes):

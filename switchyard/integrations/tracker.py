@@ -228,7 +228,7 @@ def update_task(command, project, ref, title=None, brief=None, criteria=None):
     if title is not None:
         request["title"] = title
     if brief is not None:
-        request |= {"brief": brief, "criteria": list(criteria)}
+        request |= {"brief": brief, "criteria": list(criteria or ())}
     call(command, request)
 
 
