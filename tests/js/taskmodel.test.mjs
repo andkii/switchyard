@@ -114,6 +114,13 @@ test("a ready or stopped design with no open design pull request is finished, an
   for (const state of ["designing", "awaiting_owner", "revising", "approved", "implementing", "rework", "failed"]) assert.equal(finished(state), false, state);
 });
 
+test("a design with a pull request is not finished while its project's pull requests are not read", () => {
+  for (const snap of [null, {}, {prs: {}}, {prs: {p: {error: "gh failed"}}}]) {
+    const finished = design_pr => designFinished(snap, {...design([]), state: "stopped", design_pr});
+    assert.deepEqual([finished(7), finished(null)], [false, true], JSON.stringify(snap));
+  }
+});
+
 test("a design's pieces are listed by what they depend on, each with what blocks it", () => {
   const w = design([child("S3", "c3", ["S1", "S2"]), child("S2", "c2", ["S1"]), child("S1", "c1"), child("S4", "c4", ["S1"], true)]);
   const rows = merged => piecesByDependency({merged, workflows: [w]}, w).map(r => [r.child.plan_id, r.depth, r.text, r.ready]);

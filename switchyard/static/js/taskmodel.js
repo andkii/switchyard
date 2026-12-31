@@ -58,10 +58,12 @@ export const designPrOpen = (snap, w) => {
 
 /**
  * Whether the Designs panel folds a design away: it is ready or stopped and its pull request is not open. A failed one can be retried, so it stays listed.
+ * A design with a pull request stays listed while its project's list was not read (none yet, or `{error}`): that pull request may be open.
  * @param {Snapshot | null} snap
  * @param {Workflow} w
  */
-export const designFinished = (snap, w) => ["ready", "stopped"].includes(w.state) && !designPrOpen(snap, w);
+export const designFinished = (snap, w) => ["ready", "stopped"].includes(w.state)
+  && (!w.design_pr || (Array.isArray(snap && snap.prs && snap.prs[w.project]) && !designPrOpen(snap, w)));
 
 /** How a design's pull request is named: its number, and "open" while it is. @param {Snapshot | null} snap @param {Workflow} w */
 export const designPrText = (snap, w) => w.design_pr ? `PR #${w.design_pr}${designPrOpen(snap, w) ? " open" : ""}` : null;

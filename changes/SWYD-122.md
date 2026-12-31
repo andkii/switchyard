@@ -1,1 +1,1 @@
-- The Designs panel folds finished designs (ready or stopped, with no design pull request open) under a closed line that says how many there are; they open from there. With only finished designs it says that no design is in progress.
+- The Designs panel folds finished designs (ready or stopped, with no design pull request open) under a closed line that says how many there are; they open from there. With only finished designs it says that no design is in progress. A design with a pull request stays listed while its project's pull requests are not read.

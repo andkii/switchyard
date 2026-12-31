@@ -13,7 +13,7 @@ const FLOW_STATE = {designing: "designing", awaiting_owner: "waits for your revi
 
 export function renderFlows(st) {
   const flows = (st.workflows || []).filter(w => show(w.project));
-  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions, w.key, w.title, w.design_pr, designPrOpen(st, w), (w.children || []).filter(c => !c.dropped).length]));
+  const sig = JSON.stringify(flows.map(w => [w.id, w.state, w.revisions, w.key, w.title, w.design_pr, designPrOpen(st, w), designFinished(st, w), (w.children || []).filter(c => !c.dropped).length]));
   const box = document.getElementById("flows");
   document.getElementById("n-flows").textContent = flows.filter(w => !w.ended_at).length;
   if (box.dataset.sig === sig) return;

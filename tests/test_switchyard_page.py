@@ -941,7 +941,7 @@ class DesignsPanel(unittest.TestCase):
             renderFlows(snap(design("A", "ready"), design("B", "stopped", 8), design("C", "ready", 7), design("D", "stopped", 7),
                              design("E", "failed"), design("F", "implementing")));
             const [fold] = folds();
-            console.log(JSON.stringify([listed(), folds().length, all(fold, "summary")[0].textContent, titles(fold), !!fold.attrs.open, count.textContent]));
+            console.log(JSON.stringify([listed(), folds().length, all(fold, "summary")[0].textContent, titles(fold), "open" in fold.attrs, count.textContent]));
         """)
         self.assertEqual(out, [["p C T", "p D T", "p E T", "p F T"], 1, "2 finished", ["p A T", "p B T"], False, "1"])
 
@@ -950,13 +950,24 @@ class DesignsPanel(unittest.TestCase):
             renderFlows(snap());
             const none = [box.textContent, folds().length];
             renderFlows(snap(design("A", "ready")));
-            const [first] = folds(), shown = [box.children[0].textContent, listed(), !!first.attrs.open];
+            const [first] = folds(), shown = [box.children[0].textContent, listed(), "open" in first.attrs];
             first.open = true; first.on.toggle();
             renderFlows(snap(design("A", "ready"), design("B", "stopped")));
             const [again] = folds();
-            console.log(JSON.stringify([none, shown, again !== first, !!again.attrs.open, titles(again)]));
+            console.log(JSON.stringify([none, shown, again !== first, "open" in again.attrs, titles(again)]));
         """)
         self.assertEqual(out, [["No design started.", 0], ["No design in progress.", [], False], True, True, ["p A T", "p B T"]])
+
+    def test_a_design_with_a_pull_request_is_listed_until_the_pull_requests_are_read(self):
+        out = self.run_page("""
+            const seen = [{}, {p: {error: "gh failed"}}, {p: []}, {p: {error: "gh failed"}}].map(prs => {
+              renderFlows({workflows: [design("A", "stopped", 7)], prs});
+              return [listed(), folds().length];
+            });
+            console.log(JSON.stringify(seen));
+        """)
+        listed, folded = [["p A T"], 0], [[], 1]
+        self.assertEqual(out, [listed, listed, folded, listed])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
