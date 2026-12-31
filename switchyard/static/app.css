@@ -188,6 +188,17 @@ details > summary { color: var(--muted); cursor: pointer; padding: .15rem 0; }
             background: linear-gradient(135deg, transparent 55%, var(--rail) 55%); }
 body.dragging { user-select: none; }
 body.dragging iframe { pointer-events: none; }
+/* On a phone a session window fills the screen above the dock: the placed box (windows.js) is wider than 375px and its buttons would be off the screen. */
+@media (max-width: 640px) {
+  .win { left: 0 !important; top: 0 !important; width: 100% !important; height: calc(100% - 2rem) !important; }
+  .win-head { flex-wrap: wrap; }
+  .win-grip { display: none; }
+}
+/* Assistants: the buttons that open one wrap, and a long folder path breaks. */
+.assistant-open { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; padding: .15rem 0; color: var(--muted); }
+.assistant-open button { color: var(--text); }
+.left-out { color: var(--muted); overflow-wrap: anywhere; }
+.left-out ul { margin: 0; padding-left: 1.2rem; }
 .dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2147483647;   /* above every window */ display: flex; gap: .3rem; padding: 0 .6rem;
         pointer-events: none; }
 .dock-tab { pointer-events: auto; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

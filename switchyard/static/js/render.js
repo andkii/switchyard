@@ -1,4 +1,5 @@
 // One pass over every panel, and the drawers that follow the state. Panels ask for it through `redraw` (redraw.js) so that none of them imports this file.
+import {renderAssistants} from "./assistants.js";
 import {refreshWorkflow, renderFlows} from "./designs.js";
 import {el} from "./dom.js";
 import {renderAuto, renderEventCount, renderFilter, renderTrack, renderUsage} from "./header.js";
@@ -16,7 +17,7 @@ export function render() {
   document.getElementById("errors").replaceChildren(
     ...Object.entries(st.errors).map(([source, msg]) => el("div", null, source + ": " + msg)));
   renderFilter(st); renderUsage(st); renderTrack(st); renderEventCount(st);
-  renderAuto(st); renderNeeds(st); renderRuns(st); renderFlows(st); renderSessions(st); renderPrs(st); renderTasks(st);
+  renderAuto(st); renderNeeds(st); renderRuns(st); renderFlows(st); renderSessions(st); renderAssistants(st); renderPrs(st); renderTasks(st);
   document.getElementById("setup-open").textContent = st.setup ? "Set up" : "Checks";   // the way back into the setup, and later the checks
   if (st.setup && !state.setupShown) { state.setupShown = true; openSetup(); }          // a server with no complete config opens the setup once
   if (state.flowOpen && !document.getElementById("drawer").hidden) {

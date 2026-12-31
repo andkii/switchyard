@@ -43,6 +43,8 @@ function keepOnScreen(node, left, top) {
 }
 
 window.addEventListener("resize", () => {
+  // on a phone the style sheet fills the screen with a window: that place is not the window's own, so it is not saved as it
+  if (globalThis.matchMedia?.("(max-width: 640px)").matches) return;
   for (const w of windows.values()) {
     const r = w.node.getBoundingClientRect();
     keepOnScreen(w.node, r.left, r.top);
@@ -109,13 +111,28 @@ function closeWindow(w) {
   if (windows.get(w.key) === w) windows.delete(w.key);   // a late Stop must not drop a newer window for the session
 }
 
+// The window of a session that was stopped from outside it.
+export function closeTerminal(sessionId) {
+  const w = windows.get(sessionId);
+  if (w) closeWindow(w);
+}
+
+// A session some other part of the page stops its own way (an assistant: assistants.js). Asked when Stop session is pressed,
+// so it holds however the window was opened.
+let ownStop = _s => null;
+export function stopsWith(find) { ownStop = find; }
+
 export function openTerminal(s) {
+  const old = windows.get(s.session_id);
+  if (old && !old.terminal) closeWindow(old);      // its transcript, opened while it had no process: the terminal takes its place
   const w = openWindow(s.session_id, s.name || s.id, "Detach leaves the session running.", "Detach");
   if (!w) return;
+  w.terminal = true;
   const stop = el("button", {type: "button", onclick: async () => {
     stop.disabled = true;
     try {
-      await api(`/api/sessions/${encodeURIComponent(s.id)}/stop`, "POST");
+      const own = ownStop(s);
+      await (own ? own() : api(`/api/sessions/${encodeURIComponent(s.id)}/stop`, "POST"));
       closeWindow(w);
     } catch (err) {
       w.note.textContent = "Stop failed: " + err.message;

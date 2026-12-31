@@ -87,7 +87,7 @@ The page suggests starting hand sessions with `claude --bg` when the owner wants
 - **Rejected upgrades.** These are answered with an HTTP status and no upgrade:
   - a wrong `Host` or `Origin`: 403;
   - a request that is not a version 13 upgrade: 400;
-  - an id that is not a live background session: 404;
+  - an id that is not a live background session: 404, except an assistant that Switchyard recorded and `claude agents` lists now (`assistant.md` 8.2);
   - `max_open` terminals already open: 429. RFC 6455 section 4.1 requires browser clients to send `Origin` with the upgrade request.
 - **PTY.**
   - Started with `pty.fork()` and `TERM=xterm-256color`, the S§7.2 allow-list environment, and `claude attach <id>`.

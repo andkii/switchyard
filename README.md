@@ -53,6 +53,7 @@ Deployment, monitoring and what sits between them are the direction of the proje
 - **Settings and credentials from the page**, including a guarded-change confirmation for anything that affects what agents may do.
 - **GitHub Issues or Plane** as the tracker; with GitHub, a repository is all you need.
 - **Other devices**: the dashboard on your phone or laptop, on your own network with a short login code, or through Tailscale.
+- **Assistant**: a Claude session in the page, one per project and a general one, read-only for now: it reads and searches its folder and the folders granted to it, and edits no file. Under Work, **Assistants**, press `<project> assistant` or **General assistant**; its terminal opens, and you type your question there. Claude Code must already trust the folder (the page says where to run `claude` once). Folders are granted over the page's API (`/api/grants`); the page has no control for them yet.
 - **Ask**: ask a question about your tasks, sessions and pull requests in plain language. An MCP server (`claude mcp add switchyard -- switchyard mcp`) gives your own Claude Code the same data; it can propose actions, and nothing happens until you confirm on the page.
 
 ## 🗺️ Roadmap
@@ -62,7 +63,7 @@ In the order planned:
 1. ✅ Unattended dispatch and pilot measures (scheduler, pause, limits, a "Mark done" button that is yours alone, unless you turn a project's `auto_done` setting on).
 2. 🚧 The design phase with owner review, then child tasks and the flow view: the full path from an idea to reviewed pull requests. The design phase, children, rework and the ready state are built; the flow view is next.
 3. 🚧 Automation you choose per project ([`automation.md`](docs/designs/automation.md)): approving and closing tasks without a click are built; merging is next.
-4. An assistant in the dashboard that sets up projects and drives Switchyard for you ([`assistant.md`](docs/designs/assistant.md)).
+4. 🚧 An assistant in the dashboard that sets up projects and drives Switchyard for you ([`assistant.md`](docs/designs/assistant.md)): opening a read-only one is built.
 5. Chains: approved-by-policy follow-up work for investigations and designs, with depth and usage limits.
 6. Codex as a stage agent next to Claude.
 7. Deployment and monitoring, and the loop that feeds what they find back into the tracker. These need their own design first.

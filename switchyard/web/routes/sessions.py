@@ -10,7 +10,7 @@ import socket
 import threading
 import uuid
 
-from ...agents import term
+from ...agents import assistant, term
 from ...agents.drivers import claude
 from ...core import logs
 
@@ -125,7 +125,8 @@ class SessionRoutes(RouteBase):
                 or "upgrade" not in self.headers.get("Connection", "").lower().replace(" ", "").split(",")
                 or self.headers.get("Sec-WebSocket-Version") != "13" or not term.key_ok(key)):
             return self.send_json(400, {"error": "not a WebSocket version 13 upgrade"})
-        if self.session(lambda s: s.get("id") == session_id and s.get("status") is not None) is None:
+        if (self.session(lambda s: s.get("id") == session_id and s.get("status") is not None) is None
+                and not self.attachable_assistant(session_id)):
             return self.send_json(404, {"error": f"no running background session {session_id!r}"})
         terminals = self.server.terminals
         if terminals is None:
@@ -141,6 +142,18 @@ class SessionRoutes(RouteBase):
         self.end_headers()
         self.close_connection = True
         terminals.serve(session_id, self.connection, self.rfile, self.log_message)
+
+    def attachable_assistant(self, session_id):
+        """The terminal's rule for an assistant: `state["hand_sessions"]` is up to one refresh old, so a recorded assistant that
+        was just started is asked of `claude agents` now."""
+        config = self.server.collector.config
+        if "claude" not in config.agents:
+            return False
+        try:
+            return assistant.attachable(config.agents["claude"].command, config.server.state_dir, session_id)
+        except (claude.ClaudeError, assistant.AssistantFileError) as err:
+            self.log_message("terminal %s: cannot tell whether it is an assistant: %s", session_id, err)
+            return False
 
     def check_session(self, session_id):
         if self.session(lambda s: s.get("id") == session_id) is None:
