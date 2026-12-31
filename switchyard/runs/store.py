@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS scores (
 OUTCOMES = ("review_ready", "checks_failed", "capped", "failed", "stopped", "design_change")
 PR_OUTCOMES = ("review_ready", "checks_failed", "capped")        # a run with commits that ends so is pushed and gets a pull request (docs/designs/usage-limit.md U9, U11)
 APPROVAL_STATES = ("approved", "withdrawn")
-APPROVAL_BY = ("owner", "policy")
+APPROVAL_BY = ("owner", "policy", "assistant")
 STATUSES = ("queued", "running", "succeeded", "needs_input", "capped", "failed", "stopped")
 
 
@@ -217,7 +217,7 @@ EVENT_KINDS: dict[str, EventKind] = {          # observability.md 4.2
     "source_error": EventKind("error", False, ("source", "error")),
     "scheduler_paused": EventKind("warn", True, ("reason",)),
     "retention": EventKind("info", False, ("run_files", "events")),
-    "policy_action": EventKind("info", True, ("action", "ref", "reason")),       # what a project's setting did without a click (automation.md)
+    "policy_action": EventKind("info", True, ("action", "ref", "reason", "by")),   # done without a click: a project's setting (automation.md), or by="assistant"
 }
 THROTTLE_S = 300            # Store.failure(throttle=True): one event per key in this many seconds
 THROTTLE_KEYS_MAX = 500     # the throttle's dict drops the entries older than THROTTLE_S when it passes this (entries all inside the window stay)
@@ -483,12 +483,16 @@ class Store:
             raise StoreError(f"run {run_id!r} does not exist or has ended")
         self.changed()
 
-    def begin_answer(self, run_id, next_stage, text):
-        """The owner's answer, stored with the run's move from `waiting` back to `stages` (the asking stage's turn again), so that a restart before
+    def begin_answer(self, run_id, next_stage, text, events=()):
+        """`events`: (kind, data, run id), written in the same transaction when the answer is taken.
+        The owner's answer, stored with the run's move from `waiting` back to `stages` (the asking stage's turn again), so that a restart before
         the answer's process has started still has the text. False when the run is not waiting (a run that began waiting before positions were stored has none and counts as waiting: its rows say so)."""
         with self.transaction():
             cur = self.db.execute("UPDATE runs SET phase = 'stages', next_stage = ?, pending_answer = ? WHERE id = ? AND ended_at IS NULL AND (phase = 'waiting' OR phase IS NULL)",
                                   (next_stage, text, run_id))
+            if cur.rowcount == 1:
+                for kind, data, of_run in events:
+                    self.event(kind, data, of_run)
         self.changed()
         return cur.rowcount == 1
 

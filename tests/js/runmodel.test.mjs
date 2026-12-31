@@ -46,6 +46,7 @@ test("marking the latest ready run reviewed takes the runs it superseded off the
 test("a chain says who started each run and what came before it", () => {
   const chain = [{id: "a", outcome: "failed", status: "ended", trigger: "owner"}, {id: "b", outcome: "review_ready", status: "ended", trigger: "auto"}, {id: "c", outcome: null, status: "running", trigger: null}];
   assert.equal(chainNote(chain, 0), "started by you");
+  assert.equal(chainNote([{id: "a", outcome: null, status: "running", trigger: "assistant"}], 0), "started by the assistant");
   assert.equal(chainNote(chain, 1), "started by the scheduler after a run that failed");
   assert.equal(chainNote(chain, 2), "started after a run that was ready for review");
   assert.equal(chainNote([{id: "a", outcome: null, status: "running", trigger: "owner"}, {id: "b", outcome: null, status: "running", trigger: "owner"}], 1), "started by you while the run before was still running");

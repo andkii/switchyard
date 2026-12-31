@@ -30,7 +30,7 @@ from ..core import credentials, endpoint, logs
 from . import lan, layout, taskview
 from .reader import RequestReader
 from ..configuration import settings
-from ..agents import term
+from ..agents import assistant, term
 from ..cli import preflight
 from ..configuration import setup as setup_module
 from ..runs import records
@@ -41,10 +41,10 @@ from ..runs.proposals import ProposalError
 from ..runs.runner import Runner
 from ..runs.scheduler import Scheduler
 from .routes.assistants import AssistantRoutes
-from .routes.cards import CardRoutes
 from .routes.events import EventRoutes
 from .routes.grants import GrantRoutes
 from .routes.login import LoginRoutes
+from .routes.permitted import PermittedRoutes
 from .routes.runs import RunRoutes
 from .routes.sessions import SessionRoutes
 from .routes.settings import SettingsRoutes
@@ -92,7 +92,7 @@ def load_static():
     return out
 
 
-class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(AssistantRoutes, PermittedRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     replayed: dict | None = None       # while `perform` runs a confirmed card's handler: the body it reads instead of the request's
     answered: list | None = None       # and where its answer goes instead of to the client
@@ -100,6 +100,8 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
     reader: RequestReader      # what `rfile` reads through, set by `setup`
+    caller: assistant.Assistant | None = None    # the assistant whose session key the request carries, set by `dispatch`
+    actor = "owner"            # "assistant" while `act` runs a route's handler without a card
 
     def setup(self):
         super().setup()
@@ -184,6 +186,14 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
         """The request came through `switchyard mcp` (and so possibly from a model). The route table says what that may do."""
         return self.headers.get("X-Switchyard-Origin") == "mcp"
 
+    def key_holder(self, key):
+        """The assistant that holds this session key, or None."""
+        try:
+            return assistant.by_key(self.server.collector.config.server.state_dir, key)
+        except assistant.AssistantFileError as err:
+            LOG.error(f"an assistant's key was not checked: {err}")
+            return None
+
     def do_GET(self):
         self.dispatch("GET")
 
@@ -191,7 +201,8 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
         self.dispatch("POST")
 
     def dispatch(self, method):
-        """The Host check, then the route table (router.py): the token, the route's own gate, its handler with the path's segments."""
+        """The Host check, then the route table (router.py): the token or an assistant's key, the route's own gate, its handler with the
+        path's segments. A key reaches what a model reaches over MCP with the token, and nothing else (assistant.md 8.3)."""
         if not self.host_ok():
             return self.send_error(403, "Host not allowed")
         path, _, query = self.path.partition("?")
@@ -205,12 +216,21 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
             if not path.startswith("/api/"):
                 return self.send_error(404)
         found, segments = router.find(method, path)
-        if (found is None or found.token) and not self.token_ok():
+        key = self.headers.get(endpoint.KEY_HEADER)
+        self.caller = None
+        if key is not None:
+            self.caller = self.key_holder(key)
+            if self.caller is None:
+                return self.send_error(401, "This assistant's session key is not valid any more")
+        elif (found is None or found.token) and not self.token_ok():
             return self.send_error(401, "Missing or wrong token")
         if found is None:
             return self.send_error(404)
         words = [urllib.parse.unquote(segment) for segment in segments]
         proposal, args = found.proposal(words)
+        # `token` False: the terminal and the login, which authenticate by other means and are never a model's
+        if key is not None and (not self.from_mcp() or not found.token or (found.only is not None and proposal is None)):
+            return self.send_json(403, {"error": found.only or "an assistant's session key is for its switchyard tools only"})
         if found.only is not None and not self.origin_ok():
             return self.send_json(403, {"error": "Origin not allowed" if proposal else found.only})
         if found.only is not None and self.from_mcp() and proposal is None:
@@ -218,8 +238,8 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
         if found.origin and not self.origin_ok():
             return self.send_json(403, {"error": "Origin not allowed"})
         self.query = urllib.parse.parse_qs(query)
-        if proposal is not None and self.from_mcp():      # a model's proposal: it makes a card and reaches no handler
-            return self.propose(proposal, path, args)
+        if proposal is not None and self.from_mcp():      # a model's proposal: a card, unless its assistant is permitted the action
+            return self.act_or_propose(found, words, proposal, path, args)
         return getattr(self, found.handler)(*words)
 
     def perform(self, route, words, body):
@@ -319,7 +339,7 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
         if len(ref) > self.MAX_FIELD or not ref.isprintable():
             return self.send_json(400, {"error": "task_ref is a short printable string"})
         if what == "done":
-            out = runner.mark_done(project, ref)
+            out = runner.mark_done(project, ref, by=self.actor)
             self.log_message("task %s/%s mark done: %s", project, ref, out.get("error") or "done")
             return self.send_json(out.pop("code", 200), out)
         run = body.get("run", False)
@@ -329,8 +349,8 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
         if digest is not None and not isinstance(digest, str):
             return self.send_json(400, {"error": "digest must be a string"})
         try:
-            out = (runner.approvals.approve(project, ref, digest=digest) if what == "approve"
-                   else runner.approvals.withdraw(project, ref))
+            out = (runner.approvals.approve(project, ref, by=self.actor, digest=digest) if what == "approve"
+                   else runner.approvals.withdraw(project, ref, by=self.actor))
         except ApprovalError as err:
             return self.send_json(err.status, {"error": str(err)})
         self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else f"not yet mirrored: {out['mirror_error']}")

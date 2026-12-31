@@ -7,6 +7,7 @@ from typing import Literal
 
 AgentName = Literal["claude", "codex"]
 AGENT_NAMES = ("claude", "codex")
+AssistantAction = Literal["approve", "runs", "done"]    # what `assistant_may` can permit (assistant.md 8.3); `tasks` and `merge` are not built
 UsageWindowName = Literal["five_hour", "seven_day"]
 UsageSource = Literal["claude_rate_limit_event", "claude_statusline", "codex_app_server"]
 Checks = Literal["passing", "failing", "pending", "none"]
@@ -19,6 +20,24 @@ CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")    # 
 OPEN_CATEGORIES = ("backlog", "unstarted", "started")
 CLOSED_CATEGORIES = ("completed", "cancelled")
 FINDINGS_FIX = "findings_fix"       # the stage a sent-back run adds (docs/designs/send-back.md B2); no configured stage may have this name
+
+
+# The `action` of the `policy_action` of an act without a card -> the `assistant_may` entry that covers it
+ASSISTANT_ACTS: dict[str, AssistantAction] = {"approve": "approve", "withdraw": "approve", "mark done": "done",
+                                              "start": "runs", "stop": "runs", "answer": "runs", "send_back": "runs"}
+
+
+def assistant_act(action: str, project: str, ref: str, run_id: str | None, **more) -> dict:
+    """The data of the `policy_action` of an act without a card (assistant.md 8.3). `ref`: the task the target belongs to."""
+    return {"action": action, "project": project, "ref": ref, "run_id": run_id, "by": "assistant",
+            "reason": f"the project's assistant_may setting permits {ASSISTANT_ACTS[action]}", **more}
+
+
+def act_record(by: str, owner: dict, action: str, project: str, ref: str, run_id: str | None, **more) -> tuple[str, dict]:
+    """(kind, data) of the record of an act: the owner's click writes `owner`, the assistant's act a `policy_action`."""
+    if by == "owner":
+        return "owner_action", owner
+    return "policy_action", assistant_act(action, project, ref, run_id, **more)
 
 
 @dataclass(frozen=True)
@@ -64,6 +83,7 @@ class Project:
     extra_allow: dict = field(default_factory=dict)   # {Role: tuple of tool patterns}, added to the role's allow list
     tests: TestCommand | None = None        # none: no test step, and the stages are told so
     public_comments: Literal["limited", "full"] = "limited"   # what run and design comments say on a tracker anyone can read
+    assistant_may: tuple[AssistantAction, ...] = ()     # what this project's assistant does without a card (assistant.md 8.3)
 
     def public_text(self, limited: str) -> str | None:
         """The `public_body` of a ticket comment that says `limited` where anyone can read it; None: the whole comment goes."""

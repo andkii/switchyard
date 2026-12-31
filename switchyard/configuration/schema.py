@@ -16,7 +16,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from pydantic.json_schema import JsonDict
 
 from ..core import enforce
-from ..core.model import AgentName, Limits as LimitDefaults, Project as ProjectDefaults, Retention as RetentionDefaults, TestCommand as TestDefaults
+from ..core.model import AgentName, AssistantAction, Limits as LimitDefaults, Project as ProjectDefaults, Retention as RetentionDefaults, TestCommand as TestDefaults
 
 UNMODELLED = ("laws",)
 NAME_PATTERN = r"[A-Za-z0-9_-]+"          # a pipeline's name, a project's default kind
@@ -287,6 +287,7 @@ class Project(Model):
     auto_done: bool = Field(False, title="Auto done", description="On: after a merge into the default branch the scheduler moves the task to the state after a merge, without a click, while it is not paused. Merges recorded before this was on are left alone.")
     auto_approve: bool = Field(False, title="Auto approve", description="On: the scheduler approves, without a click, tasks that are not started (not the backlog), have acceptance criteria and are trusted (GitHub Issues: a private repository; Plane and local: only with Trust the tracker's authors on), while it is not paused. A task Switchyard created from a proposal or a design is not approved. A trusted task it does not approve gets a ticket comment that says why.")
     trust_tracker: bool = Field(False, title="Trust the tracker's authors", description="On: you state that only people you trust can create or edit tasks in this tracker project, and Auto approve treats its tasks as trusted. No effect on a tracker that answers itself whether a task is trusted: GitHub Issues always does, so its repository visibility and author checks stay.")
+    assistant_may: list[AssistantAction] = Field([], title="Assistant may", description="What this project's assistant does for this project's own tasks and runs without a card; anything else stays a card. approve: approve (a trusted task with acceptance criteria) and withdraw. runs: start, stop, answer and send back; a start or send back counts as automatic, so the daily cap, the runs awaiting you and the scheduler's pause hold it. done: Mark done. Tickets and logs are written by others: with approve and runs, planted text could start work nobody looked at. Applies at a restart.")
     default_kind: Annotated[str, Field(pattern=NAME_PATTERN)] = Field(_PROJECT["default_kind"], title="Default kind", description="The pipeline for tasks the tracker does not tag with a kind.",
                                                                                  json_schema_extra=refers_to("pipelines"))
     worktree_dir: Annotated[NonEmpty, AfterValidator(_inside_the_repository)] = Field(_PROJECT["worktree_dir"], title="Worktree directory", description="Relative to the repository.")

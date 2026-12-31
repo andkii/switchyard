@@ -606,6 +606,15 @@ class SendBackOnThePage(unittest.TestCase):
     def run_drawer(self, body):
         return self.run_page(f'const {{openRun, refreshRunDetail}} = await import("{os.path.abspath(os.path.join(JS, "runs.js"))}");' + self.DRAWER + body)
 
+    def test_the_drawer_says_that_the_assistant_started_a_run(self):
+        out = self.run_drawer("""
+            replies.push([200, {...detail, pilot: {trigger: "assistant", interventions: 0, review_seconds: null, pr: null, crossing: false}}]);
+            openRun("r1");
+            await settle();
+            console.log(JSON.stringify(body.textContent.includes("started by the assistant")));
+        """)
+        self.assertEqual(out, True)
+
     def test_the_drawer_of_a_reviewed_run_with_failing_checks_offers_send_back_and_sends_only_on_the_press(self):
         out = self.run_drawer("""
             replies.push([200, detail]);

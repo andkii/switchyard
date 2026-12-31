@@ -392,7 +392,11 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             values["findings"] = "\n".join(found) or "(none listed)"
             if spec.name == sent_back.FINDINGS_FIX:          # its findings are the owner's text, and the changes the owner handed over (B2, B7)
                 back = self.send_back_of(run)
-                values["findings"] = f"The owner sent this finished run back with these findings:\n{back['text']}"
+                sender = "The owner sent this finished run back with these findings:"
+                if back.get("by") == "assistant":           # a model's text must not reach the stage with the owner's authority
+                    sender = ("The project's assistant, a model, sent this finished run back with these findings, as the owner's assistant_may "
+                              "setting permits. The owner did not write or confirm them:")
+                values["findings"] = f"{sender}\n{back['text']}"
                 if back["changes"]:
                     values["findings"] += ("\n\nThe worktree had uncommitted changes when this run started. The owner hands them to you: commit or undo "
                                            "each of them.\n" + "\n".join(f"- {p}" for p in back["changes"]))
@@ -795,14 +799,17 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             pipeline = sent_back.derive(pipeline)
             if pipeline is None:
                 raise KeyError(f"the pipeline {name!r} can no longer run a send-back")
-            task = sent_back.with_findings(task, self.send_back_of(run)["text"])
+            back = self.send_back_of(run)
+            task = sent_back.with_findings(task, back["text"], back.get("by", "owner"))
         return project, task, pipeline
 
     def send_back_of(self, run):
-        """The data of the `owner_action` that made this sent-back run, which is written on the run it goes on from."""
-        for event in self.store.events(run["sent_back_from"], "owner_action"):
-            if event["data"].get("action") == "send_back" and event["data"].get("run") == run["id"]:
-                return event["data"]
+        """The data of the event that made this sent-back run, which is written on the run it goes on from: an `owner_action`, or a
+        `policy_action` when the project's assistant sent it back."""
+        for kind in ("owner_action", "policy_action"):
+            for event in self.store.events(run["sent_back_from"], kind):
+                if event["data"].get("action") == "send_back" and event["data"].get("run") == run["id"]:
+                    return event["data"]
         raise KeyError(f"no send_back event of run {run['sent_back_from']} names run {run['id']}")
 
     def pipeline_name(self, run, project, task, config):

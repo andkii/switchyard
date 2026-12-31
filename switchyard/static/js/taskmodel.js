@@ -26,7 +26,7 @@ export function approvalText(t) {
   const a = t.approval;
   const gaveUp = a && a.mirror === "pending" && a.tries >= 8 ? " (gave up copying it; click again to retry)" : "";
   if (a && a.lapsed) return "not approved (the title, brief or criteria changed since it was approved)" + (a.mirror === "pending" ? ", not yet marked in the tracker" + gaveUp : "");
-  if (a && a.state === "approved") return a.mirror === "pending" ? "approved here, not yet marked in the tracker" + gaveUp : a.by === "policy" ? "approved by policy" : "approved";
+  if (a && a.state === "approved") return a.mirror === "pending" ? "approved here, not yet marked in the tracker" + gaveUp : a.by === "policy" ? "approved by policy" : a.by === "assistant" ? "approved by the assistant" : "approved";
   if (a && a.state === "withdrawn") return a.mirror === "pending" ? "withdrawn here, not yet removed in the tracker" + gaveUp : "not approved (withdrawn)";
   return t.plan_approved ? "approved in the tracker" : "not approved";
 }

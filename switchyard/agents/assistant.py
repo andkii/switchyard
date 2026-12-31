@@ -6,17 +6,19 @@ There is one assistant per project, in the project's repository, and a general o
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from . import grants, term
 from .drivers import claude
-from ..core import credentials, logs
+from ..core import credentials, endpoint, logs
 from ..core.paths import PACKAGE_PARENT, PROMPT_DIR
 from ..configuration import schema
 
@@ -54,6 +56,7 @@ class Launch:
     name: str
     folders: tuple[str, ...]                  # the granted folders in argv
     left_out: tuple[tuple[str, str], ...]     # (granted path, why it is not in argv)
+    key_hash: str                             # of the session key in the MCP config; the key itself is kept nowhere else
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,21 @@ class Assistant:
     name: str
     cwd: str                   # resolved
     started_at: float
+    key_hash: str | None = None    # SHA-256 of the session's key (assistant.md 8.3); None: no key is accepted for it
+
+    def shown(self):
+        """What an answer says of it: the hash stays in the file."""
+        return {name: value for name, value in asdict(self).items() if name != "key_hash"}
+
+
+def hash_key(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def by_key(state_dir, key):
+    """The recorded assistant whose session holds `key`, or None: the server takes the project from this, never from the model."""
+    given = hash_key(key)
+    return next((a for a in read(state_dir) if a.key_hash and hmac.compare_digest(a.key_hash, given)), None)
 
 
 def session_name(project):
@@ -79,13 +97,13 @@ def mcp_file(project):
     return MCP_FILE.format("-" + (project if plain else "~" + hashlib.sha256(project.encode()).hexdigest()[:16]))
 
 
-def mcp_config(config_path):
-    """The one MCP server. It reads the URL and token from the endpoint file, so no token is here. PYTHONPATH: the package is
-    found from the working directory, installed or not. `-P`: the working directory, a repository others write to, is not
-    searched for modules."""
+def mcp_config(config_path, key):
+    """The one MCP server. It reads the URL from the endpoint file and sends `key`, the session's own, instead of the token, so no
+    token is here. PYTHONPATH: the package is found from the working directory, installed or not. `-P`: the working directory,
+    a repository others write to, is not searched for modules."""
     return {"mcpServers": {"switchyard": {"command": sys.executable,
                                           "args": ["-P", "-m", "switchyard", "mcp", "--config", os.path.abspath(config_path)],
-                                          "env": {"PYTHONPATH": PACKAGE_PARENT}}}}
+                                          "env": {"PYTHONPATH": PACKAGE_PARENT, endpoint.KEY_ENV: key}}}}
 
 
 def deny_rules(folders):
@@ -130,7 +148,8 @@ def build(claude_command, state_dir, config_path, model, project=None, repo=None
         folders, left_out = usable(state_dir, config_path, project)
         settings = {"permissions": {"deny": deny_rules([cwd, *folders])}}
         settings_file = SETTINGS_FILE.format(hashlib.sha256(json.dumps(settings).encode()).hexdigest()[:16])
-        credentials.write_private(state_dir, mcp_file(project), mcp_config(config_path))
+        key = secrets.token_urlsafe(32)
+        credentials.write_private(state_dir, mcp_file(project), mcp_config(config_path, key))
         credentials.write_private(state_dir, settings_file, settings)
     if repo is None:
         os.makedirs(cwd, mode=0o700, exist_ok=True)
@@ -146,7 +165,7 @@ def build(claude_command, state_dir, config_path, model, project=None, repo=None
     for folder in folders:
         argv += ["--add-dir", folder]
     argv += ["--settings", os.path.join(state_dir, settings_file), "--append-system-prompt", system_prompt, "--name", name]
-    return Launch(argv=tuple(argv), cwd=cwd, name=name, folders=folders, left_out=tuple(left_out))
+    return Launch(argv=tuple(argv), cwd=cwd, name=name, folders=folders, left_out=tuple(left_out), key_hash=hash_key(key))
 
 
 def trust_message(output, folders):
@@ -169,6 +188,8 @@ def read(state_dir):
         found = [Assistant(**entry) for entry in data]
         if not all(isinstance(a.id, str) and isinstance(a.cwd, str) for a in found):
             raise ValueError("an id or a directory that is not a string")
+        if not all(a.key_hash is None or isinstance(a.key_hash, str) and a.key_hash.isascii() for a in found):
+            raise ValueError("a key hash that is not a string")
     except FileNotFoundError:
         return []
     except (OSError, ValueError, TypeError) as err:
@@ -204,7 +225,7 @@ def listing(state_dir, claude_command):
     out = []
     for assistant in recorded:
         session = session_of(assistant, sessions)
-        out.append(dict(asdict(assistant), running=session is not None and session.status is not None, listed=session is not None,
+        out.append(dict(assistant.shown(), running=session is not None and session.status is not None, listed=session is not None,
                         state=session and session.state, status=session and session.status, waiting_for=session and session.waiting_for))
     return out
 
@@ -250,6 +271,9 @@ def start(claude_command, state_dir, config_path, model, project=None, repo=None
                          f"`claude stop {old.id}`")
             else:
                 LOG.info(f"assistant {old.name}: stopped session {old.id}, which {why}")
+        if old and old.key_hash:          # starting again ends the old session's key, also when this start then fails
+            recorded = [replace(a, key_hash=None) if a == old else a for a in recorded]
+            write(state_dir, recorded)
         launch = build(claude_command, state_dir, config_path, model, project, repo)
         before = {s.id for s in sessions}
         try:
@@ -260,7 +284,7 @@ def start(claude_command, state_dir, config_path, model, project=None, repo=None
         session = started(claude_command, launch, before, output)
         assert session.id is not None          # `started` returns a session with an id only
         assistant = Assistant(project=project, id=session.id, session_id=session.session_id, name=launch.name, cwd=launch.cwd,
-                              started_at=time.time())
+                              started_at=time.time(), key_hash=launch.key_hash)
         try:
             write(state_dir, [*(a for a in recorded if a.project != project), assistant])
         except (OSError, credentials.CredentialsError) as err:     # unrecorded, it could not be stopped from the page

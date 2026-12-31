@@ -10,6 +10,9 @@ import os
 import socket
 
 NAME = "endpoint"
+# A started assistant's key (assistant.md 8.3): in its MCP config's environment, and sent in this header instead of the token.
+KEY_ENV = "SWITCHYARD_ASSISTANT_KEY"
+KEY_HEADER = "X-Switchyard-Assistant-Key"
 
 
 def listen_address(local_network):

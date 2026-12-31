@@ -118,6 +118,16 @@ class Start(Folders):
             with open(path) as f:
                 self.assertNotIn(TOKEN, f.read())
 
+    def test_the_mcp_config_carries_a_new_key_each_time_and_the_launch_only_its_hash(self):
+        keys = []
+        for _ in range(2):
+            launch = self.build()
+            key = self.contents(assistant.mcp_file(None))["mcpServers"]["switchyard"]["env"][endpoint.KEY_ENV]
+            self.assertEqual(launch.key_hash, assistant.hash_key(key))
+            self.assertNotIn(key, repr(launch))
+            keys.append(key)
+        self.assertNotEqual(*keys)
+
     def test_the_read_deny_rules_hold_in_the_working_directory_and_every_grant_and_there_is_no_write_rule(self):
         other = self.make("home/work/other")
         self.add(self.project)
@@ -280,6 +290,31 @@ class Routes(Fixture):
         status, listed = self.call("GET", "/api/assistants")
         self.assertEqual([(a["project"], a["id"], a["running"]) for a in listed["assistants"]],
                          [("ex", own["id"], True), (None, general["id"], True)])
+
+    def key(self, project="ex"):
+        with open(os.path.join(self.state_dir, assistant.mcp_file(project))) as f:
+            return json.load(f)["mcpServers"]["switchyard"]["env"][endpoint.KEY_ENV]
+
+    def test_only_the_hash_of_the_key_is_kept_and_stopping_or_starting_again_ends_it(self):
+        self.serve()
+        status, own = self.start()
+        key = self.key()
+        self.assertEqual((status, assistant.by_key(self.state_dir, key).id), (200, own["id"]))
+        with open(os.path.join(self.state_dir, assistant.FILE)) as f:
+            kept = f.read()
+        self.assertNotIn(key, kept)
+        said = json.dumps([own, self.call("GET", "/api/assistants"), self.start(), self.lines])
+        for secret in (key, assistant.hash_key(key)):
+            self.assertNotIn(secret, said)
+        self.assertEqual(self.call("POST", f"/api/assistants/{own['id']}/stop")[0], 200)
+        self.assertIsNone(assistant.by_key(self.state_dir, key))
+        _, second = self.start()
+        old = self.key()
+        self.without_status()                       # its process is gone: the next start replaces it
+        self.flag("refuse", "boom")
+        self.assertEqual(self.start()[0], 502)      # also when that start fails
+        self.assertIsNone(assistant.by_key(self.state_dir, old))
+        self.assertEqual([a.id for a in self.records()], [second["id"]])
 
     def test_stop_stops_only_what_switchyard_started_and_a_later_start_is_a_new_session(self):
         self.serve()

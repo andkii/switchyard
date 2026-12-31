@@ -23,7 +23,8 @@ class Table(unittest.TestCase):
         for entry in router.ROUTES:
             for verb, proposal in entry.proposals.items():
                 with self.subTest(tool=proposal.tool):
-                    for method in (proposal.check, proposal.summary, proposal.pin):
+                    self.assertEqual(proposal.may is None, proposal.target is None)       # a permission needs a target to judge
+                    for method in (proposal.check, proposal.summary, proposal.pin, proposal.target, proposal.unless):
                         self.assertTrue(method is None or callable(getattr(web.Handler, method, None)), method)
                     path = re.sub(r"\{[a-z_]+\}", "x", tools[proposal.tool].path)
                     found, segments = router.find("POST", path)

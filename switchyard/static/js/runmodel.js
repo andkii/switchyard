@@ -112,7 +112,7 @@ export function positionText(position, resumed = 0) {
  * @param {number} i the position in the chain
  */
 export function chainNote(chain, i) {
-  const by = chain[i].trigger === "auto" ? "started by the scheduler" : chain[i].trigger === "owner" ? "started by you" : "started";
+  const by = chain[i].trigger === "auto" ? "started by the scheduler" : chain[i].trigger === "assistant" ? "started by the assistant" : chain[i].trigger === "owner" ? "started by you" : "started";
   if (i === 0) return by;
   const before = chain[i - 1];
   const after = before.status !== "ended" ? "while the run before was still " + before.status : "after a run that " + ({review_ready: "was ready for review", failed: "failed", stopped: "was stopped", capped: "hit a cap", checks_failed: "failed its checks", design_change: "needed a design change"}[before.outcome || ""] || "ended");
