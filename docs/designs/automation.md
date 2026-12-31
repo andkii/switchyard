@@ -1,6 +1,6 @@
 # Automation: what runs without a click
 
-Status: proposed. Nothing here is built except `auto_dispatch`, `auto_done` (M1, SWYD-109) and `auto_approve` (M2, SWYD-110).
+Status: proposed. Nothing here is built except `auto_dispatch`, `auto_done` (M1, SWYD-109), `auto_approve` (M2, SWYD-110) and `trust_tracker` (SWYD-111).
 
 ## 1. What the owner asked for
 
@@ -15,6 +15,7 @@ auto_approve:  bool = False   # exists (M2)
 auto_dispatch: bool = False   # exists: the scheduler starts approved tasks
 auto_merge:    bool = False   # new: needs auto_dispatch's states
 auto_done:     bool = False   # new: needs state_done
+trust_tracker: bool = False   # exists (SWYD-111): not an automation; the owner's statement about who writes tasks (section 3)
 ```
 
 The scheduler's pause stops all four. Its limits (`max_auto_runs_per_day`, `max_unreviewed`) and the usage ceilings hold as today. Each automatic act writes a `policy_action {action, ref, run_id, reason}` event, and each refusal to act says why on the task, once.
@@ -26,20 +27,23 @@ The scheduler records an `approvals` row with `by = "policy"` (the table has the
 - is open in an **unstarted** state, not the backlog, which stays the place for work that waits;
 - has acceptance criteria;
 - has no approval row: a withdrawn task stays withdrawn, and an owner's approval that lapsed stays lapsed. A policy approval that lapsed is recorded again;
-- is **trusted**: the adapter says so. The default is not, so an adapter that says nothing never gets automatic approval.
+- is **trusted**: the adapter says so, or it says nothing and the project's `trust_tracker` is on. Both default to no, so without the owner's statement an adapter that says nothing never gets automatic approval.
 
 ```python
-Task.trusted: bool = False   # set by the adapter. GitHub: only in a repository known to be private (rule G5's test)
+Task.trusted: bool | None = None   # the adapter's answer; None: it does not say. GitHub: True only in a repository known to be private (rule G5's test)
+Project.trust_tracker: bool = False   # guarded; read only where Task.trusted is None
 ```
 
-"Trusted" means only the owner's people can write tasks there. It is an optional boolean of a task in the tracker protocol (`switchyard.md` 6.3); an answer without it is not trusted.
+"Trusted" means only the owner's people can write tasks there. It is an optional boolean of a task in the tracker protocol (`switchyard.md` 6.3); an answer without it says nothing, and `null` or another type is refused.
 
-| Adapter | Sets `trusted` | Basis |
-|---|---|---|
-| GitHub Issues | on a repository known to be private, for an issue whose `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR` | the test of rule G5 (`github-tracker.md`), from the repository's own answer; unknown visibility is not trusted. The author counts too, since the repository may have been public when the issue was opened |
-| Plane | no | not established: the adapter reads every work item of the project and nothing it reads limits who wrote one, and no Plane documentation is cited here that limits writing a work item to the owner's people |
-| `local` | no | not established: the adapter reads whatever file it is given and checks neither its owner nor its permissions |
-| a custom adapter | its own answer | whoever writes it says who can write its tasks |
+| Adapter | Answers `trusted` | Basis | Effect of `trust_tracker` |
+|---|---|---|---|
+| GitHub Issues | always: yes on a repository known to be private, for an issue whose `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`; else no | the test of rule G5 (`github-tracker.md`), from the repository's own answer; unknown visibility is not trusted. The author counts too, since the repository may have been public when the issue was opened | none |
+| Plane | never | the adapter reads every work item of the project and nothing it reads limits who wrote one | its tasks are trusted |
+| `local` | never | the adapter reads whatever file it is given and checks neither its owner nor its permissions | its tasks are trusted |
+| a custom adapter | its own answer, or none | whoever writes it says who can write its tasks | only for a task it gives no answer for |
+
+**`trust_tracker`** (SWYD-111). Switchyard cannot know who may write a task in a Plane project; the owner can. Turning it on states that only people the owner trusts can create or edit tasks in this tracker project, and the settings page says so. It never overrides an answer the adapter gives, so it cannot widen GitHub trust: the GitHub adapter always answers, however its command is written, and the visibility and author checks stay. The setting is read by `auto_approve` only: not `plan_approved`, the ready label or rule G5. Every other condition above still holds, and a task trusted this way that is refused gets the ticket comment. `tracker_project` is a free setting (`settings.md`): changing it keeps `trust_tracker` on for the new project.
 
 A task Switchyard created from a proposal or a design is never approved by this setting, also when its own approval failed at creation: it is recognised by the `task_ref` the store holds for proposals and workflow children, and by the marker Switchyard writes on every task it creates (a crash, or a tracker answer that failed, can leave the store without the ref). Approving those without a click is `workflow.md` 5F.4, which keeps code-writing work with the owner. A design's piece gets no refusal either: the design's approval is its approval, and nothing waits for another. A proposal's task gets none while the proposals are being approved (it exists a moment before its approval is recorded); one whose approval failed gets it at a later tick.
 

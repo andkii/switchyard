@@ -2,8 +2,9 @@
 
 The scheduler calls `run` at its tick. It looks at the tasks as the collector last listed them, and reads each one it would act on again
 from the tracker before it records anything. A refusal is said on the task once: what was said is read back from the `policy_action`
-events, so a restart does not say it again, and a ticket comment is claimed in the store before it is posted. A tracker that does not
-trust the task gets no ticket comment: anyone may have written it.
+events, so a restart does not say it again, and a ticket comment is claimed in the store before it is posted. A task that is not
+trusted gets no ticket comment: anyone may have written it. Where the tracker does not say whether a task is trusted, the project's
+`trust_tracker` setting does; an answer the tracker gives is not overridden.
 """
 from ..core import logs
 from ..integrations import tracker
@@ -12,6 +13,7 @@ PER_TICK = 5                    # tasks attempted per tick
 RULE = "auto_approve"
 APPROVE, REFUSE = "approve", "refuse approve"
 WHY_APPROVED = "it is not started, has acceptance criteria and its tracker trusts it"
+WHY_VOUCHED = "it is not started, has acceptance criteria and the project's trust_tracker setting trusts its tracker's authors"
 
 LOG = logs.logger("scheduler")
 
@@ -26,6 +28,7 @@ class AutoApprove:
     def __init__(self, scheduler):
         self.sched, self.runner, self.store = scheduler, scheduler.runner, scheduler.store
         self.enabled = [p.id for p in scheduler.config.projects if p.auto_approve]
+        self.vouched = {p.id for p in scheduler.config.projects if p.trust_tracker}
         self.attempted = {}             # (project, ref) -> time of the last attempt
         self.why = {}                   # "<project>/<ref>" -> {gate, message}: the current refusals, for /api/state
         self.keys = {}                  # (project, ref) -> the task's key, which its events are filed under
@@ -34,6 +37,11 @@ class AutoApprove:
     def stopped(self):
         return (self.sched.read_state()["paused"] or self.sched.stopped.is_set() or self.sched.is_restarting()
                 or self.runner.restarting)
+
+    def trusted(self, project_id, answer):
+        """`answer`: the tracker's `trusted`. Only where it gives none does the project's `trust_tracker` speak, so the setting cannot
+        widen the trust of an adapter that judges it (GitHub Issues always answers)."""
+        return project_id in self.vouched if answer is None else answer is True
 
     def refusal(self, project_id, ref, marker, trusted, has_criteria):
         """Why a task that is not started is not approved, or None. `marker`: what Switchyard writes on every task it creates; the store's
@@ -82,7 +90,7 @@ class AutoApprove:
                 if self.design_piece(project_id, task["ref"], task.get("marker")):
                     continue
                 known = bool(task.get("criteria")) or unread
-                reason = self.refusal(project_id, task["ref"], task.get("marker"), task.get("trusted") is True, known)
+                reason = self.refusal(project_id, task["ref"], task.get("marker"), self.trusted(project_id, task.get("trusted")), known)
                 if reason:
                     # a task with a row gets no refusal, and one the tracker's mark approves has nothing kept from it
                     if approval is not None or task.get("plan_approved"):
@@ -131,13 +139,13 @@ class AutoApprove:
                 return None
             if self.design_piece(project_id, ref, task.marker):
                 return None
-            reason = self.refusal(project_id, ref, task.marker, task.trusted, bool(task.criteria))
+            reason = self.refusal(project_id, ref, task.marker, self.trusted(project_id, task.trusted), bool(task.criteria))
             if reason and (row is not None or task.plan_approved or self.being_approved(task.marker)):
                 return None
             return reason or ""
 
         def record(task):
-            self.policy_event(APPROVE, project_id, task, WHY_APPROVED)
+            self.policy_event(APPROVE, project_id, task, WHY_VOUCHED if task.trusted is None else WHY_APPROVED)
 
         task, verdict = self.runner.approvals.approve_by_policy(project_id, ref, RULE, judge, record)
         key = f"{project_id}/{ref}"
@@ -152,7 +160,7 @@ class AutoApprove:
         if (project_id, ref, verdict) in self.said():
             return
         # an untrusted task may be a stranger's on a public tracker: nothing is posted there
-        if task.trusted and self.store.claim_refusal_comment(project_id, ref, verdict):
+        if self.trusted(project_id, task.trusted) and self.store.claim_refusal_comment(project_id, ref, verdict):
             project = self.runner.projects[project_id]
             try:
                 tracker.comment(self.runner.tracker_command(project), project.tracker_project, ref,
