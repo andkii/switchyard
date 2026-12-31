@@ -109,13 +109,20 @@ function closeWindow(w) {
   if (windows.get(w.key) === w) windows.delete(w.key);   // a late Stop must not drop a newer window for the session
 }
 
-export function openTerminal(s) {
+// The window of a session that was stopped from outside it.
+export function closeTerminal(sessionId) {
+  const w = windows.get(sessionId);
+  if (w) closeWindow(w);
+}
+
+// `stopSession` is what Stop session does; an assistant has its own (assistants.js).
+export function openTerminal(s, stopSession = () => api(`/api/sessions/${encodeURIComponent(s.id)}/stop`, "POST")) {
   const w = openWindow(s.session_id, s.name || s.id, "Detach leaves the session running.", "Detach");
   if (!w) return;
   const stop = el("button", {type: "button", onclick: async () => {
     stop.disabled = true;
     try {
-      await api(`/api/sessions/${encodeURIComponent(s.id)}/stop`, "POST");
+      await stopSession();
       closeWindow(w);
     } catch (err) {
       w.note.textContent = "Stop failed: " + err.message;

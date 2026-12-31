@@ -20,6 +20,7 @@ from switchyard.core import endpoint, logs  # noqa: E402
 from switchyard.core.paths import PACKAGE_DIR  # noqa: E402
 from test_switchyard_grants import Folders  # noqa: E402
 from test_switchyard_settings import Fixture, toml  # noqa: E402
+from test_switchyard_term import Client  # noqa: E402
 from test_switchyard_web import write_exe  # noqa: E402
 
 TOKEN = "not-for-a-command-line"
@@ -484,6 +485,24 @@ class Routes(Fixture):
         self.assertEqual([c["args"] for c in self.calls("stop")], [["stop", old.id]])
         self.assertEqual((new.cwd, self.records()), (other, [new]))
         self.logged("which ran in another directory")
+
+    def test_the_terminal_attaches_to_a_recorded_assistant_that_the_state_does_not_yet_show_running(self):
+        self.serve()                                            # the collector lists no session: it has not read since the start
+        _, own = self.start()
+        sessions = self.sessions()
+        del sessions[0]["status"]                               # as a session with no prompt yet may be listed
+        sessions.append(dict(sessions[0], id="byhand01", sessionId="h"))
+        with open(os.path.join(self.fake, "sessions.json"), "w") as f:
+            json.dump(sessions, f)
+        for session_id, status in ((own["id"], 101), ("byhand01", 404), ("nope", 404)):
+            with self.subTest(session=session_id):
+                client = Client(self.port, f"/api/sessions/{session_id}/term")
+                self.assertEqual(client.status, status)
+                client.close()
+        self.flag("unlisted")
+        client = Client(self.port, f"/api/sessions/{own['id']}/term")
+        self.assertEqual(client.status, 404)                    # recorded, and `claude agents` lists it no longer
+        client.close()
 
     def test_an_untrusted_folder_is_named(self):
         self.serve()

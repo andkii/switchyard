@@ -1122,6 +1122,136 @@ class RunningRowAndRunView(unittest.TestCase):
         self.assertEqual(out, [[True, "39px"], True, "pointermove", False])
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class AssistantsOnThePage(unittest.TestCase):
+    """The Assistants block (assistants.js; assistant.md section 8), run in node."""
+
+    # `answers` holds [status, body], or a promise of it, by "METHOD path"; `sent` every request as [method, path, body].
+    PAGE = r"""
+        N.prototype.classList = {add() {}, remove() {}};
+        N.prototype.remove = function () { this.gone = true; };
+        const byId = {};
+        document.getElementById = id => byId[id] ||= new N("div");
+        document.body = new N("body");
+        Object.assign(globalThis, {innerWidth: 375, innerHeight: 700});
+        const answers = {};
+        globalThis.fetch = async (path, options) => {
+          const method = options.method || "GET";
+          sent.push([method, path, options.body === undefined ? null : JSON.parse(options.body)]);
+          const [status, body] = await answers[method + " " + path];
+          return {ok: status < 400, status, json: async () => body};
+        };
+        const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done)); };
+        const own = {project: "ex", id: "a1", session_id: "s-a1", name: "switchyard-assistant-ex", cwd: "/r", started_at: 1};
+        const running = {...own, running: true, state: "done", status: "idle", waiting_for: null};
+        const box = () => byId.assistants;
+        const button = (node, text) => all(node, "button").find(b => b.textContent === text);
+        const alerts = () => all(box(), "div").filter(d => d.className === "notice bad").map(d => d.textContent);
+        const windows = () => document.body.children.filter(c => c.tag === "section" && !c.gone);
+        const posts = () => sent.filter(([method]) => method === "POST");
+    """
+
+    def run_page(self, body):
+        def module(name):
+            return os.path.abspath(os.path.join(JS, name + ".js"))
+        script = (FAKE_DOM + self.PAGE + f'const {{state}} = await import("{module("state")}");'
+                  f'const {{renderAssistants}} = await import("{module("assistants")}");'
+                  'state.snapshot = {projects: [{id: "ex"}], hand_sessions: []};' + body)
+        done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_opening_starts_or_gets_the_assistant_and_shows_its_terminal_and_the_folders_left_out(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            answers["POST /api/assistants"] = [200, {...own, already: false, left_out: [{path: "/gone", why: "not an existing directory"}]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            answers["GET /api/assistants"] = [200, {assistants: [running]}];
+            await press(box(), "ex assistant");
+            await settle();
+            const first = [windows().length, all(windows()[0], "iframe")[0].attrs.src, all(box(), "li").map(li => li.textContent)];
+            answers["POST /api/assistants"] = [200, {...own, project: null, id: "g1", session_id: "s-g1", already: true, left_out: []}];
+            await press(box(), "General assistant");
+            console.log(JSON.stringify([first, windows().length, posts().map(p => p[2])]));
+        """)
+        self.assertEqual(out, [[1, "/term/a1", ["/gone: not an existing directory"]], 2, [{"project": "ex"}, {"project": None}]])
+
+    def test_a_refusal_is_shown_in_the_servers_words_and_no_terminal_opens(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            renderAssistants(state.snapshot);
+            const seen = [];
+            for (const [code, why] of [[502, "Claude Code does not trust a folder yet."], [429, "claude five_hour usage 99% is at or over the ceiling 80%"],
+                                       [400, "no assistant for this project: it lies inside"], [502, "stop it by hand with `claude stop b1`"]]) {
+              answers["POST /api/assistants"] = [code, {error: why}];
+              await press(box(), "ex assistant");
+              seen.push(alerts());
+            }
+            console.log(JSON.stringify([seen, windows().length]));
+        """)
+        self.assertEqual(out, [[[f"ex assistant not started: {why}"] for why in
+                                ("Claude Code does not trust a folder yet.", "claude five_hour usage 99% is at or over the ceiling 80%",
+                                 "no assistant for this project: it lies inside", "stop it by hand with `claude stop b1`")], 0])
+
+    def test_a_start_in_progress_cannot_be_triggered_twice(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            renderAssistants(state.snapshot);
+            let answer;
+            answers["POST /api/assistants"] = new Promise(done => { answer = done; });
+            const first = press(box(), "ex assistant");
+            const during = button(box(), "Starting ex assistant");
+            const second = during.on.click();
+            answer([500, {error: "boom"}]);
+            await Promise.all([first, second]);
+            console.log(JSON.stringify([during.attrs.disabled, posts().length, button(box(), "ex assistant").attrs.disabled ?? null]));
+        """)
+        self.assertEqual(out, ["", 1, None])
+
+    def test_the_running_ones_are_listed_with_their_state_and_a_stop_is_sent_once_from_the_row_or_the_window(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: [{...running, status: "waiting", waiting_for: "permission prompt"}]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            const shown = [byId["n-assistants"].textContent, all(box(), "span").map(s => s.textContent).filter(Boolean)[0]];
+            press(box(), "Open");
+            let answer;
+            answers["POST /api/assistants/a1/stop"] = new Promise(done => { answer = done; });
+            press(box(), "Stop");
+            const during = button(box(), "Stopping").attrs.disabled;
+            button(box(), "Stopping").on.click();
+            const inWindow = press(windows()[0], "Stop session");
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            answer([200, {id: "a1", stopped: true}]);
+            await inWindow;
+            await settle();
+            console.log(JSON.stringify([shown, during, posts().map(p => p[1]), windows().length, byId["n-assistants"].textContent]));
+        """)
+        self.assertEqual(out, [["1", "permission prompt"], "", ["/api/assistants/a1/stop"], 0, "0"])
+
+    def test_a_failed_stop_and_a_failed_listing_are_shown(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: [running]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            answers["POST /api/assistants/a1/stop"] = [502, {error: "claude stop: exit 1"}];
+            press(box(), "Stop");
+            await settle();
+            const stopFailed = [alerts(), button(box(), "Stop").attrs.disabled ?? null];
+            answers["GET /api/assistants"] = [502, {error: "claude agents: exit 1"}];
+            state.snapshot.hand_sessions = [{id: "a1", name: "switchyard-assistant-ex", status: "busy"}];
+            renderAssistants(state.snapshot);
+            await settle();
+            const listFailed = alerts()[1];
+            renderAssistants(state.snapshot);                  // nothing new: not asked again
+            await settle();
+            console.log(JSON.stringify([stopFailed, listFailed, sent.filter(([method]) => method === "GET").length]));
+        """)
+        self.assertEqual(out, [[["ex assistant not stopped: claude stop: exit 1"], None],
+                               "The assistants could not be listed: claude agents: exit 1 Retry", 2])
+
+
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
     LEAVES = [("server", "port"), ("server", "public_origin"), ("server", "local_network"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),

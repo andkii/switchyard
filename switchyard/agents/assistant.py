@@ -208,6 +208,13 @@ def listing(state_dir, claude_command):
     return out
 
 
+def attachable(claude_command, state_dir, session):
+    """Whether the terminal may attach to `session` (the short id) as an assistant: Switchyard recorded it and `claude agents`
+    lists it now. It needs no `status`: the owner has to reach a new session to type its first prompt (assistant.md 8.2)."""
+    found = next((a for a in read(state_dir) if a.id == session), None)
+    return found is not None and session_of(found, claude.hand_sessions(claude_command)) is not None
+
+
 def start(claude_command, state_dir, config_path, model, project=None, repo=None, refusal=lambda: None):
     """(the Assistant, the Launch, or None when it was running already). `refusal()` says why no new session may start now, or
     None; it is asked only when one would. Raises Refused, StartError, ClaudeError, or what the files raise."""
