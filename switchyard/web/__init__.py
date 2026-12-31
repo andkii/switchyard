@@ -40,6 +40,7 @@ from ..runs.proposals import ProposalError
 from ..runs.runner import Runner
 from ..runs.scheduler import Scheduler
 from .routes.events import EventRoutes
+from .routes.grants import GrantRoutes
 from .routes.login import LoginRoutes
 from .routes.runs import RunRoutes
 from .routes.sessions import SessionRoutes
@@ -88,7 +89,7 @@ def load_static():
     return out
 
 
-class Handler(EventRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(EventRoutes, GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
