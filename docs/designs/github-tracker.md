@@ -147,8 +147,10 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 
 ## 10. Not verified
 
-- **U1.** `parent_issue_id` in "Create an issue" takes the database `id`. The docs list the field without saying which.
-- **U2.** `parent_issue_url` is present on the responses of the list and get calls for a sub-issue. It is in the documented schema; no sub-issue was read.
+**The H4 trial** (2026-12-30, a private scratch repository, `gh` 2.45.0) ran a task from an issue to a merged pull request (approved by `auto_approve`, moved to Done by `auto_done`), and a design split into two sub-issues. It settled U1, U2 and part of U9; what is marked settled is no longer open.
+
+- **U1.** Settled: `parent_issue_id` in "Create an issue" takes the database `id`; a sub-issue was made with it.
+- **U2.** Settled: `parent_issue_url` is on the responses of the get and sub-issue list calls for a sub-issue.
 - **U3.** The role needed to label an issue in a personal repository.
 - **U4.** That an author without a role can edit their own issue's body. The docs imply it and do not say it.
 - **U5.** The time one `gh api` process takes, which a `set_state` pays several times.
@@ -156,7 +158,7 @@ Tests run the adapter as a process with a fake `gh` on `PATH` that records its a
 - **U7.** That template labels are applied for an author without access, and whether `GH-12` after a closing keyword closes an issue.
 - **U8.** H1's test fixtures are written by hand in the documented shapes, not taken from real responses as section 9 asks; H4 settles this. What H1 expects of `gh api` itself was checked by the owner with real `gh` 2.45.0 on 2026-12-28: `-i` prints the status line and the headers before the body, on a 404 too (exit 1), and a full `https://api.github.com/...` URL is accepted as the path.
 
-- **U9.** The write requests of section 4 against GitHub itself, the closing keywords and reference forms the guard of section 3 covers, and that a zero-width space keeps a keyword from closing an issue or an `@` from notifying. Also not verified: that GitHub counts the 65,536 of a body in Unicode code points, as the adapter does, and which addresses it links by itself. H2's tests use a fake `gh`; H4 settles this.
+- **U9.** The write requests of section 4 against GitHub itself, the closing keywords and reference forms the guard of section 3 covers, and that a zero-width space keeps a keyword from closing an issue or an `@` from notifying. Also not verified: that GitHub counts the 65,536 of a body in Unicode code points, as the adapter does, and which addresses it links by itself. H2's tests use a fake `gh`. Settled by H4: the write operations work against GitHub; a squash merge whose pull request body and commit body held `closes #n`, `fixes owner/repo#n`, `Resolves: GH-n` and `Close <issue URL>`, each as the guard rewrote it, left the four issues open, while an unguarded `closes #n` closed its issue; an `@` the adapter wrote into a comment was not rendered as a mention, while an unguarded one was. Still open: the other forms the guard covers, whether each form closes without the guard, the body limit and the links.
 
 Not detected: constructs GitHub does not render other than HTML comments and link reference definitions to `#` (section 4.1). Their text reaches the brief and the criteria.
 

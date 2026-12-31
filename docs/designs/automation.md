@@ -67,7 +67,7 @@ After a run ends, Switchyard merges its pull request when all hold:
 | its checks are passing, 10 minutes or more after the push, so that late checks have appeared; every check the branch requires is among them | `gh pr view`, `statusCheckRollup` and `mergeStateStatus` `CLEAN` |
 | it is not a design's pull request | the owner's design approval stays |
 
-It never passes `--admin`. Whether that is enough when the owner's `gh` login may bypass protection is not verified; M3 settles it in a scratch repository before anything merges, and reads the protection itself if it is not. A repository with no checks qualifies only if the project has `tests` that passed and no check has appeared for 10 minutes. A condition that does not hold leaves the pull request for the owner, with the reason on the run's card. Agents still hold no credential: Switchyard merges.
+It never passes `--admin`. Tried on a private scratch repository (2026-12-30, `gh` 2.45.0, an admin login, a required check that never reported): under classic branch protection without `enforce_admins`, `gh pr merge` refused, but `PUT /repos/{owner}/{repo}/pulls/{n}/merge` merged, so the refusal is the client's and GitHub does not stop this login; under a ruleset with no bypass actor both were refused. M3 therefore judges `mergeStateStatus` and the checks itself, merges only with `gh pr merge`, and does not count on GitHub to refuse. A repository with no checks qualifies only if the project has `tests` that passed and no check has appeared for 10 minutes. A condition that does not hold leaves the pull request for the owner, with the reason on the run's card. Agents still hold no credential: Switchyard merges.
 
 ## 5. Done
 
