@@ -212,6 +212,7 @@ class AutoMerge(Base):
         self.reviewed()
         self.r.store.db.execute("UPDATE runs SET workflow_id = 'w1' WHERE id = ?", (self.run_id,))
         self.held("design's pull request")
+        self.assertEqual(self.sched.view()["merge"]["w1"], automerge.DESIGN)          # the design's row on the page reads it here
 
     def test_a_pull_request_a_workflow_holds_as_its_design_is_never_merged(self):
         self.reviewed()
@@ -334,10 +335,90 @@ class AutoMerge(Base):
         self.tick()
         self.tick()
         self.assertEqual(len(self.merges()), 2)
-        self.assertEqual(self.actions(), [("refuse merge", "gh did not merge the pull request: see the events")])
+        self.assertEqual(self.actions(), [("refuse merge", "gh did not report a merge of the pull request: see the events")])
         os.remove(path)
         self.tick()
         self.assertEqual([action for action, _ in self.actions()], ["refuse merge", "merge"])
+
+    # --- right before the merge ----------------------------------------------------------------------------------
+
+    def test_what_happens_between_the_judgement_and_the_merge_holds_it(self):
+        judge = automerge.AutoMerge.judge
+        def start():
+            self.r.store.start_run("newer", "ex", "1", {}, "claude", "/w", "agent/newer", "base")
+
+        def start_and_end():
+            start()
+            self.r.store.end_run("newer", "failed")
+        cases = [("a crossing", lambda: self.r.store.event("run_audit", {"crossing": True, "reasons": ["pushed main"]}, self.run_id)),
+                 ("a pause", lambda: self.sched.set_paused(True)), ("an active run", start), ("an ended run", start_and_end)]
+        self.reviewed()
+        for name, happens in cases:
+            reached = []
+
+            def judged(auto, run, now, happens=happens, reached=reached):
+                out = judge(auto, run, now)
+                happens()
+                reached.append(True)
+                return out
+            self.sched.write_state(paused=False, reason="")
+            with self.subTest(name), mock.patch.object(automerge.AutoMerge, "judge", judged):
+                self.tick()
+                self.assertEqual((reached, self.merges()), ([True], []))
+            self.r.store.db.execute("DELETE FROM runs WHERE id = 'newer'")
+        self.sched.write_state(paused=False, reason="")
+        self.tick()
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_pause_does_not_wait_for_the_reads_or_for_a_sent_merge(self):
+        self.reviewed()
+        held = []
+
+        def unlocked(real):
+            def call(*args, **kwargs):
+                held.append(self.sched.lock.locked())
+                return real(*args, **kwargs)
+            return call
+        with mock.patch.object(githost, "fetch_origin", unlocked(githost.fetch_origin)), \
+                mock.patch.object(githost, "pr_view", unlocked(githost.pr_view)), \
+                mock.patch.object(githost, "finish_merge", unlocked(githost.finish_merge)):
+            self.tick()
+        self.assertEqual((held, len(self.merges())), ([False, False, False], 1))
+
+    # --- a merge that was not recorded when it was sent ----------------------------------------------------------
+
+    def merged_on_main(self, body):
+        """What GitHub does with a squash merge: a commit on the remote's main, and the observer sees the pull request merged."""
+        def git(*args):
+            return subprocess.run(["git", "-C", self.remote, "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        commit = git("commit-tree", "refs/heads/main^{tree}", "-p", "refs/heads/main", "-m", "feat: add a file (#7)", "-m", body)
+        git("update-ref", "refs/heads/main", commit)
+        self.r.store.event("pr_closed", {"state": "MERGED", "at": "2026-01-01T00:00:00Z", "base": "main"}, self.run_id)
+
+    def test_a_merge_that_gh_did_not_report_is_recorded_once_it_is_seen(self):
+        self.reviewed()
+        finish = githost.finish_merge
+
+        def lost(proc):                 # gh ran, and its answer did not arrive
+            finish(proc)
+            raise githost.GitHostError("timed out")
+        with mock.patch.object(githost, "finish_merge", lost):
+            self.tick()
+        (argv,) = self.merges()
+        self.assertEqual([action for action, _ in self.actions()], ["refuse merge"])
+        self.merged_on_main(argv[argv.index("--body") + 1])
+        self.sched.write_state(paused=True, reason="")          # it records, and merges nothing
+        self.sched.auto_merge = automerge.AutoMerge(self.sched)          # as after a restart
+        self.tick()
+        self.tick()
+        self.assertEqual([action for action, _ in self.actions()], ["refuse merge", "merge"])
+
+    def test_a_merge_by_the_owner_is_not_recorded_as_one_of_auto_merge(self):
+        self.reviewed(paused=True)
+        self.merged_on_main("merged by hand")
+        self.tick()
+        self.assertEqual(self.actions(), [])
 
 
 if __name__ == "__main__":

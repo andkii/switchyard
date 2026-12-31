@@ -811,6 +811,36 @@ class SendBackOnThePage(unittest.TestCase):
         lint = ["CI fails on the pull request: lint"]
         self.assertEqual(out, [[], [], [], [], ["CI fails on the pull request: unit, lint"], lint, lint, []])
 
+    def test_needs_you_says_why_auto_merge_holds_a_run_or_a_design_and_draws_a_new_reason(self):
+        out = self.run_panel("""
+            const said = () => all(box, "div").map(d => d.textContent).filter(t => t.startsWith("Not merged by auto_merge"));
+            const seen = [];
+            const draw = merge => { st.scheduler = {merge}; renderNeeds(st); seen.push(said()); };
+            draw({r1: "checks are pending"});
+            draw({r1: "the pull request is a draft"});          // the same box: the reason alone draws it again
+            run.outcome = "failed";
+            draw({r1: "the run ended failed"});                  // the row of a run that ended badly
+            Object.assign(run, {workflow_id: "w1", workflow_state: "awaiting_owner"});          // the design's row stands for this run
+            st.workflows = [{id: "w1", project: "p", task_ref: "2", key: "P-2", title: "D", state: "awaiting_owner", revisions: 0, design_pr: 7, ended_at: null}];
+            draw({r1: "of the run", w1: "of the design"});
+            draw({});
+            console.log(JSON.stringify(seen));
+        """)
+        says = lambda why: [f"Not merged by auto_merge: {why}"]
+        self.assertEqual(out, [says("checks are pending"), says("the pull request is a draft"), says("the run ended failed"), says("of the design"), []])
+
+    def test_the_drawer_says_why_auto_merge_holds_a_reviewed_run_and_is_fetched_again_for_a_new_reason(self):
+        out = self.run_drawer(f'const {{state}} = await import("{os.path.abspath(os.path.join(JS, "state.js"))}");'
+                              f'const {{runDetailSig}} = await import("{os.path.abspath(os.path.join(JS, "runs.js"))}");' + """
+            state.snapshot = {scheduler: {merge: {r1: "checks are pending"}}};
+            replies.push([200, detail]);
+            openRun("r1");
+            await settle();
+            const sig = why => runDetailSig({runs: [], scheduler: {merge: {r1: why}}}, "r1");
+            console.log(JSON.stringify([body.textContent.includes("Not merged by auto_merge: checks are pending"), sig("a") !== sig("b")]));
+        """)
+        self.assertEqual(out, [True, True])
+
     def test_a_change_of_the_checks_seen_in_one_place_repaints_the_field_of_the_other(self):
         out = self.run_page("""
             const run = {id: "r1", send_back: {why_not: null}, failing_checks: ["unit"]};
@@ -911,8 +941,8 @@ class SendBackOnThePage(unittest.TestCase):
         needs = modules()["needs"]
         self.assertIn("reviewedButton(r), sendBackButton]", needs)                      # a finished run
         self.assertIn("reviewedButton(r), back.button)", needs)                         # one that ended badly
-        self.assertIn("...runs.map(endedOrWaitingRow(newest)),", needs)
-        self.assertIn("finishedRow(r, back.button), failingChecks(r), back.form,", needs)
+        self.assertIn("...runs.map(endedOrWaitingRow(st, newest)),", needs)
+        self.assertIn("finishedRow(r, back.button), failingChecks(r), mergeNote(st, r), back.form,", needs)
         self.assertIn("finished.map(r => [r.id, r.pr_url, r.send_back, r.failing_checks])", needs)        # drawn again when the offer or the checks change
         self.assertIn("const checks = failingChecks(d);\n  if (checks) nodes.push(checks);", modules()["runs"])          # the run view (the drawer)
         self.assertIn("nodes.push(...sentBackNodes(d, openRun));", modules()["runs"])

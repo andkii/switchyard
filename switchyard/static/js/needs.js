@@ -30,7 +30,7 @@ export function renderNeeds(st) {
   box.replaceChildren(
     ...pending.map(pendingCard),
     ...runs.map(endedOrWaitingRow(st, newest)),
-    ...designs.map(w => el("div", null, workflowRow(w), failingChecks({failing_checks: designFailing(st, w)}))),
+    ...designs.map(w => el("div", null, workflowRow(w), failingChecks({failing_checks: designFailing(st, w)}), mergeNote(st, w))),
     ...finished.map(r => {
       const back = sendBack(r);
       return el("div", null, finishedRow(r, back.button), failingChecks(r), mergeNote(st, r), back.form, earlierRuns(newest.earlier(r), r.id));

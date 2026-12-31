@@ -450,18 +450,35 @@ def create_pr(repo, branch, base, title, body, command="gh", draft=False):
     return lines[-1].strip() if lines else ""
 
 
-def merge_pr(repo, number, head, subject, body, command="gh"):
-    """`gh pr merge --squash` of the pull request only while its head is `head`; never `--admin`. No closing keyword of `subject` or `body`
-    closes an issue (`not_closing`), and they are given, so that the commits' messages are not the squash commit's. A GitHostError when `gh`
-    does not take it. With a merge queue `gh` only queues it."""
+def start_merge(repo, number, head, subject, body, command="gh"):
+    """Start `gh pr merge --squash` of the pull request, which merges only while its head is `head`; never `--admin`. No closing keyword of
+    `subject` or `body` closes an issue (`not_closing`), and they are given, so that the commits' messages are not the squash commit's. The
+    process, for `finish_merge`: apart from it, so that a caller's lock is held only while the command starts."""
     try:
-        proc = subprocess.run([command, "pr", "merge", str(int(number)), "--squash", "--match-head-commit", head,
-                               "--subject", not_closing(subject), "--body", not_closing(body)],
-                              cwd=repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as err:
+        return subprocess.Popen([command, "pr", "merge", str(int(number)), "--squash", "--match-head-commit", head,
+                                 "--subject", not_closing(subject), "--body", not_closing(body)],
+                                cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
+                                stdin=subprocess.DEVNULL)
+    except OSError as err:
         raise GitHostError(f"gh pr merge: {err}") from None
+
+
+def finish_merge(proc, timeout: float = 120):
+    """Wait for `start_merge`'s command: a GitHostError when `gh` does not report that it took the merge. After one, GitHub may have merged
+    all the same. With a merge queue `gh` only queues it."""
+    with proc:
+        try:
+            _, said = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as err:
+            proc.kill()
+            raise GitHostError(f"gh pr merge: {err}") from None
     if proc.returncode != 0:
-        raise GitHostError(f"gh pr merge: exit {proc.returncode}: {_said(proc.stderr, 300)}")
+        raise GitHostError(f"gh pr merge: exit {proc.returncode}: {_said(said, 300)}")
+
+
+def messages_holding(repo, ref, text):
+    """The messages of the commits of `ref` that hold `text`, as one string."""
+    return git(repo, "log", "--fixed-strings", f"--grep={text}", "--format=%B", ref, "--", errors="replace").stdout
 
 
 BRANCH_PRS_LIMIT = 1000     # `--head` also matches forks' pull requests of the same branch name, so the list holds more than the run's own

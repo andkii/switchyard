@@ -2,7 +2,8 @@
 
 The scheduler calls `run` at its tick. Each pull request that waits for the owner is judged again from the store, the repository and `gh`,
 and merged only when every condition of the design's table holds. Anything that cannot be read holds it. Why a pull request is not merged
-is on the run's card (`why`); a refusal is also a `policy_action`, written once per run and reason.
+is on the run's card (`why`); a refusal is also a `policy_action`, written once per run and reason. A merge that could not be recorded
+when it was sent is recorded once it is seen (`record`).
 """
 import os
 
@@ -19,6 +20,7 @@ SENT = "the merge was sent to GitHub, and the pull request is not seen as merged
 UNREADABLE = "the pull request could not be read"
 NO_DIFF_CHECK = "the check of the changed files could not run"
 LATER = ("UNKNOWN",)            # a mergeStateStatus GitHub has not worked out yet
+MARK = "(Switchyard run "       # in the squash commit's body, before the run's id: how `record` knows a merge of its own
 
 LOG = logs.logger("scheduler")
 
@@ -52,8 +54,9 @@ class AutoMerge:
         self.sched, self.runner, self.store = scheduler, scheduler.runner, scheduler.store
         self.enabled = [p.id for p in scheduler.config.projects if p.auto_merge]
         self.attempted = {}             # run id -> time of the last attempt
-        self.why = {}                   # run id -> why its pull request is not merged, for /api/state
+        self.why = {}                   # run id (and a design's workflow id) -> why its pull request is not merged, for /api/state
         self.said = set()               # (run id, reason) of the waits logged
+        self.looked = set()             # run ids whose seen merge `record` has looked at
 
     def stopped(self):
         return (self.sched.read_state()["paused"] or self.sched.stopped.is_set() or self.sched.is_restarting()
@@ -64,7 +67,36 @@ class AutoMerge:
             self.why = why
             self.store.changed()
 
+    def record(self):
+        """The `merge` of a merge that `merge` did not record: `gh` timed out after GitHub took it, or the process or the write of the event
+        failed after it. Once the observer has seen the pull request merged, the squash commit on the default branch says whether it was
+        Switchyard's command (`MARK`). Also while paused: it merges nothing."""
+        recorded = {e["run_id"] for e in self.store.events(kind="policy_action") if e["data"]["action"] == MERGE}
+        due = {}                        # project id -> its runs to look at
+        for event in self.store.events(kind="pr_closed"):
+            if event["data"].get("state") != "MERGED" or event["run_id"] in recorded or event["run_id"] in self.looked:
+                continue
+            run = self.store.run(event["run_id"])
+            if run and run["project"] in self.enabled:
+                due.setdefault(run["project"], []).append(run)
+        for project_id, runs in due.items():
+            project = self.runner.projects[project_id]
+            try:
+                githost.fetch_origin(project.repo)
+                messages = githost.messages_holding(project.repo, f"refs/remotes/origin/{project.default_branch}", MARK)
+            except githost.GitHostError as err:
+                self.store.failure("git_error", {"what": "auto merge: record a merge", "error": str(err)}, runs[0]["id"], throttle=True)
+                continue
+            for run in runs:
+                if f"{MARK}{run['id']})" in messages:
+                    why = f"seen on {project.default_branch} after the merge was sent"
+                    self.policy_event(MERGE, run, why)
+                    LOG.info(f"auto_merge of {run['project']}/{run['task_ref']}: {why}: recorded", run=run["id"])
+                self.looked.add(run["id"])
+
     def run(self, now):
+        if self.enabled:
+            self.record()
         if not self.enabled or self.stopped():
             self.show({})
             return
@@ -73,17 +105,18 @@ class AutoMerge:
         why = {r["id"]: self.why[r["id"]] for r in runs if r["id"] in self.why}
         runs.sort(key=lambda r: self.attempted.get(r["id"], 0))         # least recently attempted first: a failing one starves no other
         for run in runs[:PER_TICK]:
-            with self.sched.lock:                   # as for a dispatch: once Pause has answered, nothing more is merged
-                if self.stopped():
-                    break
-                self.attempted[run["id"]] = now
-                try:
-                    why[run["id"]] = self.act(run, now)
-                except Exception as err:            # one run's bug must not cost the others their turn
-                    LOG.error(f"auto_merge of {run['project']}/{run['task_ref']}: {type(err).__name__}: {err}", run=run["id"])
-                    self.sched.failed("auto_merge", err)
-                    why[run["id"]] = "the check of this pull request failed: see the events"
-        self.show(why)
+            if self.stopped():                  # no lock here: judging reads git and GitHub, and Pause must not wait for that (`merge`)
+                break
+            self.attempted[run["id"]] = now
+            try:
+                why[run["id"]] = self.act(run, now)
+            except Exception as err:            # one run's bug must not cost the others their turn
+                LOG.error(f"auto_merge of {run['project']}/{run['task_ref']}: {type(err).__name__}: {err}", run=run["id"])
+                self.sched.failed("auto_merge", err)
+                why[run["id"]] = "the check of this pull request failed: see the events"
+        # a design run has no row of its own once its design waits for the owner: the design's row says it, under the workflow's id
+        designs = {r["workflow_id"]: DESIGN for r in runs if why.get(r["id"]) == DESIGN and r["workflow_id"] and not r["plan_id"]}
+        self.show({**why, **designs})
 
     def act(self, run, now):
         """Merge the pull request of the run, or say why not: what the run's card says from now on."""
@@ -212,17 +245,22 @@ class AutoMerge:
         return view["title"]
 
     def merge(self, run, number, head, title):
-        """Send the merge. Gate crossings are looked for again first: one that no tick has handled yet pauses now."""
-        self.sched.check_crossings()
-        if self.stopped() or self.store.active_run(run["project"], run["task_ref"]):
-            raise Held("unattended runs were paused, or a run of the task started", refused=False)
+        """Send the merge. Gate crossings are looked for again first: one that no tick has handled yet pauses now. The lock is Pause's: it
+        is held for that look and while the command starts, so once Pause has answered no further merge is sent; one already sent goes on."""
         project = self.runner.projects[run["project"]]
         try:
-            githost.merge_pr(project.repo, number, head, f"{title} (#{number})",
-                             f"Merged by the project's auto_merge setting, not by the owner (Switchyard run {run['id'][:8]}).", command=self.sched.gh)
+            with self.sched.lock:
+                self.sched.check_crossings()
+                if (self.stopped() or self.store.active_run(run["project"], run["task_ref"])
+                        or (self.store.newest_run(run["project"], run["task_ref"]) or run)["id"] != run["id"]):
+                    raise Held("unattended runs were paused, or a run of the task started", refused=False)
+                sent = githost.start_merge(project.repo, number, head, f"{title} (#{number})",
+                                           f"Merged by the project's auto_merge setting, not by the owner {MARK}{run['id']}).",
+                                           command=self.sched.gh)
+            githost.finish_merge(sent)
         except githost.GitHostError as err:
             self.store.failure("git_error", {"what": "auto merge", "error": str(err)}, run["id"], throttle=True)
-            raise Held("gh did not merge the pull request: see the events") from None
+            raise Held("gh did not report a merge of the pull request: see the events") from None
         why = f"every condition held for PR #{number} at {head[:12]}"
         LOG.info(f"auto_merge of {run['project']}/{run['task_ref']}: {why}: merge sent", run=run["id"])
         self.sched.observed.pop(run["id"], None)        # the next tick looks at the pull request and records the merge
