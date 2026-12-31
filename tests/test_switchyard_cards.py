@@ -56,10 +56,18 @@ class Closed(running.Fixture):
                 closed.append(path)
         for path in ("/api/credentials", "/api/credentials/check", "/api/credentials/x/clear", "/api/pending/x/confirm",
                      "/api/pending/x/cancel", "/api/grants", "/api/grants/remove", "/api/assistants", "/api/assistants/x/stop",
-                     "/api/settings", "/api/setup/x", "/api/restart", "/api/worktrees/x/remove", "/api/proposals/x/approve",
+                     "/api/setup/x", "/api/worktrees/x/remove", "/api/proposals/x/approve",
                      "/api/proposals/x/dismiss", "/api/runs/x/try_now", "/api/scheduler", "/api/login", "/api/login_code"):
             self.assertIn(path, closed)
+        for path in ("/api/settings", "/api/credentials", "/api/grants", "/api/assistants", "/api/setup", "/api/login_code"):
+            with self.subTest(read=path):
+                self.assertEqual(self.call("GET", path, headers=MCP)[0], 403)
         self.assertEqual(self.state()["pending"], [])
+
+    def test_no_tool_reaches_credentials_grants_assistants_setup_or_a_card(self):
+        for tool in mcp.TOOLS:
+            for closed in ("credential", "grant", "/api/assistants", "setup", "pending", "login"):
+                self.assertNotIn(closed, tool.path, tool.name)
 
 
 class TaskCards(running.Fixture):

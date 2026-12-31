@@ -507,6 +507,8 @@ TOOLS: tuple[McpTool, ...]
 | `mark_run_reviewed` | `POST /api/runs/{id}/reviewed` | yes | P2 |
 | `start_design` | `POST /api/workflows` `{project, task_ref}` | yes | P2 |
 | `request_design_changes`, `approve_design`, `stop_design`, `retry_design`, `run_design_child`, `send_design_back`, `dismiss_design_changes` | `POST /api/workflows/{id}/<action>` | yes | P2 |
+| `get_settings` (`assistant.md` 3.5: no secret value) | `GET /api/settings/read`, optional `schema` | no | P2 |
+| `change_settings` `{changes}`, `restart_server` | `POST /api/settings`, `POST /api/restart` | yes | P2 |
 
 The read tools that filter `/api/state` do so in the MCP server, so the API keeps one state endpoint.
 

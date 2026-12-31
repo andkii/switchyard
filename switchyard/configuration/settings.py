@@ -117,6 +117,46 @@ def effective(file_raw, overlay):
     return merge_value(merge_value(base, file_raw, ()), overlay, ())
 
 
+def compose(overlay, changes, where=()):
+    """The overlay with `changes` (its own shape) laid over it, for a model's proposal (assistant.md section 3.5). Unlike `merge`, the
+    result is an overlay again: a null and a `_remove` are kept, since they say something about the file under it."""
+    key = key_of(where)
+    if key is not None and isinstance(changes, list):
+        return compose_keyed(overlay if isinstance(overlay, list) else [], changes, key, where)
+    if isinstance(overlay, dict) and isinstance(changes, dict):
+        out = dict(overlay)
+        for k, v in changes.items():
+            out[k] = compose(out.get(k), v, where + (k,))
+        return out
+    return copy.deepcopy(changes)
+
+
+def compose_keyed(overlay, changes, key, where):
+    out = [copy.deepcopy(e) for e in overlay]
+    seen = set()
+    for element in changes:
+        if not isinstance(element, dict) or not isinstance(element.get(key), str) or not element[key]:
+            raise ConfigError(f"{'.'.join(where)}: every element needs a `{key}`")
+        if element[key] in seen:
+            raise ConfigError(f"{'.'.join(where)}: two elements have the {key} {element[key]!r}")
+        seen.add(element[key])
+        at = next((i for i, e in enumerate(out) if isinstance(e, dict) and e.get(key) == element[key]), None)
+        if at is None:
+            out.append(copy.deepcopy(element))
+        elif element.get("_remove") is True:
+            out[at] = copy.deepcopy(element)
+        else:                                      # an element the overlay removed and these changes give again is there again
+            kept = {k: v for k, v in out[at].items() if k != "_remove"}
+            out[at] = compose(kept, element, where + (element[key],))
+    return out
+
+
+def base_digest(file_raw, overlay):
+    """SHA-256 of the file's values and the overlay: what a proposal's card was made from."""
+    material = json.dumps([file_raw, overlay], sort_keys=True, separators=(",", ":"), default=str)          # TOML has dates, JSON has not
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
 def flatten(raw, where=()):
     """Every value of a config as {path: value}: tables go down, keyed lists go down by their key, other lists are one value."""
     out = {}

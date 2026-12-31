@@ -22,6 +22,8 @@ class RouteBase(BaseHTTPRequestHandler):
     MAX_FIELD: int
     MAX_ANSWER: int
     MAX_FINDINGS: int
+    answered: "list | None"               # set while a confirmed card's handler runs: where its answer goes (`Handler.perform`)
+    after_answer: "Callable[[], None] | None"        # and what that handler leaves to do once the answer is sent
 
     @property
     def runner(self) -> "Runner":

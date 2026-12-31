@@ -99,6 +99,7 @@ ROUTES = [
     route("GET", "/api/sessions/{}/transcript", "show_transcript"),
     route("GET", "/api/sessions/{}/term", "terminal", token=False),
     route("GET", "/api/settings", "show_settings", only=SETTINGS),
+    route("GET", "/api/settings/read", "read_settings"),          # a model's read: no secret value in it (assistant.md 3.5)
     route("GET", "/api/login_code", "show_login_code", only=SETTINGS),
     route("POST", "/api/login_code", "set_login_code", only=SETTINGS),
     route("POST", "/api/login", "login", only=LOGIN, token=False),
@@ -114,8 +115,9 @@ ROUTES = [
 
     route("POST", "/api/grants", "add_grant", only=GRANTS),
     route("POST", "/api/grants/remove", "remove_grant", only=GRANTS),
-    route("POST", "/api/settings", "save_settings", only=SETTINGS),
-    route("POST", "/api/restart", "restart", only=SETTINGS),
+    route("POST", "/api/settings", "save_settings", only=SETTINGS,
+          proposals=Proposal("change_settings", "check_settings", "summary_settings", "pin_settings")),
+    route("POST", "/api/restart", "restart", only=SETTINGS, proposals=Proposal("restart_server", "check_restart", "summary_restart")),
     route("POST", "/api/credentials", "set_credential", only=SETTINGS),
     route("POST", "/api/credentials/check", "check_credentials", only=SETTINGS),
     route("POST", "/api/credentials/{}/clear", "clear_credential", only=SETTINGS),

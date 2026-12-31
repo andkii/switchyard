@@ -3,9 +3,12 @@
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
+import os
+import re
 import subprocess
 import threading
 from dataclasses import asdict
+from typing import Any
 
 from ...configuration import config as config_module, schema, settings, setup as setup_module
 from ...core import credentials, logs
@@ -14,8 +17,54 @@ from ...agents import selftest
 from ...integrations import tracker
 from .base import RouteBase
 
+LOGIN_IN_URL = re.compile(r"(://)[^/\s]*@")
+BASE_CHANGED = "the settings file or overlay changed since the card was made: propose it again"
+
+
+def redacted(value, secrets) -> Any:
+    """`value` of a config with each secret value, and a login in a URL, replaced by `***` in every string and key (assistant.md 3.5)."""
+    if isinstance(value, str):
+        return LOGIN_IN_URL.sub(r"\1***@", credentials.scrub_values(value, secrets))
+    if isinstance(value, dict):
+        return {redacted(k, secrets): redacted(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redacted(v, secrets) for v in value]
+    return value
+
 
 class SettingsRoutes(RouteBase):
+    def secret_values(self, *raws):
+        """What a model must not be shown: the server token, the stored values but those of names declared as non-secret, and the
+        environment values of the declared secrets. `raws` are configs whose trackers may declare names the running one does not yet.
+        Raises CredentialsError: with the store unreadable nothing can be told apart."""
+        config = self.server.collector.config
+        declared = credentials.declared(config)
+        names = {d["name"] for d in declared if d["secret"]}
+        public = {d["name"] for d in declared if not d["secret"]}
+        for raw in raws:
+            trackers = raw.get("trackers")
+            for table in trackers.values() if isinstance(trackers, dict) else ():
+                listed = table.get("secrets") if isinstance(table, dict) else None
+                names.update(n for n in (listed if isinstance(listed, list) else ()) if isinstance(n, str))
+        stored = credentials.read(config.server.state_dir)
+        return [self.server.token, *(value for name, value in stored.items() if name in names or name not in public),
+                *(os.environ[name] for name in names if os.environ.get(name))]
+
+    def read_settings(self):
+        """GET /api/settings/read: the settings for a model (assistant.md 3.5), with no secret value. `GET /api/settings` is the page's."""
+        server = self.server
+        if server.config_path is None:
+            return self.send_json(404, {"error": "the server was not started from a config file"})
+        try:
+            file_raw, overlay, merged = config_module.load_layers(server.config_path)
+            secrets = self.secret_values(file_raw, merged)
+        except (config_module.ConfigError, credentials.CredentialsError) as err:
+            self.failure("background_error", {"where": "settings read", "error_type": type(err).__name__, "error": str(err)})
+            return self.send_json(500, {"error": str(err)})
+        values = redacted({"settings": merged, "overlay": overlay, "from_overlay": settings.sources(overlay)}, secrets)
+        return self.send_json(200, dict(values, restart_pending=merged != server.running, restart_blocker=server.restart_blocker(),
+                                        setup=server.setup, schema=schema.json_schema()))
+
     def write_failure(self, where, err):
         """A write of the settings or of a credential failed: a `background_error` whose `where` says which."""
         self.failure("background_error", {"where": where, "error_type": type(err).__name__, "error": str(err)})
@@ -60,6 +109,9 @@ class SettingsRoutes(RouteBase):
                 return self.send_json(400, {"error": str(err), "problems": err.problems})        # `problems`: the settings that are wrong, for the page to mark
             if plan["state_dir"] != server.collector.config.server.state_dir:
                 return self.send_json(409, {"error": "[server].state_dir in the file differs from the running server's: restart the server first"})
+            # `base` is a confirmed card's (assistant.md 3.5): what it was made from, compared under the lock. The page sends none.
+            if body.get("base") is not None and body["base"] != settings.base_digest(plan["file"], plan["overlay"]):
+                return self.send_json(409, {"error": BASE_CHANGED})
             if plan["guarded"] and body.get("confirm") != plan["digest"]:
                 return self.send_json(409, {"error": "this changes guarded settings: check them and send the save again with the digest",
                                             "guarded": plan["guarded"], "digest": plan["digest"]})
@@ -102,10 +154,16 @@ class SettingsRoutes(RouteBase):
                     return self.send_json(409, {"error": orphan})
             server.restarting = True
         server.restart_requested = True
+
+        def shut_down():
+            threading.Thread(target=server.shutdown, daemon=True).start()
+        if self.answered is not None:          # a confirmed card: `settle_pending` sends the answer, and the server stops after that
+            self.after_answer = shut_down
+            return self.send_json(200, {"restarting": True, "started": server.started})
         try:
             self.send_json(200, {"restarting": True, "started": server.started})
         finally:                                             # a browser that went away does not cancel it: the flags above already hold every run
-            threading.Thread(target=server.shutdown, daemon=True).start()
+            shut_down()
 
     def orphaned_runs(self):
         """Why a restart would strand a waiting run (`Runner.stranded`): its project or pipeline is gone from the saved config, for one. None when
