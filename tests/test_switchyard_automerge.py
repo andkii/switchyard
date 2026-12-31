@@ -53,7 +53,8 @@ class AutoMerge(Base):
 
     def view(self, **changes):
         data = {"url": URL, "title": self.title, "state": "OPEN", "isDraft": False, "headRefName": self.run_row["branch"],
-                "headRefOid": self.head, "baseRefName": "main", "mergeStateStatus": "CLEAN", "statusCheckRollup": GREEN}
+                "headRefOid": self.head, "baseRefName": "main", "mergeStateStatus": "CLEAN", "statusCheckRollup": GREEN,
+                "reviewDecision": "", "latestReviews": []}
         data.update(changes)
         with open(os.path.join(self.bin, "view.json"), "w") as f:
             json.dump({k: v for k, v in data.items() if v is not MISSING}, f)
@@ -116,6 +117,43 @@ class AutoMerge(Base):
         self.view(statusCheckRollup=[])
         self.tick()
         self.assertEqual(len(self.merges()), 1)
+
+    def test_a_review_that_requests_changes_holds_it(self):
+        self.reviewed()
+        self.view(latestReviews=[{"state": "CHANGES_REQUESTED"}])
+        self.held("requests changes")
+
+    def test_a_review_decision_that_requests_changes_holds_it(self):
+        self.reviewed()
+        self.view(reviewDecision="CHANGES_REQUESTED")
+        self.held("requests changes")
+
+    def test_skipped_checks_alone_are_not_a_pass_without_tests(self):
+        self.reviewed()
+        self.view(statusCheckRollup=[dict(GREEN[0], conclusion="SKIPPED")])
+        self.held("no check succeeded")
+
+    def test_an_audit_with_a_crossing_holds_it(self):
+        self.reviewed()
+        self.r.store.event("run_audit", {"reasons": ["x"], "crossing": True}, self.run_id)
+        self.held("gate crossing")
+
+    def test_a_head_made_after_the_last_review_holds_it(self):
+        self.reviewed()
+        real = self.r.store.events
+
+        def earlier(run_id=None, kind=None, **more):
+            found = real(run_id, kind, **more)
+            if kind != "stage_ended":
+                return found
+            review = max(s["seq"] for s in self.r.store.stages(self.run_id) if s["name"] == "second_review")
+            return [dict(e, data=dict(e["data"], head="0" * 40)) if e["data"]["seq"] == review else e for e in found]
+        stages = self.r.store.stages(self.run_id)
+        self.assertEqual(stages[-1]["name"], "second_review")
+        check = next(s for s in stages if s["name"] == "criteria_check")          # as the verdict of the head, so only the review is older
+        verdict_row = (check, self.r.verdict_row(self.r.context(self.run_row)[2], stages)[1])
+        with mock.patch.object(self.r.store, "events", earlier), mock.patch.object(self.r, "verdict_row", lambda *a: verdict_row):
+            self.held("after the last review")
 
     # --- the setting and the pause -------------------------------------------------------------------------------
 
@@ -475,6 +513,7 @@ class AutoMerge(Base):
                 self.tick()
                 self.assertEqual((reached, self.merges()), ([True], []))
             self.r.store.db.execute("DELETE FROM runs WHERE id = 'newer'")
+            self.r.store.db.execute("DELETE FROM events WHERE kind = 'run_audit' AND data LIKE '%pushed main%'")     # it would hold the next case
         self.sched.write_state(paused=False, reason="")
         self.tick()
         self.assertEqual(len(self.merges()), 1)

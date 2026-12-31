@@ -68,6 +68,12 @@ After a run ends, Switchyard merges its pull request when all hold:
 | the pull request's head is the commit the reviews saw | `gh pr merge --match-head-commit` |
 | its checks are passing, 10 minutes or more after the push, so that late checks have appeared; every check the branch requires is among them | `gh pr view`, `statusCheckRollup` and `mergeStateStatus` `CLEAN` |
 | it is not a design's pull request | the owner's design approval stays |
+| the head commit is the one the last review saw: no write stage changed it since | the run's `stage_ended` events |
+| the run's last audit found no gate crossing and no error | `run_audit` |
+| no review on the pull request requests changes | `reviewDecision`, `latestReviews` |
+| with no project `tests`, at least one check succeeded: skipped and neutral ones alone are not a pass | `statusCheckRollup` |
+
+Because the last check is not given a second review's findings one by one, a run whose second review found something has open items and is not merged by this setting.
 
 It never passes `--admin`. Tried on a private scratch repository (2026-12-30, `gh` 2.45.0, an admin login, a required check that never reported): under classic branch protection without `enforce_admins`, `gh pr merge` refused, but `PUT /repos/{owner}/{repo}/pulls/{n}/merge` merged, so the refusal is the client's and GitHub does not stop this login; `mergeStateStatus` read `BLOCKED` there, never `CLEAN`. Under a ruleset with no bypass actor both were refused (`mergeStateStatus` read `UNKNOWN` ten seconds after the ruleset was turned on). M3 therefore judges `mergeStateStatus` and the checks itself, merges only with `gh pr merge`, and does not count on GitHub to refuse. A repository with no checks qualifies only if the project has `tests` that passed and no check has appeared for 10 minutes. A condition that does not hold leaves the pull request for the owner, with the reason on the run's card. Agents still hold no credential: Switchyard merges.
 

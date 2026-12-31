@@ -15,9 +15,11 @@ PER_TICK = 5                    # runs judged per tick
 SETTLE_S = 600                  # after the run ended, so after its push: late checks have appeared
 RETRY_S, RETRY_MAX_S = 600, 86400       # after a merge `gh` did not take: the wait before it is sent again, doubled at each failure up to the cap
 MERGE, REFUSE = "merge", "refuse merge"
-FIELDS = "url,title,state,isDraft,headRefName,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup"
+FIELDS = "url,title,state,isDraft,headRefName,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup,reviewDecision,latestReviews"
 DESIGN = "a design's pull request is merged by you, not by auto_merge"
 SENT = "the merge was sent to GitHub, and the pull request is not seen as merged yet"
+SENT_LONG = SENT + ": after over an hour, look at it on GitHub (a merge queue can drop it)"
+SENT_LONG_S = 3600
 UNREADABLE = "the pull request could not be read"
 NOT_TAKEN = "gh did not report a merge of the pull request: see the events"
 NO_DIFF_CHECK = "the check of the changed files could not run"
@@ -139,8 +141,9 @@ class AutoMerge:
         """(number, head, title) of the pull request when every condition holds (automation.md section 4), else Held."""
         project = self.runner.projects[run["project"]]
         key = (run["project"], run["task_ref"])
-        if any(e["data"]["action"] == MERGE for e in self.store.events(run["id"], "policy_action")):
-            raise Held(SENT, refused=False)
+        sent = next((e for e in self.store.events(run["id"], "policy_action") if e["data"]["action"] == MERGE), None)
+        if sent:
+            raise Held(SENT_LONG if now - sent["at"] > SENT_LONG_S else SENT, refused=False)
         if self.store.active_run(*key):
             raise Held("a run of the task is active", refused=False)
         if (self.store.newest_run(*key) or run)["id"] != run["id"]:
@@ -149,6 +152,9 @@ class AutoMerge:
             raise Held(DESIGN)
         if run["outcome"] != "review_ready":
             raise Held(f"the run ended {run['outcome']}, not review_ready")
+        audits = self.store.events(run["id"], "run_audit")
+        if audits and (audits[-1]["data"].get("crossing") or any(str(k).endswith("_error") for k in audits[-1]["data"])):
+            raise Held("the run's audit found a gate crossing, or could not finish: see the run")
         head = self.reviewed(run, project)
         if now - run["ended_at"] < SETTLE_S:
             raise Held(f"the checks are judged {SETTLE_S // 60} minutes after the push, so that late ones have appeared", refused=False)
@@ -190,6 +196,10 @@ class AutoMerge:
         ended = {e["data"]["seq"]: e["data"].get("head") for e in self.store.events(run["id"], "stage_ended")}
         if ended.get(found[0]["seq"]) != head:
             raise Held("the last verdict is not known to be of the head commit")
+        # a write after the last review (a fix for red tests only, say) is code that no review saw
+        last = max(r["seq"] for r in stages if r["status"] == "succeeded" and r["name"].removeprefix("answer:") in reviews)
+        if ended.get(last) != head:
+            raise Held("the head commit was made after the last review")
         if project.tests:
             tests = self.store.tests(run["id"])
             if not tests or tests[-1]["status"] != "passed" or ended.get(tests[-1]["after_seq"]) != head:
@@ -231,6 +241,8 @@ class AutoMerge:
         rollup = view.get("statusCheckRollup", "missing")
         if not (all(isinstance(view.get(k), str) for k in ("url", "title", "state", "headRefName", "headRefOid", "baseRefName", "mergeStateStatus"))
                 and isinstance(view.get("isDraft"), bool)
+                and isinstance(view.get("reviewDecision", 0), (str, type(None)))
+                and isinstance(view.get("latestReviews"), list) and all(isinstance(r, dict) for r in view["latestReviews"])
                 and (rollup is None or isinstance(rollup, list) and all(isinstance(c, dict) for c in rollup))):
             raise Held(UNREADABLE, refused=False)
         if view["url"] != url or view["headRefName"] != run["branch"]:
@@ -243,6 +255,8 @@ class AutoMerge:
             raise Held(f"the pull request does not merge into {project.default_branch}")
         if view["headRefOid"] != head:
             raise Held("the pull request's head is not the commit the reviews saw")
+        if view["reviewDecision"] == "CHANGES_REQUESTED" or any(r.get("state") == "CHANGES_REQUESTED" for r in view["latestReviews"]):
+            raise Held("a review on GitHub requests changes")
         checks = githost.check_entries(rollup)
         failing = [c["name"] for c in checks if c["state"] == "failing"]
         if failing:
@@ -251,6 +265,8 @@ class AutoMerge:
             raise Held("checks are pending", refused=False)
         if not checks and not project.tests:
             raise Held("the pull request has no checks and the project has no tests")
+        if not project.tests and not any("SUCCESS" in (c.get("conclusion"), c.get("state")) for c in rollup or []):
+            raise Held("no check succeeded (all were skipped or neutral) and the project has no tests")
         state = view["mergeStateStatus"]
         if state != "CLEAN":
             raise Held(f"GitHub reports the merge state {githost.printable(state)}, not CLEAN", refused=state not in LATER)
