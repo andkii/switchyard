@@ -524,6 +524,16 @@ class Finish(Api):
                          (["deliver", "design", "investigate"], ["local"], ["ex"]))        # design is built in: it is not in the overlay that was written
         self.assertEqual((full.projects[0].state_in_progress, full.usage.ceiling_pct["five_hour"]), ("Doing", 80.0))
 
+    def test_finish_ignores_an_ask_section_left_in_the_overlay_and_saves_without_it(self):
+        from switchyard.configuration import settings
+        settings.write(self.state, {"ask": {"seconds": 5}})              # what the settings page saved for the removed Ask box
+        self.steps()
+        status, body = self.call("POST", "/api/setup/finish", {})
+        self.assertEqual(status, 409, body)
+        status, body = self.call("POST", "/api/setup/finish", {"confirm": body["digest"]})
+        self.assertEqual(status, 200, body)
+        self.assertNotIn("ask", settings.read(self.state))
+
     def test_finish_with_something_missing_is_a_400_that_names_it(self):
         self.call("POST", "/api/setup/tracker", {"adapter": "local", "arguments": {"file": self.tasks}})
         status, body = self.call("POST", "/api/setup/finish", {})

@@ -1,26 +1,21 @@
-"""Tests for the MCP server (switchyard/mcp.py) and the Ask box (switchyard/ask.py, POST /api/ask), design section 9.5.
+"""Tests for the MCP server (switchyard/mcp.py), design section 9.5.
 A real web.Server on 127.0.0.1 with a fake tracker and a fake claude; the MCP server is also run as a process.
 Run: python3 -m unittest discover -s tests -v
 """
-import http.client
 import io
 import json
-import socket
 import os
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from switchyard.agents import ask, mcp
-from switchyard.runs import collector, records, runner
-from switchyard.runs.store import Store
+from switchyard.agents import mcp
+from switchyard.runs import collector
 from switchyard.configuration import config
 from switchyard import web  # noqa: E402
 from switchyard.web.routes import prs  # noqa: E402
@@ -30,36 +25,16 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 P16_TOOLS = {"get_overview", "list_sessions", "get_session_logs", "list_tasks", "get_task", "list_prs", "get_usage"}
 
 FAKE_CLAUDE = """
-    import json, os, sys, time
-    record = os.environ["FAKE_RECORD"]
-    if sys.argv[1:2] == ["logs"]:
-        if sys.argv[2] == "live1":
-            print("building 100%")
-            sys.exit(0)
-        print("Couldn't read logs for " + sys.argv[2]); sys.exit(1)
-    prompt = sys.stdin.read()
-    with open(record, "w") as f:
-        json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": prompt,
-                   "url": os.environ.get("SWITCHYARD_URL"), "token": os.environ.get("SWITCHYARD_TOKEN")}, f)
-    mode = os.environ.get("FAKE_MODE", "ok")
-    if mode == "sleep":
-        time.sleep(30)
-    if mode == "crash":
-        sys.stderr.write("noise\\n" * 5000 + "boom: not logged in\\n"); sys.exit(3)
-    out = lambda e: print(json.dumps(e), flush=True)
-    out({"type": "system", "subtype": "init", "tools": ["mcp__switchyard__get_overview"]})
-    out({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__switchyard__get_overview"}]}})
-    for piece in ("EX-1 is ", "in review."):
-        out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": piece}}})
-    denials = [{"tool_name": "mcp__switchyard__get_task"}] if mode == "denied" else []
-    out({"type": "result", "subtype": "success", "is_error": False, "result": "EX-1 is in review.",
-         "session_id": "0f8fad5b-d9cb-469f-a165-70867728950e", "permission_denials": denials})
+    import sys
+    if sys.argv[1:3] == ["logs", "live1"]:
+        print("building 100%")
+        sys.exit(0)
+    print("unexpected: " + " ".join(sys.argv[1:])); sys.exit(1)
 """
 
 
 class Fixture(unittest.TestCase):
     """A server with project `ex`, a fake tracker, a fake claude, and settable sessions and usage."""
-    ask_seconds = 15
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -72,14 +47,12 @@ class Fixture(unittest.TestCase):
             print(json.dumps({TASK!r}))
             """)
         self.claude = write_exe(d, "claude", FAKE_CLAUDE)
-        self.record = os.path.join(d, "record.json")
         cfg = config.parse({
             "server": {"state_dir": os.path.join(d, "state")},
             "usage": {"ceiling_pct": {"five_hour": 80, "seven_day": 85}, "max_age_s": 900},
             "agents": {"claude": {"command": self.claude}},
             "trackers": {"t": {"command": [tracker]}},
             "projects": [{"id": "ex", "repo": d, "default_branch": "main", "tracker": "t", "tracker_project": "P"}],
-            "ask": {"model": "haiku", "max_turns": 7, "seconds": self.ask_seconds},
         })
         self.sessions = [{"id": "live1", "status": "busy", "state": "working", "project": "ex"},
                          {"id": "w1", "status": "waiting", "state": "blocked", "project": "ex"},
@@ -96,33 +69,14 @@ class Fixture(unittest.TestCase):
         })
         for name in self.c.sources:
             self.c.run_source(name)
-        self.env = mock.patch.dict(os.environ, {"FAKE_RECORD": self.record})
-        self.env.start()
         self.server = web.Server(0, self.c, token=TOKEN)
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
-    def post(self, body, token=TOKEN, origin=None, path="/api/ask"):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers[web.TOKEN_HEADER] = token
-        if origin:
-            headers["Origin"] = origin
-        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-        conn.request("POST", path, body=raw, headers=headers)
-        res = conn.getresponse()
-        data = res.read()
-        conn.close()
-        if res.getheader("Content-Type") == "application/x-ndjson":
-            return res.status, [json.loads(line) for line in data.splitlines()]
-        return res.status, json.loads(data) if data.startswith(b"{") else data
-
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
-        self.env.stop()
         self.tmp.cleanup()
 
 
@@ -412,190 +366,6 @@ class McpTools(Fixture):
         self.assertEqual([m.get("id") for m in lines], [1, 2, None])
         self.assertFalse(lines[1]["result"]["isError"])
         self.assertEqual(lines[2]["error"]["code"], -32700)
-
-
-class AskArgv(unittest.TestCase):
-    def test_argv(self):
-        # AC5: no built-in tools, only Switchyard's MCP server, its tools allowed, never --bare
-        cfg = config.AskConfig(model="haiku", max_turns=7, seconds=10)
-        argv = ask.build_argv("claude", cfg, "SYSTEM", None)
-        self.assertEqual(argv[argv.index("--tools") + 1], "")
-        self.assertIn("--strict-mcp-config", argv)
-        self.assertEqual(argv[argv.index("--allowedTools") + 1], "mcp__switchyard__*")
-        self.assertNotIn("--bare", argv)
-        self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["switchyard"]["args"], ["-m", "switchyard", "mcp"])
-        self.assertIn("--session-id", argv)
-        resumed = ask.build_argv("claude", cfg, "SYSTEM", "0f8fad5b-d9cb-469f-a165-70867728950e")
-        self.assertEqual(resumed[resumed.index("--resume") + 1], "0f8fad5b-d9cb-469f-a165-70867728950e")
-        self.assertNotIn("--session-id", resumed)
-
-
-class AskEndpoint(Fixture):
-    def test_answer_streams(self):
-        status, events = self.post({"text": "--help what is in review?", "conversation": None}, origin=self.url)
-        self.assertEqual(status, 200)
-        self.assertEqual(events, [{"type": "tool", "name": "get_overview"}, {"type": "text", "text": "EX-1 is "},
-                                  {"type": "text", "text": "in review."},
-                                  {"type": "done", "conversation": "0f8fad5b-d9cb-469f-a165-70867728950e", "error": None}])
-        with open(self.record) as f:
-            rec = json.load(f)
-        self.assertEqual(rec["stdin"], "--help what is in review?")      # the question never reaches argv
-        self.assertNotIn("--help what is in review?", rec["argv"])
-        self.assertEqual((rec["url"], rec["token"]), (self.url, TOKEN))
-        self.assertEqual(os.path.realpath(rec["cwd"]), os.path.realpath(os.path.join(self.tmp.name, "state", "ask")))
-        self.assertEqual(rec["argv"][rec["argv"].index("--model") + 1], "haiku")
-
-    def test_follow_up_resumes(self):
-        self.post({"text": "and then?", "conversation": "0f8fad5b-d9cb-469f-a165-70867728950e"})
-        with open(self.record) as f:
-            argv = json.load(f)["argv"]
-        self.assertEqual(argv[argv.index("--resume") + 1], "0f8fad5b-d9cb-469f-a165-70867728950e")
-
-    def test_denied_tool_call_is_an_error(self):
-        with mock.patch.dict(os.environ, {"FAKE_MODE": "denied"}):
-            events = self.post({"text": "q"})[1]
-        self.assertEqual(events[-1]["error"], "tool calls denied: mcp__switchyard__get_task")
-
-    def test_refusals(self):
-        # AC4
-        self.assertEqual(self.post({"text": "q"}, token=None)[0], 401)
-        self.assertEqual(self.post({"text": "q"}, origin="http://evil.test")[0], 403)
-        self.assertEqual(self.post({"text": "q"}, path="/api/other")[0], 404)
-        for bad in ({"text": ""}, {"text": "x" * 4001}, {"text": "q", "conversation": "--resume"}, ["q"], b"nope"):
-            self.assertEqual(self.post(bad)[0], 400, bad)
-        self.server.asker.lock.acquire()
-        try:
-            self.assertEqual(self.post({"text": "q"}), (409, {"error": "another question is being answered"}))
-        finally:
-            self.server.asker.lock.release()
-        self.usage[:] = [{"agent": "claude", "window": "five_hour", "used_pct": 80.0, "resets_at": 0, "source": "statusline",
-                          "observed_at": int(time.time())}]
-        self.c.run_source("claude_usage")
-        status, body = self.post({"text": "q"})
-        self.assertEqual(status, 429)
-        self.assertIn("five_hour usage 80% is at or over the ceiling 80%", body["error"])
-        self.usage[0]["observed_at"] = int(time.time()) - 1000          # stale: counts as unknown (D11)
-        self.c.run_source("claude_usage")
-        self.assertEqual(self.post({"text": "q"})[0], 200)
-
-    def test_after_try_now_ask_is_not_held_by_the_reading_that_was_set_aside(self):
-        """docs/designs/usage-limit.md section 3: Ask sets aside the same full reading as the stages, until there is news of its window."""
-        db = Store(os.path.join(self.tmp.name, "runs.db"))
-        self.addCleanup(db.close)
-        self.server.runner = runner.Runner(self.c.config, db, self.c)
-        now = int(time.time())
-        self.usage[:] = [{"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": now + 3600, "source": "statusline",
-                          "observed_at": now}]
-        self.c.run_source("claude_usage")
-        db.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": now + 3600, "until": now + 3660})
-        self.assertEqual(self.post({"text": "q"})[0], 429)
-        db.event("owner_action", {"action": "try_now", "agent": "claude"})
-        self.assertEqual(self.post({"text": "q"})[0], 200)
-        self.usage[0].update(resets_at=now + 21600, observed_at=int(time.time()) + 5)          # a new window, still full
-        self.c.run_source("claude_usage")
-        status, body = self.post({"text": "q"})
-        self.assertEqual(status, 429)
-        self.assertIn("at or over the ceiling", body["error"])
-
-    def test_a_usage_limit_refusal_still_in_force_refuses_ask(self):
-        """docs/designs/usage-limit.md U3: with the only usage reading too old to count, the stored refusal still refuses."""
-        db = Store(os.path.join(self.tmp.name, "runs.db"))
-        self.addCleanup(db.close)
-        ahead = [0]
-        self.server.runner = runner.Runner(self.c.config, db, self.c, clock=lambda: time.time() + ahead[0])
-        self.usage[:] = [{"agent": "claude", "window": "five_hour", "used_pct": 100.0, "resets_at": 0, "source": "statusline",
-                          "observed_at": int(time.time()) - 5000}]
-        self.c.run_source("claude_usage")
-
-        def limited(until):
-            db.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour", "resets_at": until - 60, "until": until})
-
-        limited(int(time.time()) + 3600)
-        status, body = self.post({"text": "q"})
-        self.assertEqual(status, 429)
-        self.assertIn("refused by the usage limit (five_hour window)", body["error"])
-        ahead[0] = 3600                                                  # its time has passed
-        self.assertEqual(self.post({"text": "q"})[0], 200)
-
-
-class AskDisconnect(Fixture):
-    ask_seconds = 2            # the fake sleeps 30 s and teardown waits for the Ask cap: 15 s made this one test 8% of the suite
-    def test_closed_page_frees_the_slot_at_once(self):
-        # code review P1.6: claude kept the slot until its next write, so the page's next question got 409
-        with mock.patch.dict(os.environ, {"FAKE_MODE": "sleep"}):
-            raw = json.dumps({"text": "q"}).encode()
-            sock = socket.create_connection(("127.0.0.1", self.port))
-            sock.sendall(b"POST /api/ask HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%s: %s\r\nContent-Type: application/json\r\n"
-                         b"Content-Length: %d\r\n\r\n" % (self.port, web.TOKEN_HEADER.encode(), TOKEN.encode(), len(raw)) + raw)
-            self.assertIn(b"200", sock.recv(64))
-            sock.close()
-            deadline = time.monotonic() + 3
-            status = None
-            while time.monotonic() < deadline:
-                status = self.post({"text": "q2"})[0] if not self.server.asker.lock.locked() else None
-                if status:
-                    break
-                time.sleep(0.1)
-        self.assertEqual(status, 200)
-
-    def test_an_ask_the_client_ended_is_no_failure(self):
-        db = record_events(self)
-        with mock.patch.dict(os.environ, {"FAKE_MODE": "sleep"}):
-            raw = json.dumps({"text": "q"}).encode()
-            sock = socket.create_connection(("127.0.0.1", self.port))
-            sock.sendall(b"POST /api/ask HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%s: %s\r\nContent-Type: application/json\r\n"
-                         b"Content-Length: %d\r\n\r\n" % (self.port, web.TOKEN_HEADER.encode(), TOKEN.encode(), len(raw)) + raw)
-            self.assertIn(b"200", sock.recv(64))
-            sock.close()
-            self.assertTrue(self.server.asker.lock.acquire(timeout=5))     # the route has finished with this Ask
-            self.server.asker.lock.release()
-        self.assertEqual(records.query(db, kind="run_error"), [])
-
-
-class AskFailure(Fixture):
-    def test_an_ask_that_failed_is_a_run_error(self):
-        db = record_events(self)
-        with mock.patch.dict(os.environ, {"FAKE_MODE": "crash"}):
-            error = self.post({"text": "q"})[1][-1]["error"]
-        self.assertEqual([(e["data"]["what"], e["data"]["error"]) for e in records.query(db, kind="run_error")], [("ask", error)])
-
-
-def record_events(test):
-    """Give the server of a Fixture a store, as a runner has it."""
-    db = Store(os.path.join(test.tmp.name, "events.sqlite3"))
-    test.addCleanup(db.close)
-    test.server.runner = SimpleNamespace(store=db, limit_refusal=lambda agent: None, without_set_aside=lambda agent, readings: readings)
-    return db
-
-
-class AskStateDir(Fixture):
-    def test_unwritable_state_dir_is_reported(self):
-        # code review P1.6: makedirs failed after the 200 headers and the page got an empty stream
-        with open(os.path.join(self.tmp.name, "state"), "w"):
-            pass                                  # a file where the directory should be
-        status, events = self.post({"text": "q"})
-        self.assertEqual(status, 200)
-        self.assertEqual(len(events), 1)
-        self.assertTrue(events[0]["error"].startswith("cannot start claude: "), events)
-
-
-class AskCrash(Fixture):
-    def test_exit_without_result_is_reported(self):
-        with mock.patch.dict(os.environ, {"FAKE_MODE": "crash"}):
-            status, events = self.post({"text": "q"})
-        self.assertEqual(status, 200)
-        self.assertEqual(events, [{"type": "done", "conversation": None, "error": "claude exited 3: noise noise boom: not logged in"}])
-
-
-class AskTimeout(Fixture):
-    ask_seconds = 1
-
-    def test_killed_after_seconds(self):
-        start = time.monotonic()
-        with mock.patch.dict(os.environ, {"FAKE_MODE": "sleep"}):
-            status, events = self.post({"text": "q"})
-        self.assertLess(time.monotonic() - start, 10)
-        self.assertEqual(events, [{"type": "done", "conversation": None, "error": "no answer within 1 s"}])
 
 
 if __name__ == "__main__":

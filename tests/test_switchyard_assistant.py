@@ -389,6 +389,51 @@ class Routes(Fixture):
         self.logged("assistant not started")
         self.assertEqual(self.calls("agents") and self.calls("--bg"), [])
 
+    def limited(self):
+        now = int(time.time())
+        self.runner.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour",
+                                                  "resets_at": now + 3600, "until": now + 3660})
+
+    def test_a_reading_too_old_to_count_leaves_the_stored_usage_limit_refusal_to_refuse(self):
+        """docs/designs/usage-limit.md U3."""
+        self.serve()
+        self.full()
+        self.collector.values["claude_usage"][0]["observed_at"] -= self.collector.config.usage.max_age_s + 60
+        self.limited()
+        status, out = self.start()
+        self.assertEqual(status, 429)
+        self.assertIn("refused by the usage limit (five_hour window)", out["error"])
+
+    def test_a_reading_too_old_to_count_does_not_hold_a_start(self):
+        """D11: a reading older than max_age_s counts as unknown."""
+        self.serve()
+        self.full()
+        self.collector.values["claude_usage"][0]["observed_at"] -= self.collector.config.usage.max_age_s + 60
+        self.assertEqual(self.start()[0], 200)
+
+    def test_a_usage_limit_whose_time_has_passed_does_not_hold_a_start(self):
+        """docs/designs/usage-limit.md U3."""
+        self.serve()
+        now = int(time.time())
+        self.runner.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour",
+                                                  "resets_at": now - 120, "until": now - 60})
+        self.assertEqual(self.start()[0], 200)
+
+    def test_after_try_now_a_start_is_not_held_by_the_reading_that_was_set_aside(self):
+        """docs/designs/usage-limit.md section 3: an assistant's start sets aside the same full reading as the stages, until news of its window."""
+        self.serve()
+        self.full()
+        reading = self.collector.values["claude_usage"][0]
+        reading["used_pct"] = 100.0
+        self.limited()
+        self.assertEqual(self.start()[0], 429)
+        self.runner.store.event("owner_action", {"action": "try_now", "agent": "claude"})
+        self.assertEqual(self.start()[0], 200)
+        reading.update(resets_at=reading["resets_at"] + 18000, observed_at=int(time.time()) + 5)          # a new window, still full
+        status, out = self.start(None)          # not the running one, which would cost no usage
+        self.assertEqual(status, 429)
+        self.assertIn("at or over the ceiling", out["error"])
+
     def flag(self, name, text=""):
         with open(os.path.join(self.fake, name), "w") as f:
             f.write(text)

@@ -468,7 +468,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         differ = self.settings_layers()[2] != self.server.running
         return ("Restart the Switchyard server now. " + ("It applies the saved settings that differ from the running server's."
                                                          if differ else "No saved setting is waiting for a restart.")
-                + " Other pending confirmations, an Ask in progress and open terminals are dropped.")
+                + " Other pending confirmations and open terminals are dropped.")
 
     # --- designs --------------------------------------------------------------------------------------------------
 

@@ -1,5 +1,4 @@
 // Switchyard's page: starts it. The panels each live in their own module under /js; this file wires the token, the clock, the stream and the layout together.
-import {ask} from "./ask.js";
 import {TOKEN_KEY} from "./constants.js";
 import {closeDrawer, reloadDrawer} from "./drawer.js";
 import {openEvents} from "./events.js";
@@ -46,11 +45,6 @@ function start() {
   document.getElementById("settings-open").addEventListener("click", openSettings);
   document.getElementById("setup-open").addEventListener("click", openSetup);
   setInterval(tick, 1000);
-  document.getElementById("ask-form").addEventListener("submit", e => {
-    e.preventDefault();
-    const input = /** @type {HTMLInputElement} */ (document.getElementById("ask-input"));
-    if (input.value.trim()) { ask(input.value.trim(), false); input.value = ""; }
-  });
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
   // A rotated token: opening the new URL in the same tab changes only the hash.
   window.addEventListener("hashchange", () => {

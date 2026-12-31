@@ -71,7 +71,6 @@ TRY_NOW = "ending a wait for a usage limit is for the page only"
 GRANTS = "folder grants are for the page only"
 ASSISTANT = "starting and stopping an assistant is for the page only"
 ACTION = "this action is for the page only"
-ASK = "asking is for the page only"
 LOGIN = "logging in is for the page only"
 DESIGN_ACTIONS = "request_changes|approve|stop|retry|run_child|send_back|dismiss"
 
@@ -155,7 +154,6 @@ ROUTES = [
           proposals=Proposal("stop_session", "check_stop_session", "summary_stop_session")),
     route("POST", "/api/proposals/{}/(approve|dismiss)", "proposal_decision", only=OWNER),
     route("POST", "/api/eventlog/seen", "mark_seen", only=SEEN),
-    route("POST", "/api/ask", "ask", only=ASK),
     route("POST", "/api/workflows", "workflow_start", only=DESIGN,
           proposals=Proposal("start_design", "check_design_start", "summary_design_start")),
     route("POST", f"/api/workflows/{{}}/({DESIGN_ACTIONS})", "workflow_action", only=DESIGN, proposals=DESIGN_PROPOSALS),

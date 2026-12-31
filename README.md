@@ -54,7 +54,7 @@ Deployment, monitoring and what sits between them are the direction of the proje
 - **GitHub Issues or Plane** as the tracker; with GitHub, a repository is all you need.
 - **Other devices**: the dashboard on your phone or laptop, on your own network with a short login code, or through Tailscale.
 - **Assistant**: a Claude session in the page, one per project and a general one, read-only for now: it reads and searches its folder and the folders granted to it, and edits no file. Under Work, **Assistants**, press `<project> assistant` or **General assistant**; its terminal opens, and you type your question there. Claude Code must already trust the folder (the page says where to run `claude` once). Folders are granted over the page's API (`/api/grants`); the page has no control for them yet. It can propose a settings change, a new project and a restart, which wait for your Confirm; a first project is still set up by hand.
-- **Ask**: ask a question about your tasks, sessions and pull requests in plain language. An MCP server (`claude mcp add switchyard -- switchyard mcp`) gives your own Claude Code the same data; it can propose actions, and nothing happens until you confirm on the page.
+- **MCP server**: `claude mcp add switchyard -- switchyard mcp` gives your own Claude Code your tasks, sessions and pull requests; it can propose actions, and nothing happens until you confirm on the page.
 
 ## 🗺️ Roadmap
 

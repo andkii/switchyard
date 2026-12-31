@@ -1,0 +1,1 @@
+- The Ask box is removed: the field in the page's header, `POST /api/ask`, its prompt and the `[ask]` settings. The assistants replace it (`docs/designs/assistant.md`, A5). An `[ask]` section left in `switchyard.toml` or in the settings overlay still loads; it is ignored, with a warning in the log, and can be deleted.

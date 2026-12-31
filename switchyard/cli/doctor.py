@@ -288,7 +288,7 @@ def results(config, config_error, scratch_hooks=True) -> Iterator[dict[str, Any]
         elif check.applies and not check.applies(config):
             continue
         elif check.needs and check.needs not in config.agents:
-            if check.needs == "claude":        # the Ask box and every stage need it
+            if check.needs == "claude":        # the assistants and every stage need it
                 problem = "no [agents.claude] in the config"
             else:
                 continue

@@ -12,11 +12,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from . import schema
-from ..core import credentials
+from ..core import credentials, logs
 from ..core.model import AGENT_NAMES, FINDINGS_FIX, AgentConfig, AutoRule, Caps, Check, Dimension, Limits, Phase, Pipeline, Project, Retention, Rubric, RoleTools, StageSpec, TestCommand, Workflow, WorkRow
 
 SECTIONS = {
-    "server": None,          # a model in schema.py, as usage, limits, ask and term
+    "server": None,          # a model in schema.py, as usage, limits and term
     "usage": None,
     "limits": None,          # P2/P3
     "agents": None,          # one table per agent
@@ -27,7 +27,6 @@ SECTIONS = {
     "rubrics": None,         # one table per rubric (workflow.md 6.4)
     "workflows": None,       # one table per kind (workflow.md 6.2)
     "laws": {"repo", "file"},                                                            # P4
-    "ask": None,
     "assistant": None,
     "term": None,
     "retention": None,       # what the sweep removes and what doctor warns about (observability.md 4.4)
@@ -35,6 +34,7 @@ SECTIONS = {
 DEFAULT_PATH = os.path.expanduser("~/.config/switchyard/switchyard.toml")
 ARGV_AGENTS = ("claude",)          # agents whose driver builds a stage argv (Codex: P4)
 PIPELINE_NAME = re.compile(schema.NAME_PATTERN)
+LOG = logs.logger("web")
 
 
 class ConfigError(ValueError):
@@ -52,16 +52,9 @@ class Incomplete(ConfigError):
 @dataclass(frozen=True)
 class ServerConfig:
     port: int
-    state_dir: str                 # absolute; the Ask box runs in <state_dir>/ask
+    state_dir: str                 # absolute
     public_origin: str | None = None      # the https origin of remote access, accepted beside the loopback ones (S§9.2)
     local_network: bool = False           # listen on all interfaces and accept local network addresses (S§9.2)
-
-
-@dataclass(frozen=True)
-class AskConfig:                   # the Ask box, section 9.5
-    model: str
-    max_turns: int
-    seconds: int
 
 
 @dataclass(frozen=True)
@@ -78,7 +71,6 @@ class Config:
     agents: dict[str, AgentConfig]
     trackers: dict[str, tuple[str, ...]]
     projects: tuple[Project, ...]
-    ask: AskConfig
     term_max_open: int             # [term].max_open
     assistant_model: str           # [assistant].model
     limits: Limits = Limits()
@@ -156,10 +148,6 @@ def parse_server(raw):
     if "," in state_dir:
         raise ConfigError("[server].state_dir must not contain a comma (it is part of a comma-joined tool rule)")
     return ServerConfig(port=table.port, state_dir=state_dir, public_origin=table.public_origin, local_network=table.local_network)
-
-
-def parse_ask(raw):
-    return AskConfig(**validate(schema.Ask, raw, "[ask]", ("ask",)).model_dump())
 
 
 def parse_assistant(raw):
@@ -358,7 +346,7 @@ def parse(raw):
     workflows = parse_workflows(raw.get("workflows", {}), pipelines, rubrics)
     return Config(rubrics=rubrics, workflows=workflows, server=server, usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=projects,
-                  ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
+                  term_max_open=parse_term(raw.get("term", {})),
                   assistant_model=parse_assistant(raw.get("assistant", {})),
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=work, retention=parse_retention(raw.get("retention", {})))
 
@@ -413,16 +401,20 @@ def parse_partial(raw):
     pipelines = parse_pipelines(raw.get("pipelines", {}), agents)
     rubrics = parse_rubrics(raw.get("rubrics", {}))
     return Config(server=server, usage=parse_usage(raw.get("usage", USAGE_DEFAULTS)), agents=agents, trackers=trackers,
-                  projects=projects, ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
+                  projects=projects, term_max_open=parse_term(raw.get("term", {})),
                   assistant_model=parse_assistant(raw.get("assistant", {})),
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})),
                   rubrics=rubrics, workflows=parse_workflows(raw.get("workflows", {}), pipelines, rubrics),
                   retention=parse_retention(raw.get("retention", {})))
 
 
+_ask_warned = set()          # config paths already warned about: the page reads the layers on many requests
+
+
 def load_layers(path):
     """(the file's raw config, the settings overlay, the two merged). The overlay is found in the state_dir the file names.
-    A file that does not exist is an empty config (setup mode, workflow.md 5C.3); one that exists and does not parse is an error."""
+    A file that does not exist is an empty config (setup mode, workflow.md 5C.3); one that exists and does not parse is an error.
+    An [ask] section, of the removed Ask box, is left out of all three and warned about once in a process."""
     from . import settings
     try:
         with open(path, "rb") as f:
@@ -432,6 +424,11 @@ def load_layers(path):
     except (OSError, tomllib.TOMLDecodeError) as err:
         raise ConfigError(f"{path}: {err}") from None
     overlay = settings.read(parse_server(file_raw.get("server", {})).state_dir)
+    held = [name for name, layer in ((path, file_raw), ("the settings saved on the page", overlay)) if layer.pop("ask", None) is not None]
+    if held and path not in _ask_warned:
+        _ask_warned.add(path)
+        LOG.warn(f"[ask] is ignored (in {' and '.join(held)}): the Ask box was removed, and the assistants replace it ([assistant]). "
+                 "Delete it from the file; a saved setting is dropped at the next save")
     return file_raw, overlay, settings.effective(file_raw, overlay)
 
 

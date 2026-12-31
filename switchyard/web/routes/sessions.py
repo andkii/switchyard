@@ -1,86 +1,20 @@
-"""Sessions: their logs and transcripts, the terminal, stopping one, and Ask Switchyard (S§9.4, S§9.5).
+"""Sessions: their logs and transcripts, the terminal, and stopping one (S§9.4).
 
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
-import json
 import re
-import select
-import socket
-import threading
-import uuid
 
 from ...agents import assistant, term
 from ...agents.drivers import claude
 from ...core import logs
 
-MAX_QUESTION = 4000
 from .base import RouteBase
 
 LOG = logs.logger("web")
 
 
 class SessionRoutes(RouteBase):
-    def ask(self):
-        """POST /api/ask {text, conversation}: streams the Ask's page events as JSON lines (section 9.5)."""
-        asker = self.server.asker
-        if asker is None:
-            return self.send_json(404, {"error": "no claude agent in the config"})
-        if self.server.restarting:
-            return self.send_json(409, {"error": "the server is restarting to apply settings"})
-        body, problem = self.read_json_body()
-        if problem:
-            return self.send_json(problem[0], {"error": problem[1]})
-        text, conversation = (body.get("text"), body.get("conversation")) if isinstance(body, dict) else (None, None)
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_QUESTION:
-            return self.send_json(400, {"error": f"text must be 1 to {MAX_QUESTION} characters"})
-        if conversation is not None:
-            try:
-                conversation = str(uuid.UUID(conversation))
-            except (TypeError, ValueError, AttributeError):
-                return self.send_json(400, {"error": "conversation must be null or a session id"})
-        refusal = self.usage_refusal()
-        if refusal:
-            self.log_message("ask refused: %s", refusal)
-            return self.send_json(429, {"error": refusal})
-        if not asker.lock.acquire(blocking=False):
-            return self.send_json(409, {"error": "another question is being answered"})
-        try:
-            self.send_response(200)
-            self.send_fixed_headers("application/x-ndjson")
-            self.end_headers()
-            cancel = threading.Event()
-            threading.Thread(target=self.watch_disconnect, args=(cancel,), daemon=True).start()
-            stream = asker.run(text, conversation, cancel)
-            try:
-                for event in stream:
-                    # before the write, so a client that left cannot lose it; an Ask that the client's leaving ended is no failure
-                    if event["type"] == "done" and event["error"] and not cancel.is_set():
-                        self.failure("run_error", {"what": "ask", "error": event["error"]})
-                    self.wfile.write(json.dumps(event).encode() + b"\n")
-                    self.wfile.flush()
-                    if event["type"] == "done" and event["error"]:
-                        self.log_message("ask: %s", event["error"])
-            except (BrokenPipeError, ConnectionResetError):
-                self.log_message("ask closed by the client; claude stopped")
-            finally:
-                stream.close()
-                cancel.set()
-        finally:
-            asker.lock.release()
-
-    def watch_disconnect(self, cancel):
-        """Set `cancel` when the client closes the connection: the page aborts its fetch when the drawer closes or
-        a new question replaces the running one, and claude must stop then, not at its next write."""
-        while not cancel.is_set():
-            try:
-                readable, _, _ = select.select([self.connection], [], [], 0.25)
-                if readable and self.connection.recv(1, socket.MSG_PEEK) == b"":
-                    self.log_message("ask closed by the client; stopping claude")
-                    cancel.set()
-            except OSError:
-                cancel.set()
-
     def session(self, match):
         """The first session in the current list for which `match` holds, or None. Only ids found here reach a
         CLI's argv or a file path."""

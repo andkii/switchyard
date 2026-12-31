@@ -67,7 +67,7 @@ class Gates(RunnerBase):
         return {r["window"]: r for r in self.without_set_aside(agent, fresh)}
 
     def without_set_aside(self, agent, readings):
-        """`readings` of `agent` without the full ones that the owner's Try now set aside (the usage gate, `auto` and the Ask box share it). One
+        """`readings` of `agent` without the full ones that the owner's Try now set aside (the usage gate, `auto` and an assistant's start share it). One
         counts again only with news (usage-limit.md U4): else the ceiling would hold what Try now was pressed for."""
         tried = self.store.tried_now(agent) if any(r["used_pct"] >= 100 for r in readings) else None
         if tried is None:
@@ -149,7 +149,7 @@ class Gates(RunnerBase):
         return {"agent": stage["agent"], "window": limit["window"], "until": limit["until"], "text": text}
 
     def limit_refusal(self, agent):
-        """Why no session of `agent` may start while it is `limited`, else None: asked by a stage, a dispatch and the Ask box."""
+        """Why no session of `agent` may start while it is `limited`, else None: asked by a stage, a dispatch and an assistant's start."""
         limit = self.limited(agent)
         if limit is None:
             return None

@@ -36,7 +36,6 @@ class Coverage(unittest.TestCase):
     def test_the_defaults_are_those_of_the_runtime_objects(self):
         limits = schema.Limits()
         self.assertEqual(limits.model_dump(), model.Limits().__dict__)
-        self.assertEqual(config.parse_ask({}), config.AskConfig(model="sonnet", max_turns=15, seconds=180))
         self.assertEqual(config.parse_term({}), 4)
         self.assertEqual(config.parse_assistant({}), "sonnet")
         self.assertEqual(config.parse_assistant({"model": "opus"}), "opus")
@@ -277,7 +276,7 @@ class Errors(unittest.TestCase):
         self.refused(config.parse_usage, {"max_age_s": 900}, r"^\[usage\]: missing ceiling_pct$")
 
     def test_a_table_that_is_not_a_table(self):
-        self.refused(config.parse_ask, [1], r"^\[ask\] must be a table$")
+        self.refused(config.parse_term, [1], r"^\[term\] must be a table$")
 
 
 class ProjectsAgentsTrackers(unittest.TestCase):

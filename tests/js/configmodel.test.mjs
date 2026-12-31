@@ -40,7 +40,7 @@ test("typing what the file has, or clearing a value that had none, takes a setti
 test("what the server asks to confirm is marked", () => {
   for (const p of [["projects", "a", "repo"], ["agents", "claude", "command"], ["usage", "claude_snapshot"], ["work", "review", "model"], ["work", "check", "effort"],
                    ["work", "design", "plugins", "x@y"], ["pipelines", "deliver", "output"], ["trackers", "plane", "command"]]) assert.equal(isGuarded(p), true, p.join("."));
-  for (const p of [["usage", "ceiling_pct", "five_hour"], ["usage", "max_age_s"], ["limits", "max_parallel"], ["ask", "model"], ["work", "design", "model"],
+  for (const p of [["usage", "ceiling_pct", "five_hour"], ["usage", "max_age_s"], ["limits", "max_parallel"], ["assistant", "model"], ["work", "design", "model"],
                    ["projects", "a", "auto_dispatch".replace("auto_dispatch", "default_kind")], ["projects", "a", "tracker_project"]]) assert.equal(isGuarded(p), false, p.join("."));
 });
 

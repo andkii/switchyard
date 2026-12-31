@@ -2,12 +2,14 @@
 Run: python3 -m unittest discover -s tests -v
 """
 import copy
+import json
 import os
 import re
 import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
@@ -45,13 +47,46 @@ class Config(unittest.TestCase):
         self.assertEqual(cfg.trackers["plane"], ("python3", "adapter.py"))
         self.assertEqual((cfg.projects[0].id, cfg.projects[0].author), ("ex", "claude"))
         self.assertEqual(cfg.server.state_dir, os.path.expanduser("~/.local/state/switchyard"))
-        self.assertEqual(cfg.ask, config.AskConfig(model="sonnet", max_turns=15, seconds=180))
 
-    def test_ask_and_state_dir(self):
-        raw = self.changed(lambda r: r.update(ask={"model": "haiku", "seconds": 60}, server={"state_dir": "~/sy"}))
-        cfg = config.parse(raw)
-        self.assertEqual(cfg.ask, config.AskConfig(model="haiku", max_turns=15, seconds=60))
+    def test_state_dir_is_expanded(self):
+        cfg = config.parse(self.changed(lambda r: r.update(server={"state_dir": "~/sy"})))
         self.assertEqual(cfg.server.state_dir, os.path.expanduser("~/sy"))
+
+    def test_an_ask_section_of_an_older_config_loads_is_ignored_and_warned_about(self):
+        state = os.path.join(self.repo, "state")
+        os.mkdir(state)
+        path = os.path.join(self.repo, "switchyard.toml")
+        text = f"""
+[server]
+state_dir = {json.dumps(state)}
+[usage]
+ceiling_pct = {{ five_hour = 80, seven_day = 85 }}
+max_age_s = 900
+[agents.claude]
+command = "claude"
+[trackers.plane]
+command = ["python3", "adapter.py"]
+[[projects]]
+id = "ex"
+repo = {json.dumps(self.repo)}
+default_branch = "main"
+tracker = "plane"
+tracker_project = "P"
+"""
+        with open(path, "w") as f:
+            f.write(text)
+        with mock.patch.object(config.LOG, "warn") as warn:
+            config.load(path)
+        warn.assert_not_called()
+        with open(path, "w") as f:
+            f.write(text + '[ask]\nmodel = "haiku"\nturns = 3\n')          # not even an unknown key of it is refused
+        with open(os.path.join(state, "settings.json"), "w") as f:
+            json.dump({"ask": {"seconds": 5}}, f)                           # what the settings page saved of it
+        with mock.patch.object(config.LOG, "warn") as warn:
+            self.assertEqual(config.load(path).projects[0].id, "ex")
+            self.assertEqual([("ask" in layer) for layer in config.load_layers(path)], [False, False, False])
+        warn.assert_called_once()                                           # not again on each later read
+        self.assertIn(f"[ask] is ignored (in {path}", warn.call_args[0][0])
 
     def test_design_example_parses(self):
         with open(DESIGN) as f:
@@ -121,10 +156,6 @@ class Config(unittest.TestCase):
             r"\[usage\].max_age_s: Input should be greater than 0": lambda r: r["usage"].update(max_age_s=0),
             r"\[server\].port": lambda r: r.update(server={"port": True}),
             r"\[server\].state_dir": lambda r: r.update(server={"state_dir": ""}),
-            r"\[ask\]: unknown key": lambda r: r.update(ask={"turns": 3}),
-            r"\[ask\].max_turns: Input should be greater than 0": lambda r: r.update(ask={"max_turns": 0}),
-            r"\[ask\].seconds: Input should be a valid integer": lambda r: r.update(ask={"seconds": True}),
-            r"\[ask\].model": lambda r: r.update(ask={"model": ""}),
             "unknown agent": lambda r: r["agents"].update(gemini={"command": "g"}),
             r"\[agents.claude\]: missing command": lambda r: r["agents"]["claude"].pop("command"),
             "at least one agent": lambda r: r.update(agents={}),
