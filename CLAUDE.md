@@ -19,7 +19,7 @@ Switchyard is a local dashboard and runner for coding agents. Python 3.11 or lat
 - Edit `.githooks/`, `.claude/`, `.github/workflows/`, the state directory, or any file holding credentials. These are the owner's controls; your session refuses them and a diff that touches them is a gate crossing.
 - Put a secret, a token, a host name, a private project name or a personal path in code, tests, docs or commit messages. This repository is public.
 - Read or print environment variables such as `PLANE_*`.
-- Add a dependency, a network call from Switchyard's own code to anything but the configured tracker adapter and `gh`, or a path by which an agent could push, merge or reach the tracker.
+- Add a dependency, a network call from Switchyard's own code to anything but the configured tracker adapter and `gh`, or a path by which an agent could push, merge or reach the tracker. A model may propose an action (a `Proposal` in the route table, `docs/designs/assistant.md` section 3.5); only the owner's click on the page performs it.
 - Answer a question you cannot answer from the code or the design by guessing: say so in the report, or ask under "Questions for the owner".
 
 ## Layout

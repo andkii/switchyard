@@ -2674,13 +2674,12 @@ class MarkDone(Base):
         self.assertEqual(self.post(port, path, token="")[0], 401)
         self.assertEqual(self.post(port, path, host="evil.example")[0], 403)
         self.assertEqual(self.post(port, path, origin="http://evil.example")[0], 403)
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)          # a model's request makes a card and closes nothing
         conn.request("POST", path, body="{}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN, "X-Switchyard-Origin": "mcp"})
-        self.assertEqual(conn.getresponse().status, 403)
+        self.assertIn("pending", json.loads(conn.getresponse().read()))
         conn.close()
         self.assertEqual(next(t for t in self.tracker_data()["tasks"] if t["ref"] == "1")["state"], "Todo")
         self.assertEqual(self.post(port, path)[0], 200)
-        self.assertFalse(any("done" in t.path for t in __import__("switchyard.agents.mcp", fromlist=["TOOLS"]).TOOLS))
 
     def test_a_merge_of_a_pull_request_switchyard_did_not_open_can_be_marked_done(self):
         r = self.setup_run(with_pr=False)
@@ -4391,7 +4390,7 @@ class SendBack(Dying):
         text = "Handle the empty file\n" + "x" * 5000 + "\nand say so\u202e\U000e0041\ufe0f\tnow"
         error, out = self.propose(port, first["id"], text)
         self.assertFalse(error, out)
-        self.assertEqual(out["summary"], f"Send back run {first['id'][:8]} (ex/1) with these findings, in full:\n"      # all of it, nothing hidden
+        self.assertEqual(out["summary"], f"Send back run {first['id'][:8]} (ex: L-1 Task 1) with these findings, in full:\n"      # all of it, nothing hidden
                                          "Handle the empty file\n" + "x" * 5000 + "\nand say so<U+202E><U+E0041><U+FE0F>\tnow")
         self.assertEqual([x["id"] for x in r.store.runs()], [first["id"]])                    # no run yet
         self.assertEqual(r.store.events(first["id"], "owner_action"), [])

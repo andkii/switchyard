@@ -1,10 +1,9 @@
-"""Starting, answering and stopping runs and designs from the page, and the pending actions it settles (workflow.md 6.3).
+"""Starting, answering and stopping runs and designs from the page (workflow.md 6.3); the cards a model proposes them on are in cards.py.
 
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
 import re
-import urllib.parse
 
 from ...runs.runner.types import Refused
 from ...runs.workflow import WorkflowError
@@ -37,8 +36,8 @@ class RunRoutes(RouteBase):
         return self.send_json(200, detail) if detail else self.send_json(404, {"error": f"no run {run_id!r}"})
 
     def design_body(self):
-        """The workflows and the JSON object body of one of the owner's own design requests (workflow.md 6.3): no MCP tool maps to
-        them, so a model never starts, approves or stops a design. Or None, with the refusal already sent."""
+        """The workflows and the JSON object body of one of the owner's own design requests (workflow.md 6.3): a model only proposes
+        one, so it never starts, approves or stops a design without the owner's Confirm. Or None, with the refusal already sent."""
         runner = self.server.runner
         if runner is None:
             self.send_json(*self.no_runner())
@@ -81,12 +80,17 @@ class RunRoutes(RouteBase):
         if asked is None:
             return
         flows, body = asked
+        problem = self.design_fields(body)
+        if problem:
+            return self.send_json(400, {"error": problem})
+        return self.workflow_result(lambda: self.DESIGN_CALLS[action](flows, workflow_id, body), action)
+
+    def design_fields(self, body):
+        """What is wrong with the fields of a design action's body, or None."""
         for key in ("text", "head_sha", "reason", "plan_id"):
             if key in body and not isinstance(body[key], str):
-                return self.send_json(400, {"error": f"{key} must be a string"})
-        if len(body.get("text", "")) > 20000:
-            return self.send_json(400, {"error": "text is at most 20000 characters"})
-        return self.workflow_result(lambda: self.DESIGN_CALLS[action](flows, workflow_id, body), action)
+                return f"{key} must be a string"
+        return "text is at most 20000 characters" if len(body.get("text", "")) > 20000 else None
 
     def workflow_result(self, call, what):
         try:
@@ -179,15 +183,6 @@ class RunRoutes(RouteBase):
         self.log_message("run %s send back: %s", run_id[:8], out.get("run_id") or f"refused at {out['refused']}")
         return (409 if "refused" in out else 200), out
 
-    def run_summary(self, run_id, action, body):
-        run = self.runner.store.run(run_id) or {}                    # the run is there: `check_run_action` or `check_send_back` found it
-        label = f"run {run_id[:8]} ({run.get('project')}/{run.get('task_ref')})"
-        if action == "send_back":
-            return f"Send back {label} with these findings, in full:\n" + unhidden(body["text"].strip())
-        if action == "answer":
-            return f"Answer {label}, in full:\n" + unhidden(body["text"].strip())     # all of it: it is what the agent will read
-        return f"Stop {label}"
-
     def start_summary(self, body):
         task = self.open_task(body["project"], body["task_ref"])
         return f"Start a run on {body['project']}: {self.plain(task['key'], 60)} {self.plain(task['title'], 200)}"
@@ -205,24 +200,29 @@ class RunRoutes(RouteBase):
         self.log_message("run %s %s: %s", run_id[:8], action, "error" if "error" in out else "ok")
         return (409 if "error" in out else 200), out
 
-    def settle_pending(self, action_id, how):
-        """POST /api/pending/<id>/confirm or /cancel (the page only). Confirm runs the action as the page's own request would:
-        the same gates, checked now."""
-        pending = self.server.pending
-        action = pending.take(action_id)
-        if action is None:
-            return self.send_json(404, {"error": "no such pending action (it may have expired)"})
-        pending.on_change()
-        if how == "cancel":
-            self.server.record("action_cancelled", {"id": action.id, "tool": action.tool})
-            return self.send_json(200, {"cancelled": action.id})
-        parts = [urllib.parse.unquote(p) for p in action.path.split("/")[3:]]
-        found = self.action_for(action.path, parts)
-        if found is None:
-            self.log_message("action %s: no action for %s", action.id, action.path)
-            return self.send_json(404, {"error": f"no action for {action.path}"})
-        code, value = found["perform"](action.body)          # the action is spent either way; the audit says what came of it
-        self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
-        if action.tool == "send_back_run" and code != 200:       # the page puts the text into the run's field: the proposal that held it is spent
-            value = dict(value, proposed={"run": parts[0], "text": unhidden(action.body["text"])})      # into a field: nothing in it may hide
-        return self.send_json(code, dict(value, confirmed=action.id))
+    def run_start(self):
+        """POST /api/runs: `start_run` of the request's body."""
+        body, problem = self.read_json_body()
+        if problem:
+            return self.send_json(problem[0], {"error": problem[1]})
+        return self.send_json(*self.start_run(body))
+
+    def run_post(self, run_id, what):
+        """POST /api/runs/<id>/stop or /answer {text}."""
+        body = {}
+        if what == "answer":
+            body, problem = self.read_json_body()
+            if problem:
+                return self.send_json(problem[0], {"error": problem[1]})
+        return self.send_json(*self.run_action(run_id, what, body))
+
+    def run_send_back(self, run_id):
+        """POST /api/runs/<id>/send_back: `send_back_run` of the request's body."""
+        body, problem = self.read_json_body()
+        if problem:
+            return self.send_json(problem[0], {"error": problem[1]})
+        return self.send_json(*self.send_back_run(run_id, body))
+
+    def worktree_remove(self, run_id):
+        """POST /api/worktrees/<id>/remove: the page only, no model proposes it."""
+        return self.send_json(*self.run_action(run_id, "remove", {}))

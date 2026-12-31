@@ -18,6 +18,21 @@ class OwnerActions(RunnerBase):
     def mark_done(self, project_id, task_ref):
         """The owner's Mark done (workflow.md 5D.7): after a merge, move the task to the project's `state_done`. The merge is read again
         now; a closed state is sent only by `set_done`, with `allow_closed`, for this click and for `auto_done`. {done, pr} or {error, code}."""
+        found = self.mark_done_gate(project_id, task_ref)
+        if "error" in found:
+            return found
+        with self.lock:
+            if (project_id, task_ref) in self.marking:
+                return {"error": "this task is being marked done", "code": 409}
+            self.marking.add((project_id, task_ref))
+        try:
+            return self.mark_done_of(found["project"], found["run"], task_ref)
+        finally:
+            with self.lock:
+                self.marking.discard((project_id, task_ref))
+
+    def mark_done_gate(self, project_id, task_ref):
+        """What the config and the store say against Mark done, for the click and for a model's proposal: {project, run} or {error, code}."""
         project = self.projects.get(project_id)
         if project is None:
             return {"error": f"{project_id!r} is not a project of the config", "code": 404}
@@ -35,15 +50,7 @@ class OwnerActions(RunnerBase):
         # `pr_closed` without `pr_created`: a pull request of the branch that the owner opened and the observer saw merged
         if run is None or not run["ended_at"] or not (self.store.events(run["id"], "pr_created") or self.store.events(run["id"], "pr_closed")):
             return {"error": "the newest run of this task has not ended with a pull request", "code": 409}
-        with self.lock:
-            if (project_id, task_ref) in self.marking:
-                return {"error": "this task is being marked done", "code": 409}
-            self.marking.add((project_id, task_ref))
-        try:
-            return self.mark_done_of(project, run, task_ref)
-        finally:
-            with self.lock:
-                self.marking.discard((project_id, task_ref))
+        return {"project": project, "run": run}
 
     def mark_done_of(self, project, run, task_ref):
         merged, error = self.done_checks(project, run, task_ref, "mark done")

@@ -69,6 +69,11 @@ def view_overview(state, args):
             "not_running_sessions": sum(1 for s in sessions if not live(s) and s.get("state") not in ("done", "stopped", "failed")),
             "runs": [{"id": r["id"], "project": r["project"], "key": r["key"], "status": r["status"], "stage": (r["stage"] or {}).get("name"),
                       "outcome": r["outcome"]} for r in state.get("runs", []) if r["status"] != "ended"],
+            "finished_runs": [{"id": r["id"], "project": r["project"], "key": r["key"], "outcome": r["outcome"]} for r in state.get("runs", [])
+                              if r["status"] == "ended" and not (r.get("reviewed") or r.get("superseded") or r.get("merged"))],
+            "designs": [{k: w[k] for k in ("id", "project", "task_ref", "key", "title", "state", "design_pr")}
+                        | {"pieces": [{"plan_id": c["plan_id"], "key": c["task_key"]} for c in w["children"] if not c["dropped"]]}
+                        for w in state.get("workflows", [])],
             "pending_actions": len(state.get("pending", [])),
             "usage": state["usage"], "usage_limits": state["usage_limits"], "errors": state["errors"]}
 
@@ -121,8 +126,8 @@ PROJECT = {"type": "string", "description": "project id from get_overview; omit 
 TOOLS = (
     McpTool("get_overview", "Start here. Per project: task counts by state, open PRs and the numbers of those with "
             "failing checks. Also the sessions that need the owner, busy and not-running session counts, the agent runs "
-            "in progress or waiting for an answer, how many proposed actions wait for the owner's confirmation, plan usage "
-            "against its ceilings, and source errors.", schema(), "GET", "/api/state", False, "P1.6", view_overview),
+            "in progress or waiting for an answer, the finished runs the owner has not reviewed, the designs with their ids and pieces, "
+            "how many proposed actions wait for the owner's confirmation, plan usage against its ceilings, and source errors.",schema(), "GET", "/api/state", False, "P1.6", view_overview),
     McpTool("list_sessions", "Claude Code sessions the owner started by hand: name, project, state, status (present "
             "only while the process runs), waiting_for, started_at (unix ms) and id (background sessions only).",
             schema({"project": PROJECT}), "GET", "/api/state", False, "P1.6", view_sessions),
@@ -163,6 +168,44 @@ TOOLS = (
             schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"]), "POST", "/api/runs/{id}/send_back", True, "P2"),
     McpTool("stop_session", "Propose stopping a hand-started background session (id from list_sessions). Nothing happens until the owner "
             "confirms it on the page.", schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/sessions/{id}/stop", True, "P2"),
+    McpTool("approve_task", "Propose approving a task, so that an agent may start it (project id and task ref from list_tasks). The owner's card "
+            "shows the whole text; if it changes before the owner confirms, nothing is approved. Nothing happens until then.",
+            schema({"project": {"type": "string"}, "ref": {"type": "string"}}, ["project", "ref"]),
+            "POST", "/api/tasks/{project}/{ref}/approve", True, "P2"),
+    McpTool("withdraw_task", "Propose withdrawing the approval of a task. Nothing happens until the owner confirms it on the page.",
+            schema({"project": {"type": "string"}, "ref": {"type": "string"}}, ["project", "ref"]),
+            "POST", "/api/tasks/{project}/{ref}/withdraw", True, "P2"),
+    McpTool("mark_task_done", "Propose marking a task done once its pull request is merged. Nothing happens until the owner confirms it on the page.",
+            schema({"project": {"type": "string"}, "ref": {"type": "string"}}, ["project", "ref"]),
+            "POST", "/api/tasks/{project}/{ref}/done", True, "P2"),
+    McpTool("mark_run_reviewed", "Propose marking a finished run as reviewed (id from get_overview's `finished_runs`). Only the owner has reviewed "
+            "it: propose this when they say so. Nothing happens until the owner confirms it on the page.",
+            schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/runs/{id}/reviewed", True, "P2"),
+    McpTool("start_design", "Propose starting a design for a task whose kind has a design workflow. Nothing happens until the owner confirms it "
+            "on the page.", schema({"project": {"type": "string"}, "task_ref": {"type": "string"}}, ["project", "task_ref"]),
+            "POST", "/api/workflows", True, "P2"),
+    McpTool("request_design_changes", "Propose asking for changes to a design that awaits the owner (id from get_overview's `designs`). `text` is "
+            "added to the comments on its pull request. Give only changes the owner has told you or agreed to. Nothing happens until the owner "
+            "confirms it on the page.", schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id"]),
+            "POST", "/api/workflows/{id}/request_changes", True, "P2"),
+    McpTool("approve_design", "Propose approving a design that awaits the owner, as its pull request is now; its plan becomes child tasks. If the "
+            "pull request moves before the owner confirms, nothing is approved. Nothing happens until the owner confirms it on the page.",
+            schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/workflows/{id}/approve", True, "P2"),
+    McpTool("stop_design", "Propose stopping a design. Nothing happens until the owner confirms it on the page.",
+            schema({"id": {"type": "string"}, "reason": {"type": "string"}}, ["id"]), "POST", "/api/workflows/{id}/stop", True, "P2"),
+    McpTool("retry_design", "Propose retrying a failed design, or making the child tasks that an approved one is missing. Nothing happens until "
+            "the owner confirms it on the page.", schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/workflows/{id}/retry", True, "P2"),
+    McpTool("run_design_child", "Propose running one piece of an implementing design (design id and plan_id from get_overview's `designs`). "
+            "Nothing happens until the owner confirms it on the page.",
+            schema({"id": {"type": "string"}, "plan_id": {"type": "string"}}, ["id", "plan_id"]),
+            "POST", "/api/workflows/{id}/run_child", True, "P2"),
+    McpTool("send_design_back", "Propose sending a design that needs rework back to design, with the changes its runs found. Nothing happens "
+            "until the owner confirms it on the page.", schema({"id": {"type": "string"}}, ["id"]),
+            "POST", "/api/workflows/{id}/send_back", True, "P2"),
+    McpTool("dismiss_design_changes", "Propose dismissing the design changes of a design that needs rework, with the owner's reason, never one you "
+            "made up. Nothing happens until the owner confirms it on the page.",
+            schema({"id": {"type": "string"}, "reason": {"type": "string"}}, ["id", "reason"]),
+            "POST", "/api/workflows/{id}/dismiss", True, "P2"),
 )
 
 

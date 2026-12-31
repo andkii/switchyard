@@ -292,10 +292,10 @@ class PendingActions(Fixture):
         run_id = self.start_over_http()
         self.wait_for(lambda: (x := self.run_of(run_id)) and x["status"] == "waiting", "a waiting run")
         answer = self.propose(f"/api/runs/{run_id}/answer", {"text": "notes.txt " + "x" * 300})
-        self.assertEqual(answer["summary"], f"Answer run {run_id[:8]} (ex/1), in full:\nnotes.txt " + "x" * 300)       # all of it, nothing hidden
+        self.assertEqual(answer["summary"], f"Answer run {run_id[:8]} (ex: L-1 Task 1), in full:\nnotes.txt " + "x" * 300)       # all of it, nothing hidden
         self.assertEqual(self.run_of(run_id)["status"], "waiting")                          # not answered yet
         stop = self.propose(f"/api/runs/{run_id}/stop")
-        self.assertEqual(stop["summary"], f"Stop run {run_id[:8]} (ex/1)")
+        self.assertEqual(stop["summary"], f"Stop run {run_id[:8]} (ex: L-1 Task 1)")
         self.assertEqual(self.call("POST", f"/api/pending/{answer['pending']}/confirm")[0], 200)
         self.runner.join(run_id, 60)
         self.assertEqual(r.store.run(run_id)["outcome"], "review_ready")
@@ -366,8 +366,8 @@ class McpTools(Fixture):
         before = len(self.state()["pending"])
         for name, args, summary in (
                 ("start_run", {"project": "ex", "task_ref": "2"}, "Start a run on ex: L-2 Task 2"),
-                ("stop_run", {"id": run_id}, f"Stop run {run_id[:8]} (ex/1)"),
-                ("answer_run", {"id": run_id, "text": "notes.txt"}, f"Answer run {run_id[:8]} (ex/1), in full:\nnotes.txt"),
+                ("stop_run", {"id": run_id}, f"Stop run {run_id[:8]} (ex: L-1 Task 1)"),
+                ("answer_run", {"id": run_id, "text": "notes.txt"}, f"Answer run {run_id[:8]} (ex: L-1 Task 1), in full:\nnotes.txt"),
                 ("stop_session", {"id": "live1"}, "Stop the session refactor")):
             with self.subTest(tool=name):
                 error, out = self.tool(name, args)

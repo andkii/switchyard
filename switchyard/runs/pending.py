@@ -24,6 +24,7 @@ class PendingAction:
     summary: str          # one line the page shows, built by the server, not by the model
     created_at: float
     expires_at: float
+    pin: dict             # what Confirm checks again and hands to the handler (assistant.md 3.5); {} for none
 
 
 class Pending:
@@ -44,10 +45,10 @@ class Pending:
             self.record("action_expired", {"id": a.id, "tool": a.tool})
         return bool(gone)
 
-    def propose(self, tool, method, path, body, summary):
+    def propose(self, tool, method, path, body, summary, pin=None):
         self.prune()
         now = self.clock()
-        action = PendingAction(secrets.token_urlsafe(8), tool, method, path, body, summary, now, now + TTL_S)
+        action = PendingAction(secrets.token_urlsafe(8), tool, method, path, body, summary, now, now + TTL_S, pin or {})
         with self.lock:
             if len(self.items) >= MAX_PENDING:
                 raise TooMany(f"{MAX_PENDING} actions already wait for the owner: confirm or cancel some first")
