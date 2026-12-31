@@ -224,9 +224,8 @@ def finish_plan(config_path, state_dir):
     """What Finish would save: the settings plan (5C.2) for the overlay with the draft over it and `[usage]` when nothing sets one.
     Raises ConfigError with the parser's message when the result is not a complete config."""
     draft = read_draft(state_dir)
-    overlay = settings.read(state_dir)
+    file_raw, overlay, _ = config_module.load_layers(config_path)        # both without a removed section ([ask])
     new_overlay = settings.merge(overlay, draft)
-    file_raw = config_module.load_layers(config_path)[0]
     for element in new_overlay.get("projects", []):            # an element the owner removed earlier and set up again again is there
         if isinstance(element, dict) and any(isinstance(p, dict) and p.get("id") == element.get("id") for p in draft.get("projects", [])):
             element.pop("_remove", None)

@@ -5,19 +5,18 @@ import {state} from "./state.js";
 let drawerLoad = null;             // reloads what the drawer shows
 
 // Shows the drawer with a title.
-function showDrawer(title, reloadable) {
+function showDrawer(title) {
   state.runDetail = null;
   state.flowOpen = null;
   state.drawerSeq++;
   drawerLoad = null;
   document.getElementById("drawer-title").replaceChildren(title);
-  document.getElementById("drawer-reload").hidden = !reloadable;
   document.getElementById("drawer").style.zIndex = String(++state.topZ);   // in front of every session window
   document.getElementById("drawer").hidden = false;
 }
 
 export function openDrawer(title, load) {
-  showDrawer(title, true);
+  showDrawer(title);
   drawerLoad = load;
   document.getElementById("drawer-close").focus();
   reloadDrawer();

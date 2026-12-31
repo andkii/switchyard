@@ -408,10 +408,13 @@ def parse_partial(raw):
                   retention=parse_retention(raw.get("retention", {})))
 
 
+_ask_warned = set()          # config paths already warned about: the page reads the layers on many requests
+
+
 def load_layers(path):
     """(the file's raw config, the settings overlay, the two merged). The overlay is found in the state_dir the file names.
     A file that does not exist is an empty config (setup mode, workflow.md 5C.3); one that exists and does not parse is an error.
-    An [ask] section, of the removed Ask box, is warned about and left out of all three."""
+    An [ask] section, of the removed Ask box, is left out of all three and warned about once in a process."""
     from . import settings
     try:
         with open(path, "rb") as f:
@@ -422,7 +425,8 @@ def load_layers(path):
         raise ConfigError(f"{path}: {err}") from None
     overlay = settings.read(parse_server(file_raw.get("server", {})).state_dir)
     ignored = [layer.pop("ask") for layer in (file_raw, overlay) if "ask" in layer]
-    if ignored:
+    if ignored and path not in _ask_warned:
+        _ask_warned.add(path)
         LOG.warn("[ask] is ignored: the Ask box was removed, and the assistants replace it ([assistant]). Delete the section")
     return file_raw, overlay, settings.effective(file_raw, overlay)
 

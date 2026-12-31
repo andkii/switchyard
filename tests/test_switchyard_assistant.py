@@ -404,6 +404,21 @@ class Routes(Fixture):
         self.assertEqual(status, 429)
         self.assertIn("refused by the usage limit (five_hour window)", out["error"])
 
+    def test_a_reading_too_old_to_count_does_not_hold_a_start(self):
+        """D11: a reading older than max_age_s counts as unknown."""
+        self.serve()
+        self.full()
+        self.collector.values["claude_usage"][0]["observed_at"] -= self.collector.config.usage.max_age_s + 60
+        self.assertEqual(self.start()[0], 200)
+
+    def test_a_usage_limit_whose_time_has_passed_does_not_hold_a_start(self):
+        """docs/designs/usage-limit.md U3."""
+        self.serve()
+        now = int(time.time())
+        self.runner.store.event("stage_limited", {"seq": 1, "name": "author", "agent": "claude", "window": "five_hour",
+                                                  "resets_at": now - 120, "until": now - 60})
+        self.assertEqual(self.start()[0], 200)
+
     def test_after_try_now_a_start_is_not_held_by_the_reading_that_was_set_aside(self):
         """docs/designs/usage-limit.md section 3: an assistant's start sets aside the same full reading as the stages, until news of its window."""
         self.serve()
