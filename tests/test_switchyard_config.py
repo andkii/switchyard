@@ -86,7 +86,7 @@ tracker_project = "P"
             self.assertEqual(config.load(path).projects[0].id, "ex")
             self.assertEqual([("ask" in layer) for layer in config.load_layers(path)], [False, False, False])
         warn.assert_called_once()                                           # not again on each later read
-        self.assertIn("[ask] is ignored", warn.call_args[0][0])
+        self.assertIn(f"[ask] is ignored (in {path}", warn.call_args[0][0])
 
     def test_design_example_parses(self):
         with open(DESIGN) as f:

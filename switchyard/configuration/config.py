@@ -424,10 +424,11 @@ def load_layers(path):
     except (OSError, tomllib.TOMLDecodeError) as err:
         raise ConfigError(f"{path}: {err}") from None
     overlay = settings.read(parse_server(file_raw.get("server", {})).state_dir)
-    ignored = [layer.pop("ask") for layer in (file_raw, overlay) if "ask" in layer]
-    if ignored and path not in _ask_warned:
+    held = [name for name, layer in ((path, file_raw), ("the settings saved on the page", overlay)) if layer.pop("ask", None) is not None]
+    if held and path not in _ask_warned:
         _ask_warned.add(path)
-        LOG.warn("[ask] is ignored: the Ask box was removed, and the assistants replace it ([assistant]). Delete the section")
+        LOG.warn(f"[ask] is ignored (in {' and '.join(held)}): the Ask box was removed, and the assistants replace it ([assistant]). "
+                 "Delete it from the file; a saved setting is dropped at the next save")
     return file_raw, overlay, settings.effective(file_raw, overlay)
 
 

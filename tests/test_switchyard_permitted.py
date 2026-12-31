@@ -167,7 +167,7 @@ class Cards(Permitted):
         self.card("start_run", {"project": "ex", "task_ref": "1"})
         r = self.start_server(may=("approve", "runs", "done"))
         self.card("approve_task", args, key=GENERAL_KEY)              # the general assistant
-        self.card("approve_task", args, key=None)                     # the Ask box, another MCP client
+        self.card("approve_task", args, key=None)                     # another MCP client
         self.assertIsNone(r.approvals.row("ex", "1"))
         self.assertEqual(self.acts(), [])
 
