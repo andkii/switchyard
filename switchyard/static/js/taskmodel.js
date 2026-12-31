@@ -56,14 +56,22 @@ export const designPrOpen = (snap, w) => {
   return !!w.design_pr && Array.isArray(open) && open.some(p => p.number === w.design_pr);
 };
 
+// The most open pull requests the server lists for a project (`OPEN_PRS_LIMIT` in `githost.py`).
+const OPEN_PRS_LIMIT = 100;
+
 /**
  * Whether the Designs panel folds a design away: it is ready or stopped and its pull request is not open. A failed one can be retried, so it stays listed.
- * A design with a pull request stays listed while its project's list was not read (none yet, or `{error}`): that pull request may be open.
+ * A design with a pull request stays listed while its project's list was not read (none yet, or `{error}`) or is as long as it can be (it may be cut):
+ * that pull request may be open.
  * @param {Snapshot | null} snap
  * @param {Workflow} w
  */
-export const designFinished = (snap, w) => ["ready", "stopped"].includes(w.state)
-  && (!w.design_pr || (Array.isArray(snap && snap.prs && snap.prs[w.project]) && !designPrOpen(snap, w)));
+export const designFinished = (snap, w) => {
+  if (!["ready", "stopped"].includes(w.state)) return false;
+  if (!w.design_pr) return true;
+  const open = snap && snap.prs && snap.prs[w.project];
+  return Array.isArray(open) && open.length < OPEN_PRS_LIMIT && !designPrOpen(snap, w);
+};
 
 /** How a design's pull request is named: its number, and "open" while it is. @param {Snapshot | null} snap @param {Workflow} w */
 export const designPrText = (snap, w) => w.design_pr ? `PR #${w.design_pr}${designPrOpen(snap, w) ? " open" : ""}` : null;

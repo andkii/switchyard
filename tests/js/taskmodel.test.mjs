@@ -121,6 +121,12 @@ test("a design with a pull request is not finished while its project's pull requ
   }
 });
 
+test("a design with a pull request is not finished while the list of open ones is as long as it can be", () => {
+  const listed = n => ({prs: {p: Array.from({length: n}, (_, i) => ({number: 1000 + i}))}});
+  const finished = (n, design_pr) => designFinished(listed(n), {...design([]), state: "ready", design_pr});
+  assert.deepEqual([finished(99, 7), finished(100, 7), finished(100, null)], [true, false, true]);
+});
+
 test("a design's pieces are listed by what they depend on, each with what blocks it", () => {
   const w = design([child("S3", "c3", ["S1", "S2"]), child("S2", "c2", ["S1"]), child("S1", "c1"), child("S4", "c4", ["S1"], true)]);
   const rows = merged => piecesByDependency({merged, workflows: [w]}, w).map(r => [r.child.plan_id, r.depth, r.text, r.ready]);

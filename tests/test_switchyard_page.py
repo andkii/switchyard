@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from switchyard.configuration import config, schema, settings  # noqa: E402
+from switchyard.integrations import githost  # noqa: E402
 from test_switchyard_runs import raw_config  # noqa: E402
 
 JS = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "js")
@@ -968,6 +969,16 @@ class DesignsPanel(unittest.TestCase):
         """)
         listed, folded = [["p A T"], 0], [[], 1]
         self.assertEqual(out, [listed, listed, folded, listed])
+
+    def test_a_design_with_a_pull_request_is_listed_while_the_list_of_open_ones_may_be_cut(self):
+        out = self.run_page(f"""
+            const seen = [{githost.OPEN_PRS_LIMIT - 1}, {githost.OPEN_PRS_LIMIT}].map(n => {{
+              renderFlows({{workflows: [design("A", "ready", 7)], prs: {{p: Array.from({{length: n}}, (_, i) => ({{number: 1000 + i}}))}}}});
+              return [listed(), folds().length];
+            }});
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(out, [[[], 1], [["p A T"], 0]])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
