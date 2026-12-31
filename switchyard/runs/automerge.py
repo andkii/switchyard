@@ -68,8 +68,8 @@ class AutoMerge:
         if not self.enabled or self.stopped():
             self.show({})
             return
-        _, waiting = self.sched.awaiting_runs(now)
-        runs = [r for r in waiting if r["project"] in self.enabled]
+        _, pr_runs = self.sched.awaiting_runs(now)        # an ended run with a pull request that is not seen merged or closed
+        runs = [r for r in pr_runs if r["project"] in self.enabled]
         why = {r["id"]: self.why[r["id"]] for r in runs if r["id"] in self.why}
         runs.sort(key=lambda r: self.attempted.get(r["id"], 0))         # least recently attempted first: a failing one starves no other
         for run in runs[:PER_TICK]:
