@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import ThreadingHTTPServer
 
@@ -95,6 +96,7 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
     server_version = "switchyard"
     replayed: dict | None = None       # while `perform` runs a confirmed card's handler: the body it reads instead of the request's
     answered: list | None = None       # and where its answer goes instead of to the client
+    after_answer: Callable[[], None] | None = None     # what that handler leaves to do once the answer is sent (a restart)
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
     reader: RequestReader      # what `rfile` reads through, set by `setup`
@@ -179,7 +181,7 @@ class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes
         return self.lan_host() and origin == f"http://{self.headers.get('Host')}"       # a local address: that same one only
 
     def from_mcp(self):
-        """The request came through `switchyard mcp` (and so possibly from a model). Settings are the owner's page only."""
+        """The request came through `switchyard mcp` (and so possibly from a model). The route table says what that may do."""
         return self.headers.get("X-Switchyard-Origin") == "mcp"
 
     def do_GET(self):

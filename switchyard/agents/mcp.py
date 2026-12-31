@@ -120,6 +120,11 @@ def view_usage(state, args):
     return {"usage": state["usage"], "usage_limits": state["usage_limits"]}
 
 
+def view_settings(body, args):
+    """The JSON Schema of the config is long: it is left out unless it is asked for."""
+    return body if args.get("schema") else {k: v for k, v in body.items() if k != "schema"}
+
+
 @dataclass(frozen=True)
 class McpTool:
     name: str             # MCP tool name
@@ -220,6 +225,18 @@ TOOLS = (
             "made up. Nothing happens until the owner confirms it on the page.",
             schema({"id": {"type": "string"}, "reason": {"type": "string"}}, ["id", "reason"]),
             "POST", "/api/workflows/{id}/dismiss", True, "P2"),
+    McpTool("get_settings", "The settings in effect (the owner's config file with the overlay over it), the overlay, the paths the overlay sets, "
+            "whether saved settings wait for a restart and why one is not possible now, and whether the server is in setup mode. `schema` true "
+            "adds the JSON Schema of the config. Secret values read as ***. Read it before change_settings.",
+            schema({"schema": {"type": "boolean"}}), "GET", "/api/settings/read", False, "P2", view_settings),
+    McpTool("change_settings", "Propose a change of settings, also adding a project. Nothing happens until the owner confirms it on the page, "
+            "which shows every old and new value. `changes` has the shape of the config and names only what changes. `projects` and a pipeline's "
+            "`stages` are lists whose elements are named by `id` and `name`: a new project is {\"projects\": [{\"id\", \"repo\", "
+            "\"default_branch\", \"tracker\", \"tracker_project\"}]}, with the other project keys as needed. null unsets a key, and "
+            "\"_remove\": true in an element removes it. Credentials cannot be set here. Most settings apply at a restart. Propose only what "
+            "the owner asked for.", schema({"changes": {"type": "object"}}, ["changes"]), "POST", "/api/settings", True, "P2"),
+    McpTool("restart_server", "Propose restarting the Switchyard server, which applies the saved settings. Nothing happens until the owner "
+            "confirms it on the page. Refused while a run is active.", schema(), "POST", "/api/restart", True, "P2"),
 )
 
 
@@ -277,7 +294,8 @@ def api_call(method, path, body=None):
 def call_tool(tool, args):
     """Result of tools/call: one text block with JSON, or isError with the reason."""
     try:
-        missing = [k for k in tool.input_schema["required"] if not isinstance(args.get(k), str) or not args[k]]
+        kinds = {k: dict if spec["type"] == "object" else str for k, spec in tool.input_schema["properties"].items()}
+        missing = [k for k in tool.input_schema["required"] if not isinstance(args.get(k), kinds[k]) or not args[k]]
         unknown = sorted(set(args) - set(tool.input_schema["properties"]))
         if missing or unknown:
             raise ApiError(f"missing argument(s) {missing}" if missing else f"unknown argument(s) {unknown}")
@@ -286,6 +304,9 @@ def call_tool(tool, args):
             if spec["type"] == "boolean":
                 if not isinstance(value, bool):
                     raise ApiError(f"argument {key} must be true or false")
+            elif spec["type"] == "object":
+                if not isinstance(value, dict):
+                    raise ApiError(f"argument {key} must be an object")
             elif not isinstance(value, str) or ("enum" in spec and value not in spec["enum"]):
                 raise ApiError(f"argument {key} must be " + (f"one of {spec['enum']}" if "enum" in spec else "a string"))
         path = tool.path.format(**{k: urllib.parse.quote(v, safe="") for k, v in args.items() if isinstance(v, str)})

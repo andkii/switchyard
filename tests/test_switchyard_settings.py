@@ -18,7 +18,7 @@ from switchyard import __main__ as cli  # noqa: E402
 from switchyard.runs import collector, records, runner, store
 from switchyard.configuration import config, schema, settings
 from switchyard.cli import doctor
-from switchyard.core import logs
+from switchyard.core import credentials, logs
 from switchyard.agents import mcp, selftest
 from switchyard import web  # noqa: E402
 from test_switchyard_runner import PASS, Base  # noqa: E402
@@ -118,6 +118,42 @@ class Merge(unittest.TestCase):
         out = self.merged({"usage": {"max_age_s": None}, "agents": {"codex": {"command": "codex", "roles": None}}})
         self.assertNotIn("max_age_s", out["usage"])
         self.assertEqual(out["agents"]["codex"], {"command": "codex"})
+
+    def test_composed_changes_keep_a_removal_and_a_null_and_give_an_element_again(self):
+        overlay = {"usage": {"max_age_s": 60}, "projects": [{"id": "c", "repo": "/c"}],
+                   "pipelines": {"deliver": {"stages": [{"name": "review", "_remove": True}]}}}
+        before = copy.deepcopy(overlay)
+
+        def composed(changes):
+            return settings.compose(overlay, changes)
+
+        self.assertEqual(composed({"projects": [{"id": "c", "_remove": True}]})["projects"], [{"id": "c", "_remove": True}])
+        self.assertEqual(composed({"projects": [{"id": "a", "_remove": True}]})["projects"],
+                         [{"id": "c", "repo": "/c"}, {"id": "a", "_remove": True}])
+        self.assertEqual(composed({"usage": {"max_age_s": None}})["usage"], {"max_age_s": None})
+        again = composed({"pipelines": {"deliver": {"stages": [{"name": "review", "role": "write"}, {"name": "fix", "role": "write"}]}}})
+        self.assertEqual(again["pipelines"]["deliver"]["stages"], [{"name": "review", "role": "write"}, {"name": "fix", "role": "write"}])
+        self.assertEqual([(s["name"], s["role"]) for s in settings.merge(self.FILE, again)["pipelines"]["deliver"]["stages"]],
+                         [("author", "write"), ("review", "write"), ("fix", "write")])
+        self.assertEqual(overlay, before)
+        for changes in ({"projects": [{"id": "a"}, {"id": "a"}]}, {"projects": [{"repo": "/x"}]},
+                        {"pipelines": {"deliver": {"stages": [{"name": "x"}, {"name": "x"}]}}}):
+            with self.subTest(changes=changes), self.assertRaises(config.ConfigError):
+                composed(changes)
+
+    def test_what_alters_nothing_is_not_needed(self):
+        changes = {"usage": {"max_age_s": 900, "ceiling_pct": {"five_hour": 70}},
+                   "projects": [{"id": "a", "repo": "/a"}, {"id": "gone", "_remove": True}, {"id": "b", "repo": "/other"},
+                                {"id": "n", "repo": "/n", "tracker_project": None}],
+                   "pipelines": {"deliver": {"stages": [{"name": "review", "role": "read"}]}}}
+        given = copy.deepcopy(changes)
+        self.assertEqual(settings.needed(self.FILE, {}, changes),
+                         {"usage": {"ceiling_pct": {"five_hour": 70}}, "projects": [{"id": "b", "repo": "/other"}, {"id": "n", "repo": "/n"}]})
+        self.assertEqual(changes, given)
+        # over an overlay: a null and a removal that do alter the result stay
+        overlay = {"usage": {"max_age_s": 60}, "projects": [{"id": "c", "repo": "/c"}]}
+        changes = {"usage": {"max_age_s": None}, "projects": [{"id": "c", "_remove": True}]}
+        self.assertEqual(settings.needed(self.FILE, overlay, changes), changes)
 
     def test_changes_are_by_path_and_free_ones_are_the_listed_ones_only(self):
         new = self.merged({"usage": {"max_age_s": 60}, "projects": [{"id": "a", "tracker_project": "Z", "repo": "/other", "default_kind": "deliver"}],
@@ -1057,7 +1093,7 @@ class PublicComments(Fixture):
 class Guards(Fixture):
     ROUTES = (("GET", "/api/settings", None), ("POST", "/api/settings", {"overlay": {}}), ("POST", "/api/restart", None))
 
-    def test_settings_and_restart_check_token_host_origin_and_the_mcp_header(self):
+    def test_settings_and_restart_check_token_host_and_origin(self):
         self.serve()
         for method, path, body in self.ROUTES:
             with self.subTest(route=f"{method} {path}"):
@@ -1065,16 +1101,308 @@ class Guards(Fixture):
                 self.assertEqual(self.call(method, path, body, token="wrong")[0], 401)
                 self.assertEqual(self.call(method, path, body, host="evil.example")[0], 403)
                 self.assertEqual(self.call(method, path, body, headers={"Origin": "http://evil.example"})[0], 403)
-                self.assertEqual(self.call(method, path, body, headers={"X-Switchyard-Origin": "mcp"})[0], 403)
         self.assertFalse(self.server.restarting)
         self.assertFalse(os.path.exists(settings.path(self.state_dir)))
 
-    def test_no_mcp_tool_reaches_them(self):
-        for tool in mcp.TOOLS:
-            self.assertNotIn("settings", tool.path)
-            self.assertNotIn("restart", tool.path)
-            self.assertNotIn("settings", tool.name)
-            self.assertNotIn("restart", tool.name)
+    def test_a_model_is_refused_the_pages_read_and_its_posts_change_nothing(self):
+        self.serve()
+        mcp_header = {"X-Switchyard-Origin": "mcp"}
+        self.assertEqual(self.call("GET", "/api/settings", headers=mcp_header)[0], 403)
+        # the page's own body is not a model's: a proposal names `changes`, so an overlay or a digest cannot be slipped in
+        for body in ({"overlay": {}}, {"changes": {}}, {"changes": {"usage": {"max_age_s": 5}}, "confirm": "x"}):
+            with self.subTest(body=body):
+                self.assertEqual(self.call("POST", "/api/settings", body, headers=mcp_header)[0], 400)
+        self.assertEqual(self.server.pending.listing(), [])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+
+class SettingsCards(Fixture):
+    """A model's settings changes and restart (docs/designs/assistant.md section 3.5): read, propose, confirm."""
+
+    def tool(self, name, args):
+        with mock.patch.dict(os.environ, {"SWITCHYARD_URL": f"http://127.0.0.1:{self.port}", "SWITCHYARD_TOKEN": TOKEN}):
+            out = mcp.call_tool(next(t for t in mcp.TOOLS if t.name == name), args)
+        said = out["content"][0]["text"]
+        return out["isError"], said if out["isError"] else json.loads(said)
+
+    def propose(self, name, args):
+        error, out = self.tool(name, args)
+        self.assertFalse(error, out)
+        return out
+
+    def confirm(self, card):
+        return self.call("POST", f"/api/pending/{card['pending']}/confirm")
+
+    def test_the_read_holds_no_secret_value(self):
+        secret, typed = "stored-secret-value-42", "environment-secret-43"
+        self.raw["trackers"]["vault"] = {"command": ["adapter", "--key", secret, "--other", typed, "https://me:pw@host.example/x", TOKEN],
+                                         "secrets": ["VAULT_KEY", "VAULT_OTHER"]}
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        credentials.write_private(self.state_dir, credentials.FILE, {"VAULT_KEY": secret})
+        self.serve()
+        with mock.patch.dict(os.environ, {"VAULT_OTHER": typed}):
+            out = self.propose("get_settings", {})
+        said = json.dumps(out)
+        for hidden in (secret, typed, "me:pw@", TOKEN):
+            self.assertNotIn(hidden, said)
+        self.assertEqual(out["settings"]["trackers"]["vault"]["command"], ["adapter", "--key", "***", "--other", "***", "https://***@host.example/x", "***"])
+        self.assertEqual(out["settings"]["projects"][0]["id"], "ex")
+        self.assertNotIn("schema", out)
+        self.assertIn("properties", self.propose("get_settings", {"schema": True})["schema"])
+
+    def test_a_change_to_a_value_that_holds_a_secret_makes_no_card(self):
+        secret = "stored-secret-value-42"
+        self.raw["trackers"]["vault"] = {"command": ["adapter", secret], "secrets": ["VAULT_KEY"]}
+        with open(self.path, "w") as f:
+            f.write(toml(self.raw))
+        credentials.write_private(self.state_dir, credentials.FILE, {"VAULT_KEY": secret})
+        self.serve()
+        error, said = self.tool("change_settings", {"changes": {"trackers": {"vault": {"command": ["adapter", "***"]}}}})
+        self.assertTrue(error and "holds a secret value" in said, said)
+        self.assertNotIn(secret, said)
+        # a right and a wrong guess at the hidden value get one answer
+        answers = [self.tool("change_settings", {"changes": {"trackers": {"vault": {"command": ["adapter", guess]}}}})
+                   for guess in (secret, "wrong-guess")]
+        self.assertEqual(answers[0], answers[1])
+        self.assertIn("holds a secret value", answers[0][1])
+        error, said = self.tool("change_settings", {"changes": {"trackers": {"copy": {"command": ["adapter", "***"]}}}})
+        self.assertTrue(error and "hidden value" in said, said)
+        self.assertEqual(self.server.pending.listing(), [])
+
+    def test_a_save_that_lands_after_the_pin_check_stops_a_confirmed_restart(self):
+        self.serve()
+        card = self.propose("restart_server", {})
+        real = web.Handler.restart
+
+        def saved_first(handler):
+            self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 200)
+            return real(handler)
+
+        with mock.patch.object(web.Handler, "restart", saved_first):
+            status, done = self.confirm(card)
+        self.assertEqual(status, 409, done)
+        self.assertIn("changed since the card was made", done["error"])
+        self.assertFalse(self.server.restarting or self.server.restart_requested)
+
+    def test_a_change_is_a_card_with_old_and_new_until_confirmed(self):
+        self.serve()
+        before = self.file_bytes()
+        card = self.propose("change_settings", {"changes": {"usage": {"max_age_s": 60}, "projects": [{"id": "ex", "public_comments": "full"}]}})
+        self.assertIn("2 value(s), 1 of them guarded", card["summary"])
+        self.assertIn(f'\n- usage.max_age_s: {self.raw["usage"]["max_age_s"]} → 60', card["summary"])
+        self.assertIn('\n- [guarded] projects.ex.public_comments: (not set) → "full"', card["summary"])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+        status, done = self.confirm(card)
+        self.assertEqual((status, done["saved"]), (200, True), done)
+        self.assertEqual(config.load(self.path).projects[0].public_comments, "full")
+        self.assertEqual(self.file_bytes(), before)
+
+    def test_a_project_is_added_and_the_overlay_keeps_what_it_held(self):
+        self.serve()
+        self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 200)
+        added = dict(self.raw["projects"][0], id="second")
+        card = self.propose("change_settings", {"changes": {"projects": [added]}})
+        self.assertIn(f'- [guarded] projects.second.repo: (not set) → {json.dumps(added["repo"])}', card["summary"])
+        self.assertEqual([p.id for p in config.load(self.path).projects], ["ex"])
+        status, done = self.confirm(card)
+        self.assertEqual(status, 200, done)
+        saved = config.load(self.path)
+        self.assertEqual(([p.id for p in saved.projects], saved.usage.max_age_s), (["ex", "second"], 60))
+
+    def test_an_invalid_change_is_refused_at_once_with_the_problems_and_makes_no_card(self):
+        self.serve()
+        for changes, words in (({"projects": [{"id": "new", "repo": "/nowhere"}]}, "projects.new"),
+                               ({"usage": {"max_age_s": -1}}, "usage.max_age_s"),
+                               ({"projects": [{"repo": "/x"}]}, "every element needs a `id`"),
+                               ({"server": {"port": 1}}, "public_origin"),
+                               ({"usage": {"max_age_s": self.raw["usage"]["max_age_s"]}}, "change nothing")):
+            with self.subTest(changes=changes):
+                error, said = self.tool("change_settings", {"changes": changes})
+                self.assertTrue(error and words in said, said)
+        self.assertEqual(self.server.pending.listing(), [])
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+    def test_a_file_or_overlay_that_changed_since_the_card_refuses_the_confirm(self):
+        self.serve()
+        changes = {"changes": {"projects": [{"id": "ex", "public_comments": "full"}]}}
+        card = self.propose("change_settings", changes)
+        self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 200)
+        status, done = self.confirm(card)
+        self.assertEqual(status, 409, done)
+        self.assertIn("changed since the card was made", done["error"])
+        self.assertEqual(self.overlay_on_disk(), {"usage": {"max_age_s": 60}})
+        card = self.propose("change_settings", changes)
+        with open(self.path, "a") as f:
+            f.write("\n[term]\nmax_open = 2\n")
+        status, done = self.confirm(card)
+        self.assertEqual(status, 409, done)
+        self.assertIn("changed since the card was made", done["error"])
+        self.assertEqual(self.overlay_on_disk(), {"usage": {"max_age_s": 60}})
+
+    def test_the_base_is_compared_again_where_the_overlay_is_written(self):
+        self.serve()
+        status, out = self.call("POST", "/api/settings", {"overlay": {"usage": {"max_age_s": 5}}, "base": "not-this-one"})
+        self.assertEqual(status, 409, out)
+        self.assertFalse(os.path.exists(settings.path(self.state_dir)))
+
+    def test_a_restart_is_a_card_until_confirmed(self):
+        self.serve()
+        card = self.propose("restart_server", {})
+        self.assertIn("Restart the Switchyard server now", card["summary"])
+        self.assertFalse(self.server.restarting)
+        status, done = self.confirm(card)
+        self.assertEqual((status, done["restarting"]), (200, True), done)
+        self.thread.join(10)
+        self.assertFalse(self.thread.is_alive())
+        self.assertTrue(self.server.restart_requested)
+
+    def test_a_restart_that_the_page_would_be_refused_makes_no_card_or_is_refused_at_confirm(self):
+        self.serve()
+        card = self.propose("restart_server", {})
+        self.runner.active["claimed"] = runner.Active("claude")
+        error, said = self.tool("restart_server", {})
+        self.assertTrue(error and "run is active" in said, said)
+        status, done = self.confirm(card)
+        self.assertEqual(status, 409, done)
+        self.assertFalse(self.server.restarting)
+        del self.runner.active["claimed"]
+
+    def test_a_value_that_is_already_so_is_not_saved_beside_a_change(self):
+        self.serve()
+        card = self.propose("change_settings", {"changes": {"usage": {"max_age_s": self.raw["usage"]["max_age_s"]},
+                                                            "projects": [{"id": "ex", "public_comments": "full"}]}})
+        self.assertIn("1 value(s)", card["summary"])
+        self.assertNotIn("max_age_s", card["summary"])
+        status, done = self.confirm(card)
+        self.assertEqual(status, 200, done)
+        self.assertEqual(self.overlay_on_disk(), {"projects": [{"id": "ex", "public_comments": "full"}]})
+
+    def test_a_project_is_removed_and_given_again_and_a_value_is_unset(self):
+        self.serve()
+        added = dict(self.raw["projects"][0], id="second")
+
+        def apply(changes):
+            card = self.propose("change_settings", {"changes": changes})
+            status, done = self.confirm(card)
+            self.assertEqual(status, 200, done)
+            return card["summary"]
+
+        apply({"projects": [added], "ask": {"seconds": 5}})
+        summary = apply({"projects": [{"id": "second", "_remove": True}], "ask": {"seconds": None}})
+        self.assertIn(f'- [guarded] projects.second.repo: {json.dumps(added["repo"])} → (not set)', summary)
+        self.assertIn("- ask.seconds: 5 → (not set)", summary)
+        self.assertEqual(self.overlay_on_disk()["projects"], [{"id": "second", "_remove": True}])
+        self.assertEqual(([p.id for p in config.load(self.path).projects], config.load(self.path).ask.seconds), (["ex"], schema.Ask().seconds))
+        apply({"projects": [added]})
+        self.assertEqual([p.id for p in config.load(self.path).projects], ["ex", "second"])
+
+    def test_a_stage_is_changed_and_a_repeated_element_makes_no_card(self):
+        self.serve()
+        error, said = self.tool("change_settings", {"changes": {"projects": [{"id": "ex"}, {"id": "ex"}]}})
+        self.assertTrue(error and "two elements have the id" in said, said)
+        self.assertEqual(self.server.pending.listing(), [])
+        card = self.propose("change_settings", {"changes": {"pipelines": {"deliver": {"stages": [{"name": "review", "prompt": "prompts/other.md"}]}}}})
+        self.assertIn("1 value(s), 1 of them guarded", card["summary"])
+        self.assertIn('→ "prompts/other.md"', card["summary"])
+        status, done = self.confirm(card)
+        self.assertEqual(status, 200, done)
+        self.assertEqual(self.overlay_on_disk(), {"pipelines": {"deliver": {"stages": [{"name": "review", "prompt": "prompts/other.md"}]}}})
+
+    def test_a_page_that_loaded_its_settings_before_a_confirm_cannot_undo_it(self):
+        self.serve()
+        loaded = self.call("GET", "/api/settings")[1]["base"]
+        card = self.propose("change_settings", {"changes": {"projects": [{"id": "ex", "public_comments": "full"}]}})
+        self.assertEqual(self.confirm(card)[0], 200)
+        status, out = self.call("POST", "/api/settings", {"overlay": {"usage": {"max_age_s": 60}}, "base": loaded})
+        self.assertEqual(status, 409, out)
+        self.assertIn("open Settings again", out["error"])
+        self.assertEqual(self.overlay_on_disk(), {"projects": [{"id": "ex", "public_comments": "full"}]})
+        reloaded = self.call("GET", "/api/settings")[1]
+        status, out = self.call("POST", "/api/settings", {"overlay": dict(reloaded["overlay"], usage={"max_age_s": 60}), "base": reloaded["base"]})
+        self.assertEqual(status, 200, out)
+
+    def test_a_credentials_file_that_cannot_be_read_is_recorded_by_the_read_and_the_card(self):
+        self.serve()
+        with open(os.path.join(self.state_dir, credentials.FILE), "w") as f:
+            f.write("[]")
+        for name, args, where in (("get_settings", {}, "settings read"),
+                                  ("change_settings", {"changes": {"usage": {"max_age_s": 5}}}, "settings card")):
+            with self.subTest(tool=name):
+                error, said = self.tool(name, args)
+                self.assertTrue(error and "must be a JSON object" in said, said)
+                self.assertIn(where, [e["data"]["where"] for e in self.runner.store.events(None, "background_error")])
+        self.assertEqual(self.server.pending.listing(), [])
+
+    def test_changes_of_the_wrong_shape_are_refused_with_a_hint(self):
+        self.serve()
+        error, said = self.tool("change_settings", {"changes": {"agents": {"claude": "not a table"}}})
+        self.assertTrue(error and "do not have the shape of the config" in said, said)
+        self.assertEqual(self.server.pending.listing(), [])
+
+    def test_a_restart_check_that_fails_makes_no_card(self):
+        self.serve()
+        with mock.patch.object(web.Handler, "orphaned_runs", side_effect=RuntimeError("boom")):
+            error, said = self.tool("restart_server", {})
+        self.assertTrue(error and "the check of the waiting runs failed: RuntimeError: boom" in said, said)
+        self.assertEqual([e["data"]["where"] for e in self.runner.store.events(None, "background_error")], ["restart check"])
+        self.assertEqual(self.server.pending.listing(), [])
+
+    def test_a_restart_card_is_refused_when_the_settings_changed_since_it_was_made(self):
+        self.serve()
+        card = self.propose("restart_server", {})
+        self.assertIn("No saved setting is waiting for a restart", card["summary"])
+        self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 200)
+        status, done = self.confirm(card)
+        self.assertEqual(status, 409, done)
+        self.assertIn("changed since the card was made", done["error"])
+        self.assertFalse(self.server.restarting or self.server.restart_requested)
+
+    def test_a_confirmed_restart_is_answered_before_the_server_shuts_down(self):
+        self.serve()
+        card = self.propose("restart_server", {})
+        order = []
+        send, shut_down = web.Handler.send_json, self.server.shutdown
+
+        def sent(handler, code, value):
+            send(handler, code, value)
+            if handler.answered is None and value.get("restarting"):
+                order.append("answered")
+
+        def stopping():
+            order.append("shutdown")
+            shut_down()
+
+        with mock.patch.object(web.Handler, "send_json", sent), mock.patch.object(self.server, "shutdown", stopping):
+            self.assertEqual(self.confirm(card)[0], 200)
+            self.thread.join(10)
+        self.assertEqual(order, ["answered", "shutdown"])
+
+    def test_a_confirmed_restart_still_shuts_down_when_the_answer_cannot_be_sent(self):
+        self.serve()
+        card = self.propose("restart_server", {})
+        send = web.Handler.send_json
+
+        def gone(handler, code, value):
+            if handler.answered is None and value.get("restarting"):
+                raise BrokenPipeError("the browser went away")
+            send(handler, code, value)
+
+        with mock.patch.object(web.Handler, "send_json", gone):
+            with self.assertRaises((http.client.HTTPException, ConnectionError)):
+                self.confirm(card)
+            self.thread.join(10)
+        self.assertFalse(self.thread.is_alive())
+        self.assertTrue(self.server.restart_requested)
+
+    def test_in_setup_mode_nothing_of_it_is_proposable(self):
+        self.serve()
+        self.server.setup = True
+        for name, args in (("change_settings", {"changes": {"usage": {"max_age_s": 5}}}), ("restart_server", {})):
+            with self.subTest(tool=name):
+                error, said = self.tool(name, args)
+                self.assertTrue(error and "setup mode" in said, said)
+        self.assertEqual(self.server.pending.listing(), [])
 
 
 class OneConfig(Fixture):

@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
 
 ## 1. What the owner asked for
 
@@ -10,8 +10,8 @@ An interactive Claude session inside Switchyard that answers questions, sets up 
 
 - The Ask box: one headless `claude -p` whose only tools are Switchyard's (`agents/ask.py`, S§9.5). It cannot read a folder.
 - A terminal in the page that attaches to a background Claude session (`agents/term.py`, `workflow.md` 4).
-- MCP action tools that only propose: `start_run`, `stop_run`, `answer_run`, `send_back_run`, `stop_session`, and the task, review and design actions (3.5). The owner confirms on the page (`runs/pending.py`, `web/routes/cards.py`).
-- Routes marked `only=` refuse a model where they have no `Proposal` (3.5): settings, setup, credentials, grants, assistants, restart (`web/router.py`).
+- MCP action tools that only propose: `start_run`, `stop_run`, `answer_run`, `send_back_run`, `stop_session`, and the task, review, design, settings and restart actions (3.5). The owner confirms on the page (`runs/pending.py`, `web/routes/cards.py`).
+- Routes marked `only=` refuse a model where they have no `Proposal` (3.5): the settings page's own read, setup, credentials, grants, assistants (`web/router.py`).
 
 ## 3. The assistant
 
@@ -106,13 +106,38 @@ Route(..., only=OWNER, proposals={"approve": Proposal("approve_task", ...), "wit
 
 A card names the task's key and title; an approval's also shows the whole text. Pinned: an approval the digest of the task's text (compared again where the approval is recorded), a design approval the pull request's head commit, a retry of a design the workflow's state, and sending back or dismissing design changes the changes shown (compared again where the action runs, under `rework_lock`, which a child run's end takes to add one). A task the tracker does not give (closed, or the tracker is down) is named as its newest run was given it, a design's piece without a run by its entry in the approved plan, and one with neither by its ref.
 
-A verb or route with no `Proposal` stays closed to a model. Which setup steps are proposable is written here before A3 is built.
+A verb or route with no `Proposal` stays closed to a model. No setup step is proposable (see **Setup mode** below).
+
+**Settings and restart** (A3). Three tools:
+
+| Tool | Request | What it does |
+|---|---|---|
+| `get_settings` | `GET /api/settings/read` | the settings in effect, the overlay, the paths the overlay sets, whether a restart is pending or blocked, and with `schema` the JSON Schema of the config |
+| `change_settings` | `POST /api/settings` `{changes}` | a card; adding a project is a change that adds an element to `projects` |
+| `restart_server` | `POST /api/restart` | a card |
+
+`GET /api/settings` stays page only. The model's read holds no secret value: the server token, the stored values of every name that is not declared as non-secret, the environment values of the declared secrets and a login in a URL are replaced by `***` in every string and key. A secret shorter than a stored one may be (8 characters) is not recognised, and one written into the config under no declared name cannot be.
+
+`changes` has the shape of the overlay and names only what changes; the server lays it over the overlay as it is on disk, so a model cannot drop another setting by leaving it out:
+
+```python
+settings.compose(overlay, changes)     # tables key by key; `projects` and a pipeline's `stages` element by element, by their key
+                                       # a null is kept in the overlay (the key is then not set), {"<key>": ..., "_remove": true} removes an element
+```
+
+What alters nothing in the settings in effect is left out before composing (`settings.needed`), so the overlay gains nothing the card does not show: a requested value the file already sets would otherwise mask a later edit of the file.
+
+The card's pin is `{"base": <digest of the file and the overlay>, "overlay": <the composed overlay>, "confirm": <the digest of its guarded changes>}`. Confirm sends `{overlay, confirm, base}` to the page's own handler, which refuses a `base` that is not the file and overlay of now, under the settings lock. The page's own save sends the `base` it loaded too (`workflow.md` 5C.2). The card lists every changed value with its old and new value, `[guarded]` before the guarded ones. Refused at once, with no card: a result that is not a valid config (all its problems), changes that change nothing, and a change to a value that holds a secret (the card could not show it in full).
+
+A restart card is refused at once for what the restart would be refused for, and confirming it checks again. It pins `{"base": <digest of the file and the overlay>}`, since it says whether saved settings wait for the restart: when either changes, Confirm is refused. The server shuts down after the Confirm is answered.
+
+**Setup mode** (A3): no setup step is proposable, and in setup mode `change_settings` and `restart_server` are refused, so that a saved overlay is no way around that. A first project is set up by hand on the page. The assistant cannot do it: on a new install a start is refused (the config has no `claude` agent), and once the setup's agent step has added one, the session's MCP server still answers "not set up yet", because `switchyard mcp` loads the whole config to find the server (`agents/mcp.py` `locate`). Opening setup steps to a model needs both changed first.
 
 | Proposable | Never proposable |
 |---|---|
 | approve and withdraw a task, mark done, mark a run reviewed | credentials |
 | start, stop, answer, send back a run; design actions | confirming or cancelling a proposal |
-| change a setting, set up a project, restart | granting a folder |
+| change a setting, add a project (not in setup mode), restart | granting a folder |
 | create, update and comment on a task | |
 | merge a pull request (pinned to its head sha, shown with its checks) | |
 
@@ -154,7 +179,7 @@ The computer running Switchyard must be on and awake. R1 also updates `switchyar
 | U2 | Do `--restricted`, `--tools` and `--append-system-prompt` survive `claude respawn` and a supervisor restart? The documentation does not say. | respawn settled 2026-12-30: the tools, the deny rule and the permission prompt hold (3.2). `--append-system-prompt` and a supervisor restart were not probed: A1b; if they do not survive, Switchyard starts a new one |
 | U3 | What `Host` and `Origin` does Tailscale Serve send, and does it pass WebSockets? The documentation does not say. | R1, by trying it |
 | U4 | Can the terminal's permission prompt be answered on a phone? | R1, on a phone |
-| U5 | Do the terminal and the assistant work in setup mode, before any project exists? | A1b |
+| U5 | Do the terminal and the assistant work in setup mode, before any project exists? | answered for the assistant's tools by the code, 2026-12-31: no (3.5). Whether a session starts there was not tried |
 
 ## 6. Slices
 
@@ -164,7 +189,7 @@ The computer running Switchyard must be on and awake. R1 also updates `switchyar
 | A1a | Folder grants; the argument list, MCP config and deny rules; `prompts/assistant.md` (built, SWYD-112) | tests read the argument list and the rules; a model is refused the grant routes |
 | A1b | Start, show and stop the assistant; today's tools | it answers a question and edits a granted file after a prompt; a read outside the grants is refused |
 | A2 | `Proposal` in the route table; task, run and design actions | each has a test that a model gets a card and the page's request performs it |
-| A3 | Settings and project setup | on a new install it sets up a project, with cards only |
+| A3 | Settings, a new project and a restart | once the server is set up, it changes a setting, adds a project and restarts, with cards only (a first project is set up by hand, 3.5) |
 | A4 | Tracker and pull request tools, merge | a merge is refused if the head moved after the proposal |
 | A5 | Remove the Ask box; an existing `[ask]` section is still accepted, ignored and warned about | its route, module and prompt are gone, and a config with `[ask]` still loads |
 
@@ -243,7 +268,7 @@ Without the permission the same tool makes a card. An action goes without a card
 |---|---|---|
 | A1b | read-only argument list, per project and general; start, show, stop; today's tools | it answers a question about the project's code; it has no write tool |
 | A2 | `Proposal` in the route table; task, run and design actions | as in section 6 |
-| A3 | settings and project setup | as in section 6 |
+| A3 | settings, a new project and a restart | as in section 6 |
 | A4 | `assistant_may` and the session key; task and pull request tools | with the permission an action happens without a card, without it a card; another MCP client always gets a card |
 | A5 | remove the Ask box | as in section 6 |
 | with `auto_merge` | the `merge` permission | a merge is refused when a condition of `automation.md` section 4 fails |

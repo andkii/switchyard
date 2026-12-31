@@ -5,15 +5,19 @@ the card shows, built from what the server reads and never from the model's word
 Confirm. Each is called with the path's segments (without the verb) and the body. A mixin of `Handler` (`web/__init__.py`).
 """
 import json
+import re
 import urllib.parse
 
 from .. import router
+from ...configuration import config as config_module, settings
+from ...core import credentials
 from ...integrations import githost, tracker
 from ...runs.approvals import ApprovalError
 from ...runs.pending import TooMany
 from ...runs.workflow import WorkflowError
 from .runs import RunRoutes, unhidden
 from .sessions import SessionRoutes
+from .settings import BASE_CHANGED, SettingsRoutes, redacted
 from .tasks import TaskRoutes
 
 # Why a Confirm is refused when a pinned value is not what it was when the card was made, by the pin's name.
@@ -21,7 +25,41 @@ PIN_CHANGED = {"digest": "the task's title, brief or criteria changed since the 
                "head_sha": "the design pull request has moved since the card was made: propose it again",
                "revisions": "the design has been revised since the card was made: propose it again",
                "state": "the design is no longer in the state the card showed: propose it again",
-               "design_changes": "the design changes are not those the card showed: propose it again"}
+               "design_changes": "the design changes are not those the card showed: propose it again",
+               "base": BASE_CHANGED, "overlay": BASE_CHANGED, "confirm": BASE_CHANGED}
+SIMPLE_PART = re.compile(r"[A-Za-z0-9_@/-]+")          # a part of a setting's path that a card shows as it is
+
+
+def has_mask(value):
+    """Whether any string or key of `value` holds the mask `redacted` writes."""
+    if isinstance(value, str):
+        return "***" in value
+    if isinstance(value, dict):
+        return any(has_mask(k) or has_mask(v) for k, v in value.items())
+    return isinstance(value, list) and any(has_mask(v) for v in value)
+
+
+def hidden_setting(changes, current, secrets, where=()):
+    """The path of the first setting `changes` names whose value now holds a secret, else None. Tables go down, and lists of
+    tables by their `id` or `name`."""
+    if isinstance(changes, dict) and isinstance(current, dict):
+        for k, v in changes.items():
+            if k in current:
+                found = hidden_setting(v, current[k], secrets, where + (k,))
+                if found is not None:
+                    return found
+        return None
+    if isinstance(changes, list) and isinstance(current, list) and all(isinstance(e, dict) for e in changes + current):
+        for element in changes:
+            for key in ("id", "name"):
+                same = next((e for e in current if key in element and e.get(key) == element[key]), None)
+                if same is not None:
+                    found = hidden_setting({k: v for k, v in element.items() if k != key}, same, secrets, where + (str(element[key]),))
+                    if found is not None:
+                        return found
+                    break
+        return None
+    return where if redacted(current, secrets) != current else None
 
 
 class CardError(Exception):
@@ -30,7 +68,7 @@ class CardError(Exception):
         self.code, self.message = code, message
 
 
-class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
+class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     card_reads: dict           # what one request has read for its card, so that the pin, the check and the text are of one read
 
     # --- propose and confirm --------------------------------------------------------------------------------------
@@ -79,11 +117,16 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
             return self.send_json(404, {"error": f"no action for {action.path}"})
         refused = self.pin_refusal(proposal, args, action)
         # the action is spent either way; the audit says what came of it
-        code, value = refused or self.perform(found, parts, action.body | action.pin)
-        self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
-        if action.tool == "send_back_run" and code != 200:       # the page puts the text into the run's field: the proposal that held it is spent
-            value = dict(value, proposed={"run": parts[0], "text": unhidden(action.body["text"])})      # into a field: nothing in it may hide
-        return self.send_json(code, dict(value, confirmed=action.id))
+        self.after_answer = None
+        try:
+            code, value = refused or self.perform(found, parts, action.body | action.pin)
+            self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
+            if action.tool == "send_back_run" and code != 200:       # the page puts the text into the run's field: the proposal that held it is spent
+                value = dict(value, proposed={"run": parts[0], "text": unhidden(action.body["text"])})      # into a field: nothing in it may hide
+            return self.send_json(code, dict(value, confirmed=action.id))
+        finally:
+            if self.after_answer:          # a restart: also when the browser went away, its flags already hold every run
+                self.after_answer()
 
     def pin_refusal(self, proposal, args, action):
         """(status, answer) when what the card pinned is no longer so, else None."""
@@ -255,6 +298,116 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
 
     def summary_stop_session(self, session_id, body):
         return f"Stop the session {self.plain((self.session(lambda s: s.get('id') == session_id) or {}).get('name') or session_id, 200)}"
+
+    # --- settings and restart -------------------------------------------------------------------------------------
+
+    def need_set_up(self):
+        """Setup steps are closed to a model, so what could stand in for them is refused in setup mode (assistant.md 3.5)."""
+        if self.server.config_path is None:
+            raise CardError(404, "the server was not started from a config file")
+        if self.server.setup:
+            raise CardError(409, "the server is in setup mode: it is set up on the page, by the owner")
+
+    def planned_settings(self, changes):
+        """(the digest of the file and overlay, the overlay to save, `settings.plan` of it), made once for a request; a change that
+        makes no valid config is refused with all its problems."""
+        if "settings" not in self.card_reads:
+            path = self.server.config_path
+            try:
+                file_raw, overlay, _ = config_module.load_layers(path)
+                new_overlay = settings.compose(overlay, changes)
+                plan = settings.plan(path, new_overlay)                  # all of it is checked, also what is then left out
+                new_overlay = settings.compose(overlay, settings.needed(file_raw, overlay, changes))
+            except config_module.ConfigError as err:
+                problems = "".join(f"\n- {'.'.join(map(str, p['path']))}: {p['message']}" for p in err.problems)
+                raise CardError(400, f"{err}{problems}") from None
+            except (AttributeError, KeyError, TypeError) as err:          # a table where a value belongs, or the other way round
+                self.log_message("card: the settings changes could not be read: %s: %s", type(err).__name__, err)
+                raise CardError(400, "the changes do not have the shape of the config: see get_settings with `schema`") from None
+            self.card_reads["settings"] = settings.base_digest(file_raw, overlay), new_overlay, plan
+        return self.card_reads["settings"]
+
+    def pin_settings(self, body):
+        self.need_set_up()
+        if set(body) != {"changes"} or not isinstance(body["changes"], dict) or not body["changes"]:
+            raise CardError(400, "body must be {changes}, a table of the settings that change")
+        try:
+            base, new_overlay, plan = self.planned_settings(body["changes"])
+        except CardError:
+            # The check says why there is no card. At Confirm it is the file or overlay that changed: that is compared first.
+            file_raw, overlay, _ = self.settings_layers()
+            return {"base": settings.base_digest(file_raw, overlay)}
+        return {"base": base, "overlay": new_overlay, "confirm": plan["digest"]}
+
+    def settings_layers(self):
+        """(the file, the overlay, the two merged), read once for a request."""
+        if "layers" not in self.card_reads:
+            try:
+                self.card_reads["layers"] = config_module.load_layers(self.server.config_path)
+            except config_module.ConfigError as err:
+                raise CardError(400, str(err)) from None
+        return self.card_reads["layers"]
+
+    def check_settings(self, body):
+        _, _, plan = self.planned_settings(body["changes"])
+        if self.server.restarting:
+            return 409, "the server is restarting: propose it again after it is back"
+        if plan["state_dir"] != self.server.collector.config.server.state_dir:
+            return 409, "[server].state_dir in the file differs from the running server's: restart the server first"
+        try:
+            secrets = self.secret_values(plan["file"], plan["merged"], plan["new_merged"])
+        except credentials.CredentialsError as err:
+            self.failure("background_error", {"where": "settings card", "error_type": type(err).__name__, "error": str(err)})
+            return 500, str(err)
+        # Before anything says whether a value is the one in use: a right and a wrong guess at a hidden value get the same answer.
+        hidden = hidden_setting(body["changes"], plan["merged"], secrets)
+        if hidden is not None:
+            return 409, f"{redacted('.'.join(hidden), secrets)} holds a secret value: change it on the page"
+        if has_mask(body["changes"]):
+            return 400, "`***` is what get_settings shows for a hidden value: leave that setting out, or change it on the page"
+        if not plan["changes"]:
+            return 409, "these changes change nothing"
+        for change in plan["changes"]:
+            shown = [change["path"], change["old"], change["new"]]
+            if redacted(shown, secrets) != shown:          # the card could not show it in full, and it goes back to the model
+                return 409, f"{redacted('.'.join(change['path']), secrets)} holds a secret value: change it on the page"
+        return None, None
+
+    def summary_settings(self, body):
+        _, _, plan = self.planned_settings(body["changes"])
+
+        def part(name):
+            return name if SIMPLE_PART.fullmatch(name) else json.dumps(name)          # so that a name cannot pass for a value or a line
+
+        def value(found):
+            return "(not set)" if found is None else unhidden(json.dumps(found, ensure_ascii=False, default=str))
+        lines = [f"- {'[guarded] ' if c['guarded'] else ''}{'.'.join(map(part, c['path']))}: {value(c['old'])} → {value(c['new'])}"
+                 for c in plan["changes"]]
+        return (f"Change the settings: {len(lines)} value(s), {len(plan['guarded'])} of them guarded (marked [guarded]). They are saved "
+                "to the settings overlay; the usage ceilings and reading age apply at once, everything else at a restart.\n" + "\n".join(lines))
+
+    def pin_restart(self, body):
+        """What a restart would apply, and what the card says of it, are of this file and overlay."""
+        self.need_set_up()
+        file_raw, overlay, _ = self.settings_layers()
+        return {"base": settings.base_digest(file_raw, overlay)}
+
+    def check_restart(self, body):
+        self.need_set_up()
+        why = self.server.restart_blocker()
+        if why is None and self.server.runner is not None:
+            try:
+                why = self.orphaned_runs()
+            except Exception as err:          # as the restart itself does: whatever the check raises, no restart
+                self.failure("background_error", {"where": "restart check", "error_type": type(err).__name__, "error": str(err)})
+                return 500, f"the check of the waiting runs failed: {type(err).__name__}: {err}"
+        return (409, why) if why else (None, None)
+
+    def summary_restart(self, body):
+        differ = self.settings_layers()[2] != self.server.running
+        return ("Restart the Switchyard server now. " + ("It applies the saved settings that differ from the running server's."
+                                                         if differ else "No saved setting is waiting for a restart.")
+                + " Other pending confirmations, an Ask in progress and open terminals are dropped.")
 
     # --- designs --------------------------------------------------------------------------------------------------
 

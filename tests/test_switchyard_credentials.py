@@ -486,10 +486,9 @@ class Api(Base):
         self.collector.run_source("tasks")
         self.assertNotIn(SECRET, json.dumps(self.call("GET", "/api/state")[1]))
 
-    def test_no_mcp_tool_reaches_settings(self):
+    def test_no_mcp_tool_reaches_the_credentials(self):
         for tool in mcp.TOOLS:
             self.assertNotIn("credential", tool.path + tool.name)
-            self.assertNotIn("setting", tool.path + tool.name)
 
     def test_check_uses_the_first_project_of_the_tracker_or_the_named_one_and_scrubs(self):
         credentials.set_value(self.config, "PLANE_API_KEY", SECRET)

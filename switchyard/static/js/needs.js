@@ -152,6 +152,9 @@ function pendingCard(p) {
       if (back) keepProposal(back.run, back.text, err.message, err.body.changes);
     });
     if (out && out.children_error) notice(out.children_error, true);     // approved, but some children are missing: say why
+    if (out && out.saved)                                                // a settings card: say what the Settings drawer says of a save
+      notice("Saved." + (out.restart_pending ? " Restart to apply." : "") +
+             (out.selftest_needed ? " The selftest marker is not current for these settings: run `switchyard selftest` before the next run." : ""), out.selftest_needed);
   };
   return el("div", {class: "pending"},
             el("div", null, el("b", null, "A model proposed:")),

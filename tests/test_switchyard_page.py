@@ -279,6 +279,20 @@ class LoginOnThePage(unittest.TestCase):
             ["", unset, True, "Done.", 4, 5]])
         self.assertEqual(out["sent"], [["/api/login_code", {"code": code, "confirm": True}] for code in ("Zq7!pk", None, "Ne9#cd", None)])
 
+    def test_a_save_of_settings_sends_the_base_they_were_loaded_with(self):
+        out = self.run_page(self.module("settings", "openSettings") + """
+            answers["GET /api/credentials"] = [200, {credentials: []}];
+            answers["GET /api/settings"] = [200, {merged: {}, file: {}, overlay: {}, from_overlay: [], schema: JSON.parse(process.argv[1]),
+                                                  restart_possible: false, restart_blocker: null, restart_pending: false, base: "as-loaded"}];
+            answers["GET /api/login_code"] = [200, {set: false}];
+            answers["POST /api/settings"] = [200, {saved: true, changed: []}];
+            openSettings(); await settle(); await settle();
+            press(byId["drawer-body"], "Save");
+            await settle(); await settle();
+            console.log(JSON.stringify(sent));
+        """, json.dumps(schema.json_schema()))
+        self.assertEqual(out, [["/api/settings", {"overlay": {}, "base": "as-loaded"}]])
+
     def test_a_rejected_token_brings_the_login_form(self):
         out = self.run_page(self.module("stream", "stream") + self.module("state", "state") + """
             state.token = "rotated";
@@ -415,6 +429,21 @@ class SendBackOnThePage(unittest.TestCase):
             console.log(JSON.stringify([noticeLine.textContent, noticeLine.className]));
         """)
         self.assertEqual(out, ["tracker is down", "notice bad"])
+
+    def test_confirming_a_settings_card_says_what_is_still_to_do(self):
+        out = self.run_panel("""
+            const said = [];
+            for (const body of [{saved: true, restart_pending: true, selftest_needed: true}, {saved: true, restart_pending: false, selftest_needed: false}]) {
+              globalThis.fetch = async () => ({ok: true, status: 200, json: async () => body});
+              renderNeeds({...st, runs: [], pending: [{...proposal, summary: String(said.length)}]});
+              await all(box, "button").find(b => b.textContent === "Confirm").on.click({target: {parentNode: {querySelectorAll: () => []}}});
+              for (let i = 0; i < 5; i++) await new Promise(done => setImmediate(done));
+              said.push([noticeLine.textContent, noticeLine.className]);
+            }
+            console.log(JSON.stringify(said));
+        """)
+        self.assertEqual(out, [["Saved. Restart to apply. The selftest marker is not current for these settings: run `switchyard selftest` before the next run.",
+                                "notice bad"], ["Saved.", "notice"]])
 
     def test_a_redraw_of_needs_you_keeps_the_open_form_the_text_and_the_focus(self):
         out = self.run_panel("""

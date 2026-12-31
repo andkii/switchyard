@@ -352,7 +352,8 @@ function configNodes(data) {
   async function save(confirm) {
     review.hidden = true;
     try {
-      const r = await api("/api/settings", "POST", confirm ? {overlay: draft, confirm} : {overlay: draft});
+      const made = {overlay: draft, base: data.base};          // refused when something else was saved since these settings were loaded
+      const r = await api("/api/settings", "POST", confirm ? {...made, confirm} : made);
       settingsNote = r.changed.length ? `Saved ${r.changed.length} change(s).` + (r.restart_pending ? " Restart to apply." : "") +
           (r.selftest_needed ? " The selftest marker is not current for these settings: run `switchyard selftest` before the next run." : "") : "Nothing changed.";
       if (!restarting) await reloadDrawer();             // sources, banner and inputs as saved
