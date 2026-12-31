@@ -121,6 +121,12 @@ test("a design with a pull request is not finished while its project's pull requ
   }
 });
 
+test("a design of a project no longer in the config is finished, with a pull request too", () => {
+  const snap = {projects: [{id: "other"}], prs: {}};
+  assert.equal(designFinished(snap, {...design([]), state: "stopped", design_pr: 7}), true);
+  assert.equal(designFinished(snap, {...design([]), state: "failed", design_pr: 7}), false);
+});
+
 test("a design with a pull request is not finished while the list of open ones is as long as it can be", () => {
   const listed = n => ({prs: {p: Array.from({length: n}, (_, i) => ({number: 1000 + i}))}});
   const finished = (n, design_pr) => designFinished(listed(n), {...design([]), state: "ready", design_pr});
