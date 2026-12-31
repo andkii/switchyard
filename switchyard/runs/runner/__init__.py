@@ -774,6 +774,33 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         found = self.verdict_row(pipeline, stages)
         return found[1] if found else None
 
+    def open_items(self, pipeline, stages):
+        """What a run leaves open, for its summary and its pull request: the last verdict's lines that are not PASS and its findings, and, for a
+        fix stage with `since`, what the other read stages it is judged on had (S§6.5): their FAILs and findings when no verdict follows a
+        succeeded fix, else their findings, which the check after the fix is not given."""
+        found = self.verdict_row(pipeline, stages)
+        items = [f"{c} {s}: {e}" for c, s, e in found[1].lines if s != "PASS"] + list(found[1].findings) if found else []
+        listed = set(items)
+        rows = [(r, self.spec_of(pipeline, r)) for r in stages]
+        names = [s.name for s in pipeline.stages]
+        for end, spec in enumerate(pipeline.stages):
+            if not spec.since or spec.role != "write" or spec.when != "on_findings":
+                continue
+            first = names.index(spec.since) if spec.since in names else 0
+            fix = next((r for r, sp in rows if sp.name == spec.name and r["status"] == "succeeded"), None)
+            checked = bool(fix and found and found[0]["seq"] > fix["seq"])
+            for row, sp in rows:
+                if sp.role != "read" or row["status"] != "succeeded" or not first <= names.index(sp.name) < end:
+                    continue
+                v = verdict.parse(row["output"] or "")
+                fails = [] if checked else [f"{c} {s}: {e}" for c, s, e in v.with_status("FAIL")]
+                why = f"given to {spec.name}, not checked one by one" if checked else "not fixed and checked"
+                for item in [*fails, *v.findings]:
+                    if item not in listed:
+                        listed.add(item)
+                        items.append(f"{item} (from {sp.name}: {why})")
+        return items
+
     def outcome_of(self, pipeline, stages):
         """`checks_failed` when the last verdict has a FAIL or no PASS; `review_ready` when it has no FAIL and a PASS."""
         last = self.last_verdict(pipeline, stages)

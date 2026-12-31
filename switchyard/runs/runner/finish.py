@@ -180,7 +180,7 @@ class Finishing(RunnerBase):
         if found:
             row, last = found
             lines.append("Last verdict: " + "; ".join(f"{c} {s}" for c, s, _ in last.lines))
-            deferred = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings)
+            deferred = self.open_items(pipeline, self.store.stages(run["id"]))
             lines.append("Deferred or open: " + ("; ".join(deferred) if deferred else "none"))
             seen = next((e["data"].get("head") for e in self.store.events(run["id"], "stage_ended") if e["data"]["seq"] == row["seq"]), None)
             if not capped and seen and head and seen != head:        # the notes of a capped run say it themselves
@@ -395,7 +395,7 @@ class Finishing(RunnerBase):
                                                   if tests else "declared but not run")))
         if last:
             lines.append("- Last verdict: " + "; ".join(f"{c} {s}" for c, s, _ in last.lines))
-            deferred = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings)
+            deferred = self.open_items(pipeline, stages)
             lines.append("- Deferred or open: " + ("; ".join(deferred) if deferred else "none"))
         lines += ["", "Switchyard pushed this branch and opened this pull request; the agents did not. Review and merge are yours."]
         return "\n".join(lines)
@@ -424,8 +424,7 @@ class Finishing(RunnerBase):
             lines.append(f"- {s['name']}: {s['status']}, {s['turns'] or 0} turns, {seconds} s")
         before, after = self.usage_before_after(run)
         lines.append(f"Usage: before {before}; after {after}")
-        last = self.last_verdict(pipeline, stages)
-        open_items = [f"{c} {s}: {e}" for c, s, e in last.lines if s != "PASS"] + list(last.findings) if last else []
+        open_items = self.open_items(pipeline, stages)
         unverified = self.tests_unverified(run["id"], project, pipeline)
         if unverified:
             open_items.append(f"the project's checks did not pass: {did_not_pass(unverified)}" if did_not_pass(unverified) else

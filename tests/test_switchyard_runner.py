@@ -4753,6 +4753,38 @@ class SecondReview(Base):
         self.assertEqual(run["outcome"], "capped")
         self.assertIn("SECOND-FINDING", self.summary(r, run).split("Open items:\n")[1])
 
+    def test_the_first_reviews_findings_do_not_start_the_second_fix_after_a_clean_second_review(self):
+        r, run, names = self.reviews(self.FIRST, PASS)
+        self.assertEqual(names, self.ROUND_ONE + ["second_review"])             # no second_fix, no second_final_check
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertNotIn("Open items", self.summary(r, run))
+
+    def test_a_finding_the_check_of_the_second_fix_does_not_report_is_still_in_the_summary(self):
+        r, run, _ = self.reviews(PASS, self.SECOND)                            # the last check is clean and was not given the finding
+        self.assertEqual(run["outcome"], "review_ready")
+        self.assertIn("SECOND-FINDING in file.txt (from second_review: given to second_fix, not checked one by one)", self.summary(r, run))
+
+    def test_a_fail_of_the_first_check_stays_open_when_the_second_fix_does_not_run(self):
+        left = "AC1: PASS file.txt:1\nAC2: FAIL LEFT-OPEN\n## Findings\n"
+        self.raw["pipelines"]["deliver"]["run_caps"]["turns"] = 18             # six stages of 3 turns: the cap is reached before second_fix
+        r, run, names = self.reviews(self.FIRST, PASS, checks=(PASS, left))
+        self.assertEqual(names, self.ROUND_ONE + ["second_review"])
+        self.assertEqual(run["outcome"], "capped")
+        item = "AC2 FAIL: LEFT-OPEN (from final_check: not fixed and checked)"  # second_review, the last verdict, passed AC2
+        self.assertIn(item, self.summary(r, run).split("Open items:\n")[1])
+        created = next(c["argv"] for c in self.jsonl(os.path.join(self.bin, "gh.jsonl")) if c["argv"][:2] == ["pr", "create"])
+        self.assertIn(f"- Deferred or open: {item}", "\n".join(created))
+
+    def test_a_stage_judged_from_a_stage_the_pipeline_lacks_is_judged_on_the_whole_run(self):
+        r, run, _ = self.reviews(self.FIRST, PASS)
+        pipeline = r.config.pipelines["deliver"]
+        spec = next(s for s in pipeline.stages if s.name == "second_fix")
+        project = r.projects["ex"]
+        self.assertFalse(r.stage_applies(pipeline, spec, run["id"], project))  # from final_check on: nothing found
+        gone = dataclasses.replace(spec, since="gone")
+        self.assertEqual(len(r.judged_rows(pipeline, gone, run["id"])), len(r.store.stages(run["id"])))
+        self.assertTrue(r.stage_applies(pipeline, gone, run["id"], project))   # the first review's finding counts
+
     def test_a_sent_back_run_keeps_the_second_round(self):
         derived = runner.sent_back.derive(config.parse(self.raw).pipelines["deliver"])
         self.assertEqual([s.name for s in derived.stages], ["findings_fix", *self.ROUND_ONE[1:], *self.ROUND_TWO])
