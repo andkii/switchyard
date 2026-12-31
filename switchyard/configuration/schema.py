@@ -351,6 +351,9 @@ class Pipeline(Model):
                     raise ValueError(f"{where}: only a stage that runs on findings or after a fix takes it")
                 if stage.since not in names[:index]:
                     raise ValueError(f"{where}: must name an earlier stage")
+                if stage.when == "after_fix" and not any(s.role == "write" and s.when == "on_findings"
+                                                         for s in self.stages[names.index(stage.since):index]):
+                    raise ValueError(f"{where}: no write stage that runs on findings is between them, so this stage would never run")
             if stage.continues is None:
                 continue
             where = f"stages {stage.name!r}.continues {stage.continues!r}"

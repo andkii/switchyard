@@ -66,10 +66,9 @@ class Finishing(RunnerBase):
             dirty = False
         design, change = {}, ""
         if run["plan_id"] and outcome in PR_OUTCOMES:        # a child's author found the design wrong (workflow.md 6.3)
-            last = next((s for s in reversed(stages) if s["status"] == "succeeded" and self.spec_of(pipeline, s).role == "write"), None)
-            if outcome == "capped" and self.spec_of(pipeline, stages[-1]).role == "write" and verdict.design_change(stages[-1]["output"] or ""):
-                last = stages[-1]              # the capped stage itself said it; one that did not say it was cut off, and settles no earlier note
-            change = verdict.design_change(last["output"] or "") if last else ""        # the last author stage only: a reviewer quoting it, or a note a later fix settled, is not it
+            change = self.open_design_change(pipeline, stages)        # an author stage's only: a reviewer quoting it is not it
+            if outcome == "capped" and self.spec_of(pipeline, stages[-1]).role == "write":      # the capped stage itself said it; one
+                change = verdict.design_change(stages[-1]["output"] or "") or change            # that did not was cut off, and settles nothing
             if change:
                 if outcome != "capped":        # a capped run stays capped: the text goes to the ticket and nothing is pushed (docs/designs/usage-limit.md U12)
                     outcome = "design_change"

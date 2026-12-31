@@ -774,9 +774,25 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         found = self.verdict_row(pipeline, stages)
         return found[1] if found else None
 
+    def open_design_change(self, pipeline, stages):
+        """The `## Design change needed` note of a succeeded write stage that no later one settled. A later write stage settles it by not
+        repeating it, but one with `since` only settles a note made from that stage on: it is not given what came before."""
+        names = [s.name for s in pipeline.stages]
+        change, noted = "", 0
+        for row in stages:
+            spec = self.spec_of(pipeline, row)
+            if row["status"] != "succeeded" or spec.role != "write":
+                continue
+            note = verdict.design_change(row["output"] or "")
+            if note:
+                change, noted = note, names.index(spec.name)
+            elif spec.since not in names or noted >= names.index(spec.since):
+                change = ""
+        return change
+
     def open_items(self, pipeline, stages):
         """What a run leaves open, for its summary and its pull request: the last verdict's lines that are not PASS and its findings, and, for a
-        fix stage with `since`, what the other read stages it is judged on had (S§6.5): their FAILs and findings when no verdict follows a
+        fix stage that did not succeed or has `since`, what the other read stages it is judged on had (S§6.5): their FAILs and findings when no verdict follows a
         succeeded fix, else their findings, which the check after the fix is not given."""
         found = self.verdict_row(pipeline, stages)
         items = [f"{c} {s}: {e}" for c, s, e in found[1].lines if s != "PASS"] + list(found[1].findings) if found else []
@@ -784,10 +800,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         rows = [(r, self.spec_of(pipeline, r)) for r in stages]
         names = [s.name for s in pipeline.stages]
         for end, spec in enumerate(pipeline.stages):
-            if not spec.since or spec.role != "write" or spec.when != "on_findings":
+            if spec.role != "write" or spec.when != "on_findings":
                 continue
             first = names.index(spec.since) if spec.since in names else 0
             fix = next((r for r, sp in rows if sp.name == spec.name and r["status"] == "succeeded"), None)
+            if fix and not spec.since:        # a fix of the whole run so far, which the check after it settles
+                continue
             checked = bool(fix and found and found[0]["seq"] > fix["seq"])
             for row, sp in rows:
                 if sp.role != "read" or row["status"] != "succeeded" or not first <= names.index(sp.name) < end:

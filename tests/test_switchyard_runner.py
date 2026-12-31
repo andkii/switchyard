@@ -4718,6 +4718,33 @@ class SecondReview(Base):
         sessions = [rec["argv"][rec["argv"].index("--session-id") + 1] for rec in self.records() if "--session-id" in rec["argv"]]
         self.assertEqual(sessions.count(second["argv"][second["argv"].index("--session-id") + 1]), 1)      # no other stage's session
 
+    def test_a_design_change_the_author_noted_is_not_settled_by_the_second_fix(self):
+        r = self.make()
+        pipeline = r.config.pipelines["deliver"]
+        note = "## Design change needed\nSection 2 is wrong."
+
+        def rows(*stages):
+            return [{"name": name, "status": "succeeded", "output": output} for name, output in stages]
+        for stages, kept in ((rows(("author", note), ("second_fix", "done")), True),
+                             (rows(("author", note), ("fix", "done"), ("second_fix", "done")), False),
+                             (rows(("author", "done"), ("second_fix", note)), True),
+                             (rows(("author", note), ("second_review", "clean")), True)):
+            with self.subTest(stages=[s["name"] for s in stages]):
+                self.assertEqual("Section 2" in r.open_design_change(pipeline, stages), kept)
+
+    def test_a_capped_first_fix_leaves_the_defect_review_s_findings_listed(self):
+        r = self.make()
+        pipeline = r.config.pipelines["deliver"]
+        stages = [{"seq": n, "name": name, "status": status, "output": output} for n, (name, status, output) in enumerate(
+            (("defect_review", "succeeded", self.FIRST), ("criteria_check", "succeeded", PASS), ("fix", "capped", "")), 1)]
+        self.assertIn("FIRST-FINDING in file.txt (from defect_review: not fixed and checked)", r.open_items(pipeline, stages))
+
+    def test_an_after_fix_stage_that_could_never_run_is_refused(self):
+        stages = self.raw["pipelines"]["deliver"]["stages"]
+        stages.append(dict(stages[-1], name="recheck", since="second_final_check"))
+        with self.assertRaisesRegex(config.ConfigError, "would never run"):
+            self.make()
+
     def test_a_clean_second_review_ends_the_run(self):
         _, run, names = self.reviews(PASS, PASS)
         self.assertEqual(names, ["author", "defect_review", "criteria_check", "second_review"])
