@@ -32,11 +32,7 @@ The tests use a fake `claude`; no real session was started.
 
 | Not checked | What settles it |
 |---|---|
-| That `claude --bg` with no prompt starts an idle session; the documentation pages read (agent view, CLI reference) do not say | Start the general assistant |
-| That `claude attach` takes a session with no prompt yet, and whether such a session is listed with a `status` (without one the list shows it as not running with Open, and its button stops it and starts another) | Open a new assistant from the page, type a prompt, press its button again |
 | That `claude stop` succeeds for a listed session with no process; where it fails, the start goes on and a session that was alive after all is left for the owner to stop (the log names it) | Press the button of an assistant listed as not running; read the log |
-| The Assistants block and a session window at 375px, in a browser (SWYD-114; the tests use a stand-in DOM) | Open the page at that width, open and stop an assistant |
-| That the new session is listed by `claude agents --json --all` under the given `--name` and directory within 2 s of the start | Start an assistant; the answer holds its id |
 | The text of the refusal for an added folder that Claude Code does not trust | Grant an untrusted folder and start |
 | Whether a `--restricted` session loads the repository's `CLAUDE.md` (`docs/designs/assistant.md` U6) | Ask a project's assistant about a rule that only its `CLAUDE.md` holds |
 | Whether `--append-system-prompt` survives `claude respawn` and a supervisor restart (U2) | Respawn an assistant and ask what it is |

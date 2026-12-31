@@ -1251,7 +1251,7 @@ class AssistantsOnThePage(unittest.TestCase):
         self.assertEqual(out, [[["ex assistant not stopped: claude stop: exit 1"], None],
                                "The assistants could not be listed: claude agents: exit 1 Retry", 3])
 
-    def test_a_listed_one_that_is_not_running_can_be_opened_and_an_unlisted_one_cannot(self):
+    def test_one_that_is_not_running_has_no_open(self):
         out = self.run_page("""
             const idle = {...own, running: false, state: "done", status: null, waiting_for: null};
             answers["GET /api/assistants"] = [200, {assistants: [{...idle, listed: true},
@@ -1259,15 +1259,14 @@ class AssistantsOnThePage(unittest.TestCase):
             renderAssistants(state.snapshot);
             await settle();
             const opens = all(box(), "button").filter(b => b.textContent === "Open").length;
-            press(box(), "Open");
-            console.log(JSON.stringify([opens, all(windows()[0], "iframe")[0].attrs.src]));
+            console.log(JSON.stringify([opens, all(box(), "button").filter(b => b.textContent === "Stop").length]));
         """)
-        self.assertEqual(out, [1, "/term/a1"])
+        self.assertEqual(out, [0, 2])
 
     def test_the_terminal_takes_the_place_of_the_transcript_the_sessions_panel_opened(self):
         out = self.run_page(f'const {{openTranscript}} = await import("{os.path.abspath(os.path.join(JS, "transcript.js"))}");' + """
             answers["GET /api/sessions/s-a1/transcript"] = [200, {messages: [], next: 0, truncated: false}];
-            answers["GET /api/assistants"] = [200, {assistants: [{...running, running: false, listed: true, status: null}]}];
+            answers["GET /api/assistants"] = [200, {assistants: [running]}];
             renderAssistants(state.snapshot);
             await settle();
             openTranscript({session_id: "s-a1", id: "a1", name: own.name});
@@ -1332,6 +1331,29 @@ class AssistantsOnThePage(unittest.TestCase):
             console.log(JSON.stringify([button(box(), "Stop") ?? null, alerts()]));
         """)
         self.assertEqual(out, [None, ["ex assistant not stopped: Switchyard started no assistant with the session id 'a1'"]])
+
+    def test_a_start_that_replaces_an_assistant_closes_the_old_ones_window(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: [running]}];
+            renderAssistants(state.snapshot);
+            await settle();
+            press(box(), "Open");
+            answers["GET /api/assistants"] = [200, {assistants: [{...running, id: "a2", session_id: "s-a2"}]}];
+            answers["POST /api/assistants"] = [200, {...own, id: "a2", session_id: "s-a2", already: false, left_out: []}];
+            await press(box(), "ex assistant");
+            await settle();
+            console.log(JSON.stringify(windows().map(w => all(w, "iframe")[0].attrs.src)));
+        """)
+        self.assertEqual(out, ["/term/a2"])
+
+    def test_no_claude_agent_is_said_quietly_and_none_is_offered(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [404, {error: "no claude agent in the config"}];
+            renderAssistants(state.snapshot);
+            await settle();
+            console.log(JSON.stringify([all(box(), "button").length, alerts()]));
+        """)
+        self.assertEqual(out, [0, []])
 
     def test_an_older_read_that_answers_late_changes_nothing(self):
         out = self.run_page("""

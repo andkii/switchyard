@@ -9,6 +9,8 @@ const NAME = "switchyard-assistant";      // every assistant's session name star
 
 let list = [];                  // GET /api/assistants, as last read
 let listError = "";             // why the last read failed
+let listed = false;             // a read has succeeded, so an empty list means none
+let unconfigured = false;       // the server has no claude agent: there is nothing to open
 let asked = 0;                  // the number of the newest read: an older one that answers late changes nothing
 let seen;                       // what the state last said of the assistants' sessions: a change is a reason to read the list again
 const refusals = new Map();     // project -> why its last start or stop did not happen, in the server's words
@@ -25,9 +27,12 @@ async function refresh() {
     if (seq !== asked) return;
     list = out.assistants;
     listError = "";
+    listed = true;
+    unconfigured = false;
   } catch (err) {
     if (seq !== asked) return;
-    listError = err.message;
+    unconfigured = err.status === 404;
+    listError = unconfigured ? "" : err.message;
   }
   draw();
 }
@@ -49,6 +54,8 @@ async function open(project) {
   try {
     const out = await api("/api/assistants", "POST", {project});
     if (!out.already) leftOut.set(out.id, out.left_out);
+    const previous = list.find(a => a.project === project);
+    if (previous && previous.id !== out.id) closeTerminal(previous.session_id);     // the server stopped it
     if (!list.some(a => a.id === out.id)) list = [...list.filter(a => a.project !== project), {...out, running: true}];
     terminal(out);
     refresh();
@@ -86,8 +93,7 @@ function assistantRow(a) {
   const text = !a.running ? "not running" : waiting ? a.waiting_for || a.state : a.status || "running";
   const out = stopping.has(a.id);
   const side = [el("span", null, text), ago(now() - a.started_at),
-                // listed with no process may be a new one still waiting for its first prompt, so it can be opened
-                a.running || a.listed ? el("button", {type: "button", onclick: () => terminal(a)}, "Open") : null,
+                a.running ? el("button", {type: "button", onclick: () => terminal(a)}, "Open") : null,
                 el("button", {type: "button", disabled: out, onclick: () => stop(a).catch(() => {})}, out ? "Stopping" : "Stop")];   // the failure is shown above the rows
   const folders = leftOut.get(a.id) || [];
   return [row(lamp(kind, label), title(a.project), side, "acts"),
@@ -97,6 +103,11 @@ function assistantRow(a) {
 function draw() {
   const st = state.snapshot;
   if (!st) return;
+  if (unconfigured) {
+    document.getElementById("n-assistants").textContent = "0";
+    document.getElementById("assistants").replaceChildren(empty("No claude agent is configured, so there are no assistants."));
+    return;
+  }
   const openButton = project => el("button", {type: "button", disabled: starting.has(project), onclick: () => open(project)},
                                    starting.has(project) ? "Starting " + title(project) : title(project));
   const shown = list.filter(a => a.project === null || show(a.project || OTHER));
@@ -106,7 +117,7 @@ function draw() {
     ...[...refusals.values()].map(why => el("div", {class: "notice bad", role: "alert"}, why)),
     listError ? el("div", {class: "notice bad"}, "The assistants could not be listed: " + listError + " ",
                    el("button", {type: "button", onclick: refresh}, "Retry")) : null,
-    ...(shown.length ? shown.flatMap(assistantRow) : [empty("No assistant is running.")]),
+    ...(shown.length ? shown.flatMap(assistantRow) : [listed && !listError ? empty("No assistant is running.") : null]),
   ].filter(Boolean));
 }
 

@@ -43,6 +43,8 @@ function keepOnScreen(node, left, top) {
 }
 
 window.addEventListener("resize", () => {
+  // on a phone the style sheet fills the screen with a window: that place is not the window's own, so it is not saved as it
+  if (globalThis.matchMedia?.("(max-width: 640px)").matches) return;
   for (const w of windows.values()) {
     const r = w.node.getBoundingClientRect();
     keepOnScreen(w.node, r.left, r.top);

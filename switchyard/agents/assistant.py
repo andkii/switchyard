@@ -211,9 +211,12 @@ def listing(state_dir, claude_command):
 
 def attachable(claude_command, state_dir, session):
     """Whether the terminal may attach to `session` (the short id) as an assistant: Switchyard recorded it and `claude agents`
-    lists it now. It needs no `status`: the owner has to reach a new session to type its first prompt (assistant.md 8.2)."""
+    lists it as running now. One with no process is started again from the page, which checks usage, repository and grants."""
     found = next((a for a in read(state_dir) if a.id == session), None)
-    return found is not None and session_of(found, claude.hand_sessions(claude_command)) is not None
+    if found is None:
+        return False
+    listed = session_of(found, claude.hand_sessions(claude_command))
+    return listed is not None and listed.status is not None
 
 
 def start(claude_command, state_dir, config_path, model, project=None, repo=None, refusal=lambda: None):

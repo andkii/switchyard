@@ -490,7 +490,6 @@ class Routes(Fixture):
         self.serve()                                            # the collector lists no session: it has not read since the start
         _, own = self.start()
         sessions = self.sessions()
-        del sessions[0]["status"]                               # as a session with no prompt yet may be listed
         sessions.append(dict(sessions[0], id="byhand01", sessionId="h"))
         with open(os.path.join(self.fake, "sessions.json"), "w") as f:
             json.dump(sessions, f)
@@ -499,6 +498,10 @@ class Routes(Fixture):
                 client = Client(self.port, f"/api/sessions/{session_id}/term")
                 self.assertEqual(client.status, status)
                 client.close()
+        self.without_status()
+        client = Client(self.port, f"/api/sessions/{own['id']}/term")
+        self.assertEqual(client.status, 404)                    # recorded and listed, with no process
+        client.close()
         self.flag("unlisted")
         client = Client(self.port, f"/api/sessions/{own['id']}/term")
         self.assertEqual(client.status, 404)                    # recorded, and `claude agents` lists it no longer

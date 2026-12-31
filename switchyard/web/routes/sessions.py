@@ -144,8 +144,8 @@ class SessionRoutes(RouteBase):
         terminals.serve(session_id, self.connection, self.rfile, self.log_message)
 
     def attachable_assistant(self, session_id):
-        """The terminal's rule for an assistant: `state["hand_sessions"]` is up to one refresh old, and may give a session with no
-        prompt yet no `status`, so a recorded assistant is asked of `claude agents` now."""
+        """The terminal's rule for an assistant: `state["hand_sessions"]` is up to one refresh old, so a recorded assistant that
+        was just started is asked of `claude agents` now."""
         config = self.server.collector.config
         if "claude" not in config.agents:
             return False
