@@ -87,7 +87,7 @@ class Cards(Writes):
         self.unapproved()
         r = self.start_server()
         card = self.card("comment_task", {"project": "ex", "ref": "1", "text": "This fixes #12."})
-        self.assertIn(f"{HEAD}\n\nThis fixes <U+200B>#12.", card["summary"])
+        self.assertIn(f"{HEAD}\n\nThis fixes #12.", card["summary"])
         self.assertEqual(self.comments("1"), [])
         with self.said() as said:
             self.assertEqual(self.confirm(card)[0], 200)
@@ -123,6 +123,21 @@ class Failures(Writes):
                     status, out = self.confirm(card)
                 self.assertEqual(status, 502, out)
                 self.assertEqual((self.acts(), [a for a in self.owner_actions() if "task" in a]), ([], []))
+
+    def test_a_ref_spelled_another_way_is_refused(self):
+        self.unapproved()
+        r = self.start_server(may=("tasks", "approve"))
+        real = tracker.fetch_task
+
+        def any_spelling(command, project, ref):          # as an adapter that reads `007` as issue 7
+            return real(command, project, ref.lstrip("0"))
+
+        with mock.patch.object(tracker, "fetch_task", any_spelling):
+            for name, args in (("approve_task", {}), ("update_task", {"title": "x"}), ("comment_task", {"text": "x"})):
+                with self.subTest(tool=name):
+                    error, said = self.tool(name, {"project": "ex", "ref": "001", **args})
+                    self.assertTrue(error and "by its ref" in said, said)
+        self.assertEqual((r.approvals.row("ex", "001"), self.stored("1")["title"], self.acts()), (None, "Task 1", []))
 
     def test_a_kept_criterion_is_shown_on_the_card_as_it_will_be_written(self):
         self.unapproved(criteria=["add a file\n  - with a line"])

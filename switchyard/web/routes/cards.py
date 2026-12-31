@@ -14,7 +14,7 @@ from ...core import credentials
 from ...integrations import githost, tracker
 from ...runs.approvals import ApprovalError
 from ...runs.pending import TooMany
-from ...runs.taskwrites import PUBLIC_COMMENT, TaskWriteError, TaskWrites, Text
+from ...runs.taskwrites import COMMENT_HEAD, PUBLIC_COMMENT, TaskWriteError, TaskWrites, Text
 from ...runs.workflow import WorkflowError
 from .runs import RunRoutes, unhidden
 from .sessions import SessionRoutes
@@ -310,12 +310,13 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         return None, None
 
     def summary_comment_task(self, project_id, ref, body):
-        project, task, text = self.card_reads["comment"]
+        project, task, _ = self.card_reads["comment"]
         public = ""
         if self.adapter_of(project) == "github" and project.public_text(PUBLIC_COMMENT) is not None:
             public = (f"\n\nIf the repository is not private, only this is posted instead (public_comments is limited):\n"
                       f"{PUBLIC_COMMENT}")
-        return f"Comment on {self.task_name(task.key, task.title)} ({project.id}), in full:\n{unhidden(text)}{public}"
+        written = f"{COMMENT_HEAD}\n\n{body['text'].strip()}"      # as typed: without the guard's zero-width spaces
+        return f"Comment on {self.task_name(task.key, task.title)} ({project.id}), in full:\n{unhidden(written)}{public}"
 
     # --- runs and sessions ----------------------------------------------------------------------------------------
 

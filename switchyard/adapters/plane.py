@@ -430,7 +430,7 @@ def create_child(plane, req):
         name = setting("SWYD_PLANE_KIND_PREFIX", "kind:") + req["kind"]
         ids = [label_id for label_id, label in ctx["labels"].items() if label == name]
         if len(ids) != 1:       # a task without its kind's label would run as the default kind: not created
-            raise Refused(f"{req['op']}: expected one label named {name!r} in this project, found {len(ids)}: create it in Plane, then approve again")
+            raise Refused(f"{req['op']}: expected one label named {name!r} in this project, found {len(ids)}: create it in Plane, then {'approve' if req['op'] == 'create_child' else 'propose it'} again")
         labels = ids
     child = req["op"] == "create_child"
     description = child_description(req["brief"] if child else paragraphs(req["brief"]), req["criteria"], req["marker"])

@@ -55,6 +55,8 @@ class Approvals:
             self.store.failure("tracker_error", {"what": f"{action}: fetch", "project": project.id, "task_ref": task_ref, "error": str(err)},
                                task=task_ref)
             raise ApprovalError(502, f"the task could not be read from the tracker: {err}") from None
+        if task.ref != task_ref:       # another spelling (`007` for `7`) would miss what the store holds about the task
+            raise ApprovalError(404, f"name the task by its ref, {task.ref!r}")
         if task.category not in OPEN_CATEGORIES:
             raise ApprovalError(409, f"{task.key} is in a {task.category} state: only an open task can be approved or withdrawn")
         return task

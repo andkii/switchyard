@@ -841,12 +841,13 @@ def create_child(req, repo_url):
         prefix = setting("SWYD_GITHUB_KIND_PREFIX", "kind:")
         name = prefix + req["kind"]
         found = find_label(project, name)
+        again = "approve again" if op == "create_child" else "propose it again"
         if found is None:       # a task without its kind's label would run as the default kind: not created
-            raise Refused(f"{op}: {project} has no label named {name!r}: create it on GitHub, then approve again")
+            raise Refused(f"{op}: {project} has no label named {name!r}: create it on GitHub, then {again}")
         # GitHub finds a label whatever its case, but the kind is read as the label writes it, and a pipeline's name is exact
         if found[len(prefix):] != req["kind"]:
             raise Refused(f"{op}: the label {found!r} of {project} differs in case from the kind {req['kind']!r}: rename "
-                          f"it to {name!r} on GitHub, then approve again")
+                          f"it to {name!r} on GitHub, then {again}")
         labels = [found]
     made = get_object(f"repos/{project}/issues", "POST", {
         "title": one_line(req["title"]), "body": child_body(req["brief"], req["criteria"], req["marker"]),

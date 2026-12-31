@@ -79,9 +79,12 @@ class TaskWrites:
 
     def read(self, project, ref):
         try:
-            return tracker.fetch_task(self.approvals.command(project), project.tracker_project, ref)
+            task = tracker.fetch_task(self.approvals.command(project), project.tracker_project, ref)
         except (tracker.TrackerError, ValueError) as err:
             self.failed("fetch", project, err, ref)
+        if task.ref != ref:       # as in `Approvals.open_task`: the lapse and the stored ref are found by this spelling only
+            raise TaskWriteError(404, f"name the task by its ref, {task.ref!r}")
+        return task
 
     def failed(self, what, project, err, task=None) -> NoReturn:
         self.store.failure("tracker_error", {"what": f"assistant: {what}", "project": project.id, "error": str(err)}, task=task)
@@ -110,8 +113,8 @@ class TaskWrites:
         try:
             made = tracker.create_task(self.approvals.command(project), project.tracker_project, text.title, text.brief, text.criteria,
                                        kind, marker)
-        except tracker.TrackerError as err:
-            self.failed("create task", project, err)
+        except tracker.TrackerError as err:       # the answer can be lost after the tracker made the task
+            self.failed("create task", project, f"{err}; the task may have been made: look in the tracker before proposing it again")
         self.store.add_assistant_task(project.id, made["ref"])
         self.record(by, "create task", project, made["ref"], made["key"])
         return made
