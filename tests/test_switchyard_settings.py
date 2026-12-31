@@ -1161,7 +1161,29 @@ class SettingsCards(Fixture):
         error, said = self.tool("change_settings", {"changes": {"trackers": {"vault": {"command": ["adapter", "***"]}}}})
         self.assertTrue(error and "holds a secret value" in said, said)
         self.assertNotIn(secret, said)
+        # a right and a wrong guess at the hidden value get one answer
+        answers = [self.tool("change_settings", {"changes": {"trackers": {"vault": {"command": ["adapter", guess]}}}})
+                   for guess in (secret, "wrong-guess")]
+        self.assertEqual(answers[0], answers[1])
+        self.assertIn("holds a secret value", answers[0][1])
+        error, said = self.tool("change_settings", {"changes": {"trackers": {"copy": {"command": ["adapter", "***"]}}}})
+        self.assertTrue(error and "hidden value" in said, said)
         self.assertEqual(self.server.pending.listing(), [])
+
+    def test_a_save_that_lands_after_the_pin_check_stops_a_confirmed_restart(self):
+        self.serve()
+        card = self.propose("restart_server", {})
+        real = web.Handler.restart
+
+        def saved_first(handler):
+            self.assertEqual(self.save({"usage": {"max_age_s": 60}})[0], 200)
+            return real(handler)
+
+        with mock.patch.object(web.Handler, "restart", saved_first):
+            status, done = self.confirm(card)
+        self.assertEqual(status, 409, done)
+        self.assertIn("changed since the card was made", done["error"])
+        self.assertFalse(self.server.restarting or self.server.restart_requested)
 
     def test_a_change_is_a_card_with_old_and_new_until_confirmed(self):
         self.serve()

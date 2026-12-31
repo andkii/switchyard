@@ -30,6 +30,38 @@ PIN_CHANGED = {"digest": "the task's title, brief or criteria changed since the 
 SIMPLE_PART = re.compile(r"[A-Za-z0-9_@/-]+")          # a part of a setting's path that a card shows as it is
 
 
+def has_mask(value):
+    """Whether any string or key of `value` holds the mask `redacted` writes."""
+    if isinstance(value, str):
+        return "***" in value
+    if isinstance(value, dict):
+        return any(has_mask(k) or has_mask(v) for k, v in value.items())
+    return isinstance(value, list) and any(has_mask(v) for v in value)
+
+
+def hidden_setting(changes, current, secrets, where=()):
+    """The path of the first setting `changes` names whose value now holds a secret, else None. Tables go down, and lists of
+    tables by their `id` or `name`."""
+    if isinstance(changes, dict) and isinstance(current, dict):
+        for k, v in changes.items():
+            if k in current:
+                found = hidden_setting(v, current[k], secrets, where + (k,))
+                if found is not None:
+                    return found
+        return None
+    if isinstance(changes, list) and isinstance(current, list) and all(isinstance(e, dict) for e in changes + current):
+        for element in changes:
+            for key in ("id", "name"):
+                same = next((e for e in current if key in element and e.get(key) == element[key]), None)
+                if same is not None:
+                    found = hidden_setting({k: v for k, v in element.items() if k != key}, same, secrets, where + (str(element[key]),))
+                    if found is not None:
+                        return found
+                    break
+        return None
+    return where if redacted(current, secrets) != current else None
+
+
 class CardError(Exception):
     def __init__(self, code, message):
         super().__init__(message)
@@ -322,13 +354,19 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
             return 409, "the server is restarting: propose it again after it is back"
         if plan["state_dir"] != self.server.collector.config.server.state_dir:
             return 409, "[server].state_dir in the file differs from the running server's: restart the server first"
-        if not plan["changes"]:
-            return 409, "these changes change nothing"
         try:
             secrets = self.secret_values(plan["file"], plan["merged"], plan["new_merged"])
         except credentials.CredentialsError as err:
             self.failure("background_error", {"where": "settings card", "error_type": type(err).__name__, "error": str(err)})
             return 500, str(err)
+        # Before anything says whether a value is the one in use: a right and a wrong guess at a hidden value get the same answer.
+        hidden = hidden_setting(body["changes"], plan["merged"], secrets)
+        if hidden is not None:
+            return 409, f"{redacted('.'.join(hidden), secrets)} holds a secret value: change it on the page"
+        if has_mask(body["changes"]):
+            return 400, "`***` is what get_settings shows for a hidden value: leave that setting out, or change it on the page"
+        if not plan["changes"]:
+            return 409, "these changes change nothing"
         for change in plan["changes"]:
             shown = [change["path"], change["old"], change["new"]]
             if redacted(shown, secrets) != shown:          # the card could not show it in full, and it goes back to the model

@@ -144,6 +144,18 @@ class SettingsRoutes(RouteBase):
         if server.runner is not None and not server.runner.begin_restart():
             return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
         with server.settings_lock:
+            # A confirmed card said what a restart would apply: compared under the lock, so that no save lands in between.
+            if self.replayed is not None and self.replayed.get("base") is not None:
+                try:
+                    file_raw, overlay, _ = config_module.load_layers(server.config_path)
+                    changed = self.replayed["base"] != settings.base_digest(file_raw, overlay)
+                except config_module.ConfigError as err:
+                    self.log_message("restart: the settings could not be read again: %s", err)
+                    changed = True
+                if changed:
+                    if server.runner is not None:
+                        server.runner.restarting = False
+                    return self.send_json(409, {"error": BASE_CHANGED})
             if server.runner is not None:
                 try:
                     orphan = self.orphaned_runs()
