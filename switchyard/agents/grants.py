@@ -3,16 +3,14 @@ import contextlib
 import fcntl
 import json
 import os
-import sys
 import time
 from dataclasses import asdict, dataclass
 
 from ..core import credentials
-from ..core.paths import PACKAGE_DIR
 
 FILE = "grants.json"
 LOCK_FILE = FILE + ".lock"
-# Refused besides the state directory, the config's directory and Switchyard's own install, which are known only at run time.
+# Refused besides the state directory and the config's directory, which are known only at run time.
 REFUSED_HOME_FOLDERS = ("~/.claude", "~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.codex")
 # Where these variables move a login folder of the same kind (the second part is the path under the variable's folder)
 MOVED_FOLDERS = (("CLAUDE_CONFIG_DIR", ""), ("CODEX_HOME", ""), ("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh"))
@@ -26,6 +24,7 @@ PATTERN_CHARS = "*?[]\\()"
 class Grant:
     path: str              # resolved, absolute
     granted_at: float
+    project: str | None = None      # the project whose assistant gets it too; None: the general assistant's only
 
 
 class GrantError(ValueError):
@@ -43,12 +42,12 @@ def path(state_dir):
 def refused_folders(state_dir, config_path):
     """REFUSED_FOLDERS of assistant.md 3.4, resolved. The config's directory is both the one `config_path` names and the one a
     symbolic link there points into; one that holds the home directory is not listed, or nothing under it could be granted.
-    `sys.prefix`: the Python environment whose code the server imports."""
+    Switchyard's install is not refused: the assistant writes nothing (assistant.md 8.2)."""
     home = os.path.realpath(os.path.expanduser("~"))
     configs = [os.path.dirname(os.path.abspath(config_path)), os.path.dirname(os.path.realpath(config_path))]
     named = [state_dir, *(f for f in configs if not inside(home, os.path.realpath(f))),
              *(os.path.expanduser(f) for f in REFUSED_HOME_FOLDERS),
-             *(os.path.join(os.environ[name], under) for name, under in MOVED_FOLDERS if os.environ.get(name)), PACKAGE_DIR, sys.prefix]
+             *(os.path.join(os.environ[name], under) for name, under in MOVED_FOLDERS if os.environ.get(name))]
     return tuple(dict.fromkeys(os.path.realpath(f) for f in named))
 
 
@@ -85,9 +84,11 @@ def read(state_dir):
             data = json.load(f)
         if not isinstance(data, list):
             raise ValueError("not a list")
-        grants = [Grant(path=entry["path"], granted_at=float(entry["granted_at"])) for entry in data]
+        grants = [Grant(path=entry["path"], granted_at=float(entry["granted_at"]), project=entry.get("project")) for entry in data]
         if not all(isinstance(g.path, str) and os.path.isabs(g.path) for g in grants):
             raise ValueError("a path that is not absolute")
+        if not all(isinstance(g.project, (str, type(None))) for g in grants):
+            raise ValueError("a project that is not a string")
     except FileNotFoundError:
         return []
     except (OSError, ValueError, KeyError, TypeError) as err:
@@ -111,24 +112,26 @@ def locked(state_dir):
         yield
 
 
-def add(state_dir, config_path, text):
-    """Grant the folder `text` names and return its Grant; a folder already granted keeps its time."""
+def add(state_dir, config_path, text, project=None):
+    """Grant the folder `text` names and return its Grant; one already granted to this project keeps its time. The caller
+    checks that the config has the project."""
     folder = resolve(text, state_dir, config_path)
     with locked(state_dir):
         grants = read(state_dir)
         for grant in grants:
-            if grant.path == folder:
+            if (grant.path, grant.project) == (folder, project):
                 return grant
-        grant = Grant(path=folder, granted_at=time.time())
+        grant = Grant(path=folder, granted_at=time.time(), project=project)
         write(state_dir, [*grants, grant])
     return grant
 
 
-def remove(state_dir, folder):
-    """Remove the grant of exactly this stored path (the folder may be gone from disk). False when there is none."""
+def remove(state_dir, folder, project=None):
+    """Remove this project's grant of exactly this stored path (the folder may be gone from disk, and the project from the
+    config). False when there is none."""
     with locked(state_dir):
         grants = read(state_dir)
-        kept = [g for g in grants if g.path != folder]
+        kept = [g for g in grants if (g.path, g.project) != (folder, project)]
         if len(kept) == len(grants):
             return False
         write(state_dir, kept)

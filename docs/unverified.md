@@ -26,6 +26,20 @@ The tests send the public `Host` and `Origin` to the server directly; no proxy s
 | The `Host` and `Origin` that Tailscale Serve passes on, and whether it passes the terminal WebSocket (`docs/designs/assistant.md` U3) | Run Tailscale Serve for the port, set `[server] public_origin`, restart, open the page and a terminal from a second device |
 | Whether the terminal's permission prompt can be answered on a phone (`docs/designs/assistant.md` U4) | Answer one on a phone |
 
+## Assistant (SWYD-113)
+
+The tests use a fake `claude`; no real session was started.
+
+| Not checked | What settles it |
+|---|---|
+| That `claude --bg` with no prompt starts an idle session; the documentation pages read (agent view, CLI reference) do not say | Start the general assistant |
+| That the new session is listed by `claude agents --json --all` under the given `--name` and directory within 2 s of the start | Start an assistant; the answer holds its id |
+| The text of the refusal for an added folder that Claude Code does not trust | Grant an untrusted folder and start |
+| Whether a `--restricted` session loads the repository's `CLAUDE.md` (`docs/designs/assistant.md` U6) | Ask a project's assistant about a rule that only its `CLAUDE.md` holds |
+| Whether `--append-system-prompt` survives `claude respawn` and a supervisor restart (U2) | Respawn an assistant and ask what it is |
+| Whether it works in setup mode, before any project exists (U5) | Start the general assistant on a new install |
+| That a `--restricted` session applies no allow rule of the repository's `.claude/settings.json` | Put an allow rule there and watch for the prompt |
+
 ## Tracker (Plane)
 
 | Not checked | What settles it |

@@ -131,6 +131,9 @@ model = "sonnet"                  # passed as --model
 max_turns = 15                    # passed as --max-turns
 seconds = 180                     # wall clock; the process is killed after it
 
+[assistant]                       # the assistants (`assistant.md` section 8)
+model = "sonnet"                  # passed as --model
+
 [laws]                            # P4: the laws view and editor (section 9.3)
 repo = "/abs/path/to/laws/checkout"
 file = "ENGINEERING_LAWS.md"
@@ -440,7 +443,7 @@ Layout rules (SWYD-8), so the page reads at a glance:
 
 ### 9.1 API
 
-`GET /` static page; `GET /api/state` everything the panels need; `GET /api/tasks/<project>/<ref>` one task with brief and criteria through the adapter's `fetch` (404 for a project not in the config, 502 with the adapter's message when it fails); `GET /api/sessions/<id>/logs` `{id, text}` from `claude logs <id>` (404 unless `<id>` is the `id` of a session in the current list, so request data never reaches the CLI's arguments otherwise; 502 with the CLI's message); `GET /api/events` SSE (`state` events after any change), read by the page with `fetch` and a stream reader so it sends the token header like every other call (`EventSource` cannot set headers); `POST /api/runs` `{project, task_ref}`; `POST /api/runs/<id>/stop`; `POST /api/runs/<id>/answer` `{text}`; `POST /api/worktrees/<run>/remove`; `POST /api/sessions/<id>/stop` (hand-started session, `claude stop <id>`); `POST /api/ask` `{text, conversation}`, answered with the Ask's events as JSON lines (P1.6, section 9.5); `POST /api/pending/<id>/confirm` and `/cancel` (P2, page only, section 9.5); P4: `GET /api/laws`, `POST /api/laws` (section 9.3).
+`GET /` static page; `GET /api/state` everything the panels need; `GET /api/tasks/<project>/<ref>` one task with brief and criteria through the adapter's `fetch` (404 for a project not in the config, 502 with the adapter's message when it fails); `GET /api/sessions/<id>/logs` `{id, text}` from `claude logs <id>` (404 unless `<id>` is the `id` of a session in the current list, so request data never reaches the CLI's arguments otherwise; 502 with the CLI's message); `GET /api/events` SSE (`state` events after any change), read by the page with `fetch` and a stream reader so it sends the token header like every other call (`EventSource` cannot set headers); `POST /api/runs` `{project, task_ref}`; `POST /api/runs/<id>/stop`; `POST /api/runs/<id>/answer` `{text}`; `POST /api/worktrees/<run>/remove`; `POST /api/sessions/<id>/stop` (hand-started session, `claude stop <id>`); `POST /api/ask` `{text, conversation}`, answered with the Ask's events as JSON lines (P1.6, section 9.5); `POST /api/pending/<id>/confirm` and `/cancel` (P2, page only, section 9.5); `GET /api/assistants`, `POST /api/assistants` `{project}` and `POST /api/assistants/<id>/stop` (page only, `assistant.md` section 8); P4: `GET /api/laws`, `POST /api/laws` (section 9.3).
 
 ### 9.2 Security
 

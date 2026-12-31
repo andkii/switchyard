@@ -141,6 +141,10 @@ class Ask(Model):
     seconds: Positive = Field(180, title="Time limit (seconds)", description="Wall clock; the process is killed after it.")
 
 
+class Assistant(Model):
+    model: ModelName = Field("sonnet", title="Model", description="Passed as --model when an assistant is started.")
+
+
 class Term(Model):
     max_open: Positive = Field(4, title="Open terminals", description="Session terminals that may be open at once.")
 
@@ -422,6 +426,7 @@ class Settings(Model):
     usage: Usage
     limits: Limits = Field(default_factory=Limits)
     ask: Ask = Field(default_factory=Ask)
+    assistant: Assistant = Field(default_factory=Assistant)
     term: Term = Field(default_factory=Term)
     retention: Retention = Field(default_factory=Retention)
     agents: dict[AgentName, Agent] = Field({}, title="Agents")

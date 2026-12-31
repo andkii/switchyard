@@ -28,6 +28,7 @@ SECTIONS = {
     "workflows": None,       # one table per kind (workflow.md 6.2)
     "laws": {"repo", "file"},                                                            # P4
     "ask": None,
+    "assistant": None,
     "term": None,
     "retention": None,       # what the sweep removes and what doctor warns about (observability.md 4.4)
 }
@@ -79,6 +80,7 @@ class Config:
     projects: tuple[Project, ...]
     ask: AskConfig
     term_max_open: int             # [term].max_open
+    assistant_model: str           # [assistant].model
     limits: Limits = Limits()
     pipelines: dict = field(default_factory=dict)     # {kind: Pipeline}
     work: dict = field(default_factory=dict)          # {kind of work: WorkRow}
@@ -158,6 +160,10 @@ def parse_server(raw):
 
 def parse_ask(raw):
     return AskConfig(**validate(schema.Ask, raw, "[ask]", ("ask",)).model_dump())
+
+
+def parse_assistant(raw):
+    return validate(schema.Assistant, raw, "[assistant]", ("assistant",)).model
 
 
 def parse_term(raw):
@@ -352,6 +358,7 @@ def parse(raw):
     return Config(rubrics=rubrics, workflows=workflows, server=server, usage=parse_usage(raw.get("usage", {})),
                   agents=agents, trackers=trackers, projects=projects,
                   ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
+                  assistant_model=parse_assistant(raw.get("assistant", {})),
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=work, retention=parse_retention(raw.get("retention", {})))
 
 
@@ -406,6 +413,7 @@ def parse_partial(raw):
     rubrics = parse_rubrics(raw.get("rubrics", {}))
     return Config(server=server, usage=parse_usage(raw.get("usage", USAGE_DEFAULTS)), agents=agents, trackers=trackers,
                   projects=projects, ask=parse_ask(raw.get("ask", {})), term_max_open=parse_term(raw.get("term", {})),
+                  assistant_model=parse_assistant(raw.get("assistant", {})),
                   limits=parse_limits(raw.get("limits", {})), pipelines=pipelines, work=parse_work(raw.get("work", {})),
                   rubrics=rubrics, workflows=parse_workflows(raw.get("workflows", {}), pipelines, rubrics),
                   retention=parse_retention(raw.get("retention", {})))

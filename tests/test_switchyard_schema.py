@@ -38,6 +38,10 @@ class Coverage(unittest.TestCase):
         self.assertEqual(limits.model_dump(), model.Limits().__dict__)
         self.assertEqual(config.parse_ask({}), config.AskConfig(model="sonnet", max_turns=15, seconds=180))
         self.assertEqual(config.parse_term({}), 4)
+        self.assertEqual(config.parse_assistant({}), "sonnet")
+        self.assertEqual(config.parse_assistant({"model": "opus"}), "opus")
+        with self.assertRaisesRegex(config.ConfigError, r"^\[assistant\]\.model: "):
+            config.parse_assistant({"model": "--add-dir"})              # never read as an option
         self.assertEqual(config.parse_retention({}), model.Retention())
 
 
