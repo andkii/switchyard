@@ -585,31 +585,43 @@ class Workflows:
         first = max((i for i, t in enumerate(moves) if t["to_state"] != "rework"), default=-1) + 1
         return [t["reason"] for t in moves[first:] if t["to_state"] == "rework"]
 
-    def send_back(self, workflow_id):
+    def shown_changes(self, row, shown):
+        """The design changes to act on. `shown`: those a confirmed card showed, refused when a child's end has added one since. Asked under
+        `rework_lock`, which that end takes, and held until the transition."""
+        changes = self.design_changes(row)
+        if shown is not None and changes != shown:
+            LOG.info("the design changes are not those a card showed: refused", wf=row["id"])
+            raise WorkflowError("the design changes are not those the card showed: propose it again")
+        return changes
+
+    def send_back(self, workflow_id, shown=None):
         """Send back to design (6.3): a revision with the design changes as its first comments. The design PR is merged by now, so it runs on a
         new branch from the default branch and opens a new draft PR."""
         with self.lock:
-            row = self.gate_send_back(workflow_id)
-            reason = "\n\n".join(self.design_changes(row)) or "a design change was needed"
-            old = row["design_pr"]
-            try:
-                self.store.transition(workflow_id, "revising", "owner", f"sent back to design (replaces pull request #{old}): {reason}", expect="rework",
-                                      revisions=row["revisions"] + 1, design_branch=None, design_pr=None)
-            except StoreError as err:
-                self.not_moved("send back", err, wf=workflow_id)
-                raise WorkflowError(str(err)) from None
+            with self.rework_lock:
+                row = self.gate_send_back(workflow_id)
+                reason = "\n\n".join(self.shown_changes(row, shown)) or "a design change was needed"
+                old = row["design_pr"]
+                try:
+                    self.store.transition(workflow_id, "revising", "owner", f"sent back to design (replaces pull request #{old}): {reason}",
+                                          expect="rework", revisions=row["revisions"] + 1, design_branch=None, design_pr=None)
+                except StoreError as err:
+                    self.not_moved("send back", err, wf=workflow_id)
+                    raise WorkflowError(str(err)) from None
             self.record(row, "sent back to design", f"sent back to design (revision {row['revisions'] + 1}); a new pull request replaces #{old}:\n{reason}")
             return self.launch(workflow_id, skip_approval=True, back_to={"design_branch": row["design_branch"], "design_pr": old})
 
-    def dismiss(self, workflow_id, reason):
+    def dismiss(self, workflow_id, reason, shown=None):
         """Dismiss the design changes (6.3): back to `implementing` with the owner's reason."""
         with self.lock:
-            row = self.gate_dismiss(workflow_id, reason)
-            try:
-                self.store.transition(workflow_id, "implementing", "owner", reason.strip()[:2000], expect="rework")
-            except StoreError as err:
-                self.not_moved("dismiss", err, wf=workflow_id)
-                raise WorkflowError(str(err)) from None
+            with self.rework_lock:
+                row = self.gate_dismiss(workflow_id, reason)
+                self.shown_changes(row, shown)
+                try:
+                    self.store.transition(workflow_id, "implementing", "owner", reason.strip()[:2000], expect="rework")
+                except StoreError as err:
+                    self.not_moved("dismiss", err, wf=workflow_id)
+                    raise WorkflowError(str(err)) from None
             self.record(row, "design changes dismissed", f"design changes dismissed: {reason.strip()}")
             self.check_ready(self.get(workflow_id))
         return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}

@@ -219,7 +219,7 @@ runs_listing(store, state_dir, *, task=None, project=None, outcome=None, since=N
 
 ### 4.3 Seen marks
 
-`POST /api/eventlog/seen {"ids": [int, ...]}` (the page only, like `reviewed`: refused for an MCP-origin request) writes one `owner_action` with `{"action": "seen", "events": [ids]}` (at most 500 ids; ids that are not error events are ignored and not recorded). `seen_ids` reads the `owner_action` rows with that action. `unseen_errors` is "error events whose id is in no mark". The mark outlives the events it names, since it is newer (the sweep keeps `owner_action`).
+`POST /api/eventlog/seen {"ids": [int, ...]}` (the page only: refused for an MCP-origin request) writes one `owner_action` with `{"action": "seen", "events": [ids]}` (at most 500 ids; ids that are not error events are ignored and not recorded). `seen_ids` reads the `owner_action` rows with that action. `unseen_errors` is "error events whose id is in no mark". The mark outlives the events it names, since it is newer (the sweep keeps `owner_action`).
 
 ### 4.4 Retention (two rules that remove, one that warns)
 

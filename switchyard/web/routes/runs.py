@@ -71,8 +71,8 @@ class RunRoutes(RouteBase):
                     "stop": lambda f, i, b: f.stop(i, b.get("reason", "")),
                     "retry": lambda f, i, b: f.retry(i),
                     "run_child": lambda f, i, b: f.run_child(i, b.get("plan_id") or ""),
-                    "send_back": lambda f, i, b: f.send_back(i),
-                    "dismiss": lambda f, i, b: f.dismiss(i, b.get("reason", ""))}
+                    "send_back": lambda f, i, b: f.send_back(i, b.get("design_changes")),       # a confirmed card's pin; the page sends none
+                    "dismiss": lambda f, i, b: f.dismiss(i, b.get("reason", ""), b.get("design_changes"))}
 
     def workflow_action(self, workflow_id, action):
         """POST /api/workflows/<id>/(request_changes {text}|approve {head_sha}|stop {reason}|retry|run_child {plan_id}|send_back|dismiss {reason})."""

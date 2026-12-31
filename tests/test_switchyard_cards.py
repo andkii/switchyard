@@ -18,6 +18,7 @@ import test_switchyard_design as design  # noqa: E402
 import test_switchyard_runner as runs  # noqa: E402
 import test_switchyard_running as running  # noqa: E402
 from switchyard.agents import mcp  # noqa: E402
+from switchyard.integrations import tracker  # noqa: E402
 from switchyard.web import router  # noqa: E402
 from test_switchyard_runs import task  # noqa: E402
 
@@ -217,13 +218,9 @@ class DesignCards(design.DesignBase):
 
     def test_stopping_and_retrying_a_design_are_cards_until_confirmed(self):
         wid = self.start()["workflow_id"]
-        card = self.propose("stop_design", {"id": wid, "reason": "not now"})
-        self.assertIn("Stop the design of L-1 Task 1 (ex)", card["summary"])
-        self.assertEqual(self.state(wid)["state"], "awaiting_owner")
-        self.assertEqual(self.confirm(card)[0], 200)
-        self.assertEqual(self.state(wid)["state"], "stopped")
-        wid = self.start()["workflow_id"]
         self.r.store.transition(wid, "failed", "switchyard", "forced", None, expect=("awaiting_owner",))
+        self.behavior({"author": {"touch": [design.PATH], "content": {design.PATH: design.DOC + "\nAgain.\n"}},
+                       "review": {"text": design.PASS + design.SCORES}})
         card = self.propose("retry_design", {"id": wid})
         self.assertIn("Retry the design of L-1 Task 1 (ex)", card["summary"])
         self.assertEqual(self.state(wid)["state"], "failed")
@@ -231,6 +228,59 @@ class DesignCards(design.DesignBase):
         self.assertEqual(status, 200, done)
         self.r.join(done["run_id"], 60)
         self.assertIn(("designing", "retry"), [(t["to_state"], t["reason"]) for t in self.r.store.transitions_of(wid)])
+        self.assertEqual(self.state(wid)["state"], "awaiting_owner")
+        card = self.propose("stop_design", {"id": wid, "reason": "not now"})
+        self.assertIn("Stop the design of L-1 Task 1 (ex)", card["summary"])
+        self.assertEqual(self.state(wid)["state"], "awaiting_owner")
+        self.assertEqual(self.confirm(card)[0], 200)
+        self.assertEqual(self.state(wid)["state"], "stopped")
+
+    def test_the_overview_lists_each_design_with_the_pieces_that_are_not_dropped(self):
+        wid, _ = self.approved()
+        key = next(c["task_key"] for c in self.r.store.children_of(wid) if c["plan_id"] == "S1")
+        self.r.store.set_child(wid, "S2", dropped_at=self.r.store.now())
+        error, overview = call_tool(self.port, self.TOKEN, "get_overview", {})
+        self.assertFalse(error, overview)
+        self.assertEqual(overview["designs"], [{"id": wid, "project": "ex", "task_ref": "1", "key": "L-1", "title": "Task 1",
+                                                "state": "implementing", "design_pr": self.state(wid)["design_pr"],
+                                                "pieces": [{"plan_id": "S1", "key": key}]}])
+
+    def test_a_piece_the_tracker_cannot_give_is_still_named_by_its_key_and_title(self):
+        wid, _ = self.approved()
+        self.publish_design(wid)
+        key = next(c["task_key"] for c in self.r.store.children_of(wid) if c["plan_id"] == "S1")
+        with mock.patch.object(tracker, "fetch_task", side_effect=tracker.TrackerError("down")):
+            card = self.propose("run_design_child", {"id": wid, "plan_id": "S1"})
+        self.assertIn(f"Start a run on {key} First, piece S1 of the design of L-1 Task 1 (ex)", card["summary"])
+
+    def test_a_change_that_lands_after_the_pin_check_refuses_the_dismissal_and_the_send_back(self):
+        wid = self.rework()
+        for tool, args, action in (("dismiss_design_changes", {"reason": "the table is back"}, "dismiss"),
+                                   ("send_design_back", {}, "send_back")):
+            with self.subTest(tool=tool):
+                card = self.propose(tool, {"id": wid, **args})
+                real = getattr(self.flows, action)
+
+                def after_a_change(*given):
+                    self.r.store.transition(wid, "rework", "switchyard", f"S2: found before {action}", expect="rework")
+                    return real(*given)
+                with mock.patch.object(self.flows, action, after_a_change):
+                    status, done = self.confirm(card)
+                self.assertEqual(status, 409, done)
+                self.assertIn("not those the card showed", done["error"])
+                self.assertEqual((self.state(wid)["state"], self.state(wid)["revisions"]), ("rework", 0))
+
+    def test_the_changes_are_compared_under_the_lock_a_childs_end_takes(self):
+        wid = self.rework()
+        card = self.propose("dismiss_design_changes", {"id": wid, "reason": "the table is back"})
+        real, held = self.flows.design_changes, []
+
+        def read(row):
+            held.append(self.flows.rework_lock.locked())
+            return real(row)
+        with mock.patch.object(self.flows, "design_changes", read):
+            self.assertEqual(self.confirm(card)[0], 200)
+        self.assertEqual(held, [False, True])                   # the pin's read, then the action's
 
     def test_running_a_piece_is_a_card_until_confirmed(self):
         wid, _ = self.approved()

@@ -10,8 +10,8 @@ An interactive Claude session inside Switchyard that answers questions, sets up 
 
 - The Ask box: one headless `claude -p` whose only tools are Switchyard's (`agents/ask.py`, S§9.5). It cannot read a folder.
 - A terminal in the page that attaches to a background Claude session (`agents/term.py`, `workflow.md` 4).
-- MCP action tools that only propose: `start_run`, `stop_run`, `answer_run`, `send_back_run`, `stop_session`. The owner confirms on the page (`runs/pending.py`, `web/__init__.py` `post_action`).
-- Routes marked `only=` refuse a model: settings, setup, credentials, approve, review, design actions, restart (`web/router.py`).
+- MCP action tools that only propose: `start_run`, `stop_run`, `answer_run`, `send_back_run`, `stop_session`, and the task, review and design actions (3.5). The owner confirms on the page (`runs/pending.py`, `web/routes/cards.py`).
+- Routes marked `only=` refuse a model where they have no `Proposal` (3.5): settings, setup, credentials, grants, assistants, restart (`web/router.py`).
 
 ## 3. The assistant
 
@@ -104,7 +104,7 @@ class Proposal:
 Route(..., only=OWNER, proposals={"approve": Proposal("approve_task", ...), "withdraw": Proposal("withdraw_task", ...)})
 ```
 
-A card names the task's key and title; an approval's also shows the whole text. Pinned: an approval the digest of the task's text (compared again where the approval is recorded), a design approval the pull request's head commit, a retry of a design the workflow's state, and sending back or dismissing design changes the changes shown.
+A card names the task's key and title; an approval's also shows the whole text. Pinned: an approval the digest of the task's text (compared again where the approval is recorded), a design approval the pull request's head commit, a retry of a design the workflow's state, and sending back or dismissing design changes the changes shown (compared again where the action runs, under `rework_lock`, which a child run's end takes to add one). A task the tracker does not give (closed, or the tracker is down) is named as its newest run was given it, a design's piece without a run by its entry in the approved plan, and one with neither by its ref.
 
 A verb or route with no `Proposal` stays closed to a model. Which setup steps are proposable is written here before A3 is built.
 

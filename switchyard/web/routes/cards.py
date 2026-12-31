@@ -133,9 +133,10 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
             self.card_reads["task", project_id, ref] = task
         return self.card_reads["task", project_id, ref]
 
-    def known_task_name(self, project_id, ref, key=None, title=None):
+    def known_task_name(self, project_id, ref, key=None, title=None, unread=None):
         """The key and title for a card about something that runs on a task: those given, else of the last read, else of a read now.
-        A task that cannot be read (closed, or the tracker is down) is named by its ref: stopping its run must still be possible."""
+        A task that cannot be read (closed, or the tracker is down) is named as its newest run was given it, else as `unread()` says,
+        else by its ref: stopping its run must still be possible."""
         if key is None:
             task = self.open_task(project_id, ref)
             if task is None:
@@ -144,9 +145,26 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
                     task = {"key": found.key, "title": found.title}
                 except CardError as err:
                     self.log_message("card: task %s/%s not read: %s", project_id, ref, err.message)
-                    task = {"key": ref, "title": ""}
+                    task = self.recorded_task(project_id, ref, unread)
             key, title = task["key"], task["title"]
         return self.task_name(key, title or "")
+
+    def recorded_task(self, project_id, ref, unread):
+        """The key and title of a task the tracker did not give, from what Switchyard has of it."""
+        run = self.runner.store.newest_run(project_id, ref)
+        if run is not None:
+            snap = json.loads(run["task_snapshot"])
+            return {"key": snap.get("key") or ref, "title": snap.get("title") or ""}
+        return unread() if unread else {"key": ref, "title": ""}
+
+    def planned_piece(self, flows, row, child):
+        """The key and title of a design's piece that has no run: the title is its entry's in the approved plan."""
+        try:
+            entries = flows.plan_at(flows.project_of(row), row, row["approved_sha"])
+        except WorkflowError as err:
+            self.log_message("card: the plan of %s not read: %s", row["id"], err.message)
+            entries = []
+        return {"key": child["task_key"], "title": next((e.title for e in entries if e.id == child["plan_id"]), "")}
 
     def full_text(self, task):
         """The text an approval is for, all of it: it is what an agent will read."""
@@ -187,7 +205,7 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
         if error is not None:
             return error["code"], error["error"]
         self.card_reads["merged"] = merged[0].get("number")
-        self.card_reads["state_done"] = found["project"].state_done
+        self.card_reads["state_done"] = runner.projects[project_id].state_done
         return None, None
 
     def summary_done(self, project_id, ref, body):
@@ -342,9 +360,9 @@ class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
         return None, None
 
     def summary_design_run_child(self, workflow_id, body):
-        _, row, name = self.design_card(workflow_id, body)
+        flows, row, name = self.design_card(workflow_id, body)
         child = self.card_reads["child"]
-        piece = self.known_task_name(row["project"], child["task_ref"])
+        piece = self.known_task_name(row["project"], child["task_ref"], unread=lambda: self.planned_piece(flows, row, child))
         return f"Start a run on {piece}, piece {child['plan_id']} of {name}"
 
     def pin_design_changes(self, workflow_id, body):
