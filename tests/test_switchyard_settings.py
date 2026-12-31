@@ -157,10 +157,10 @@ class Merge(unittest.TestCase):
 
     def test_changes_are_by_path_and_free_ones_are_the_listed_ones_only(self):
         new = self.merged({"usage": {"max_age_s": 60}, "projects": [{"id": "a", "tracker_project": "Z", "repo": "/other", "default_kind": "deliver"}],
-                           "agents": {"claude": {"command": "other"}}, "ask": {"seconds": 5}, "laws": {"repo": "x"}})
+                           "agents": {"claude": {"command": "other"}}, "term": {"max_open": 5}, "laws": {"repo": "x"}})
         found = {".".join(c["path"]): c["guarded"] for c in settings.changes(self.FILE, new)}
         self.assertEqual(found, {"usage.max_age_s": False, "projects.a.tracker_project": False, "projects.a.default_kind": False,
-                                 "projects.a.repo": True, "agents.claude.command": True, "ask.seconds": False, "laws.repo": True})
+                                 "projects.a.repo": True, "agents.claude.command": True, "term.max_open": False, "laws.repo": True})
 
     def test_the_tracker_project_is_guarded_while_trust_tracker_is_on(self):
         def guarded(before, over):
@@ -328,14 +328,14 @@ class SettingsRoutes(Fixture):
 
     def test_null_restores_a_default_and_a_required_key_refuses(self):
         self.serve()
-        self.assertEqual(self.save({"ask": {"seconds": 5}})[0], 200)
-        self.assertEqual(config.load(self.path).ask.seconds, 5)
-        self.assertEqual(self.save({"ask": {"seconds": None}})[0], 200)
-        self.assertEqual(config.load(self.path).ask.seconds, schema.Ask().seconds)         # the default applies again
+        self.assertEqual(self.save({"term": {"max_open": 5}})[0], 200)
+        self.assertEqual(config.load(self.path).term_max_open, 5)
+        self.assertEqual(self.save({"term": {"max_open": None}})[0], 200)
+        self.assertEqual(config.load(self.path).term_max_open, schema.Term().max_open)         # the default applies again
         for overlay in ({"usage": {"max_age_s": None}}, {"projects": [{"id": "ex", "tracker": None}]}):
             status, out = self.save(overlay)
             self.assertEqual(status, 400, out)                                                      # required: the parser refuses
-        self.assertEqual(self.overlay_on_disk(), {"ask": {"seconds": None}})
+        self.assertEqual(self.overlay_on_disk(), {"term": {"max_open": None}})
 
     def test_a_guarded_change_answers_409_with_the_paths_values_and_a_digest_and_needs_it_back(self):
         self.serve()
@@ -789,11 +789,10 @@ class Restart(Fixture):
         self.assertEqual(self.call("POST", "/api/restart")[1]["started"], started)
         self.assertTrue(started)
 
-    def test_ask_and_terminals_are_refused_once_a_restart_is_under_way(self):
+    def test_terminals_are_refused_once_a_restart_is_under_way(self):
         self.serve()
         self.server.restarting = True
         self.assertEqual(self.server.restart_blocker(), "already restarting")
-        self.assertEqual(self.call("POST", "/api/ask", {"text": "hi"})[0], 409)
         self.assertEqual(self.call("GET", "/api/sessions/x/term")[0], 409)
 
     def test_a_second_restart_is_refused(self):
@@ -1288,12 +1287,12 @@ class SettingsCards(Fixture):
             self.assertEqual(status, 200, done)
             return card["summary"]
 
-        apply({"projects": [added], "ask": {"seconds": 5}})
-        summary = apply({"projects": [{"id": "second", "_remove": True}], "ask": {"seconds": None}})
+        apply({"projects": [added], "term": {"max_open": 5}})
+        summary = apply({"projects": [{"id": "second", "_remove": True}], "term": {"max_open": None}})
         self.assertIn(f'- [guarded] projects.second.repo: {json.dumps(added["repo"])} → (not set)', summary)
-        self.assertIn("- ask.seconds: 5 → (not set)", summary)
+        self.assertIn("- term.max_open: 5 → (not set)", summary)
         self.assertEqual(self.overlay_on_disk()["projects"], [{"id": "second", "_remove": True}])
-        self.assertEqual(([p.id for p in config.load(self.path).projects], config.load(self.path).ask.seconds), (["ex"], schema.Ask().seconds))
+        self.assertEqual(([p.id for p in config.load(self.path).projects], config.load(self.path).term_max_open), (["ex"], schema.Term().max_open))
         apply({"projects": [added]})
         self.assertEqual([p.id for p in config.load(self.path).projects], ["ex", "second"])
 

@@ -281,7 +281,7 @@ def shipped():
 
 
 def locate():
-    """URL and token of the running serve: the environment (the Ask box sets it), else the endpoint file."""
+    """URL and token of the running serve: the environment, else the endpoint file."""
     url, token = os.environ.get("SWITCHYARD_URL"), os.environ.get("SWITCHYARD_TOKEN")
     if url and token:
         return url, token

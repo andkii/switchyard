@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). Of A4, the session key and `assistant_may` with `approve`, `runs` and `done` are built (SWYD-117), and the task tools with `tasks` (SWYD-118), and the tools that read a pull request (SWYD-119); `merge` is not. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). Of A4, the session key and `assistant_may` with `approve`, `runs` and `done` are built (SWYD-117), and the task tools with `tasks` (SWYD-118), and the tools that read a pull request (SWYD-119); `merge` is not. A5 is built (SWYD-120): the Ask box is removed. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
 
 ## 1. What the owner asked for
 
@@ -8,7 +8,7 @@ An interactive Claude session inside Switchyard that answers questions, sets up 
 
 ## 2. What exists
 
-- The Ask box: one headless `claude -p` whose only tools are Switchyard's (`agents/ask.py`, S§9.5). It cannot read a folder.
+- The Ask box: one headless `claude -p` whose only tools are Switchyard's (`agents/ask.py`, S§9.5). It cannot read a folder. (Removed by A5.)
 - A terminal in the page that attaches to a background Claude session (`agents/term.py`, `workflow.md` 4).
 - MCP action tools that only propose: `start_run`, `stop_run`, `answer_run`, `send_back_run`, `stop_session`, and the task, review, design, settings and restart actions (3.5). The owner confirms on the page (`runs/pending.py`, `web/routes/cards.py`).
 - Routes marked `only=` refuse a model where they have no `Proposal` (3.5): the settings page's own read, setup, credentials, grants, assistants (`web/router.py`).
@@ -19,7 +19,7 @@ An interactive Claude session inside Switchyard that answers questions, sets up 
 
 Switchyard starts `claude --bg` and the page shows it in the existing terminal. The conversation persists and permission prompts are answered there.
 
-It runs on the owner's subscription, so starting it is refused above the usage ceiling, as the Ask box is now. A new `[assistant] model` setting names its model. It has no turn or time cap, like a session the owner starts by hand.
+It runs on the owner's subscription, so starting it is refused above the usage ceiling. A new `[assistant] model` setting names its model. It has no turn or time cap, like a session the owner starts by hand.
 
 ### 3.2 How it is started
 
@@ -34,7 +34,7 @@ claude --bg --restricted --permission-mode manual
        --append-system-prompt <prompts/assistant.md> --name switchyard-assistant
 ```
 
-Its working directory is an empty directory of its own, `<state_dir>/assistant`, as the Ask box uses `<state_dir>/ask`. `--restricted` lets it read that directory and the granted folders only. The MCP server is `python -m switchyard mcp --config <the server's config>` (the option after the subcommand: before it, the parser fails with "invalid choice"), which reads the URL and token from the endpoint file, so no token is on a command line. A1b checks that the MCP server finds the running serve.
+Its working directory is an empty directory of its own, `<state_dir>/assistant`. `--restricted` lets it read that directory and the granted folders only. The MCP server is `python -m switchyard mcp --config <the server's config>` (the option after the subcommand: before it, the parser fails with "invalid choice"), which reads the URL and token from the endpoint file, so no token is on a command line. A1b checks that the MCP server finds the running serve.
 
 The MCP config and the settings are files, `<state_dir>/assistant-mcp.json` and `assistant-settings-<digest>.json` (mode 0600), outside the working directory; `agents/assistant.py` `build` writes them and returns the argument list. The settings file is named by a digest of its content, so a later start with other grants does not change the rules an earlier argument list points at. There is one file for each distinct set of rules, and none is removed.
 

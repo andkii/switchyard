@@ -15,8 +15,6 @@
     <h1>Switchyard</h1>
     <span id="status" class="status">connecting</span>
     <nav id="filter" class="filter" aria-label="Project"></nav>
-    <form id="ask-form" class="ask"><input id="ask-input" type="text" maxlength="4000" autocomplete="off"
-      placeholder="Ask Switchyard" aria-label="Ask Switchyard"></form>
     <div id="usage" class="usage" aria-label="Plan usage"></div>
     <button id="auto" type="button" class="gear" hidden></button>
     <button id="layout-reset" type="button" class="gear" title="Put the panels back where they were first" hidden>Reset layout</button>
@@ -29,7 +27,7 @@
     <div id="signals" class="signals"></div>
   </div>
   <div id="errors" class="errors"></div>
-  <form id="login" class="ask login" hidden>
+  <form id="login" class="login" hidden>
     <label for="login-code">Login code</label>
     <input id="login-code" type="password" minlength="6" maxlength="6" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
     <button type="submit">Log in</button>

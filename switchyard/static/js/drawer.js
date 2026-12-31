@@ -4,16 +4,10 @@ import {state} from "./state.js";
 
 let drawerLoad = null;             // reloads what the drawer shows
 
-// What else fills the drawer (Ask) says here what to stop when the drawer is shown again or closed; the drawer does not know those panels.
-const releasers = [];
-export const onDrawerReplaced = fn => { releasers.push(fn); };
-const releaseDrawer = () => { for (const fn of releasers) fn(); };
-
-// Shows the drawer with a title and stops whatever filled it before.
+// Shows the drawer with a title.
 export function showDrawer(title, reloadable) {
   state.runDetail = null;
   state.flowOpen = null;
-  releaseDrawer();
   state.drawerSeq++;
   drawerLoad = null;
   document.getElementById("drawer-title").replaceChildren(title);
@@ -49,5 +43,4 @@ export function closeDrawer() {
   document.getElementById("drawer-body").replaceChildren();        // nothing typed into a field stays in a hidden page
   drawerLoad = null;
   state.drawerSeq++;
-  releaseDrawer();
 }

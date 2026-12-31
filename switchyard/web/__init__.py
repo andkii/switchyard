@@ -35,7 +35,6 @@ from ..cli import preflight
 from ..configuration import setup as setup_module
 from ..runs import records
 from ..runs.approvals import ApprovalError
-from ..agents.ask import Asker
 from ..runs.pending import Pending
 from ..runs.proposals import ProposalError
 from ..runs.taskwrites import TaskWriteError, TaskWrites
@@ -601,9 +600,6 @@ class Server(ThreadingHTTPServer):
                 self.task_views.saw(project_id, task)
             runner.approvals.on_read = on_read
         config = collector.config
-        self.asker = (Asker(config.agents["claude"].command, config.ask, config.server.state_dir,
-                                    f"http://127.0.0.1:{self.server_address[1]}", self.token)
-                      if "claude" in config.agents else None)
         self.terminals: term.Terminals | None = (term.Terminals(config.term_max_open, config.agents["claude"].command, self.token)
                           if "claude" in config.agents else None)
 

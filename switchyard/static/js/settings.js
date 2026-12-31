@@ -375,7 +375,7 @@ function configNodes(data) {
   }
 
   async function restart() {
-    if (!confirm("Restart the server now? Pending confirmations, an Ask in progress and open terminals are dropped. The page reconnects by itself.")) return;
+    if (!confirm("Restart the server now? Pending confirmations and open terminals are dropped. The page reconnects by itself.")) return;
     try {
       const {started} = await api("/api/restart", "POST");
       restarting = true;

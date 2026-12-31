@@ -135,12 +135,6 @@ class Server(Model):
                                             "anyone on the network who can capture traffic can read the login code and the token.")
 
 
-class Ask(Model):
-    model: Annotated[str, Field(min_length=1)] = Field("sonnet", title="Model", description="Passed as --model.")
-    max_turns: Positive = Field(15, title="Turn limit", description="Passed as --max-turns.")
-    seconds: Positive = Field(180, title="Time limit (seconds)", description="Wall clock; the process is killed after it.")
-
-
 class Assistant(Model):
     model: ModelName = Field("sonnet", title="Model", description="Passed as --model when an assistant is started.")
 
@@ -426,7 +420,6 @@ class Settings(Model):
     server: Server = Field(default_factory=Server)
     usage: Usage
     limits: Limits = Field(default_factory=Limits)
-    ask: Ask = Field(default_factory=Ask)
     assistant: Assistant = Field(default_factory=Assistant)
     term: Term = Field(default_factory=Term)
     retention: Retention = Field(default_factory=Retention)

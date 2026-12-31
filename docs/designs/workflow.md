@@ -1,4 +1,4 @@
-# Switchyard: task workflow, live session terminal and the Ask panel
+# Switchyard: task workflow and live session terminal
 
 Status: draft 2, for review. Tracked in Plane SWYD-11; draft 2 adds the observability-first order, the activity line and the task view (decisions of `docs/sessions/2026-12-15-observability-first.md`). Extends `docs/designs/switchyard.md` (cited as S§n) and replaces its P2 plan (S§12). Items not yet verified are marked [U] and listed in section 9.
 
@@ -7,7 +7,7 @@ Status: draft 2, for review. Tracked in Plane SWYD-11; draft 2 adds the observab
 Switchyard shows work but cannot follow it. Three gaps:
 
 1. **Sessions.** A session appears as one line with a log tail from `claude logs`. Watching it live or typing into it means leaving the page for a terminal.
-2. **Ask.** A small field in the header. Its answer opens in the task drawer and disappears when the drawer closes. Tool calls show only as names.
+2. **Ask.** A small field in the header. Its answer opens in the task drawer and disappears when the drawer closes. Tool calls show only as names. (The Ask box was removed by SWYD-120; the assistants replace it, `assistant.md`.)
 3. **Workflow.** The S§7 design starts runs that go from a task to a PR. Real work has gates before that:
    1. A task first produces a design.
    2. The design gets cold reviews and scores.
@@ -34,14 +34,14 @@ Decided 2026-12-15:
 |---|---|---|
 | W1 | The terminal is `claude attach <id>` run in a PTY that Switchyard owns. It is streamed over a WebSocket and drawn with xterm.js, vendored as one file. | Claude Code's own attach gives the exact screen and input. Spike 2026-12-15 (Claude Code 2.1.347): the PTY carried the screen (3.6 KB on attach), typed text reached the session and got an answer, and the session kept running after detach. Versions and MIT licences of `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 are from the npm registry's `latest` entries, read 2026-12-15. |
 | W2 | Interactive sessions get a read-only live transcript instead, read from `~/.claude/projects/<cwd slug>/<sessionId>.jsonl`. | `claude attach` takes only background sessions ("Open the background session in this terminal", `claude attach --help`). That transcript path exists for this session's own id (observed 2026-12-15). Its format is not a documented interface [U]. |
-| W3 | Ask becomes a docked panel with a conversation that persists. Its stream reports tool calls with arguments, a short result, and errors. | The answer currently lives in the task drawer and is lost when the drawer closes. |
+| W3 | Dropped (SWYD-120, `assistant.md`). Ask becomes a docked panel with a conversation that persists. Its stream reports tool calls with arguments, a short result, and errors. | The answer currently lives in the task drawer and is lost when the drawer closes. |
 | W4 | A workflow is data: per task kind, an ordered list of phases (`design`, `implement`), each with its own pipeline (S§6.2 `Pipeline`) and the gate that ends it. | Declarative Before Imperative. A kind without a design phase is S§7's current run. |
 | W5 | Every gate is the owner's action on the page or a cold review. No agent output passes a gate. Switchyard computes transitions from stage outcomes and records each with its actor. | Laws: human gates; "Autonomy ends at the PR". |
 | W6 | Design approval is recorded as a comment on the design PR and the ticket, plus a store row bound to the PR's head commit. It is not a GitHub approval. | The PR is opened with the owner's `gh` login, and GitHub does not let an author approve their own PR [U]. |
 | W7 | Review scores are declared as a rubric in config. Review stages must print one score line per dimension, which Switchyard parses and stores. Scores inform the owner but gate nothing. | The laws require cold reviews but define no scores. The owner asked for over-engineering and quality scores. Making them a gate would need thresholds that no data supports yet. |
 | W8 | The implementation plan is not a phase of its own: it is part of the design, a fenced `switchyard-plan` JSON block in the design doc. On approval, Switchyard creates one child work item per entry through the tracker adapter. | The plan is reviewed with the design, in the same file. The children are then visible in the tracker. |
 | W9 | Comments and approvals live on GitHub and in the tracker. The store keeps only workflow state, transitions and parsed review scores. | One owner per fact (S D5). |
-| W10 | Observability ships before delivery. Order: P2s (activity line), P2t (task view), P2k (tracker states), P2c (runs, with the Running panel), P2d and P2e, and P2b (Ask panel) last (section 7). | Everything used to watch and control agents comes before Switchyard delivers any task work (owner decision 2026-12-15). A plain P2c run (task to PR) needs neither the design review nor the flow chart. |
+| W10 | Observability ships before delivery. Order: P2s (activity line), P2t (task view), P2k (tracker states), P2c (runs, with the Running panel), P2d and P2e, and P2b (Ask panel; dropped since, W3) last (section 7). | Everything used to watch and control agents comes before Switchyard delivers any task work (owner decision 2026-12-15). A plain P2c run (task to PR) needs neither the design review nor the flow chart. |
 | W11 | A session row shows what the session is doing, taken from the last entry of its transcript by a fixed table, with no model call (section 4.5). Sessions the owner starts show no phase label (investigating, designing, ...). | `claude agents` gives only `status` (busy, waiting, idle) and `state` (working, blocked, done, failed, stopped), checked 2026-12-15. No source gives a phase exactly; a cheap model would cost tokens and can be wrong. Owner decision 2026-12-15: no label. |
 | W12 | The task view is read-only and joins what is already known about one task: its children in the tracker, its open PRs and its sessions, matched by the task key (section 5A). | The owner follows one task across the tracker, GitHub and sessions without three tabs. It leaves room for P2c's runs, P2d's design review and P2e's flow view. |
 | W13 | Switchyard knows a tracker's workflow states by name and by category, per project. The tracker command reports them (`states`), and the Tasks panel shows one group per state, in the tracker's order. Categories are five: `backlog`, `unstarted`, `started`, `completed`, `cancelled`. No code outside an adapter names a state of a particular tracker. | Plane projects define their own states (owner, 2026-12-15: they differ per project), and other trackers (GitHub Issues, ...) must plug in the same way. The three abstract states of S§6.3 (ready, in_progress, in_review) hid every other state. |
@@ -151,16 +151,7 @@ Every live session row (S§7.6: `status` present) shows one line of what the ses
 
 ## 5. Ask panel
 
-- **Place.** A panel docked on the right, full height, toggled from the header and kept open across refreshes. It is a 360 px column at 1440 px wide or more, and an overlay below that.
-- **Conversation.**
-  - The conversation id and messages are kept in `localStorage`. New starts a new conversation.
-  - Closing the panel only hides it, and the answer keeps arriving. Stop stops it.
-  - A refresh or a closed tab ends the request, and the server then stops `claude` (S§9.5). Text received so far is in `localStorage`, so the page shows it marked as interrupted. The conversation id is kept, so a follow-up continues the session.
-- **Stream.** `ask.events` (S§9.5) adds one event per tool result: `{"type":"tool_result","name","ok","summary"}`, where `summary` is at most 200 characters.
-  - The `tool` event gains `input`, the tool's arguments.
-  - The page shows each tool call as one line (name, arguments, ok or error) that expands to the summary.
-  - Errors, including the usage gate's 429 and 409 for a running Ask, show inline with their message.
-- **Proposed actions.** Until this panel exists (P2b), actions proposed by Ask's action tools appear at the top of Needs you (S§9.5). The panel adds cards with Confirm and Cancel, the same pending actions.
+Dropped, never built. The owner replaced the Ask box with the assistants (`assistant.md`, section 6 piece A5; SWYD-120). Actions a model proposes appear at the top of Needs you with Confirm and Cancel (S§9.5).
 
 ## 5A. Task view
 
@@ -915,9 +906,7 @@ Each slice is one PR with its own review. P3 is section 5D (its criteria are bel
 *P2e-2 decisions made while building it (AC3 and AC4).* A child run whose author wrote `## Design change needed` ends `design_change` unless it already ended `failed` or `capped` (a `capped` one is not pushed either, and its text goes to the ticket comment only: `docs/designs/usage-limit.md` U12); the text goes to the workflow's `transitions` row, the design PR and the ticket, and nothing is pushed. `implementing` to `rework` and `rework` to `rework` follow it. Every child run's prompt offers the heading (`{design_change_note}`). Send back is the owner's click: it needs `revisions < max_revisions`, runs the design pipeline on a new branch from the default branch (the design PR is merged by then), opens a new draft PR, and the texts of every `design_change` since entering `rework` are its first comments (they are the `transitions` reason); `design_branch` and `design_pr` name the new ones and the old PR is in the reason. Dismiss needs a reason and returns to `implementing`. `ready` follows a `review_ready` run when every child that is not dropped has a newest run that ended `review_ready`; it ends the workflow. A re-approval makes the children match the plan: an entry with no child gets one, a changed entry whose child has no run updates its item (`update_child`, the marker kept), a removed entry's child gets `dropped_at` and a ticket comment, a returned entry is no longer dropped, and a changed entry whose child has a run refuses the Approve, naming it.
 - AC5 Manual: the flow view of a workflow with three children (one dependency) shows every node of section 6.7 with its state, and a node click opens its detail. UNVERIFIABLE in CI.
 
-**P2b, Ask panel** (section 5).
-- AC1 `ask.events` emits `tool` with `input` and `tool_result` with `ok` and `summary` (≤ 200 characters), shown by unit tests on recorded `stream-json` lines.
-- AC2 Manual: a question that calls two tools shows two expandable tool lines. Closing and reopening the panel keeps the conversation, and a follow-up uses `--resume`. UNVERIFIABLE in CI.
+**P2b, Ask panel** (section 5): dropped.
 
 ## 8. Tests
 

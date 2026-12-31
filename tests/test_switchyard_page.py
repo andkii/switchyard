@@ -89,7 +89,7 @@ class PageModules(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class GuardMarks(unittest.TestCase):
     """The page marks the settings the server asks to confirm (configmodel.js isGuarded); the marks must not drift from settings.is_guarded."""
-    PATHS = [("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"), ("ask", "model"), ("assistant", "model"),
+    PATHS = [("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"), ("assistant", "model"),
              ("term", "max_open"), ("work", "design", "model"), ("work", "review", "model"), ("work", "check", "effort"), ("work", "fix", "plugins", "a@b"),
              ("projects", "a", "repo"), ("projects", "a", "tracker_project"), ("projects", "a", "state_in_progress"), ("projects", "a", "state_in_review"),
              ("projects", "a", "default_kind"), ("projects", "a", "auto_dispatch"), ("projects", "a", "auto_done"), ("projects", "a", "auto_approve"),("projects", "a", "trust_tracker"), ("projects", "a", "public_comments"), ("projects", "a"), ("agents", "claude", "command"),
@@ -1427,7 +1427,7 @@ class AssistantsOnThePage(unittest.TestCase):
 class SchemaLabels(unittest.TestCase):
     """The page names and bounds a modelled setting from the schema the server sends (schemamodel.js): every setting of a modelled table is found in it, with a label."""
     LEAVES = [("server", "port"), ("server", "public_origin"), ("server", "local_network"), ("usage", "ceiling_pct", "five_hour"), ("usage", "max_age_s"), ("usage", "claude_snapshot"), ("limits", "max_parallel"),
-              ("limits", "max_parallel_per_agent", "claude"), ("ask", "model"), ("assistant", "model"), ("term", "max_open"),
+              ("limits", "max_parallel_per_agent", "claude"), ("assistant", "model"), ("term", "max_open"),
               ("agents", "claude", "command"), ("agents", "claude", "roles", "write", "allow"), ("agents", "claude", "plugins", "a@b"), ("trackers", "plane", "command"),
               ("trackers", "plane", "secrets"), ("projects", "ex", "repo"), ("projects", "ex", "worktree_setup"), ("projects", "ex", "extra_allow", "write"),
               ("retention", "run_files_days"), ("retention", "events_days"), ("retention", "log_max_mb")]

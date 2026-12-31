@@ -84,7 +84,7 @@ class PermittedRoutes(CardRoutes):
 
     def permitting_project(self, proposal):
         """The project whose assistant sent this request and permits this action, or None: the general assistant, a request with the
-        page's token (the Ask box, another MCP client) and an action no setting covers always get a card."""
+        page's token (another MCP client) and an action no setting covers always get a card."""
         caller = self.caller
         if caller is None or caller.project is None or proposal.may is None or self.server.runner is None or self.server.setup:
             return None
