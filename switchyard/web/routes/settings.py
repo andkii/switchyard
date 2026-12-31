@@ -63,7 +63,7 @@ class SettingsRoutes(RouteBase):
             self.failure("background_error", {"where": "settings read", "error_type": type(err).__name__, "error": str(err)})
             return self.send_json(500, {"error": str(err)})
         values = redacted({"settings": merged, "overlay": overlay, "from_overlay": settings.sources(overlay)}, secrets)
-        return self.send_json(200, dict(values, restart_pending=merged != server.running, restart_blocker=server.restart_blocker(),
+        return self.send_json(200, dict(values, restart_pending=merged != server.running, restart_blocker=server.restart_refusal(),
                                         setup=server.setup, schema=schema.json_schema()))
 
     def write_failure(self, where, err):
@@ -86,7 +86,7 @@ class SettingsRoutes(RouteBase):
             file_raw, overlay, merged = config_module.load_layers(server.config_path)
         except config_module.ConfigError as err:
             return self.send_json(500, {"error": str(err)})
-        blocker = server.restart_blocker()
+        blocker = server.restart_refusal()
         return self.send_json(200, {"file": file_raw, "overlay": overlay, "merged": merged, "from_overlay": settings.sources(overlay),
                                     "restart_pending": merged != server.running, "restart_possible": blocker is None,
                                     "restart_blocker": blocker, "restarting": server.restarting,
@@ -125,7 +125,13 @@ class SettingsRoutes(RouteBase):
             except (credentials.CredentialsError, OSError) as err:
                 self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
-            applied = server.apply_live(plan["new_merged"], plan["config"], self.connection, plan["live"])        # under the lock: the last save written is the one in use
+            try:
+                applied = server.apply_live(plan["new_merged"], plan["config"], self.connection, plan["live"])        # under the lock: the last save written is the one in use
+            except Exception as err:            # the overlay is written: the save is answered and recorded, and says that it is not in use
+                self.failure("background_error", {"where": "settings apply", "error_type": type(err).__name__, "error": str(err)})
+                server.held, applied = None, []             # a save that waited is older than this one
+                server.kept_why = f"they could not be put into the running server ({type(err).__name__}: {err}): restart"
+                server.collector.poke()
         paths = [".".join(c["path"]) for c in plan["changes"]]
         paths += [p for p in applied if p not in paths]        # an edit of the file that this save applied is a change too
         self.log_message("settings saved: %s", ", ".join(paths) or "no change")
@@ -362,7 +368,8 @@ class SettingsRoutes(RouteBase):
                 return self.send_json(500, {"error": str(err)})
             logs.forget_secrets()
         self.log_message("setup: finished, %d settings", len(plan["changes"]))
-        return self.send_json(200, {"saved": True, "restart_possible": server.restart_blocker() is None,
+        blocker = server.restart_blocker()
+        return self.send_json(200, {"saved": True, "restart_possible": blocker is None, "restart_blocker": blocker,
                                     "selftest_needed": not selftest.marker_current(plan["config"])})
 
     def set_credential(self):

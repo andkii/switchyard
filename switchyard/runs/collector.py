@@ -62,6 +62,8 @@ class Collector:
         self.version = 0
         self.saves = 0                  # how many saved configs `reconfigure` has taken: a read that began before one is not kept
         self.cond = threading.Condition()
+        self.note_lock = threading.Lock()         # over `failing`: held by `note` and by `reconfigure`'s forgetting; never taken while holding `cond`
+        self.removed: set[str] = set()            # the sources a saved config took away: a read of one that is in flight is not noted
         self.approvals = lambda project_id: {}   # project id -> {task ref: approval row}; the runner's store when there is one
         self.sightings = 0                # how many tasks `saw_task` has been told of
         self.seen: dict[tuple[str, str], tuple[int, dict]] = {}   # (project id, task ref) -> (its sighting, the task), until a later read of the tasks
@@ -105,7 +107,17 @@ class Collector:
         No line is logged for a key that was only assumed to be failing, because the store could not be read at start.
         A message that was not stored (the throttle held it back, or the write failed) is reported again at the next round.
         A recovery that was not stored is written before any later error of the key is reported.
-        Not to be called while holding `cond`: the report writes the store, whose writes call `poke`."""
+        Not to be called while holding `cond`: the report writes the store, whose writes call `poke`.
+        A read that was in flight when a save took its project or its source away is not noted."""
+        with self.note_lock:
+            project_id = key.partition(":")[2]
+            if key in self.removed or project_id and project_id not in {p.id for p in self.config.projects}:
+                LOG.info(f"a read of {key}, which is no longer configured, is not noted")
+                return
+            self.note_configured(key, error)
+
+    def note_configured(self, key, error):
+        """`note` of a key that is configured, under `note_lock`."""
         if error is not None:
             self.assumed.discard(key)             # it has failed now: its recovery is one
             if key in self.unrecorded and self.recovered is not None:       # the recovery before this error is written first
@@ -269,9 +281,11 @@ class Collector:
             self.version += 1
             self.cond.notify_all()
         gone = {p.id for p in old.projects} - {p.id for p in config.projects}
-        for key in [*removed, *(f"{name}:{pid}" for name in ("tasks", "prs") for pid in gone)]:
-            if key in self.failing and (self.recovered is None or self.recovered(key)):          # as `record_in` forgets what is not configured
-                del self.failing[key]
+        with self.note_lock:
+            self.removed = (self.removed | removed) - set(sources)
+            for key in [*removed, *(f"{name}:{pid}" for name in ("tasks", "prs") for pid in gone)]:
+                if key in self.failing and (self.recovered is None or self.recovered(key)):          # as `record_in` forgets what is not configured
+                    del self.failing[key]
         if self.started:
             for name in self.sources:
                 if name not in self.loops:

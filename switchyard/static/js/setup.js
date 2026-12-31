@@ -111,7 +111,8 @@ function finishBlock(refresh) {
     try {
       const r = await api("/api/setup/finish", "POST", confirm ? {confirm} : {});
       out.replaceChildren(el("div", {class: "note good"}, "Saved." + (r.selftest_needed ? " Run `switchyard selftest` before the first run." : "")),
-                          el("button", {type: "button", disabled: !r.restart_possible, onclick: restart}, "Restart now"));
+                          el("button", {type: "button", disabled: !r.restart_possible, title: r.restart_blocker || "", onclick: restart}, "Restart now"),
+                          ...(r.restart_blocker ? [el("div", {class: "note bad"}, "Restart is not possible now: " + r.restart_blocker)] : []));
     } catch (err) {
       if (err.body && err.body.guarded) {
         const groups = new Map();

@@ -192,6 +192,8 @@ class OwnerActions(RunnerBase):
                 return {"error": "the stage that stopped does not ask; it is never resumed"}
             if self.session_running(run["worktree"], asking["session_id"]):          # started by a server that died before it could record it, or by hand
                 return {"error": "a process of this session still runs in the run's worktree: answer again once it has ended"}
+            if self.stranded_claim(run):
+                return {"error": "the settings were saved while the answer was being taken: answer again"}
             events = [] if by == "owner" else [("policy_action", assistant_act("answer", run["project"], run["task_ref"], run_id), run_id)]
             if not self.store.begin_answer(run_id, pipeline.stages.index(self.spec_of(pipeline, asking)), text, events):
                 return {"error": "that run is not waiting for an answer"}

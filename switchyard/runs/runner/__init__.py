@@ -123,15 +123,21 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
 
     # --- a saved config -----------------------------------------------------------------------------------------
 
-    def reconfigure(self, config):
-        """Take a saved config (S§6.1). A run that is going reads on in the one it started with (`pinned`)."""
-        self.approvals.reconfigure(config)
-        self.proposals.reconfigure(config)
+    def reconfigure(self, config, saved=None):
+        """Take a saved config (S§6.1). A run that is going reads on in the one it started with (`pinned`). With `saved`, the whole saved config,
+        `stranded_waiting` of it is asked again under the lock that runs are claimed under, so that no claim lands between the question and the
+        swap: the reason, and then nothing is taken."""
         with self.lock:
+            why = None if saved is None else self.stranded_waiting(saved)
+            if why:
+                return why
             self.projects = {p.id: p for p in config.projects}
             self.config = config
+        self.approvals.reconfigure(config)
+        self.proposals.reconfigure(config)
         self.runs_cache = None
         self.store.changed()
+        return None
 
     def stranded_waiting(self, saved):
         """Why a run that waits for an answer, or is going and may come to wait for one, could not be answered with the config `saved`, or
@@ -139,7 +145,7 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         for run in self.store.runs(active_only=True):
             active = self.active.get(run["id"])
             if active is not None:
-                why = self.stranded_going(run, active, saved)
+                why = self.stranded_going(run, active.config, saved)
                 if why:
                     return why
                 continue
@@ -154,11 +160,19 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
                 return f"run {run['id'][:8]} waits for an answer, but the stage that asked is not in the saved config: answer or stop it first"
         return None
 
-    def stranded_going(self, run, active, saved):
-        """`stranded_waiting` for a run with a thread: it reads on in its own config, but a question it asks is answered with the newest, so
-        each stage of its pipeline that may ask has to be in `saved`."""
+    def stranded_claim(self, run):
+        """Asked under `lock`, where a run is claimed or taken up again. The thread reads the config it began with (`one_config`), and a save may
+        have swapped it since `stranded_waiting` looked: why a question the run asks could then not be answered, else None."""
+        held = getattr(self.pins, "held", None)
+        if held is None or held[0] is self._config:
+            return None
+        return self.stranded_going(run, held[0], self._config)
+
+    def stranded_going(self, run, own, saved):
+        """`stranded_waiting` for a run with a thread: it reads on in its own config (`own`), but a question it asks is answered with the newest,
+        so each stage of its pipeline that may ask has to be in `saved`."""
         try:
-            asks = {s.name for s in self.context(run, active.config)[2].stages if s.asks}
+            asks = {s.name for s in self.context(run, own)[2].stages if s.asks}
         except (LookupError, TypeError, ValueError, StopIteration) as err:          # its own config cannot name its pipeline: nothing to compare
             LOG.warn(f"the pipeline of a going run is not known: {type(err).__name__}: {err}", run=run["id"])
             return None

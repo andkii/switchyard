@@ -314,6 +314,7 @@ class Gates(RunnerBase):
                     base = githost.rev(project.repo, f"origin/{project.default_branch}")
             except githost.GitHostError as err:
                 raise Refused("fetch", f"origin/{project.default_branch} or the design branch cannot be resolved: {err}") from None
+            self.gate_saved(project, task, run_id, workflow_id, child)
             # a start without a card is recorded with its row (assistant.md 8.3)
             events = [("policy_action", assistant_act("start", project.id, task.ref, run_id), run_id)] if trigger == "assistant" else []
             try:
@@ -323,6 +324,14 @@ class Gates(RunnerBase):
                 raise Refused("claim", f"{task.key} already has an active run") from None
             self.active[run_id] = Active(author, run_id, self.config)
         return self.store.require_run(run_id)
+
+    def gate_saved(self, project, task, run_id, workflow_id, plan_id):
+        """A save that landed while the gates ran, after which the run could not be answered (`stranded_claim`); asked under `lock`."""
+        run = {"id": run_id, "project": project.id, "task_snapshot": json.dumps(asdict(task)), "workflow_id": workflow_id, "plan_id": plan_id,
+               "sent_back_from": None}
+        if self.stranded_claim(run):
+            raise Refused("settings", "the settings were saved while the run was being started, and a question it may ask could not be answered "
+                          "with them: start it again", task.key)
 
     def gate_slot(self, author):
         """What may not be so when a run of `author` is claimed; asked under `lock`, which the claim is made under."""
@@ -461,6 +470,7 @@ class Gates(RunnerBase):
             with self.lock:
                 self.gate_slot(project.author)          # again, as a dispatch may have taken the slot, or made a run of this task, while git worked
                 self.gate_newest(run)
+                self.gate_saved(project, task, run_id, run["workflow_id"], run["plan_id"])
                 try:
                     self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, trigger,
                                          workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events,

@@ -61,7 +61,9 @@ class AutoMerge(Base):
             json.dump({k: v for k, v in data.items() if v is not MISSING}, f)
 
     def tick(self, after=automerge.SETTLE_S + 1):
-        self.sched.auto_merge.run(time.time() + after)
+        """A tick `after` seconds past the newest end of a run: counted from what the store holds, not from the wall clock, which can step back."""
+        ended = max(r["ended_at"] for r in self.r.store.runs() if r["ended_at"])
+        self.sched.auto_merge.run(ended + after)
 
     def merges(self):
         return [c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "merge"]]

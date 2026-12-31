@@ -539,6 +539,42 @@ class Failures(unittest.TestCase):
         self.check_each_project_is_its_own_key("prs", c.read_prs, "switchyard.integrations.githost.open_prs",
                                                lambda args: args[0].endswith("one"))
 
+    def check_a_read_in_flight_across_a_save(self, key, read, patched):
+        c = self.two_projects()
+
+        def call(*args):
+            if len(c.config.projects) == 2:          # the save lands while project one is read
+                c.reconfigure(dataclasses.replace(c.config, projects=c.config.projects[1:]))
+                raise RuntimeError("down")
+            return ([], []) if key == "tasks" else []
+        with mock.patch(patched, side_effect=call), contextlib.redirect_stderr(io.StringIO()):
+            getattr(c, read)()
+        self.assertEqual(self.store.events(kind="source_error"), [])
+        self.assertNotIn(f"{key}:one", c.failing)
+
+    def test_a_task_read_in_flight_stores_no_error_for_a_project_a_save_removed(self):
+        self.check_a_read_in_flight_across_a_save("tasks", "read_tasks", "switchyard.integrations.tracker.list_tasks")
+
+    def test_a_pr_read_in_flight_stores_no_error_for_a_project_a_save_removed(self):
+        self.check_a_read_in_flight_across_a_save("prs", "read_prs", "switchyard.integrations.githost.open_prs")
+
+    def test_a_read_noted_while_a_save_forgets_its_error_does_not_fail_the_save(self):
+        c = self.two_projects()
+        c.failing["tasks:one"] = "down"
+        readers = []
+
+        def recovered(key):
+            if not readers:                  # the read of the removed project ends while the save writes the recovery
+                readers.append(threading.Thread(target=c.note, args=("tasks:one", None), daemon=True))
+                readers[0].start()
+                readers[0].join(0.3)
+            return True
+        c.recovered = recovered
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.reconfigure(dataclasses.replace(c.config, projects=c.config.projects[1:]))
+            readers[0].join(5)
+        self.assertNotIn("tasks:one", c.failing)
+
     def test_a_retry_that_raises_after_the_tasks_is_an_event(self):
         c = self.two_projects()
         c.after_tasks = mock.Mock(side_effect=RuntimeError("retry broke"))

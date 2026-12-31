@@ -294,6 +294,19 @@ class LoginOnThePage(unittest.TestCase):
         """, json.dumps(schema.json_schema()))
         self.assertEqual(out, [["/api/settings", {"overlay": {}, "base": "as-loaded"}]])
 
+    def test_the_restart_after_finish_says_why_it_cannot_be_made(self):
+        out = self.run_page(self.module("setup", "openSetup") + """
+            answers["GET /api/setup"] = [200, {setup: true, missing: [], adapters: [{name: "", arguments: []}], trackers: [], draft: {}, agents: [], draft_error: null}];
+            answers["GET /api/credentials"] = [200, {credentials: []}];
+            answers["GET /api/setup/selftest"] = [200, {lines: [], running: false, code: null}];
+            answers["POST /api/setup/finish"] = [200, {saved: true, restart_possible: false, restart_blocker: "the port is 0", selftest_needed: false}];
+            openSetup(); await settle(); await settle();
+            press(byId["drawer-body"], "Finish");
+            await settle(); await settle();
+            console.log(JSON.stringify(byId["drawer-body"].textContent));
+        """)
+        self.assertIn("Restart is not possible now: the port is 0", out)
+
     def test_a_rejected_token_brings_the_login_form(self):
         out = self.run_page(self.module("stream", "stream") + self.module("state", "state") + """
             state.token = "rotated";
