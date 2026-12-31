@@ -72,6 +72,22 @@ class Storage(Folders):
                     self.assertEqual(f.read(), text)
 
 
+class Refused(Folders):
+    def test_a_moved_login_folder_and_the_python_environment_are_refused(self):
+        moved = self.make("home/moved/codex")
+        xdg = self.make("home/xdg/gh")
+        env = self.make("home/work/venv")
+        with mock.patch.dict(os.environ, {"CODEX_HOME": moved, "XDG_CONFIG_HOME": os.path.dirname(xdg)}), \
+                mock.patch.object(grants.sys, "prefix", env):
+            for folder in (moved, xdg, env, self.make("home/.codex"), self.make("home/work/app (old)")):
+                with self.subTest(folder=folder), self.assertRaises(grants.GrantError):
+                    self.add(folder)
+
+    def test_a_config_file_in_the_home_directory_does_not_refuse_every_folder(self):
+        self.config_path = os.path.join(self.home, "switchyard.toml")
+        self.assertEqual(self.add(self.project).path, self.project)
+
+
 class Concurrency(Folders):
     def at_once(self, change, folders):
         """`change(folder)` for every folder in its own thread, with time between each read of the file and its write."""

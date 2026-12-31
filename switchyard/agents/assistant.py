@@ -32,9 +32,10 @@ class Launch:
 
 def mcp_config(config_path):
     """The one MCP server. It reads the URL and token from the endpoint file, so no token is here. PYTHONPATH: the package is
-    found from the empty working directory, installed or not."""
+    found from the empty working directory, installed or not. `-P`: the working directory, where the assistant may be allowed
+    to write, is not searched for modules."""
     return {"mcpServers": {"switchyard": {"command": sys.executable,
-                                          "args": ["-m", "switchyard", "mcp", "--config", os.path.abspath(config_path)],
+                                          "args": ["-P", "-m", "switchyard", "mcp", "--config", os.path.abspath(config_path)],
                                           "env": {"PYTHONPATH": PACKAGE_PARENT}}}}
 
 

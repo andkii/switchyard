@@ -56,7 +56,7 @@ class Start(Folders):
         server = self.contents(assistant.MCP_FILE)["mcpServers"]
         self.assertEqual(list(server), ["switchyard"])
         self.assertEqual(server["switchyard"]["command"], sys.executable)
-        self.assertEqual(server["switchyard"]["args"], ["-m", "switchyard", "mcp", "--config", self.config_path])
+        self.assertEqual(server["switchyard"]["args"], ["-P", "-m", "switchyard", "mcp", "--config", self.config_path])
         self.assertNotIn(TOKEN, " ".join(launch.argv))
         for name in (assistant.MCP_FILE, self.settings(launch)):
             path = os.path.join(self.state_dir, name)
