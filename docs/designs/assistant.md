@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
 
 ## 1. What the owner asked for
 
@@ -10,8 +10,8 @@ An interactive Claude session inside Switchyard that answers questions, sets up 
 
 - The Ask box: one headless `claude -p` whose only tools are Switchyard's (`agents/ask.py`, S§9.5). It cannot read a folder.
 - A terminal in the page that attaches to a background Claude session (`agents/term.py`, `workflow.md` 4).
-- MCP action tools that only propose: `start_run`, `stop_run`, `answer_run`, `send_back_run`, `stop_session`. The owner confirms on the page (`runs/pending.py`, `web/__init__.py` `post_action`).
-- Routes marked `only=` refuse a model: settings, setup, credentials, approve, review, design actions, restart (`web/router.py`).
+- MCP action tools that only propose: `start_run`, `stop_run`, `answer_run`, `send_back_run`, `stop_session`, and the task, review and design actions (3.5). The owner confirms on the page (`runs/pending.py`, `web/routes/cards.py`).
+- Routes marked `only=` refuse a model where they have no `Proposal` (3.5): settings, setup, credentials, grants, assistants, restart (`web/router.py`).
 
 ## 3. The assistant
 
@@ -89,7 +89,7 @@ SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*credentials*.json")     # 
 
 ### 3.5 Tools, as data
 
-Today the actions a model may propose are not in the route table: `post_action` answers them when no route matches, from the `if` chain `Handler.action_for` (five proposable actions, and worktree removal, which is page only). `dispatch` refuses a model on every `only=` route. So those actions move into `ROUTES` with their Origin check, `dispatch` changes to let a model through to a `Proposal`, and worktree removal stays without one.
+The actions a model may propose are entries of `ROUTES` (`web/router.py`, A2). `dispatch` refuses a model on every `only=` route, and every POST is one, but lets it through to a `Proposal`: the request then makes a card and reaches no handler (`web/routes/cards.py`). Confirm hands the card's body and pin to the route's handler, so it is checked and performed as the page's own request. Worktree removal, a run's follow-up proposals and Try now have no `Proposal`.
 
 A route whose path captures a verb (`approve|withdraw|done`, the design actions, a proposal's `approve|dismiss`, a setup step) has one `Proposal` for each verb that a model may propose, and no other verb is open:
 
@@ -103,6 +103,8 @@ class Proposal:
 
 Route(..., only=OWNER, proposals={"approve": Proposal("approve_task", ...), "withdraw": Proposal("withdraw_task", ...)})
 ```
+
+A card names the task's key and title; an approval's also shows the whole text. Pinned: an approval the digest of the task's text (compared again where the approval is recorded), a design approval the pull request's head commit, a retry of a design the workflow's state, and sending back or dismissing design changes the changes shown (compared again where the action runs, under `rework_lock`, which a child run's end takes to add one). A task the tracker does not give (closed, or the tracker is down) is named as its newest run was given it, a design's piece without a run by its entry in the approved plan, and one with neither by its ref.
 
 A verb or route with no `Proposal` stays closed to a model. Which setup steps are proposable is written here before A3 is built.
 

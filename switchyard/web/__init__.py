@@ -35,11 +35,12 @@ from ..configuration import setup as setup_module
 from ..runs import records
 from ..runs.approvals import ApprovalError
 from ..agents.ask import Asker
-from ..runs.pending import Pending, TooMany
+from ..runs.pending import Pending
 from ..runs.proposals import ProposalError
 from ..runs.runner import Runner
 from ..runs.scheduler import Scheduler
 from .routes.assistants import AssistantRoutes
+from .routes.cards import CardRoutes
 from .routes.events import EventRoutes
 from .routes.grants import GrantRoutes
 from .routes.login import LoginRoutes
@@ -90,8 +91,10 @@ def load_static():
     return out
 
 
-class Handler(AssistantRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
+class Handler(AssistantRoutes, CardRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
     server_version = "switchyard"
+    replayed: dict | None = None       # while `perform` runs a confirmed card's handler: the body it reads instead of the request's
+    answered: list | None = None       # and where its answer goes instead of to the client
     query = {}                 # the request's parsed query string, set by `dispatch` before a handler runs (a `RouteBase` attribute)
     sys_version = ""
     reader: RequestReader      # what `rfile` reads through, set by `setup`
@@ -144,6 +147,8 @@ class Handler(AssistantRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes,
         self.wfile.write(body)
 
     def send_json(self, code, value):
+        if self.answered is not None:
+            return self.answered.append((code, value))
         self.send_body(code, json.dumps(value).encode(), "application/json")
 
     def own_origins(self):
@@ -201,41 +206,28 @@ class Handler(AssistantRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes,
         if (found is None or found.token) and not self.token_ok():
             return self.send_error(401, "Missing or wrong token")
         if found is None:
-            return self.post_action(path) if method == "POST" else self.send_error(404)
-        if found.only is not None and (self.from_mcp() or not self.origin_ok()):
+            return self.send_error(404)
+        words = [urllib.parse.unquote(segment) for segment in segments]
+        proposal, args = found.proposal(words)
+        if found.only is not None and not self.origin_ok():
+            return self.send_json(403, {"error": "Origin not allowed" if proposal else found.only})
+        if found.only is not None and self.from_mcp() and proposal is None:
             return self.send_json(403, {"error": found.only})
         if found.origin and not self.origin_ok():
             return self.send_json(403, {"error": "Origin not allowed"})
         self.query = urllib.parse.parse_qs(query)
-        return getattr(self, found.handler)(*[urllib.parse.unquote(segment) for segment in segments])
+        if proposal is not None and self.from_mcp():      # a model's proposal: it makes a card and reaches no handler
+            return self.propose(proposal, path, args)
+        return getattr(self, found.handler)(*words)
 
-    def post_action(self, path):
-        """POST of an action that a model may propose over MCP (`action_for`): the page's request performs it, a model's waits for the owner."""
-        parts = [urllib.parse.unquote(p) for p in path.split("/")[3:]]
-        action = self.action_for(path, parts)
-        if action is None:
-            return self.send_error(404)
-        if not self.origin_ok():
-            return self.send_json(403, {"error": "Origin not allowed"})
-        body = {}
-        if action["body"]:
-            body, error = self.read_json_body()
-            if error:
-                return self.send_json(error[0], {"error": error[1]})
-        if self.from_mcp():                      # a model's proposal: checked as the page's would be, then it waits for the owner
-            if action["tool"] is None:
-                return self.send_json(403, {"error": "this action is for the page only"})
-            code, message = action["check"](body)
-            if code:
-                return self.send_json(code, {"error": message})
-            try:
-                proposed = self.server.pending.propose(action["tool"], "POST", path, body, action["summary"](body))
-            except TooMany as err:
-                return self.send_json(429, {"error": str(err)})
-            self.log_message("action proposed: %s %s", proposed.tool, proposed.id)
-            return self.send_json(200, {"pending": proposed.id, "summary": proposed.summary})
-        code, value = action["perform"](body)
-        return self.send_json(code, value)
+    def perform(self, route, words, body):
+        """A confirmed card: the route's handler, as for the page's own request with this body. (status, answer)."""
+        self.replayed, self.answered = body, []
+        try:
+            getattr(self, route.handler)(*words)
+            return self.answered[-1]
+        finally:
+            self.replayed = self.answered = None
 
     def show_layout(self):
         return self.send_json(200, {"layout": layout.load(self.server.collector.config.server.state_dir)})
@@ -261,32 +253,9 @@ class Handler(AssistantRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes,
         _, state = self.server.collector.state()
         return self.send_json(200, state)
 
-    def action_for(self, path, parts):
-        """The action a POST path names: {tool (the MCP tool that may propose it, or None), body (read one), check, perform, summary}."""
-        none = lambda body: (None, None)     # noqa: E731
-        if path == "/api/runs":
-            return {"tool": "start_run", "body": True, "check": self.check_start, "perform": self.start_run,
-                    "summary": self.start_summary}
-        if path.startswith("/api/runs/") and len(parts) == 2 and parts[1] in ("stop", "answer"):
-            run_id, what = parts
-            return {"tool": "stop_run" if what == "stop" else "answer_run", "body": what == "answer",
-                    "check": lambda b: self.check_run_action(run_id, what, b),
-                    "perform": lambda b: self.run_action(run_id, what, b),
-                    "summary": lambda b: self.run_summary(run_id, what, b)}
-        if path.startswith("/api/runs/") and len(parts) == 2 and parts[1] == "send_back":
-            run_id = parts[0]
-            return {"tool": "send_back_run", "body": True, "check": lambda b: self.check_send_back(run_id, b),
-                    "perform": lambda b: self.send_back_run(run_id, b),
-                    "summary": lambda b: self.run_summary(run_id, "send_back", b)}
-        if path.startswith("/api/worktrees/") and len(parts) == 2 and parts[1] == "remove":
-            return {"tool": None, "body": False, "check": none, "perform": lambda b: self.run_action(parts[0], "remove", b), "summary": None}
-        if path.startswith("/api/sessions/") and len(parts) == 2 and parts[1] == "stop":
-            return {"tool": "stop_session", "body": False, "check": lambda b: self.check_session(parts[0]),
-                    "perform": lambda b: self.stop_session(parts[0]),
-                    "summary": lambda b: f"Stop the session {(self.session(lambda s: s.get('id') == parts[0]) or {}).get('name') or parts[0]}"}
-        return None
-
     def read_json_body(self, limit=MAX_BODY):
+        if self.replayed is not None:
+            return self.replayed, None
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
@@ -304,8 +273,8 @@ class Handler(AssistantRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes,
             self.reader.done()
 
     def owner_body(self):
-        """The runner and the JSON object body of one of the owner's own decisions (workflow.md 5F.1): page only, no MCP tool maps to
-        them, and no agent that Switchyard runs gets to approve work. Or None, with the refusal already sent."""
+        """The runner and the JSON object body of one of the owner's own decisions (workflow.md 5F.1): the page's request, or a model's
+        proposal that the owner confirmed, and no agent that Switchyard runs gets to approve work. Or None, with the refusal already sent."""
         runner = self.server.runner
         if runner is None:
             self.send_json(*self.no_runner())
@@ -354,8 +323,12 @@ class Handler(AssistantRoutes, EventRoutes, GrantRoutes, LoginRoutes, RunRoutes,
         run = body.get("run", False)
         if not isinstance(run, bool):
             return self.send_json(400, {"error": "run must be true or false"})
+        digest = body.get("digest")          # a confirmed card's: the text it showed (assistant.md 3.5); the page sends none
+        if digest is not None and not isinstance(digest, str):
+            return self.send_json(400, {"error": "digest must be a string"})
         try:
-            out = runner.approvals.approve(project, ref) if what == "approve" else runner.approvals.withdraw(project, ref)
+            out = (runner.approvals.approve(project, ref, digest=digest) if what == "approve"
+                   else runner.approvals.withdraw(project, ref))
         except ApprovalError as err:
             return self.send_json(err.status, {"error": str(err)})
         self.log_message("task %s/%s %s: %s", project, ref, what, "mirrored" if out["mirrored"] else f"not yet mirrored: {out['mirror_error']}")

@@ -11,7 +11,7 @@ The owner runs Claude Code and Codex sessions by hand, one terminal at a time, a
 - use any tracker (Plane today), avoid vendor lock-in, and pay only through their existing Claude and Codex subscriptions, not API keys;
 - view and edit the laws that agents follow.
 
-The human gates stay where the laws put them: the owner approves the plan (the ticket's acceptance criteria) before a run and reviews and merges the PR after it. Switchyard itself approves a task without the owner's click only under the project's setting `auto_approve` (`automation.md` section 3). The owner may tell an interactive session of their own to give a task's approval for them; no agent that Switchyard runs can (`workflow.md` 5F.1, "Who may approve"). Agents never merge, never push the default branch, never set Done. Switchyard itself sets Done without the owner's click only under the project's setting `auto_done`, after a merge (`automation.md` section 5).
+The human gates stay where the laws put them: the owner approves the plan (the ticket's acceptance criteria) before a run and reviews and merges the PR after it. Switchyard itself approves a task without the owner's click only under the project's setting `auto_approve` (`automation.md` section 3). The owner may tell an interactive session of their own to give a task's approval for them; no agent that Switchyard runs can (`workflow.md` 5F.1, "Who may approve"): a model may only propose an approval, and the owner's click on the page performs it (`assistant.md` 3.6). Agents never merge, never push the default branch, never set Done. Switchyard itself sets Done without the owner's click only under the project's setting `auto_done`, after a merge (`automation.md` section 5).
 
 ## 2. Non-goals (v1)
 
@@ -82,7 +82,7 @@ Modules (`switchyard/`), in packages by what they own. The root holds only `__ma
 | `agents/` | `drivers/` (claude and codex: build argv, parse output lines, usage probe, list hand-started sessions), `selftest.py` (section 10), `mcp.py` (the MCP server), `ask.py` (the Ask box), `grants.py` and `assistant.py` (the folders granted to the assistant and what its session is started with, `assistant.md`), `term.py` (the session terminal) |
 | `runs/` | `store.py` (sqlite3 schema, the claim, queries), `records.py` (reading the events, section 16), `retention.py` (the sweep of old run files and events, section 16), `collector.py` (refresh the read-only sources, each in its own thread on its own interval, and hold the page state), `runner/` (`__init__.py` executes one stage: spawn, stream, caps, map exit to status; `gates.py`, `finish.py`, `views.py`, `owner.py`, `recovery.py`, `types.py` are the parts of `Runner` that are not the stage executor, each a mixin of it that owns one thing: the gates and `dispatch`; how a run ends; a run as the page shows it; what the owner does to a run; a run across a restart; `sent_back.py` holds what a sent-back run is made of, `send-back.md`), `scheduler.py` (dispatch loop, gates, concurrency), `autodone.py` (a merged task marked done under the project's setting, `automation.md` section 5), `autoapprove.py` (a task approved under the project's setting, section 3 there), `approvals.py`, `proposals.py`, `workflow.py` and `plan.py` (the design phase), `verdict.py`, `pending.py` |
 | `cli/` | `doctor.py` (it reads the store, so `cli/` comes after `runs/`), `preflight.py` (doctor's checks as page actions), `history.py` (`events` and `runs`, section 16), `service.py` (`service install`) |
-| `web/` | `__init__.py` (API, SSE, token, Host/Origin checks), `router.py` (the API's routes as data: method, path pattern, handler name, and whether the request must be the page's own; a model's request over MCP and a foreign Origin get 403), `routes/` (the routes of `Handler` that are not the request plumbing, each a mixin that owns one thing: settings, setup and credentials; folder grants; runs and designs; sessions, terminal and Ask; the task drawer and task view), `layout.py`, `taskview.py`, `lan.py` (the hosts `local_network` adds), `reader.py` (the read deadline of a request), `login.py` (the login code and its lock), and `static/` (one HTML page, one CSS file, and the page's script as ES modules under `static/js/`; the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) |
+| `web/` | `__init__.py` (API, SSE, token, Host/Origin checks), `router.py` (the API's routes as data: method, path pattern, handler name, and whether the request must be the page's own; then a foreign Origin gets 403, and so does a model's request over MCP, unless the route has a `Proposal`, when it makes a card for the owner to confirm and answers 200), `routes/` (the routes of `Handler` that are not the request plumbing, each a mixin that owns one thing: settings, setup and credentials; folder grants; runs and designs; sessions, terminal and Ask; the task drawer and task view), `layout.py`, `taskview.py`, `lan.py` (the hosts `local_network` adds), `reader.py` (the read deadline of a request), `login.py` (the login code and its lock), and `static/` (one HTML page, one CSS file, and the page's script as ES modules under `static/js/`; the page's `Content-Security-Policy: default-src 'self'` rules out inline styles; see "How the page is built" in section 8) |
 | `adapters/` | the tracker commands that ship (`local`, `plane`, `github`: `github-tracker.md`), each its own process, and `common.py`, what they share. They stay at the root because a config names them (`python3 -m switchyard.adapters.plane`) |
 
 The sizes are budgets: a module that outgrows its budget by half is a signal to look for over-building before adding more.
@@ -490,7 +490,7 @@ TOOLS: tuple[McpTool, ...]
 
 | Tool | Call | Action | Phase |
 |---|---|---|---|
-| `get_overview` | `GET /api/state`, reduced to counts per project, needs-you items and usage | no | P1.6 |
+| `get_overview` | `GET /api/state`, reduced to counts per project, needs-you items, runs, finished runs not reviewed, designs and usage | no | P1.6 |
 | `list_sessions` | `GET /api/state` `hand_sessions` (and runs from P2), optional `project` | no | P1.6 |
 | `get_session_logs` | `GET /api/sessions/{id}/logs` | no | P1.6 |
 | `list_tasks` | `GET /api/state` `tasks`, optional `project` and `state` | no | P1.6 |
@@ -503,10 +503,14 @@ TOOLS: tuple[McpTool, ...]
 | `send_back_run` | `POST /api/runs/{id}/send_back` `{text}` (`send-back.md`) | yes | P2 |
 | `stop_session` | `POST /api/sessions/{id}/stop` | yes | P2 |
 | `get_run` | `GET /api/runs/{id}` (stages, outcomes, log tail) | no | P2 |
+| `approve_task`, `withdraw_task`, `mark_task_done` | `POST /api/tasks/{project}/{ref}/approve`, `/withdraw`, `/done` | yes | P2 |
+| `mark_run_reviewed` | `POST /api/runs/{id}/reviewed` | yes | P2 |
+| `start_design` | `POST /api/workflows` `{project, task_ref}` | yes | P2 |
+| `request_design_changes`, `approve_design`, `stop_design`, `retry_design`, `run_design_child`, `send_design_back`, `dismiss_design_changes` | `POST /api/workflows/{id}/<action>` | yes | P2 |
 
 The read tools that filter `/api/state` do so in the MCP server, so the API keeps one state endpoint.
 
-**Pending actions (from P2).** A POST that comes with the header `X-Switchyard-Origin: mcp` (the MCP server always sends it) does not act: the server checks it as it would the page's request (same gates, section 7.1) and, if it would pass, stores a pending action and answers `{"pending": <id>, "summary": "<what will happen>"}`. The page shows pending actions at the top of Needs you with Confirm and Cancel; Confirm (`POST /api/pending/<id>/confirm`, page only) performs the action and re-checks the gates at that moment. A pending action expires after 10 minutes unconfirmed. Reason: text the model reads (task briefs, PR titles, logs) is written by others and can carry instructions; a confirmation by the owner keeps every change an owner decision, as clicking a button is today. Event kinds `action_proposed`, `action_confirmed`, `action_expired` join section 6.4.
+**Pending actions (from P2).** A POST that comes with the header `X-Switchyard-Origin: mcp` (the MCP server always sends it) does not act: the server checks it as it would the page's request (same gates, section 7.1) and, if it would pass, stores a pending action and answers `{"pending": <id>, "summary": "<what will happen>"}`. The page shows pending actions at the top of Needs you with Confirm and Cancel; Confirm (`POST /api/pending/<id>/confirm`, page only) performs the action and re-checks the gates at that moment. A pending action expires after 10 minutes unconfirmed. Reason: text the model reads (task briefs, PR titles, logs) is written by others and can carry instructions; a confirmation by the owner keeps every change an owner decision, as clicking a button is today. Event kinds `action_proposed`, `action_confirmed`, `action_expired` join section 6.4. What a model may propose is data in the route table (`web/router.py` `Proposal`, `assistant.md` 3.5): any other POST refuses the header with 403. A card can pin what must still be true at Confirm (a task text's digest, a design's head commit); a Confirm whose pin no longer holds answers 409 with the reason.
 
 ```python
 @dataclass(frozen=True)
@@ -519,6 +523,7 @@ class PendingAction:
     summary: str          # one line the page shows, built by the server, not by the model
     created_at: float
     expires_at: float     # created_at + 600
+    pin: dict             # what Confirm checks again and hands to the handler; {} for none
 ```
 
 Pending actions live in memory: a restart drops them, and the owner asks again.

@@ -405,6 +405,17 @@ class SendBackOnThePage(unittest.TestCase):
         """)
         self.assertEqual(out, [["row acts"], ["row"]])
 
+    def test_confirming_a_card_says_which_children_could_not_be_made(self):
+        out = self.run_panel("""
+            globalThis.fetch = async () => ({ok: true, status: 200, json: async () => ({children_error: "tracker is down"})});
+            renderNeeds({...st, runs: [], pending: [proposal]});
+            const confirm = all(box, "button").find(b => b.textContent === "Confirm");
+            await confirm.on.click({target: {parentNode: {querySelectorAll: () => []}}});
+            for (let i = 0; i < 5; i++) await new Promise(done => setImmediate(done));
+            console.log(JSON.stringify([noticeLine.textContent, noticeLine.className]));
+        """)
+        self.assertEqual(out, ["tracker is down", "notice bad"])
+
     def test_a_redraw_of_needs_you_keeps_the_open_form_the_text_and_the_focus(self):
         out = self.run_panel("""
             renderNeeds(st);

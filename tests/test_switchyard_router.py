@@ -1,11 +1,13 @@
 """Tests for switchyard/web/router.py: the route table is consistent with `Handler`, and a path reaches the route it names."""
 import os
+import re
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from switchyard import web
+from switchyard.agents import mcp
 from switchyard.web import router
 
 
@@ -14,6 +16,20 @@ class Table(unittest.TestCase):
         for entry in router.ROUTES:
             with self.subTest(route=f"{entry.method} {entry.pattern.pattern}"):
                 self.assertTrue(callable(getattr(web.Handler, entry.handler, None)), entry.handler)
+
+    def test_every_proposal_names_handler_methods_and_an_action_tool_of_its_own_path(self):
+        tools = {t.name: t for t in mcp.TOOLS if t.action}
+        named = []
+        for entry in router.ROUTES:
+            for verb, proposal in entry.proposals.items():
+                with self.subTest(tool=proposal.tool):
+                    for method in (proposal.check, proposal.summary, proposal.pin):
+                        self.assertTrue(method is None or callable(getattr(web.Handler, method, None)), method)
+                    path = re.sub(r"\{[a-z_]+\}", "x", tools[proposal.tool].path)
+                    found, segments = router.find("POST", path)
+                    self.assertEqual((found, found.proposal(segments)[0]), (entry, proposal))
+                    named.append(proposal.tool)
+        self.assertEqual(sorted(named), sorted(tools))          # every action tool has its one proposal
 
     def test_a_method_and_path_are_in_the_table_once(self):
         seen = [(entry.method, entry.pattern.pattern) for entry in router.ROUTES]

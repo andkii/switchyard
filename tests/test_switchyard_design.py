@@ -1623,10 +1623,6 @@ class Routes(DesignBase):
             self.assertEqual(self.post(port, path, {}, token="")[0], 401)
             self.assertEqual(self.post(port, path, {}, host="evil.example")[0], 403)
             self.assertEqual(self.post(port, path, {}, origin="http://evil.example")[0], 403)
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-            conn.request("POST", path, body="{}", headers={"Host": f"127.0.0.1:{port}", web.TOKEN_HEADER: self.TOKEN, "X-Switchyard-Origin": "mcp"})
-            self.assertEqual(conn.getresponse().status, 403)
-            conn.close()
         self.assertEqual(self.post(port, "/api/workflows", {"project": "ex"})[0], 400)
         self.assertEqual(self.post(port, "/api/workflows", {"project": "ex", "task_ref": "9"})[0], 502)
         status, out = self.post(port, "/api/workflows", {"project": "ex", "task_ref": "1"})
@@ -1662,7 +1658,6 @@ class Routes(DesignBase):
             self.assertEqual(json.loads(res.read())["error"][:12], "the workflow")
         conn.close()
         self.assertEqual(self.post(port, f"/api/workflows/{wid}/stop", {"reason": "done here"})[0], 200)
-        self.assertFalse(any("workflows" in t.path for t in __import__("switchyard.agents.mcp", fromlist=["TOOLS"]).TOOLS))
 
 
 if __name__ == "__main__":

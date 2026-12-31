@@ -160,8 +160,12 @@ class SessionRoutes(RouteBase):
             return 404, f"no background session {session_id!r}"
         return None, None
 
+    def session_stop(self, session_id):
+        """POST /api/sessions/<id>/stop."""
+        return self.send_json(*self.stop_session(session_id))
+
     def stop_session(self, session_id):
-        """POST /api/sessions/<id>/stop: `claude stop <id>` for a background session in the current list."""
+        """`claude stop <id>` for a background session in the current list: (status, answer)."""
         code, message = self.check_session(session_id)
         if code:
             return code, {"error": message}

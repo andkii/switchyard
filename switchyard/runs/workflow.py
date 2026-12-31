@@ -192,6 +192,20 @@ class Workflows:
 
     def start(self, project_id, task_ref):
         """Start a design for a task whose kind has a workflow with a design phase. {workflow_id, run_id} or WorkflowError."""
+        _, task, kind = self.gate_start(project_id, task_ref)
+        workflow_id = str(uuid.uuid4())
+        try:
+            self.store.start_workflow(workflow_id, project_id, task_ref, kind)
+        except ActiveRun as err:
+            self.not_moved("start", err, task=task.key)
+            raise WorkflowError(f"{task.key} already has an active workflow") from None
+        return self.launch(workflow_id)
+
+    # The `gate_*` methods hold what each of the owner's actions needs before it changes anything: asked by the action itself and by
+    # the card of a model's proposal (docs/designs/assistant.md section 3.5).
+
+    def gate_start(self, project_id, task_ref):
+        """(project, task, kind) of a design that can be started."""
         project = self.runner.projects.get(project_id)
         if project is None:
             raise WorkflowError(f"{project_id!r} is not a project of the config", 404)
@@ -206,13 +220,7 @@ class Workflows:
             raise WorkflowError(f"the kind {kind!r} has no workflow with a design phase")
         if not task.criteria:
             raise WorkflowError(f"{task.key} has no acceptance criteria: nothing to design against")
-        workflow_id = str(uuid.uuid4())
-        try:
-            self.store.start_workflow(workflow_id, project_id, task_ref, kind)
-        except ActiveRun as err:
-            self.not_moved("start", err, task=task.key)
-            raise WorkflowError(f"{task.key} already has an active workflow") from None
-        return self.launch(workflow_id)
+        return project, task, kind
 
     def launch(self, workflow_id, **flags):
         """Dispatch the design run of a workflow in `designing` or `revising`. A refusal ends the workflow `failed` (Retry is the owner's)."""
@@ -263,19 +271,7 @@ class Workflows:
 
     def request_changes(self, workflow_id, text):
         with self.lock:
-            row = self.get(workflow_id)
-            if row["state"] != "awaiting_owner":
-                raise WorkflowError(f"the workflow is {row['state']}: changes can be requested while it awaits you")
-            if row["revisions"] >= self.definition(row).max_revisions:
-                raise WorkflowError(f"{row['revisions']} revisions are the most this workflow allows (max_revisions)")
-            text = (text or "").strip()
-            try:
-                comments = self.comments_since_last_revision(row)
-            except githost.GitHostError as err:
-                self.git_failed(workflow_id, "request changes: comments", err, throttle=True)
-                raise WorkflowError(f"the pull request's comments could not be read: {err}", 502) from None
-            if not text and not comments:
-                raise WorkflowError("Request changes needs at least one comment: on the pull request since the last revision, or text here")
+            row, text = self.gate_request_changes(workflow_id, text)
             try:
                 self.store.transition(workflow_id, "revising", "owner", text or "see the pull request comments", expect="awaiting_owner",
                                       revisions=row["revisions"] + 1)
@@ -286,28 +282,50 @@ class Workflows:
                         f"changes requested (revision {row['revisions'] + 1}): {text or 'see the pull request comments'}")
             return self.launch(workflow_id, skip_approval=True)
 
+    def gate_request_changes(self, workflow_id, text):
+        """(row, the text stripped) of a design whose changes can be requested."""
+        row = self.get(workflow_id)
+        if row["state"] != "awaiting_owner":
+            raise WorkflowError(f"the workflow is {row['state']}: changes can be requested while it awaits you")
+        if row["revisions"] >= self.definition(row).max_revisions:
+            raise WorkflowError(f"{row['revisions']} revisions are the most this workflow allows (max_revisions)")
+        text = (text or "").strip()
+        try:
+            comments = self.comments_since_last_revision(row)
+        except githost.GitHostError as err:
+            self.git_failed(workflow_id, "request changes: comments", err, throttle=True)
+            raise WorkflowError(f"the pull request's comments could not be read: {err}", 502) from None
+        if not text and not comments:
+            raise WorkflowError("Request changes needs at least one comment: on the pull request since the last revision, or text here")
+        return row, text
+
+    def gate_approve(self, workflow_id, head_sha):
+        """(row, project, the plan's entries) of a design that can be approved at `head_sha`."""
+        row = self.get(workflow_id)
+        if row["state"] != "awaiting_owner":
+            raise WorkflowError(f"the workflow is {row['state']}: only a design that awaits you can be approved")
+        if not isinstance(head_sha, str) or not head_sha:
+            raise WorkflowError("approve names the head commit the page showed", 400)
+        project = self.project_of(row)
+        try:
+            view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
+        except githost.GitHostError as err:
+            self.git_failed(workflow_id, "approve: pr view", err, throttle=True)
+            raise WorkflowError(f"the pull request could not be read: {err}", 502) from None
+        if view.get("state") != "OPEN":
+            raise WorkflowError(f"the design pull request is {view.get('state')}: only an open one can be approved")
+        if view.get("headRefOid") != head_sha:
+            raise WorkflowError("the pull request has moved since you looked: reload the design and approve what you read")
+        entries = self.plan_at(project, row, head_sha)
+        self.check_plan_against_children(row, entries)
+        if self.phase_named(row, "implement") is None:
+            raise WorkflowError(f"the workflow of {row['kind']!r} has no implement phase: its children would have no pipeline")
+        return row, project, entries
+
     def approve(self, workflow_id, head_sha):
         """Approve the design at the head the page showed. The plan is parsed from the design file at that commit (6.3)."""
         with self.lock:
-            row = self.get(workflow_id)
-            if row["state"] != "awaiting_owner":
-                raise WorkflowError(f"the workflow is {row['state']}: only a design that awaits you can be approved")
-            if not isinstance(head_sha, str) or not head_sha:
-                raise WorkflowError("approve names the head commit the page showed", 400)
-            project = self.project_of(row)
-            try:
-                view = githost.pr_view(project.repo, row["design_pr"], command=self.runner.gh)
-            except githost.GitHostError as err:
-                self.git_failed(workflow_id, "approve: pr view", err, throttle=True)
-                raise WorkflowError(f"the pull request could not be read: {err}", 502) from None
-            if view.get("state") != "OPEN":
-                raise WorkflowError(f"the design pull request is {view.get('state')}: only an open one can be approved")
-            if view.get("headRefOid") != head_sha:
-                raise WorkflowError("the pull request has moved since you looked: reload the design and approve what you read")
-            entries = self.plan_at(project, row, head_sha)
-            self.check_plan_against_children(row, entries)
-            if self.phase_named(row, "implement") is None:
-                raise WorkflowError(f"the workflow of {row['kind']!r} has no implement phase: its children would have no pipeline")
+            _, _, entries = self.gate_approve(workflow_id, head_sha)
             try:
                 self.store.transition(workflow_id, "approved", "owner", f"approved at {head_sha[:8]}", expect="awaiting_owner", approved_sha=head_sha)
             except StoreError as err:
@@ -445,36 +463,41 @@ class Workflows:
                 raise WorkflowError(f"the pull request of {child['task_key']} could not be read: {err}", 502) from None
         return False
 
+    def child_to_run(self, workflow_id, plan_id):
+        """(row, the children by plan id, the child) of a child that can be asked to run."""
+        row = self.get(workflow_id)
+        if row["state"] != "implementing":
+            raise WorkflowError(f"the workflow is {row['state']}: children run while it is implementing")
+        children = {c["plan_id"]: c for c in self.store.children_of(workflow_id)}
+        child = children.get(plan_id)
+        if child is None or child["dropped_at"] or not child["task_ref"]:
+            raise WorkflowError(f"{plan_id!r} is not a child that can run", 404 if child is None else 409)
+        return row, children, child
+
+    def child_blocked(self, row, project, children, child):
+        """Why this child cannot run yet, else None: the design's pull request, its own, then its dependencies'."""
+        if not self.design_merged(row, project):
+            return f"the design pull request #{row['design_pr']} is not merged"
+        if self.child_merged(project, child):
+            return "its own pull request is already merged"
+        for dep in child["depends_on"]:
+            if dep in children and not children[dep]["dropped_at"] and not self.child_merged(project, children[dep]):
+                return f"{dep} ({children[dep]['task_key']}) has no merged pull request yet"
+        return None
+
     def run_child(self, workflow_id, plan_id):
         """Run one child with the workflow's implement pipeline (6.3): refused, naming the cause, while the design PR or a dependency's is not
         merged. {workflow_id, plan_id, run_id}."""
-        def look():
-            row = self.get(workflow_id)
-            if row["state"] != "implementing":
-                raise WorkflowError(f"the workflow is {row['state']}: children run while it is implementing")
-            children = {c["plan_id"]: c for c in self.store.children_of(workflow_id)}
-            child = children.get(plan_id)
-            if child is None or child["dropped_at"] or not child["task_ref"]:
-                raise WorkflowError(f"{plan_id!r} is not a child that can run", 404 if child is None else 409)
-            return row, children, child
-        row, children, child = look()
+        row, children, child = self.child_to_run(workflow_id, plan_id)
         project = self.project_of(row)
-        cause = None            # the `gh` reads are made outside the lock, so a slow one does not hold Stop; the state is read again under it
-        if not self.design_merged(row, project):
-            cause = f"the design pull request #{row['design_pr']} is not merged"
-        elif self.child_merged(project, child):
-            cause = "its own pull request is already merged"
-        else:
-            for dep in child["depends_on"]:
-                if dep in children and not children[dep]["dropped_at"] and not self.child_merged(project, children[dep]):
-                    cause = f"{dep} ({children[dep]['task_key']}) has no merged pull request yet"
-                    break
+        # the `gh` reads are made outside the lock, so a slow one does not hold Stop; the state is read again under it
+        cause = self.child_blocked(row, project, children, child)
         if cause:
             self.runner.event("dispatch_refused", {"project": project.id, "task_ref": child["task_ref"], "gate": "workflow", "message": cause},
                               task=child["task_key"] or child["task_ref"])
             raise WorkflowError(f"{child['task_key']} cannot run: {cause}")
         with self.lock:
-            row, children, child = look()
+            row, children, child = self.child_to_run(workflow_id, plan_id)
             out = self.runner.dispatch(project.id, child["task_ref"], workflow={"row": row, "phase": self.phase_named(row, "implement"),
                                                                                 "plan_id": plan_id, "skip_approval": True})
             if "run_id" not in out:
@@ -562,41 +585,43 @@ class Workflows:
         first = max((i for i, t in enumerate(moves) if t["to_state"] != "rework"), default=-1) + 1
         return [t["reason"] for t in moves[first:] if t["to_state"] == "rework"]
 
-    def send_back(self, workflow_id):
+    def shown_changes(self, row, shown):
+        """The design changes to act on. `shown`: those a confirmed card showed, refused when a child's end has added one since. Asked under
+        `rework_lock`, which that end takes, and held until the transition."""
+        changes = self.design_changes(row)
+        if shown is not None and changes != shown:
+            LOG.info("the design changes are not those a card showed: refused", wf=row["id"])
+            raise WorkflowError("the design changes are not those the card showed: propose it again")
+        return changes
+
+    def send_back(self, workflow_id, shown=None):
         """Send back to design (6.3): a revision with the design changes as its first comments. The design PR is merged by now, so it runs on a
         new branch from the default branch and opens a new draft PR."""
         with self.lock:
-            row = self.get(workflow_id)
-            if row["state"] != "rework":
-                raise WorkflowError(f"the workflow is {row['state']}: only one that needs rework can be sent back")
-            if row["revisions"] >= self.definition(row).max_revisions:
-                raise WorkflowError(f"{row['revisions']} revisions are the most this workflow allows (max_revisions)")
-            if any(r["workflow_id"] == workflow_id and r["plan_id"] for r in self.store.runs(active_only=True)):
-                raise WorkflowError("a child run is still going against the design that would be replaced: stop it first")
-            reason = "\n\n".join(self.design_changes(row)) or "a design change was needed"
-            old = row["design_pr"]
-            try:
-                self.store.transition(workflow_id, "revising", "owner", f"sent back to design (replaces pull request #{old}): {reason}", expect="rework",
-                                      revisions=row["revisions"] + 1, design_branch=None, design_pr=None)
-            except StoreError as err:
-                self.not_moved("send back", err, wf=workflow_id)
-                raise WorkflowError(str(err)) from None
+            with self.rework_lock:
+                row = self.gate_send_back(workflow_id)
+                reason = "\n\n".join(self.shown_changes(row, shown)) or "a design change was needed"
+                old = row["design_pr"]
+                try:
+                    self.store.transition(workflow_id, "revising", "owner", f"sent back to design (replaces pull request #{old}): {reason}",
+                                          expect="rework", revisions=row["revisions"] + 1, design_branch=None, design_pr=None)
+                except StoreError as err:
+                    self.not_moved("send back", err, wf=workflow_id)
+                    raise WorkflowError(str(err)) from None
             self.record(row, "sent back to design", f"sent back to design (revision {row['revisions'] + 1}); a new pull request replaces #{old}:\n{reason}")
             return self.launch(workflow_id, skip_approval=True, back_to={"design_branch": row["design_branch"], "design_pr": old})
 
-    def dismiss(self, workflow_id, reason):
+    def dismiss(self, workflow_id, reason, shown=None):
         """Dismiss the design changes (6.3): back to `implementing` with the owner's reason."""
         with self.lock:
-            row = self.get(workflow_id)
-            if row["state"] != "rework":
-                raise WorkflowError(f"the workflow is {row['state']}: only one that needs rework can be dismissed")
-            if not (reason or "").strip():
-                raise WorkflowError("Dismiss needs a reason")
-            try:
-                self.store.transition(workflow_id, "implementing", "owner", reason.strip()[:2000], expect="rework")
-            except StoreError as err:
-                self.not_moved("dismiss", err, wf=workflow_id)
-                raise WorkflowError(str(err)) from None
+            with self.rework_lock:
+                row = self.gate_dismiss(workflow_id, reason)
+                self.shown_changes(row, shown)
+                try:
+                    self.store.transition(workflow_id, "implementing", "owner", reason.strip()[:2000], expect="rework")
+                except StoreError as err:
+                    self.not_moved("dismiss", err, wf=workflow_id)
+                    raise WorkflowError(str(err)) from None
             self.record(row, "design changes dismissed", f"design changes dismissed: {reason.strip()}")
             self.check_ready(self.get(workflow_id))
         return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"]}
@@ -604,11 +629,7 @@ class Workflows:
     def stop(self, workflow_id, reason=""):
         """Stop: a design run in progress is stopped first; children already created stay in the tracker (6.3)."""
         with self.lock:
-            row = self.get(workflow_id)
-            if row["ended_at"]:
-                raise WorkflowError(f"the workflow is {row['state']}: nothing to stop")
-            if self.runner.restarting:                       # its run could not be stopped now (`Runner.stop`)
-                raise WorkflowError("the server is restarting to apply settings")
+            self.gate_stop(workflow_id)
             for run in self.store.runs(active_only=True):
                 if run["workflow_id"] == workflow_id:
                     refused = self.runner.stop(run["id"]).get("error")
@@ -628,12 +649,10 @@ class Workflows:
     def retry(self, workflow_id):
         """Retry after `failed`: the design pipeline runs again on the same branch and PR; `revisions` is unchanged (6.3)."""
         with self.lock:
-            row = self.get(workflow_id)
+            row = self.gate_retry(workflow_id)
             if row["state"] == "approved":          # the children that are missing are made; the others stay (6.3)
                 error = self.create_children(row, self.plan_at(self.project_of(row), row, row["approved_sha"]))
                 return {"workflow_id": workflow_id, "state": self.get(workflow_id)["state"], "children_error": error}
-            if row["state"] != "failed":
-                raise WorkflowError(f"the workflow is {row['state']}: only a failed one can be retried")
             try:
                 self.store.transition(workflow_id, "designing", "owner", "retry", expect="failed")
             except StoreError as err:
@@ -641,6 +660,38 @@ class Workflows:
                 raise WorkflowError(str(err)) from None
             started = any(r["workflow_id"] == workflow_id for r in self.store.runs_of(row["project"], row["task_ref"]))
             return self.launch(workflow_id, skip_approval=started)        # a start that was refused is checked in full, as a Start is
+
+    def gate_send_back(self, workflow_id):
+        row = self.get(workflow_id)
+        if row["state"] != "rework":
+            raise WorkflowError(f"the workflow is {row['state']}: only one that needs rework can be sent back")
+        if row["revisions"] >= self.definition(row).max_revisions:
+            raise WorkflowError(f"{row['revisions']} revisions are the most this workflow allows (max_revisions)")
+        if any(r["workflow_id"] == workflow_id and r["plan_id"] for r in self.store.runs(active_only=True)):
+            raise WorkflowError("a child run is still going against the design that would be replaced: stop it first")
+        return row
+
+    def gate_dismiss(self, workflow_id, reason):
+        row = self.get(workflow_id)
+        if row["state"] != "rework":
+            raise WorkflowError(f"the workflow is {row['state']}: only one that needs rework can be dismissed")
+        if not (reason or "").strip():
+            raise WorkflowError("Dismiss needs a reason")
+        return row
+
+    def gate_stop(self, workflow_id):
+        row = self.get(workflow_id)
+        if row["ended_at"]:
+            raise WorkflowError(f"the workflow is {row['state']}: nothing to stop")
+        if self.runner.restarting:                       # its run could not be stopped now (`Runner.stop`)
+            raise WorkflowError("the server is restarting to apply settings")
+        return row
+
+    def gate_retry(self, workflow_id):
+        row = self.get(workflow_id)
+        if row["state"] not in ("approved", "failed"):
+            raise WorkflowError(f"the workflow is {row['state']}: only a failed one can be retried")
+        return row
 
     # --- what the page shows ------------------------------------------------------------------------------------
 

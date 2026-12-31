@@ -1,0 +1,403 @@
+"""The cards a model's proposals make, and the owner's Confirm and Cancel (docs/designs/assistant.md section 3.5, workflow.md 6.3).
+
+A `Proposal` of the route table (router.py) names the methods here: `check` refuses at once what the page would refuse, `summary` is what
+the card shows, built from what the server reads and never from the model's words about it, and `pin` is what must still be true at
+Confirm. Each is called with the path's segments (without the verb) and the body. A mixin of `Handler` (`web/__init__.py`).
+"""
+import json
+import urllib.parse
+
+from .. import router
+from ...integrations import githost, tracker
+from ...runs.approvals import ApprovalError
+from ...runs.pending import TooMany
+from ...runs.workflow import WorkflowError
+from .runs import RunRoutes, unhidden
+from .sessions import SessionRoutes
+from .tasks import TaskRoutes
+
+# Why a Confirm is refused when a pinned value is not what it was when the card was made, by the pin's name.
+PIN_CHANGED = {"digest": "the task's title, brief or criteria changed since the card was made: propose it again",
+               "head_sha": "the design pull request has moved since the card was made: propose it again",
+               "revisions": "the design has been revised since the card was made: propose it again",
+               "state": "the design is no longer in the state the card showed: propose it again",
+               "design_changes": "the design changes are not those the card showed: propose it again"}
+
+
+class CardError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+class CardRoutes(RunRoutes, SessionRoutes, TaskRoutes):
+    card_reads: dict           # what one request has read for its card, so that the pin, the check and the text are of one read
+
+    # --- propose and confirm --------------------------------------------------------------------------------------
+
+    def propose(self, proposal, path, args):
+        """A model's POST: checked as the page's would be, then it waits for the owner. Nothing changes here."""
+        body = {}
+        if self.headers.get("Content-Length") not in (None, "0"):
+            body, error = self.read_json_body()
+            if error:
+                return self.send_json(error[0], {"error": error[1]})
+        if not isinstance(body, dict):
+            return self.send_json(400, {"error": "body must be a JSON object"})
+        self.card_reads = {}
+        try:
+            pin = getattr(self, proposal.pin)(*args, body) if proposal.pin else {}
+            code, message = getattr(self, proposal.check)(*args, body | pin)
+            if code:
+                return self.send_json(code, {"error": message})
+            summary = getattr(self, proposal.summary)(*args, body | pin)
+        except (CardError, WorkflowError) as err:
+            return self.send_json(err.code, {"error": err.message})
+        try:
+            proposed = self.server.pending.propose(proposal.tool, "POST", path, body, summary, pin)
+        except TooMany as err:
+            return self.send_json(429, {"error": str(err)})
+        self.log_message("action proposed: %s %s", proposed.tool, proposed.id)
+        return self.send_json(200, {"pending": proposed.id, "summary": proposed.summary})
+
+    def settle_pending(self, action_id, how):
+        """POST /api/pending/<id>/confirm or /cancel (the page only). Confirm runs the action as the page's own request would:
+        the same gates, checked now."""
+        pending = self.server.pending
+        action = pending.take(action_id)
+        if action is None:
+            return self.send_json(404, {"error": "no such pending action (it may have expired)"})
+        pending.on_change()
+        if how == "cancel":
+            self.server.record("action_cancelled", {"id": action.id, "tool": action.tool})
+            return self.send_json(200, {"cancelled": action.id})
+        found, segments = router.find(action.method, action.path)
+        parts = [urllib.parse.unquote(p) for p in segments]
+        proposal, args = found.proposal(parts) if found else (None, parts)
+        if found is None or proposal is None or proposal.tool != action.tool:
+            self.log_message("action %s: no action for %s", action.id, action.path)
+            return self.send_json(404, {"error": f"no action for {action.path}"})
+        refused = self.pin_refusal(proposal, args, action)
+        # the action is spent either way; the audit says what came of it
+        code, value = refused or self.perform(found, parts, action.body | action.pin)
+        self.server.record("action_confirmed", {"id": action.id, "tool": action.tool, "status": code})
+        if action.tool == "send_back_run" and code != 200:       # the page puts the text into the run's field: the proposal that held it is spent
+            value = dict(value, proposed={"run": parts[0], "text": unhidden(action.body["text"])})      # into a field: nothing in it may hide
+        return self.send_json(code, dict(value, confirmed=action.id))
+
+    def pin_refusal(self, proposal, args, action):
+        """(status, answer) when what the card pinned is no longer so, else None."""
+        if not proposal.pin:
+            return None
+        self.card_reads = {}
+        try:
+            now = getattr(self, proposal.pin)(*args, action.body)
+        except (CardError, WorkflowError) as err:
+            return err.code, {"error": err.message}
+        changed = next((name for name, value in now.items() if value != action.pin.get(name)), None)
+        if changed is None:
+            return None
+        self.log_message("action %s: %s changed since the card was made", action.id, changed)
+        return 409, {"error": PIN_CHANGED[changed]}
+
+    # --- what the cards share -------------------------------------------------------------------------------------
+
+    def need_runner(self):
+        """The runner, for a card of one of the owner's decisions: refused as the page's request is."""
+        if self.server.runner is None:
+            raise CardError(*self.no_runner_card())
+        if self.server.restarting:
+            raise CardError(409, "the server is restarting to apply settings")
+        return self.server.runner
+
+    def no_runner_card(self):
+        code, value = self.no_runner()
+        return code, value["error"]
+
+    def short(self, value, what):
+        if not isinstance(value, str) or not value or len(value) > self.MAX_FIELD or not value.isprintable():
+            raise CardError(400, f"{what} is a short printable string")
+        return value
+
+    def task_name(self, key, title):
+        return f"{self.plain(key, 60)} {self.plain(title, 200)}".strip()
+
+    def read_task(self, project_id, ref, action):
+        """The open task as the tracker has it now, read once for a request."""
+        runner = self.need_runner()
+        self.short(ref, "task_ref")
+        if ("task", project_id, ref) not in self.card_reads:
+            try:
+                task = runner.approvals.open_task(runner.approvals.project(project_id), ref, action)
+            except ApprovalError as err:
+                raise CardError(err.status, str(err)) from None
+            self.card_reads["task", project_id, ref] = task
+        return self.card_reads["task", project_id, ref]
+
+    def known_task_name(self, project_id, ref, key=None, title=None, unread=None):
+        """The key and title for a card about something that runs on a task: those given, else of the last read, else of a read now.
+        A task that cannot be read (closed, or the tracker is down) is named as its newest run was given it, else as `unread()` says,
+        else by its ref: stopping its run must still be possible."""
+        if key is None:
+            task = self.open_task(project_id, ref)
+            if task is None:
+                try:
+                    found = self.read_task(project_id, ref, "card")
+                    task = {"key": found.key, "title": found.title}
+                except CardError as err:
+                    self.log_message("card: task %s/%s not read: %s", project_id, ref, err.message)
+                    task = self.recorded_task(project_id, ref, unread)
+            key, title = task["key"], task["title"]
+        return self.task_name(key, title or "")
+
+    def recorded_task(self, project_id, ref, unread):
+        """The key and title of a task the tracker did not give, from what Switchyard has of it."""
+        run = self.runner.store.newest_run(project_id, ref)
+        if run is not None:
+            snap = json.loads(run["task_snapshot"])
+            return {"key": snap.get("key") or ref, "title": snap.get("title") or ""}
+        return unread() if unread else {"key": ref, "title": ""}
+
+    def planned_piece(self, flows, row, child):
+        """The key and title of a design's piece that has no run: the title is its entry's in the approved plan."""
+        try:
+            entries = flows.plan_at(flows.project_of(row), row, row["approved_sha"])
+        except WorkflowError as err:
+            self.log_message("card: the plan of %s not read: %s", row["id"], err.message)
+            entries = []
+        return {"key": child["task_key"], "title": next((e.title for e in entries if e.id == child["plan_id"]), "")}
+
+    def full_text(self, task):
+        """The text an approval is for, all of it: it is what an agent will read."""
+        criteria = "".join(f"\n- {c}" for c in task.criteria)
+        return unhidden(f"Title: {task.title}\n\n{task.brief}\n\nAcceptance criteria:{criteria or ' none'}")
+
+    # --- tasks ----------------------------------------------------------------------------------------------------
+
+    def pin_approve(self, project_id, ref, body):
+        return {"digest": self.read_task(project_id, ref, "approve").digest}
+
+    def check_approve(self, project_id, ref, body):
+        self.read_task(project_id, ref, "approve")
+        if not isinstance(body.get("run", False), bool):
+            return 400, "run must be true or false"
+        return None, None
+
+    def summary_approve(self, project_id, ref, body):
+        task = self.read_task(project_id, ref, "approve")
+        then = ", and start a run on it" if body.get("run") else ""
+        return f"Approve {self.task_name(task.key, task.title)} ({project_id}){then}. The text approved, in full:\n{self.full_text(task)}"
+
+    def check_withdraw(self, project_id, ref, body):
+        self.read_task(project_id, ref, "withdraw")
+        return None, None
+
+    def summary_withdraw(self, project_id, ref, body):
+        task = self.read_task(project_id, ref, "withdraw")
+        return f"Withdraw the approval of {self.task_name(task.key, task.title)} ({project_id})"
+
+    def check_done(self, project_id, ref, body):
+        runner = self.need_runner()
+        self.short(ref, "task_ref")
+        found = runner.mark_done_gate(project_id, ref)
+        if "error" in found:
+            return found["code"], found["error"]
+        merged, error = runner.done_checks(found["project"], found["run"], ref, "mark done")
+        if error is not None:
+            return error["code"], error["error"]
+        self.card_reads["merged"] = merged[0].get("number")
+        self.card_reads["state_done"] = runner.projects[project_id].state_done
+        return None, None
+
+    def summary_done(self, project_id, ref, body):
+        task = self.read_task(project_id, ref, "mark done")
+        return (f"Mark done {self.task_name(task.key, task.title)} ({project_id}): PR #{self.card_reads['merged']} is merged; "
+                f"the task is moved to {self.plain(self.card_reads['state_done'], 60)}")
+
+    # --- runs and sessions ----------------------------------------------------------------------------------------
+
+    def run_label(self, run_id):
+        run = self.runner.store.run(run_id)
+        if run is None:                    # the check found it; it cannot go away, but a card must never be a 500
+            raise CardError(404, f"no run {run_id!r}")
+        snap = json.loads(run["task_snapshot"])          # the task as the run was given it
+        return f"run {run_id[:8]} ({run['project']}: {self.task_name(snap.get('key') or run['task_ref'], snap.get('title') or '')})"
+
+    def check_stop_run(self, run_id, body):
+        return self.check_run_action(run_id, "stop", body)
+
+    def summary_stop_run(self, run_id, body):
+        return f"Stop {self.run_label(run_id)}"
+
+    def check_answer_run(self, run_id, body):
+        return self.check_run_action(run_id, "answer", body)
+
+    def summary_answer_run(self, run_id, body):
+        return f"Answer {self.run_label(run_id)}, in full:\n" + unhidden(body["text"].strip())     # all of it: it is what the agent will read
+
+    def summary_send_back(self, run_id, body):
+        return f"Send back {self.run_label(run_id)} with these findings, in full:\n" + unhidden(body["text"].strip())
+
+    def check_reviewed(self, run_id, body):
+        run = self.need_runner().store.run(run_id)
+        if run is None:
+            return 404, "no run with that id"
+        if not run["ended_at"]:
+            return 409, "that run has not ended"
+        return None, None
+
+    def summary_reviewed(self, run_id, body):
+        outcome = self.runner.store.require_run(run_id)["outcome"]
+        return (f"Mark {self.run_label(run_id)} as reviewed. It ended {outcome}; it leaves Needs you")
+
+    def check_stop_session(self, session_id, body):
+        return self.check_session(session_id)
+
+    def summary_stop_session(self, session_id, body):
+        return f"Stop the session {self.plain((self.session(lambda s: s.get('id') == session_id) or {}).get('name') or session_id, 200)}"
+
+    # --- designs --------------------------------------------------------------------------------------------------
+
+    def design_card(self, workflow_id, body):
+        """(workflows, the row, how the card names the design), or the page's own refusal."""
+        flows = self.need_runner().workflows
+        problem = self.design_fields(body)
+        if problem:
+            raise CardError(400, problem)
+        row = flows.get(workflow_id)
+        view = flows.view(row)
+        name = self.known_task_name(row["project"], row["task_ref"], view["key"], view["title"])
+        return flows, row, f"the design of {name} ({row['project']})"
+
+    def check_design_start(self, body):
+        flows = self.need_runner().workflows
+        project, ref = body.get("project"), body.get("task_ref")
+        self.short(project, "project")
+        self.short(ref, "task_ref")
+        _, task, _ = flows.gate_start(project, ref)
+        if any(w["project"] == project and w["task_ref"] == ref and not w["ended_at"] for w in flows.store.workflows()):
+            return 409, f"{task.key} already has an active workflow"
+        self.card_reads["design_task"] = task
+        return None, None
+
+    def summary_design_start(self, body):
+        task = self.card_reads["design_task"]
+        return (f"Start a design for {self.task_name(task.key, task.title)} ({body['project']}): a design run, which opens a draft "
+                "pull request")
+
+    def pin_design_request_changes(self, workflow_id, body):
+        _, row, _ = self.design_card(workflow_id, body)
+        return {"revisions": row["revisions"]}
+
+    def check_design_request_changes(self, workflow_id, body):
+        flows, _, _ = self.design_card(workflow_id, body)
+        flows.gate_request_changes(workflow_id, body.get("text", ""))
+        return None, None
+
+    def summary_design_request_changes(self, workflow_id, body):
+        _, row, name = self.design_card(workflow_id, body)
+        text = body.get("text", "").strip()
+        return (f"Request changes to {name}, pull request #{row['design_pr']}: a revision run, which reads the comments on the pull "
+                "request since the last revision" + (f" and this text, in full:\n{unhidden(text)}" if text else ""))
+
+    def pin_design_approve(self, workflow_id, body):
+        flows, row, _ = self.design_card(workflow_id, body)
+        if not row["design_pr"]:
+            raise CardError(409, f"the workflow is {row['state']}: only a design that awaits you can be approved")
+        try:
+            view = githost.pr_view(flows.project_of(row).repo, row["design_pr"], command=flows.runner.gh)
+        except githost.GitHostError as err:
+            flows.git_failed(workflow_id, "approve: pr view", err, throttle=True)
+            raise CardError(502, f"the pull request could not be read: {err}") from None
+        if not view.get("headRefOid"):
+            raise CardError(502, "the pull request's head commit could not be read")
+        return {"head_sha": view["headRefOid"]}
+
+    def check_design_approve(self, workflow_id, body):
+        flows, _, _ = self.design_card(workflow_id, body)
+        _, _, self.card_reads["entries"] = flows.gate_approve(workflow_id, body["head_sha"])
+        return None, None
+
+    def summary_design_approve(self, workflow_id, body):
+        flows, row, name = self.design_card(workflow_id, body)
+        entries = self.card_reads["entries"]
+        lines = []
+        for e in entries:                  # the whole of each piece: it is what its child task will say and its agent will read
+            lines.append(f"- {e.id}: {self.plain(e.title, 200)}" + (f" (after {', '.join(e.depends_on)})" if e.depends_on else ""))
+            lines.append(unhidden(e.brief))
+            lines += [f"  * {unhidden(c)}" for c in e.criteria]
+        kept = {e.id for e in entries}
+        lines += [f"- {c['plan_id']} ({c['task_key']}): removed, its ticket is told" for c in flows.store.children_of(workflow_id)
+                  if c["plan_id"] not in kept and not c["dropped_at"]]
+        return (f"Approve {name}, pull request #{row['design_pr']} at {body['head_sha'][:8]}. The child tasks are created or updated "
+                "to match its plan:\n" + "\n".join(lines))
+
+    def check_design_stop(self, workflow_id, body):
+        flows, _, _ = self.design_card(workflow_id, body)
+        flows.gate_stop(workflow_id)
+        return None, None
+
+    def summary_design_stop(self, workflow_id, body):
+        _, row, name = self.design_card(workflow_id, body)
+        reason = body.get("reason", "").strip()
+        return (f"Stop {name} (now {row['state']}): its runs are stopped, child tasks already created stay"
+                + (f". Reason, in full:\n{unhidden(reason)}" if reason else ""))
+
+    def pin_design_retry(self, workflow_id, body):
+        _, row, _ = self.design_card(workflow_id, body)
+        return {"state": row["state"]}
+
+    def check_design_retry(self, workflow_id, body):
+        flows, _, _ = self.design_card(workflow_id, body)
+        flows.gate_retry(workflow_id)
+        return None, None
+
+    def summary_design_retry(self, workflow_id, body):
+        _, row, name = self.design_card(workflow_id, body)
+        if row["state"] == "approved":
+            return f"Retry {name}: make the child tasks that are missing from its approved plan"
+        return f"Retry {name}: the design run starts again on the same branch and pull request"
+
+    def check_design_run_child(self, workflow_id, body):
+        flows, _, _ = self.design_card(workflow_id, body)
+        row, children, child = flows.child_to_run(workflow_id, body.get("plan_id") or "")
+        cause = flows.child_blocked(row, flows.project_of(row), children, child)
+        if cause:
+            return 409, f"{child['task_key']} cannot run: {cause}"
+        if flows.store.active_run(row["project"], child["task_ref"]):
+            return 409, f"{child['task_key']} already has an active run"
+        self.card_reads["child"] = child
+        return None, None
+
+    def summary_design_run_child(self, workflow_id, body):
+        flows, row, name = self.design_card(workflow_id, body)
+        child = self.card_reads["child"]
+        piece = self.known_task_name(row["project"], child["task_ref"], unread=lambda: self.planned_piece(flows, row, child))
+        return f"Start a run on {piece}, piece {child['plan_id']} of {name}"
+
+    def pin_design_changes(self, workflow_id, body):
+        flows, row, _ = self.design_card(workflow_id, body)
+        return {"design_changes": flows.design_changes(row)}
+
+    def changes_text(self, changes):
+        return unhidden("\n\n".join(changes) or "a design change was needed")
+
+    def check_design_send_back(self, workflow_id, body):
+        flows, _, _ = self.design_card(workflow_id, body)
+        flows.gate_send_back(workflow_id)
+        return None, None
+
+    def summary_design_send_back(self, workflow_id, body):
+        _, row, name = self.design_card(workflow_id, body)
+        return (f"Send {name} back to design: a revision on a new branch, whose pull request replaces #{row['design_pr']}. The design "
+                f"changes it is given, in full:\n{self.changes_text(body['design_changes'])}")
+
+    def check_design_dismiss(self, workflow_id, body):
+        flows, _, _ = self.design_card(workflow_id, body)
+        flows.gate_dismiss(workflow_id, body.get("reason", ""))
+        return None, None
+
+    def summary_design_dismiss(self, workflow_id, body):
+        _, _, name = self.design_card(workflow_id, body)
+        return (f"Dismiss the design changes of {name} and go on implementing.\nThe changes, in full:\n"
+                f"{self.changes_text(body['design_changes'])}\nReason, in full:\n{unhidden(body['reason'].strip())}")

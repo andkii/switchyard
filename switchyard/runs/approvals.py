@@ -59,13 +59,16 @@ class Approvals:
             raise ApprovalError(409, f"{task.key} is in a {task.category} state: only an open task can be approved or withdrawn")
         return task
 
-    def approve(self, project_id, task_ref, by="owner", run_id=None, rule=None):
-        """Approve a task: the record first, then the tracker's copy. {key, mirrored, mirror_error?}."""
+    def approve(self, project_id, task_ref, by="owner", run_id=None, rule=None, digest=None):
+        """Approve a task: the record first, then the tracker's copy. {key, mirrored, mirror_error?}. With `digest`, only the text
+        it names: the one a card showed."""
         project = self.project(project_id)
         # one approval of a task at a time: one that read the text before an edit cannot record it over a later one's
         with self.approving.setdefault((project.id, task_ref), threading.Lock()):
             task = self.open_task(project, task_ref, "approve")
             self.on_read(project.id, task)          # before the record, so the page never sees the new record beside the older text
+            if digest is not None and task.digest != digest:
+                raise ApprovalError(409, f"the title, brief or criteria of {task.key} changed since the card was made: propose it again")
             return self.change(project, task, "approved", by, run_id, rule)
 
     def approve_by_policy(self, project_id, task_ref, rule, judge, record):

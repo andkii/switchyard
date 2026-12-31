@@ -11,7 +11,6 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.agents import mcp
 from switchyard.integrations import tracker  # noqa: E402
 from switchyard.runs import runner, store  # noqa: E402
 from test_switchyard_runner import PASS  # noqa: E402
@@ -524,7 +523,7 @@ class Approving(Fixture):
         got = self.call("GET", "/api/tasks/ex/1")[1]
         self.assertEqual((got["ready"], got["approval"]["state"]), (True, "approved"))
 
-    def test_the_routes_are_the_pages_only(self):
+    def test_the_routes_are_the_pages_only_and_a_model_only_proposes(self):
         self.unapproved()
         r = self.serve()
         run_id = self.finished_run()
@@ -533,12 +532,10 @@ class Approving(Fixture):
             with self.subTest(path=path):
                 self.assertEqual(self.call("POST", path, {}, token=None)[0], 401)
                 self.assertEqual(self.call("POST", path, {}, host="evil.example")[0], 403)
-                self.assertEqual(self.call("POST", path, {}, headers={"X-Switchyard-Origin": "mcp"})[0], 403)
+                self.assertIn("pending", self.call("POST", path, {}, headers={"X-Switchyard-Origin": "mcp"})[1])
                 self.assertEqual(self.call("POST", path, {}, headers={"Origin": "http://evil.example"})[0], 403)
         self.assertIsNone(r.approvals.row("ex", "1"))                                # none of them changed anything
         self.assertEqual(r.store.reviewed_runs(), set())
-        names = {t.name for t in mcp.TOOLS}
-        self.assertFalse({n for n in names if "approve" in n or "withdraw" in n or "review" in n})
 
     def finished_run(self):
         self.behavior({"review": {"text": PASS}})
