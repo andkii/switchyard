@@ -799,10 +799,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
         return project, task, pipeline
 
     def send_back_of(self, run):
-        """The data of the `owner_action` that made this sent-back run, which is written on the run it goes on from."""
-        for event in self.store.events(run["sent_back_from"], "owner_action"):
-            if event["data"].get("action") == "send_back" and event["data"].get("run") == run["id"]:
-                return event["data"]
+        """The data of the event that made this sent-back run, which is written on the run it goes on from: an `owner_action`, or a
+        `policy_action` when the project's assistant sent it back."""
+        for kind in ("owner_action", "policy_action"):
+            for event in self.store.events(run["sent_back_from"], kind):
+                if event["data"].get("action") == "send_back" and event["data"].get("run") == run["id"]:
+                    return event["data"]
         raise KeyError(f"no send_back event of run {run['sent_back_from']} names run {run['id']}")
 
     def pipeline_name(self, run, project, task, config):

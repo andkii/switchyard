@@ -15,6 +15,7 @@ from typing import Any
 
 from ...agents.drivers import claude
 from ...core import logs
+from ...core.model import assistant_reason
 from ...integrations import githost, tracker
 from ..store import PR_OUTCOMES, ActiveRun
 from . import sent_back
@@ -336,15 +337,16 @@ class Gates(RunnerBase):
 
     # --- send back (docs/designs/send-back.md) --------------------------------------------------------------------
 
-    def send_back(self, run_id: str, text: str, keep_changes: bool = False) -> dict:
+    def send_back(self, run_id: str, text: str, keep_changes: bool = False, by: str = "owner") -> dict:
         """A finished run sent back with the owner's findings: the gates of B5 to B7, then a new run on the same branch and worktree, in its own
-        thread. {"run_id"} or {"refused", "message", "changes"?}; `changes` are the uncommitted paths that `keep_changes` hands to the agent."""
+        thread. {"run_id"} or {"refused", "message", "changes"?}; `changes` are the uncommitted paths that `keep_changes` hands to the agent.
+        `by="assistant"`: the project's assistant, where it is permitted (assistant.md 8.3)."""
         run = self.store.run(run_id)
         if run is None:
             return self.refuse(None, run_id, "run", "no run with that id")
         try:
             project, task, url = self.gate_send_back(run, text)
-            new = self.gate_send_back_start(run, project, task, url, text, keep_changes)
+            new = self.gate_send_back_start(run, project, task, url, text, keep_changes, by)
         except Refused as r:
             out = self.refuse(run["project"], run["task_ref"], r.gate, r.message, key=r.key or json.loads(run["task_snapshot"]).get("key"))
             return dict(out, changes=r.changes) if r.changes else out
@@ -429,7 +431,7 @@ class Gates(RunnerBase):
             raise Refused("usage", reason, task.key)
         return project, task, url
 
-    def gate_send_back_start(self, run, project, task, url, text, keep_changes):
+    def gate_send_back_start(self, run, project, task, url, text, keep_changes, by="owner"):
         """Under `worktree_lock`: a slot, the branch as the new run takes it, then, under `lock` too, the run's row, the owner's action and
         `pr_created` in one transaction. `lock` is not held while git works on the branch. For a child, the workflows' two locks are held over
         `gate_child` and the claim (B14): the owner's actions take `lock`, the move to `rework` at a sibling's end takes `rework_lock`. They are
@@ -446,13 +448,18 @@ class Gates(RunnerBase):
             except githost.GitHostError as err:
                 raise Refused("fetch", f"the merge base of origin/{project.default_branch} and {run['branch']} was not found: {err}", task.key) from None
             run_id = str(uuid.uuid4())
-            events = [("owner_action", {"action": "send_back", "run": run_id, "text": text, "changes": changes}, run["id"]),
-                      ("pr_created", {"url": url}, run_id)]
+            # the event that carries the findings (`send_back_of` reads it) says who sent them
+            sent = {"action": "send_back", "run": run_id, "text": text, "changes": changes}
+            kind, trigger = "owner_action", "send_back"
+            if by == "assistant":
+                kind, trigger = "policy_action", "assistant"        # the trigger counts against max_auto_runs_per_day
+                sent |= {"project": project.id, "ref": task.ref, "run_id": run["id"], "by": by, "reason": assistant_reason("runs")}
+            events = [(kind, sent, run["id"]), ("pr_created", {"url": url}, run_id)]
             with self.lock:
                 self.gate_slot(project.author)          # again, as a dispatch may have taken the slot, or made a run of this task, while git worked
                 self.gate_newest(run)
                 try:
-                    self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, "send_back",
+                    self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, trigger,
                                          workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events,
                                          reused_worktree=os.path.isdir(run["worktree"]))
                 except ActiveRun:

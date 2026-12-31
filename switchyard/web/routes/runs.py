@@ -127,7 +127,7 @@ class RunRoutes(RouteBase):
         code, message = self.check_start(body, proposing=False)
         if code:
             return code, {"error": message}
-        out = self.runner.dispatch(body["project"], body["task_ref"])
+        out = self.runner.dispatch(body["project"], body["task_ref"], trigger=self.actor)
         self.log_message("run %s/%s: %s", body["project"], body["task_ref"], out.get("run_id") or f"refused at {out['refused']}")
         return (409 if "refused" in out else 200), out
 
@@ -181,7 +181,7 @@ class RunRoutes(RouteBase):
         code, message = self.check_send_back(run_id, body, proposing=False)
         if code:
             return code, {"error": message}
-        out = self.runner.send_back(run_id, body["text"], body.get("keep_changes", False))
+        out = self.runner.send_back(run_id, body["text"], body.get("keep_changes", False), by=self.actor)
         self.log_message("run %s send back: %s", run_id[:8], out.get("run_id") or f"refused at {out['refused']}")
         return (409 if "refused" in out else 200), out
 
@@ -196,9 +196,9 @@ class RunRoutes(RouteBase):
             return code, {"error": message}
         runner = self.runner
         if action == "answer":
-            out = runner.answer(run_id, body["text"])
+            out = runner.answer(run_id, body["text"], by=self.actor)
         else:
-            out = runner.stop(run_id) if action == "stop" else runner.remove_worktree(run_id)
+            out = runner.stop(run_id, by=self.actor) if action == "stop" else runner.remove_worktree(run_id)
         self.log_message("run %s %s: %s", run_id[:8], action, "error" if "error" in out else "ok")
         return (409 if "error" in out else 200), out
 

@@ -142,6 +142,9 @@ def schema(properties=None, required=()):
 
 
 PROJECT = {"type": "string", "description": "project id from get_overview; omit for all projects"}
+# On the tools a project's `assistant_may` can cover (assistant.md 8.3)
+PERMITTED = (" Only in a project's assistant whose owner permits it (the project's assistant_may), and only for that project's own tasks "
+             "and runs, it is done at once instead: the answer then has `done_without_card` true, or says why it was refused.")
 TOOLS = (
     McpTool("get_overview", "Start here. Per project: task counts by state, open PRs and the numbers of those with "
             "failing checks. Also the sessions that need the owner, busy and not-running session counts, the agent runs "
@@ -173,28 +176,28 @@ TOOLS = (
             schema({"id": {"type": "string"}}, ["id"]), "GET", "/api/runs/{id}", False, "P2"),
     McpTool("start_run", "Propose starting an agent run on one task (project id and task ref from list_tasks). It changes nothing until the "
             "owner confirms it on the page; the answer is the pending action's id and what will happen. The gates (ready, selftest, usage) "
-            "are checked again when the owner confirms.",
+            "are checked again when the owner confirms." + PERMITTED,
             schema({"project": {"type": "string"}, "task_ref": {"type": "string"}}, ["project", "task_ref"]),
             "POST", "/api/runs", True, "P2"),
-    McpTool("stop_run", "Propose stopping a run. Nothing happens until the owner confirms it on the page.",
+    McpTool("stop_run", "Propose stopping a run. Nothing happens until the owner confirms it on the page." + PERMITTED,
             schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/runs/{id}/stop", True, "P2"),
     McpTool("answer_run", "Propose an answer to a run that is waiting for one (its `questions` in get_run). Nothing happens until the "
-            "owner confirms it on the page. Give only an answer the owner has told you, never one you made up.",
+            "owner confirms it on the page. Give only an answer the owner has told you, never one you made up." + PERMITTED,
             schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"]), "POST", "/api/runs/{id}/answer", True, "P2"),
     McpTool("send_back_run", "Propose sending a finished run back with findings: a new run on the same branch fixes them, is reviewed again and "
             "pushes to the same pull request. It can be done only when get_run has `send_back` with a null `why_not`: a null `send_back`, or a "
-            "reason in `why_not`, means it cannot. Nothing happens until the owner confirms it on the page, where the whole text is shown. Give only findings the owner has told you or agreed to, never ones you made up.",
+            "reason in `why_not`, means it cannot. Nothing happens until the owner confirms it on the page, where the whole text is shown. Give only findings the owner has told you or agreed to, never ones you made up." + PERMITTED,
             schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"]), "POST", "/api/runs/{id}/send_back", True, "P2"),
     McpTool("stop_session", "Propose stopping a hand-started background session (id from list_sessions). Nothing happens until the owner "
             "confirms it on the page.", schema({"id": {"type": "string"}}, ["id"]), "POST", "/api/sessions/{id}/stop", True, "P2"),
     McpTool("approve_task", "Propose approving a task, so that an agent may start it (project id and task ref from list_tasks). The owner's card "
-            "shows the whole text; if it changes before the owner confirms, nothing is approved. Nothing happens until then.",
+            "shows the whole text; if it changes before the owner confirms, nothing is approved. Nothing happens until then." + PERMITTED,
             schema({"project": {"type": "string"}, "ref": {"type": "string"}}, ["project", "ref"]),
             "POST", "/api/tasks/{project}/{ref}/approve", True, "P2"),
-    McpTool("withdraw_task", "Propose withdrawing the approval of a task. Nothing happens until the owner confirms it on the page.",
+    McpTool("withdraw_task", "Propose withdrawing the approval of a task. Nothing happens until the owner confirms it on the page." + PERMITTED,
             schema({"project": {"type": "string"}, "ref": {"type": "string"}}, ["project", "ref"]),
             "POST", "/api/tasks/{project}/{ref}/withdraw", True, "P2"),
-    McpTool("mark_task_done", "Propose marking a task done once its pull request is merged. Nothing happens until the owner confirms it on the page.",
+    McpTool("mark_task_done", "Propose marking a task done once its pull request is merged. Nothing happens until the owner confirms it on the page." + PERMITTED,
             schema({"project": {"type": "string"}, "ref": {"type": "string"}}, ["project", "ref"]),
             "POST", "/api/tasks/{project}/{ref}/done", True, "P2"),
     McpTool("mark_run_reviewed", "Propose marking a finished run as reviewed (id from get_overview's `finished_runs`). Only the owner has reviewed "
@@ -269,7 +272,9 @@ def api_get(path):
 
 def api_call(method, path, body=None):
     url, token = locate()
-    headers = {"X-Switchyard-Token": token, "X-Switchyard-Origin": "mcp"}
+    key = os.environ.get(endpoint.KEY_ENV)          # an assistant sends its session's key and never the page's token
+    headers = {endpoint.KEY_HEADER: key} if key else {"X-Switchyard-Token": token}
+    headers["X-Switchyard-Origin"] = "mcp"
     data = None
     if body is not None:
         data = json.dumps(body).encode()

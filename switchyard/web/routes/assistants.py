@@ -2,8 +2,6 @@
 
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
-from dataclasses import asdict
-
 from ...agents import assistant, grants
 from ...agents.drivers import claude
 from ...core import credentials
@@ -89,9 +87,9 @@ class AssistantRoutes(RouteBase):
             return self.assistant_failure("start", err)
         if launch is None:
             self.log_message("assistant %s runs already in session %s", started.name, started.id)
-            return self.send_json(200, dict(asdict(started), already=True, left_out=[]))
+            return self.send_json(200, dict(started.shown(), already=True, left_out=[]))
         self.log_message("assistant %s started in session %s", started.name, started.id)
-        return self.send_json(200, dict(asdict(started), already=False,
+        return self.send_json(200, dict(started.shown(), already=False,
                                         left_out=[{"path": path, "why": why} for path, why in launch.left_out]))
 
     def stop_assistant(self, session_id):

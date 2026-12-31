@@ -192,7 +192,7 @@ function runDetailNodes(d) {
   nodes.push(...taskNodes(d));
   if (d.pilot) {
     const pilot = d.pilot;
-    nodes.push(el("h3", null, "Pilot"), el("div", {class: "meta"}, ...[`started by ${pilot.trigger === "auto" ? "the scheduler" : "you"}`,
+    nodes.push(el("h3", null, "Pilot"), el("div", {class: "meta"}, ...[`started by ${pilot.trigger === "auto" ? "the scheduler" : pilot.trigger === "assistant" ? "the assistant" : "you"}`,
       `${pilot.interventions} intervention${pilot.interventions === 1 ? "" : "s"}`,
       pilot.review_seconds != null ? `review ${mmss(pilot.review_seconds)} after the run ended (pull request ${String(pilot.pr).toLowerCase()})` : "no review time seen yet",
       pilot.crossing ? "GATE CROSSING" : null].filter(Boolean).map(m => el("span", {class: m === "GATE CROSSING" ? "bad" : ""}, m))));

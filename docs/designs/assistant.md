@@ -1,6 +1,6 @@
 # The assistant, and using Switchyard from another device
 
-Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
+Status: accepted by the owner, 2026-12-28 (SWYD-97). R1 is built (SWYD-106), not yet tried through Tailscale (U3, U4). A1a is built (SWYD-112): folder grants and what the session is started with. A1b is built (server SWYD-113, page SWYD-114): read-only assistants are opened, listed and stopped from the page; not yet tried with a real session (`../unverified.md`). A2 is built (SWYD-115): the route table holds the proposals, and a model may propose task, review, run and design actions. A3 is built (SWYD-116): a model reads the settings and proposes a settings change (a new project included) and a restart; setup mode stays closed to it (3.5). Of A4, the session key and `assistant_may` with `approve`, `runs` and `done` are built (SWYD-117); `tasks`, `merge` and the task and pull request tools are not. The rest is not built. **Changed by the owner, 2026-12-30** (section 8): the assistant manages work and edits no files, there is one per project and a general one, and it may act without a card where the owner permits it. Section 8 wins over sections 1 to 7 where they differ.
 
 ## 1. What the owner asked for
 
@@ -145,11 +145,11 @@ New read tools: a pull request's diff, checks and review text; settings; the eve
 
 ### 3.6 What this changes in the rules
 
-The rule that no agent has a path to push, merge or reach the tracker (`CLAUDE.md`, `workflow.md`) stays for stage agents. For the assistant it becomes: it proposes, and only the owner's click on the page performs. The same holds for approval (`workflow.md` 5F.1). `CLAUDE.md`, `workflow.md` and `switchyard.md` (sections 1 and 9) change in the slice that adds the tool.
+The rule that no agent has a path to push, merge or reach the tracker (`CLAUDE.md`, `workflow.md`) stays for stage agents. For the assistant it becomes: it proposes, and the owner's click on the page, or a permission the owner gave (8.3), performs. The same holds for approval (`workflow.md` 5F.1). `CLAUDE.md`, `workflow.md` and `switchyard.md` (sections 1 and 9) change in the slice that adds the tool.
 
 ### 3.7 Untrusted text
 
-Tickets, pull requests and logs are written by others. The assistant reads them and the granted folders, has no network of its own, and everything it sends outward is a card the owner reads first.
+Tickets, pull requests and logs are written by others. The assistant reads them and the granted folders, has no network of its own, and everything it sends outward is a card the owner reads first, or an action the owner permitted (8.3, with the risk that names).
 
 ## 4. Using Switchyard from another device
 
@@ -251,6 +251,17 @@ Project.assistant_may: list[AssistantAction] = []     # guarded
 | `done` | mark done | those of Mark done |
 
 Without the permission the same tool makes a card. An action goes without a card only when its target (task, run or pull request) belongs to the assistant's own project, which the server resolves from the target itself; any other target gets a card. `merge` is offered only once `auto_merge`'s checks are built. Never without a card: settings (so it cannot widen its own permission), setup, restart, design actions, marking a run reviewed (it releases the `max_unreviewed` hold, and only a person has reviewed). Never at all: credentials, folder grants, confirming or cancelling a proposal. The automation settings of `automation.md` are separate: they are what Switchyard does with no one asking.
+
+**As built** (SWYD-117). The setting accepts `approve`, `runs` and `done`; it applies at a restart, taking it away too. A proposal (3.5) names what covers it, so an action no `may` covers is always a card (`stop_session` is one: it is no run):
+
+```python
+Proposal.may: str | None          # the `assistant_may` entry
+Proposal.target: str | None       # Handler method: (project, task ref, run id or None) of what is acted on
+Proposal.unless: str | None       # Handler method: why it is a card all the same (approve only)
+Proposal.automatic: bool          # start_run, send_back_run: the pause, `max_unreviewed` and `max_auto_runs_per_day` hold it
+```
+
+A permitted action runs the proposal's pin and check and then the route's handler, as a card confirmed at once would. A run belongs to the project its row names. A task belongs to the project whose tracker it is read from, and to no one project, so it gets a card, where another project has the same tracker command with the same `tracker_project`, or shares the local tracker's file. An assistant's approval changes nothing where the task's approval already stands, so the owner's stays the owner's. It can approve a task whose approval the owner withdrew, as the page's button can. A send back's `policy_action` is the event that carries its findings.
 
 **Its own tasks.** A task the assistant creates or edits is never approved by `auto_approve`, and an edit of an approved task lapses the approval without recording it again: the store keeps the refs the assistant wrote, as it does for proposals. So `tasks` alone starts nothing.
 

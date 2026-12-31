@@ -337,6 +337,29 @@ class Scheduler:
             self.store.event("dispatch_refused", {"project": project_id, "task_ref": task_ref, "gate": gate, "message": message},
                              task=task_key or task_ref)
 
+    def started_without_click(self, now):
+        """The runs of the last 24 hours that the scheduler or an assistant started: max_auto_runs_per_day counts both."""
+        return sum(1 for e in self.store.events(kind="run_started") if e["data"].get("trigger") in ("auto", "assistant") and now - e["at"] < DAY_S)
+
+    def limit_held(self, now):
+        """(gate, message) when the review backlog or the daily cap holds a start that nobody clicked, else None."""
+        limits = self.config.limits
+        waiting, pr_runs = self.awaiting_runs(now)
+        if len(waiting) + len(pr_runs) >= limits.max_unreviewed:
+            return "backlog", f"{len(waiting) + len(pr_runs)} runs await your review (max_unreviewed {limits.max_unreviewed})"
+        started = self.started_without_click(now)
+        if started >= limits.max_auto_runs_per_day:
+            return "daily", f"{started} runs started without a click in 24 hours (max_auto_runs_per_day {limits.max_auto_runs_per_day})"
+        return None
+
+    def held(self, now):
+        """(gate, message) when an automatic start may not happen now, else None: the pause, then `limit_held`. For an assistant's
+        start or send back without a card (assistant.md 8.3), asked under `lock`, which the start is made under."""
+        state = self.read_state()
+        if state["paused"]:
+            return "paused", "unattended runs are paused" + (f": {state['reason']}" if state["reason"] else "")
+        return self.limit_held(now)
+
     def dispatch_ready(self, now):
         self.waiting = {}
         self.refused_now = set()
@@ -352,19 +375,12 @@ class Scheduler:
         if state["paused"] or not self.enabled or self.is_restarting() or self.runner.restarting:
             return
         limits = self.config.limits
-        waiting, pr_runs = self.awaiting_runs(now)
-        if len(waiting) + len(pr_runs) >= limits.max_unreviewed:
+        held = self.limit_held(now)
+        if held:
             for project_id in self.enabled:
-                self.refused(f"{project_id}/", project_id, None, "backlog",
-                             f"{len(waiting) + len(pr_runs)} runs await your review (max_unreviewed {limits.max_unreviewed})")
+                self.refused(f"{project_id}/", project_id, None, *held)
             return
-        started = [e for e in self.store.events(kind="run_started") if e["data"].get("trigger") == "auto" and now - e["at"] < DAY_S]
-        if len(started) >= limits.max_auto_runs_per_day:
-            for project_id in self.enabled:
-                self.refused(f"{project_id}/", project_id, None, "daily",
-                             f"{len(started)} runs started by the scheduler in 24 hours (max_auto_runs_per_day {limits.max_auto_runs_per_day})")
-            return
-        free = min(limits.max_parallel - self.runner.slots_used(), limits.max_auto_runs_per_day - len(started))
+        free = min(limits.max_parallel - self.runner.slots_used(), limits.max_auto_runs_per_day - self.started_without_click(now))
         if free <= 0:
             return
         candidates = self.candidates()

@@ -18,6 +18,12 @@ WHY_VOUCHED = "it is not started, has acceptance criteria and the project's trus
 LOG = logs.logger("scheduler")
 
 
+def trusted_answer(answer, vouched):
+    """Whether a task is trusted. `answer`: the tracker's `trusted`. Only where it gives none does `vouched` (the project's
+    `trust_tracker`) speak, so the setting cannot widen the trust of an adapter that judges it (GitHub Issues always answers)."""
+    return vouched if answer is None else answer is True
+
+
 def open_to_policy(approval, lapsed):
     """Whether the setting may record over `approval` (the task's row, or None): only where there is none, or over a lapsed one of its own.
     A withdrawn task stays withdrawn, and an owner's approval that lapsed stays lapsed."""
@@ -39,9 +45,7 @@ class AutoApprove:
                 or self.runner.restarting)
 
     def trusted(self, project_id, answer):
-        """`answer`: the tracker's `trusted`. Only where it gives none does the project's `trust_tracker` speak, so the setting cannot
-        widen the trust of an adapter that judges it (GitHub Issues always answers)."""
-        return project_id in self.vouched if answer is None else answer is True
+        return trusted_answer(answer, project_id in self.vouched)
 
     def refusal(self, project_id, ref, marker, trusted, has_criteria):
         """Why a task that is not started is not approved, or None. `marker`: what Switchyard writes on every task it creates; the store's

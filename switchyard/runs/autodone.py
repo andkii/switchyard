@@ -174,9 +174,11 @@ class AutoDone:
         return out
 
     def marked_by_owner(self, key):
-        """(the id of the owner's newest Mark done of the task, the pull requests their clicks were about)."""
+        """(the id of the newest Mark done of the task by the owner, or by the assistant where permitted, and the pull requests those
+        were about)."""
         newest, prs = 0, set()
-        for e in self.store.events(kind="owner_action"):
+        by_assistant = [e for e in self.store.events(kind="policy_action") if e["data"].get("by") == "assistant"]
+        for e in sorted(self.store.events(kind="owner_action") + by_assistant, key=lambda e: e["id"]):
             if e["data"].get("action") != "mark done" or e["data"].get("ref") != key[1]:
                 continue
             run = self.store.run(e["run_id"])

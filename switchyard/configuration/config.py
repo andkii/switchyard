@@ -307,10 +307,11 @@ def parse_projects(raw, agents, trackers):
             raise ConfigError(f"{where}.tracker {entry.tracker!r} is not defined in [trackers]")
         if entry.author not in agents:
             raise ConfigError(f"{where}.author {entry.author!r} is not defined in [agents]")
-        values = entry.model_dump(exclude={"extra_allow", "worktree_setup", "tests"})
+        values = entry.model_dump(exclude={"extra_allow", "worktree_setup", "tests", "assistant_may"})
         extra = entry.extra_allow
         projects.append(Project(**{**values, "repo": os.path.realpath(entry.repo)},
                                 worktree_setup=tuple(tuple(argv) for argv in entry.worktree_setup),
+                                assistant_may=tuple(entry.assistant_may),
                                 tests=test_command(entry.tests) if entry.tests else None,
                                 extra_allow={role: tuple(tools) for role, tools in extra if tools is not None} if extra else {}))
     return tuple(projects)

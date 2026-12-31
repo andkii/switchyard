@@ -89,20 +89,21 @@ class Approvals:
                     self.copy(project, task.ref)
             return task, verdict
 
-    def withdraw(self, project_id, task_ref):
+    def withdraw(self, project_id, task_ref, by="owner"):
         project = self.project(project_id)
         task = self.open_task(project, task_ref, "withdraw")
-        return self.change(project, task, "withdrawn", "owner", None, None)
+        return self.change(project, task, "withdrawn", by, None, None)
 
     def change(self, project, task, state, by, run_id, rule):
         with self.lock:
             row = self.store.approval(project.id, task.ref)
             # a second click: no new version, no new event, no reset backoff. An approval that has lapsed is made anew.
-            if row and row["state"] == state and row["by"] == by and not tracker.lapsed(row, task.digest):
+            # The assistant changes no one's standing record to its own: an owner's approval stays the owner's.
+            if row and row["state"] == state and (row["by"] == by or by == "assistant") and not tracker.lapsed(row, task.digest):
                 error = None if row["mirror"] == "ok" else self.copy(project, task.ref)      # a pending copy is tried again at once
             else:
                 self.store.put_approval(project.id, task.ref, state, by, run_id, rule, task.digest if state == "approved" else None)
-                if by == "owner":       # a policy approval is not the owner's act: its caller writes `policy_action`
+                if by == "owner":       # a policy's or the assistant's approval is not the owner's act: its caller writes `policy_action`
                     self.store.event("owner_action", {"action": "approve" if state == "approved" else "withdraw", "project": project.id,
                                                       "task_ref": task.ref, "key": task.key, "by": by}, None)
                 error = self.copy(project, task.ref)

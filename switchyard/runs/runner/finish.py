@@ -161,7 +161,8 @@ class Finishing(RunnerBase):
         self.store.done_step(run_id, "pr_comment", {"notes": notes})
 
     def send_back_comment(self, run, project, pipeline, done):
-        lines = [f"run {run['id'][:8]}, which the owner's findings started, ended {done['outcome']}. "
+        whose = "the assistant's" if self.trigger_of(run["id"]) == "assistant" else "the owner's"
+        lines = [f"run {run['id'][:8]}, which {whose} findings started, ended {done['outcome']}. "
                  "This comment replaces the record of the reviews in the description of this pull request."]
         head = None
         try:
@@ -374,7 +375,8 @@ class Finishing(RunnerBase):
                           f"{waiting}\n\n{summary.get('questions', '')}", project.public_text(waiting))
 
     def trigger_of(self, run_id):
-        """`owner` or `auto`: how the run was started, from its `run_started` event (runs before P3 have none: the owner's)."""
+        """How the run was started, from its `run_started` event: `owner`, `auto` (the scheduler), `send_back` (the owner's) or `assistant`
+        (without a card); runs before P3 have none: the owner's."""
         started = self.store.events(run_id, "run_started")
         return (started[0]["data"].get("trigger") if started else None) or "owner"
 
@@ -383,7 +385,7 @@ class Finishing(RunnerBase):
         last = self.last_verdict(pipeline, stages)
         lines = [f"Delegation record for {task.key}: {task.title}", "",
                  f"- Delegated: the task's acceptance criteria, to {', '.join(agents)} in a worktree on `{run['branch']}` (run {run['id'][:8]})"
-                 + (", started by the scheduler." if self.trigger_of(run["id"]) == "auto" else "."),
+                 + {"auto": ", started by the scheduler.", "assistant": ", started by the assistant."}.get(self.trigger_of(run["id"]), "."),
                  "- Stages: " + "; ".join(f"{s['name']} ({s['status']}, {s['turns'] or 0} turns)" for s in stages),
                  f"- Review outcome: {outcome}", *(f"- {note}" for note in capped)]
         tests = self.store.tests(run["id"])

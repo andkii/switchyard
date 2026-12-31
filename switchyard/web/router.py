@@ -6,6 +6,7 @@ passed to the handler in order. A path that no pattern matches is a 404.
 
 A route's `proposals` say what a model (a request through `switchyard mcp`) may propose there (docs/designs/assistant.md section 3.5):
 such a request makes a card instead of reaching the handler, and the owner's Confirm sends the request to the handler as the page's own.
+A project's assistant that the owner permits reaches the handler without the card (section 8.3, `routes/permitted.py`).
 """
 import re
 from collections.abc import Mapping, Sequence
@@ -22,6 +23,13 @@ class Proposal:
     check: str                  # refuse now what the page would refuse: (status, message), or (None, None)
     summary: str                # what the card shows, built by the server
     pin: str | None = None      # what must still be true at Confirm (a head sha, a digest): a dict, which the handler gets in the body
+    # Without a card (assistant.md 8.3, `routes/permitted.py`): `may` is the `assistant_may` entry that covers this action (None: always
+    # a card), `target` gives (project, task ref, run id or None) of what it acts on, `unless` says why it is a card all the same, and
+    # `automatic` is a start, which the scheduler's pause and limits hold.
+    may: str | None = None
+    target: str | None = None
+    unless: str | None = None
+    automatic: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,11 +80,12 @@ def design(tool, action, pin=None):
     return Proposal(tool, f"check_design_{action}", f"summary_design_{action}", pin)
 
 
-TASK_PROPOSALS = {"approve": Proposal("approve_task", "check_approve", "summary_approve", "pin_approve"),
-                  "withdraw": Proposal("withdraw_task", "check_withdraw", "summary_withdraw"),
-                  "done": Proposal("mark_task_done", "check_done", "summary_done")}
-RUN_PROPOSALS = {"stop": Proposal("stop_run", "check_stop_run", "summary_stop_run"),
-                 "answer": Proposal("answer_run", "check_answer_run", "summary_answer_run")}
+TASK_PROPOSALS = {"approve": Proposal("approve_task", "check_approve", "summary_approve", "pin_approve",
+                                      may="approve", target="target_task", unless="unless_approve"),
+                  "withdraw": Proposal("withdraw_task", "check_withdraw", "summary_withdraw", may="approve", target="target_task"),
+                  "done": Proposal("mark_task_done", "check_done", "summary_done", may="done", target="target_task")}
+RUN_PROPOSALS = {"stop": Proposal("stop_run", "check_stop_run", "summary_stop_run", may="runs", target="target_run"),
+                 "answer": Proposal("answer_run", "check_answer_run", "summary_answer_run", may="runs", target="target_run")}
 DESIGN_PROPOSALS = {"request_changes": design("request_design_changes", "request_changes", "pin_design_request_changes"),
                     "approve": design("approve_design", "approve", "pin_design_approve"),
                     "stop": design("stop_design", "stop"),
@@ -126,10 +135,11 @@ ROUTES = [
     route("POST", "/api/layout/reset", "reset_layout", only=LAYOUT),
     route("POST", "/api/scheduler", "scheduler_post", only=SCHEDULER),
     route("POST", "/api/tasks/{}/{}/(approve|withdraw|done)", "task_decision", only=OWNER, proposals=TASK_PROPOSALS),
-    route("POST", "/api/runs", "run_start", only=ACTION, proposals=Proposal("start_run", "check_start", "start_summary")),
+    route("POST", "/api/runs", "run_start", only=ACTION,
+          proposals=Proposal("start_run", "check_start", "start_summary", may="runs", target="target_start", automatic=True)),
     route("POST", "/api/runs/{}/(stop|answer)", "run_post", only=ACTION, proposals=RUN_PROPOSALS),
     route("POST", "/api/runs/{}/send_back", "run_send_back", only=ACTION,
-          proposals=Proposal("send_back_run", "check_send_back", "summary_send_back")),
+          proposals=Proposal("send_back_run", "check_send_back", "summary_send_back", may="runs", target="target_run", automatic=True)),
     route("POST", "/api/runs/{}/reviewed", "run_reviewed", only=OWNER,
           proposals=Proposal("mark_run_reviewed", "check_reviewed", "summary_reviewed")),
     route("POST", "/api/runs/{}/try_now", "run_try_now", only=TRY_NOW),

@@ -73,15 +73,19 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
 
     # --- propose and confirm --------------------------------------------------------------------------------------
 
-    def propose(self, proposal, path, args):
-        """A model's POST: checked as the page's would be, then it waits for the owner. Nothing changes here."""
+    def proposed_body(self):
+        """The body of a model's POST as (dict, None), or (None, (status, message))."""
         body = {}
         if self.headers.get("Content-Length") not in (None, "0"):
             body, error = self.read_json_body()
             if error:
-                return self.send_json(error[0], {"error": error[1]})
+                return None, error
         if not isinstance(body, dict):
-            return self.send_json(400, {"error": "body must be a JSON object"})
+            return None, (400, "body must be a JSON object")
+        return body, None
+
+    def propose(self, proposal, path, args, body):
+        """A model's POST: checked as the page's would be, then it waits for the owner. Nothing changes here."""
         self.card_reads = {}
         try:
             pin = getattr(self, proposal.pin)(*args, body) if proposal.pin else {}
@@ -248,6 +252,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
         merged, error = runner.done_checks(found["project"], found["run"], ref, "mark done")
         if error is not None:
             return error["code"], error["error"]
+        self.card_reads["run_id"] = found["run"]["id"]
         self.card_reads["merged"] = merged[0].get("number")
         self.card_reads["state_done"] = runner.projects[project_id].state_done
         return None, None

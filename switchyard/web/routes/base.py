@@ -13,6 +13,7 @@ LOG = logs.logger("web")
 
 if TYPE_CHECKING:
     from .. import Server
+    from ...agents.assistant import Assistant
     from ...runs.runner import Runner
 
 
@@ -25,6 +26,8 @@ class RouteBase(BaseHTTPRequestHandler):
     answered: "list | None"               # set while a confirmed card's handler runs: where its answer goes (`Handler.perform`)
     replayed: dict | None
     after_answer: "Callable[[], None] | None"        # and what that handler leaves to do once the answer is sent
+    caller: "Assistant | None"           # the assistant whose session key the request carries
+    actor: str                           # "owner", or "assistant" while its permitted action runs
 
     @property
     def runner(self) -> "Runner":

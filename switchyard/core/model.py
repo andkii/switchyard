@@ -7,6 +7,7 @@ from typing import Literal
 
 AgentName = Literal["claude", "codex"]
 AGENT_NAMES = ("claude", "codex")
+AssistantAction = Literal["approve", "runs", "done"]    # what `assistant_may` can permit (assistant.md 8.3); `tasks` and `merge` are not built
 UsageWindowName = Literal["five_hour", "seven_day"]
 UsageSource = Literal["claude_rate_limit_event", "claude_statusline", "codex_app_server"]
 Checks = Literal["passing", "failing", "pending", "none"]
@@ -19,6 +20,11 @@ CATEGORIES = ("backlog", "unstarted", "started", "completed", "cancelled")    # 
 OPEN_CATEGORIES = ("backlog", "unstarted", "started")
 CLOSED_CATEGORIES = ("completed", "cancelled")
 FINDINGS_FIX = "findings_fix"       # the stage a sent-back run adds (docs/designs/send-back.md B2); no configured stage may have this name
+
+
+def assistant_reason(may: str) -> str:
+    """Why an act had no card, as its `policy_action` event says it."""
+    return f"the project's assistant_may setting permits {may}"
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,7 @@ class Project:
     extra_allow: dict = field(default_factory=dict)   # {Role: tuple of tool patterns}, added to the role's allow list
     tests: TestCommand | None = None        # none: no test step, and the stages are told so
     public_comments: Literal["limited", "full"] = "limited"   # what run and design comments say on a tracker anyone can read
+    assistant_may: tuple[AssistantAction, ...] = ()     # what this project's assistant does without a card (assistant.md 8.3)
 
     def public_text(self, limited: str) -> str | None:
         """The `public_body` of a ticket comment that says `limited` where anyone can read it; None: the whole comment goes."""
