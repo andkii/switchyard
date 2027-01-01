@@ -871,10 +871,12 @@ class Server(ThreadingHTTPServer):
         if self.scheduler is not None:
             self.scheduler.reconfigure(config)
         self.task_views.clear()
-        if self.terminals is not None:
+        if self.terminals is not None and "claude" not in config.agents:
+            self.terminals.close_all(1001, "the Claude agent was removed from the settings")
+            self.terminals = None
+        elif self.terminals is not None:
             self.terminals.max_open = config.term_max_open
-            if "claude" in config.agents:
-                self.terminals.command = config.agents["claude"].command
+            self.terminals.command = config.agents["claude"].command
         elif "claude" in config.agents:
             self.terminals = term.Terminals(config.term_max_open, config.agents["claude"].command, self.token)
 

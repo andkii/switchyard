@@ -693,6 +693,24 @@ class AppliedAtTheSave(Fixture):
         for projects in (self.runner.projects, self.runner.approvals.projects, self.runner.proposals.projects):
             self.assertEqual((projects["ex"].worktree_setup, projects["ex"].auto_dispatch), ((("make",),), False))
 
+    def test_every_other_project_setting(self):
+        self.serve()
+        changes = {"default_branch": "trunk", "branch": "task/{key}-{run8}", "worktree_dir": ".trees", "default_kind": "deliver",
+                   "state_in_progress": "Doing", "state_in_review": "Reviewing", "state_done": "Shipped", "assistant_may": ["done"],
+                   "extra_allow": {"write": ["Bash(make test:*)"]}, "tests": {"command": ["make"], "sandbox": "none"}}
+        self.apply({"projects": [dict(changes, id="ex")]})
+        project = self.runner.projects["ex"]
+        for name in ("default_branch", "branch", "worktree_dir", "default_kind", "state_in_progress", "state_in_review", "state_done"):
+            self.assertEqual(getattr(project, name), changes[name], name)
+        self.assertEqual((tuple(project.assistant_may), tuple(project.extra_allow["write"]), tuple(project.tests.command)),
+                         (("done",), ("Bash(make test:*)",), ("make",)))
+
+    def test_a_save_reaches_the_scheduler(self):
+        self.serve()
+        self.server.scheduler = mock.Mock()
+        self.apply({"limits": {"max_parallel": 7}})
+        self.assertEqual(self.server.scheduler.reconfigure.call_args[0][0].limits.max_parallel, 7)
+
     def test_pipelines_work_rubrics_and_workflows(self):
         self.serve()
         stage = {"name": "write", "role": "write", "agent": "author", "prompt": "Do {task}", "caps": {"turns": 10, "seconds": 100}}
@@ -888,6 +906,15 @@ class SaveBesideTheRuns(Fixture):
         self.raw["projects"][0]["id"] = "renamed"
         with open(self.path, "w") as f:
             f.write(toml(self.raw))
+
+    def test_turning_asks_off_on_the_stage_a_run_waits_at_is_not_applied(self):
+        self.behavior(self.ASKS)
+        self.serve()
+        run_id = self.runner.dispatch("ex", "1")["run_id"]
+        self.runner.join(run_id, 30)
+        out = self.confirmed({"pipelines": {"deliver": {"stages": [{"name": "author", "asks": False}]}}})
+        self.assertTrue(out["restart_pending"], out)
+        self.assertIn("no longer asks", self.call("GET", "/api/settings")[1]["restart_why"])
 
     def confirmed(self, overlay):
         status, out = self.save(overlay)

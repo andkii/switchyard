@@ -197,6 +197,7 @@ class Collector:
             source = self.sources.get(name)
             saves = self.saves
         if source is None:                    # a saved config has no such source any more
+            LOG.info(f"{name} is not read: the saved settings have no such source")
             return
         try:
             value, error = source(), None
@@ -206,6 +207,7 @@ class Collector:
             log(f"{name}: {error}")
         with self.cond:
             if name not in self.sources:      # removed while it was read: nothing of it is kept
+                LOG.info(f"a read of {name}, removed by a save meanwhile, is not kept")
                 return
             if saves != self.saves:           # it may be of the old tracker project or repository; `reconfigure` woke the thread to read again
                 LOG.info(f"a read of {name} that began before a save is not kept")
@@ -236,6 +238,7 @@ class Collector:
             with self.cond:
                 if name not in self.sources:          # a saved config has no such source any more
                     del self.loops[name]
+                    LOG.info(f"{name} is no longer read: the saved settings have no such source")
                     return
             wake.clear()                    # a save from here on wakes the sleep below: this read may be of the old config
             started = time.monotonic()

@@ -53,7 +53,9 @@ class PermittedRoutes(CardRoutes):
         the owner's click writes `owner_action`, as a `policy_action`."""
         self.actor = "assistant"
         try:
-            if not proposal.automatic:
+            if proposal.tool == "answer_run" and self.server.restart_waiting:          # it starts an agent, which would put the restart off
+                code, value = 409, {"error": "a restart waits for the active runs to end, so an answer waits for your click"}
+            elif not proposal.automatic:
                 code, value = self.perform(route, words, body)
             else:
                 scheduler = self.server.scheduler

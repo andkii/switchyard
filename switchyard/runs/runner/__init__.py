@@ -155,9 +155,12 @@ class Runner(Gates, Finishing, RunViews, OwnerActions, Recovery, Testing):
             if why:
                 return why
             try:
-                self.spec_of(self.context(run, saved)[2], self.store.stages(run["id"])[-1])
+                asks = self.spec_of(self.context(run, saved)[2], self.store.stages(run["id"])[-1]).asks
             except (LookupError, TypeError, ValueError, StopIteration):
-                return f"run {run['id'][:8]} waits for an answer, but the stage that asked is not in the saved config: answer or stop it first"
+                asks = False
+            if not asks:            # `answer` would refuse it
+                return (f"run {run['id'][:8]} waits for an answer, but the stage that asked is not in the saved config, or no longer asks: "
+                        "answer or stop it first")
         return None
 
     def stranded_claim(self, run):

@@ -378,40 +378,64 @@ function configNodes(data) {
   async function whenIdle(when) {
     if (when === "idle" && !confirm("Restart once no run is active? Until then nothing starts without your click. Pending confirmations and open terminals are dropped by the restart.")) return;
     try {
-      await api("/api/restart", "POST", {when});
+      const r = await api("/api/restart", "POST", {when});
+      if (r.started && r.waiting === undefined) return await reconnect(r.started);        // no run was active after all: it restarts now
       await reloadDrawer();
     } catch (err) { say(err.message, true); }
+  }
+
+  async function reconnect(started) {
+    restarting = true;
+    say("Restarting. This page reconnects when the server is back.");
+    for (let i = 0; i < 60; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      try { if ((await api("/api/state")).started !== started) { location.reload(); return; } } catch { /* not back yet */ }
+    }
+    say("The server did not come back within a minute: check its log.", true);
   }
 
   async function restart() {
     if (!confirm("Restart the server now? Pending confirmations and open terminals are dropped. The page reconnects by itself.")) return;
     try {
-      const {started} = await api("/api/restart", "POST");
-      restarting = true;
-      say("Restarting. This page reconnects when the server is back.");
-      for (let i = 0; i < 60; i++) {
-        await new Promise(r => setTimeout(r, 1000));
-        try { if ((await api("/api/state")).started !== started) { location.reload(); return; } } catch { /* not back yet */ }
-      }
-      say("The server did not come back within a minute: check its log.", true);
+      await reconnect((await api("/api/restart", "POST")).started);
     } catch (err) { say(err.message, true); }
   }
 
-  restartBtn = el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: restart}, "Restart now");
-  actions.append(unsaved, status, el("button", {type: "button", onclick: () => save()}, "Save"),
-                 el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: async () => {
-                   let r = await save(); if (r) await restart();
-                 }}, "Save and restart"), restartBtn);
-  const why = text => el("div", {class: "note bad"}, text);          // beside the buttons, each on its own line of the bar
-  if (data.restart_why) actions.append(why("Saved, not applied yet: " + data.restart_why));
-  if (data.restart_note) actions.append(why("The restart that waited was not made: " + data.restart_note));
-  if (data.restart_waiting) {
-    actions.append(why("A restart is waiting for the active runs to end; nothing starts without your click meanwhile."),
-                   el("button", {type: "button", onclick: () => whenIdle("cancel")}, "Cancel the waiting restart"));
-  } else if (data.restart_blocker) {
-    actions.append(why("Restart is not possible now: " + data.restart_blocker));
-    if (data.restart_can_wait) actions.append(el("button", {type: "button", onclick: () => whenIdle("idle")}, "Restart when no run is active"));
+  restartBtn = el("button", {type: "button", onclick: restart}, "Restart now");
+  const saveRestart = el("button", {type: "button", onclick: async () => {
+    let r = await save(); if (r) await restart();
+  }}, "Save and restart");
+  const restartBox = el("div", {class: "restart-state"});          // beside the buttons, each on its own line of the bar
+  const why = text => el("div", {class: "note bad"}, text);
+  const RESTART_KEYS = ["restart_possible", "restart_blocker", "restart_why", "restart_note", "restart_waiting", "restart_can_wait"];
+  const restartSig = d => JSON.stringify(RESTART_KEYS.map(k => d[k]));
+  function drawRestart(state) {
+    for (const button of [restartBtn, saveRestart]) {
+      button.disabled = !state.restart_possible;
+      button.title = state.restart_blocker || "";
+    }
+    restartBox.replaceChildren();
+    if (state.restart_why) restartBox.append(why("Saved, not applied yet: " + state.restart_why));
+    if (state.restart_note) restartBox.append(why("The restart that waited was not made: " + state.restart_note));
+    if (state.restart_waiting) {
+      restartBox.append(why("A restart is waiting for the active runs to end; nothing starts without your click meanwhile."),
+                        el("button", {type: "button", onclick: () => whenIdle("cancel")}, "Cancel the waiting restart"));
+    } else if (state.restart_blocker) {
+      restartBox.append(why("Restart is not possible now: " + state.restart_blocker));
+      if (state.restart_can_wait) restartBox.append(el("button", {type: "button", onclick: () => whenIdle("idle")}, "Restart when no run is active"));
+    }
   }
+  drawRestart(data);
+  // Runs end and held settings apply while the panel is open: only this part is drawn again, so unsaved edits stay.
+  let drawn = restartSig(data);
+  const watch = setInterval(async () => {
+    if (!restartBox.isConnected || restarting) return clearInterval(watch);
+    try {
+      const fresh = await api("/api/settings");
+      if (restartSig(fresh) !== drawn) { drawn = restartSig(fresh); drawRestart(fresh); }
+    } catch { /* the next look */ }
+  }, 5000);
+  actions.append(unsaved, status, el("button", {type: "button", onclick: () => save()}, "Save"), saveRestart, restartBtn, restartBox);
   actions.append(review);                  // the review of guarded changes is in the bar, so it is seen wherever the list is scrolled to
   return [actions,                       // the bar stays in view while the list scrolls (app.css .settings-bar)
           el("h3", null, "Configuration"),
