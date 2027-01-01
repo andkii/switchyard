@@ -34,7 +34,6 @@ The tests use a fake `claude`; no real session was started.
 |---|---|
 | That `claude stop` succeeds for a listed session with no process; where it fails, the start goes on and a session that was alive after all is left for the owner to stop (the log names it) | Press the button of an assistant listed as not running; read the log |
 | The text of the refusal for an added folder that Claude Code does not trust | Grant an untrusted folder and start |
-| Whether a `--restricted` session loads the repository's `CLAUDE.md` (`docs/designs/assistant.md` U6) | Ask a project's assistant about a rule that only its `CLAUDE.md` holds |
 | Whether `--append-system-prompt` survives `claude respawn` and a supervisor restart (U2) | Respawn an assistant and ask what it is |
 | Whether a session starts in setup mode, after the setup's agent step (U5); its Switchyard tools cannot work there (`assistant.md` 3.5) | Start the general assistant during a setup |
 | That a session calls `change_settings` with changes of the shape the tool describes (SWYD-116) | Ask an assistant to add a project and read the card |
