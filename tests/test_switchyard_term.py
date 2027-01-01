@@ -567,6 +567,14 @@ class Terminal(unittest.TestCase):
         self.assertEqual(refused.status, 404)
         refused.close()
 
+    def test_a_client_that_leaves_during_the_upgrade_keeps_no_slot(self):
+        def gone(handler):
+            raise BrokenPipeError("client left")
+        with mock.patch.object(web.Handler, "end_headers", gone), mock.patch.object(self.server, "handle_error", lambda *a: None):
+            with self.assertRaises((EOFError, OSError, IndexError, ValueError)):
+                self.connect().frame()
+        self.assertEqual(self.server.terminals.waiting, 0)
+
     def test_max_open_counts_connections_waiting_for_the_token(self):
         self.server.shutdown()
         self.server.server_close()

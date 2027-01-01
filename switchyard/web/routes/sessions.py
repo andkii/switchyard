@@ -70,11 +70,15 @@ class SessionRoutes(RouteBase):
             self.log_message("terminal %s refused: %d terminals open", session_id, terminals.max_open)
             return self.send_json(429, {"error": f"{terminals.max_open} terminals are open already"})
         self.protocol_version = "HTTP/1.1"           # RFC 6455 4.2.2; Firefox refuses an upgrade answered with HTTP/1.0
-        self.send_response(101)
-        self.send_header("Upgrade", "websocket")
-        self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", term.accept_key(key))
-        self.end_headers()
+        try:
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", term.accept_key(key))
+            self.end_headers()
+        except OSError:                              # the client left during the upgrade: `serve` will not run
+            terminals.unreserve()
+            raise                                    # the server's handle_error logs it
         self.close_connection = True
         terminals.serve(session_id, self.connection, self.rfile, self.log_message)
 

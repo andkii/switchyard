@@ -272,6 +272,11 @@ class Terminals:
             self.waiting += 1
             return True
 
+    def unreserve(self):
+        """Give back a `reserve` whose connection never reached `serve`."""
+        with self.lock:
+            self.waiting -= 1
+
     def serve(self, session_id, sock, rfile, log):
         """Run one terminal on an upgraded connection until either side ends it."""
         viewer = Viewer(session_id, sock, log)
