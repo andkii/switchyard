@@ -69,6 +69,7 @@ class SessionRoutes(RouteBase):
         if not terminals.reserve(session_id):
             self.log_message("terminal %s refused: %d terminals open", session_id, terminals.max_open)
             return self.send_json(429, {"error": f"{terminals.max_open} terminals are open already"})
+        self.protocol_version = "HTTP/1.1"           # RFC 6455 4.2.2; Firefox refuses an upgrade answered with HTTP/1.0
         self.send_response(101)
         self.send_header("Upgrade", "websocket")
         self.send_header("Connection", "Upgrade")

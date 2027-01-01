@@ -80,7 +80,8 @@ class Client:
             self.buf += chunk
         head, _, self.buf = self.buf.partition(b"\r\n\r\n")
         lines = head.decode().split("\r\n")
-        self.status = int(lines[0].split()[1])
+        self.version, status = lines[0].split()[:2]
+        self.status = int(status)
         self.headers = {k.lower(): v for k, v in (line.split(": ", 1) for line in lines[1:])}
 
     def recv_exact(self, n):
@@ -196,6 +197,7 @@ class Terminal(unittest.TestCase):
     def test_handshake(self):
         c = self.connect()
         self.assertEqual(c.status, 101)
+        self.assertEqual(c.version, "HTTP/1.1")          # Firefox refuses HTTP/1.0 (RFC 6455 4.2.2)
         self.assertEqual(c.headers["sec-websocket-accept"], RFC_ACCEPT)
         self.assertEqual(c.headers["upgrade"].lower(), "websocket")
         c.close()

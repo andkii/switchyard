@@ -1,0 +1,1 @@
+- The terminal on the page opens in Firefox: the server answers the WebSocket upgrade with `HTTP/1.1`, not `HTTP/1.0`.
