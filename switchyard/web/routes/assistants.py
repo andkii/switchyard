@@ -73,15 +73,15 @@ class AssistantRoutes(RouteBase):
                 over.append(why)
             return why
 
-        self.server.trust.drop(wanted)
         try:
             started, launch = assistant.start(command, config.server.state_dir, config_path,
                                               config.assistant_model, project=project.id if project else None,
-                                              repo=project.repo if project else None, refusal=usage)
+                                              repo=project.repo if project else None, refusal=usage, offers=self.server.trust)
         except assistant.Refused as err:
             return refused(400, str(err))
         except assistant.TrustError as err:
-            offer = self.server.trust.offer(wanted, err.folders)
+            offer = err.offer
+            assert offer is not None           # `start` was given the offers
             self.log_message("assistant not started: %s", err)
             return self.send_json(502, {"error": str(err), "trust": {"id": offer.id, "folder": offer.folder}})
         except assistant.StartError as err:
@@ -90,13 +90,23 @@ class AssistantRoutes(RouteBase):
             return self.assistant_failure("start", err, 502)
         except FAILURES as err:
             return self.assistant_failure("start", err)
-        self.server.trust.drop(wanted, started=True)
         if launch is None:
             self.log_message("assistant %s runs already in session %s", started.name, started.id)
             return self.send_json(200, dict(started.shown(), already=True, left_out=[]))
         self.log_message("assistant %s started in session %s", started.name, started.id)
         return self.send_json(200, dict(started.shown(), already=False,
                                         left_out=[{"path": path, "why": why} for path, why in launch.left_out]))
+
+    def show_trust_offer(self, offer_id):
+        """GET /api/assistants/trust/<id>: whether a trust terminal can still be opened. The page asks before it opens one, as a
+        browser's WebSocket cannot read why the terminal refused it."""
+        offer = self.server.trust.get(offer_id)
+        why = ("this offer has ended, as another start replaced it or the server restarted: start the assistant again"
+               if offer is None else assistant.folder_gone(offer.folder))
+        if why:
+            self.log_message("trust terminal %s not offered: %s", self.plain(offer_id, self.MAX_FIELD), why)
+            return self.send_json(404, {"error": why})
+        return self.send_json(200, {"id": offer_id})
 
     def stop_assistant(self, session_id):
         """POST /api/assistants/<id>/stop: `claude stop <id>` for a session Switchyard started as an assistant, and no other."""

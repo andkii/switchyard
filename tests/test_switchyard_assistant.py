@@ -751,6 +751,66 @@ class Routes(Fixture):
         self.assertEqual(self.calls_of_plain(), [])
         self.logged("not recorded, so nothing is started: database is locked")
 
+    def test_a_trust_terminal_that_cannot_be_recorded_leaves_the_one_already_open(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered()
+        first, pid = self.answering(offer)
+        with mock.patch.object(self.runner.store, "event", side_effect=sqlite3.OperationalError("database is locked")):
+            second = self.terminal(offer)
+            second.text(self.server.token)
+            self.assertEqual(second.close_code(), term.CLOSE_FAILED)
+        first.binary(b"still\n")
+        first.output_until(b"got:still")
+        os.kill(pid, 0)                                   # raises if that `claude` is gone
+
+    def test_a_trust_terminal_opened_again_takes_over_with_a_claude_of_its_own(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered()
+        first, old = self.answering(offer)
+        second, new = self.answering(offer)
+        self.assertEqual(first.close_code(), term.CLOSE_TAKEN_OVER)
+        self.gone(old)
+        self.assertNotEqual(new, old)
+        second.binary(b"mine\n")
+        second.output_until(b"got:mine")
+
+    def test_a_refused_start_cannot_offer_after_a_later_start_that_worked(self):
+        self.serve()
+        self.refuse()
+        make = self.server.trust.offer
+        later, answers = [], []
+
+        def meanwhile(project, folders):          # another tab's start, as the refused one is about to offer
+            os.remove(os.path.join(self.fake, "refuse"))
+            later.append(threading.Thread(target=lambda: answers.append(self.start()), daemon=True))
+            later[0].start()
+            later[0].join(3)                      # it waits for the refused start's lock
+            return make(project, folders)
+
+        with mock.patch.object(self.server.trust, "offer", side_effect=meanwhile):
+            refused = self.offered()
+        later[0].join(30)
+        self.assertEqual([status for status, _ in answers], [200])
+        self.assertEqual(self.terminal(refused).status, 404)
+
+    def test_the_page_is_told_why_an_offer_no_longer_opens(self):
+        self.serve()
+        self.refuse()
+        older, offer = self.offered(None), self.offered(None)
+        path = "/api/assistants/trust/"
+        self.assertEqual(self.call("GET", path + offer["id"]), (200, {"id": offer["id"]}))
+        status, out = self.call("GET", path + older["id"])          # replaced, as every offer is by a server restart
+        self.assertEqual(status, 404)
+        self.assertIn("this offer has ended", out["error"])
+        self.assertEqual(self.call("GET", path + offer["id"], headers={"X-Switchyard-Origin": "mcp"})[0], 403)
+        os.rmdir(offer["folder"])
+        status, out = self.call("GET", path + offer["id"])
+        self.assertEqual(status, 404)
+        self.assertIn("is gone or leads elsewhere", out["error"])
+        self.logged("not offered")
+
     def test_the_folder_is_never_the_requests_and_the_next_start_ends_the_offer(self):
         self.serve()
         self.refuse()

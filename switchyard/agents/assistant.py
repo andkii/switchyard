@@ -52,6 +52,7 @@ class TrustError(StartError):
     def __init__(self, message, folders):
         super().__init__(message)
         self.folders = tuple(folders)
+        self.offer: "TrustOffer | None" = None      # set by a `start` that was given the page's offers
 
 
 class AssistantFileError(RuntimeError):
@@ -98,6 +99,26 @@ class TrustOffers:
             self.offers.pop(project, None)
             if started:
                 self.last.pop(project, None)
+
+    @contextlib.contextmanager
+    def around(self, project):
+        """One start: it ends the offer before it, and makes one when it is refused for trust. `start` holds its lock around this,
+        so a refused start cannot offer after a later start that worked."""
+        self.drop(project)
+        try:
+            yield
+        except TrustError as err:
+            err.offer = self.offer(project, err.folders)
+            raise
+        else:
+            self.drop(project, started=True)
+
+
+def folder_gone(folder):
+    """Why no terminal opens in an offer's folder any more, or None."""
+    if os.path.realpath(folder) != folder or not os.path.isdir(folder):
+        return f"{folder} is gone or leads elsewhere: start the assistant again"
+    return None
 
 
 @dataclass(frozen=True)
@@ -296,11 +317,12 @@ def attachable(claude_command, state_dir, session):
     return listed is not None and listed.status is not None
 
 
-def start(claude_command, state_dir, config_path, model, project=None, repo=None, refusal=lambda: None):
+def start(claude_command, state_dir, config_path, model, project=None, repo=None, refusal=lambda: None, offers=None):
     """(the Assistant, the Launch, or None when it was running already). `refusal()` says why no new session may start now, or
-    None; it is asked only when one would. Raises Refused, StartError, ClaudeError, or what the files raise."""
-    cwd = working_directory(state_dir, config_path, repo)
-    with locked(state_dir):
+    None; it is asked only when one would. `offers`: the page's TrustOffers, changed under the start's lock; a TrustError then
+    carries the offer. Raises Refused, StartError, ClaudeError, or what the files raise."""
+    with locked(state_dir), (offers or TrustOffers()).around(project):
+        cwd = working_directory(state_dir, config_path, repo)
         recorded = read(state_dir)
         old = next((a for a in recorded if a.project == project), None)
         sessions = claude.hand_sessions(claude_command)

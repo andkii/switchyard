@@ -1358,11 +1358,12 @@ class AssistantsOnThePage(unittest.TestCase):
             await press(box(), "ex assistant");
             const again = () => !!button(box(), "Start ex assistant again");
             const offered = [!!button(box(), "Open claude in /r"), again(), windows().length, posts().length];
-            press(box(), "Open claude in /r");
+            answers["GET /api/assistants/trust/trust-1"] = [200, {id: "trust-1"}];
+            await press(box(), "Open claude in /r");
             const opened = [windows().length, all(windows()[0], "iframe")[0].attrs.src, again(), !!button(windows()[0], "Stop session")];
             press(windows()[0], "Close");
             const closed = [windows().length, again()];
-            press(box(), "Open claude in /r");
+            await press(box(), "Open claude in /r");
             const reopened = [windows().length, again()];
             press(windows()[0], "Close");
             answers["POST /api/assistants"] = [200, {...own, already: false, left_out: []}];
@@ -1380,18 +1381,61 @@ class AssistantsOnThePage(unittest.TestCase):
             await settle();
             answers["POST /api/assistants"] = [502, {error: "not trusted", trust: {id: "trust-1", folder: "/r"}}];
             await press(box(), "General assistant");
-            press(box(), "Open claude in /r");
+            answers["GET /api/assistants/trust/trust-1"] = [200, {id: "trust-1"}];
+            await press(box(), "Open claude in /r");
             const frame = () => all(windows()[0], "iframe")[0];
             const again = () => !!button(box(), "Start General assistant again");
             const first = frame();
-            press(box(), "Open claude in /r");                  // still at its prompt: the same terminal comes back
+            await press(box(), "Open claude in /r");            // still at its prompt: the same terminal comes back
             const kept = frame() === first;
             first.on["terminal-closed"]();
             const exited = [windows().length, again()];
-            press(box(), "Open claude in /r");                  // `claude` is gone: a new terminal takes the window's place
+            await press(box(), "Open claude in /r");            // `claude` is gone: a new terminal takes the window's place
             console.log(JSON.stringify([kept, exited, windows().length, frame() !== first, again()]));
         """)
         self.assertEqual(out, [True, [1, True], 1, True, False])
+
+    def test_a_trust_terminal_taken_over_by_another_window_offers_no_new_start(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            renderAssistants(state.snapshot);
+            await settle();
+            answers["POST /api/assistants"] = [502, {error: "not trusted", trust: {id: "trust-1", folder: "/r"}}];
+            await press(box(), "ex assistant");
+            answers["GET /api/assistants/trust/trust-1"] = [200, {id: "trust-1"}];
+            await press(box(), "Open claude in /r");
+            const frame = () => all(windows()[0], "iframe")[0];
+            const again = () => !!button(box(), "Start ex assistant again");
+            const first = frame();
+            first.on["terminal-taken"]();
+            const taken = again();
+            press(windows()[0], "Close");                       // it still runs in the other window
+            const closed = [windows().length, again()];
+            await press(box(), "Open claude in /r");
+            frame().on["terminal-taken"]();
+            const second = frame();
+            await press(box(), "Open claude in /r");            // taken over: a new terminal takes the window's place
+            console.log(JSON.stringify([taken, closed, windows().length, frame() !== second, again()]));
+        """)
+        self.assertEqual(out, [False, [0, False], 1, True, False])
+
+    def test_an_offer_the_server_has_ended_opens_no_window_and_says_why(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            renderAssistants(state.snapshot);
+            await settle();
+            answers["POST /api/assistants"] = [502, {error: "not trusted", trust: {id: "trust-1", folder: "/r"}}];
+            await press(box(), "ex assistant");
+            const shown = () => [windows().length, !!button(box(), "Open claude in /r"), !!button(box(), "Start ex assistant again")];
+            answers["GET /api/assistants/trust/trust-1"] = [502, {error: "no answer"}];
+            await press(box(), "Open claude in /r");            // not known to have ended: it may be tried again
+            const unknown = [shown(), all(box(), "div").find(d => d.className === "notice bad").textContent.includes("no answer")];
+            answers["GET /api/assistants/trust/trust-1"] = [404, {error: "this offer has ended"}];
+            await press(box(), "Open claude in /r");
+            const ended = [shown(), all(box(), "div").find(d => d.className === "notice bad").textContent.includes("this offer has ended")];
+            console.log(JSON.stringify([unknown, ended]));
+        """)
+        self.assertEqual(out, [[[0, True, False], True], [[0, False, True], True]])
 
     def test_a_start_in_progress_cannot_be_triggered_twice(self):
         out = self.run_page("""

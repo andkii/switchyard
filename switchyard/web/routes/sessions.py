@@ -3,7 +3,6 @@
 A mixin of `Handler` (`web/__init__.py`): its methods use the same `self` (request, server, send_json).
 """
 
-import os
 import re
 
 from ...agents import assistant, term
@@ -59,9 +58,10 @@ class SessionRoutes(RouteBase):
             if self.from_mcp():
                 self.log_message("terminal %s refused: a trust terminal is for the page only", session_id)
                 return self.send_json(403, {"error": "a trust terminal is for the page only"})
-            if os.path.realpath(offer.folder) != offer.folder or not os.path.isdir(offer.folder):
-                self.log_message("terminal %s refused: %s is gone or leads elsewhere", session_id, offer.folder)
-                return self.send_json(404, {"error": f"{offer.folder} is gone or leads elsewhere: start the assistant again"})
+            why = assistant.folder_gone(offer.folder)
+            if why:
+                self.log_message("terminal %s refused: %s", session_id, why)
+                return self.send_json(404, {"error": why})
         if self.server.restarting:
             return self.send_json(409, {"error": "the server is restarting to apply settings"})
         key = self.headers.get("Sec-WebSocket-Key", "")

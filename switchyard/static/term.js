@@ -34,7 +34,8 @@ function start() {
   ws.onmessage = e => { if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data)); };
   ws.onclose = e => {
     status(CLOSE_TEXT[e.code] || `The terminal closed (${e.code}${e.reason ? ": " + e.reason : ""}).`);
-    window.frameElement?.dispatchEvent(new Event("terminal-closed"));      // the dashboard's window of this terminal hears it
+    // the dashboard's window of this terminal hears it; taken over (4409), the terminal goes on in the other window
+    window.frameElement?.dispatchEvent(new Event(e.code === 4409 ? "terminal-taken" : "terminal-closed"));
   };
   term.onData(d => { if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(d)); });
   // onBinary strings carry one byte per character (xterm.d.ts).

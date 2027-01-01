@@ -286,7 +286,8 @@ class Terminals:
 
     def serve(self, session_id, sock, rfile, log, folder=None, opening=None):
         """Run one terminal on an upgraded connection until either side ends it. `folder`: run plain `claude` there instead of
-        attaching. `opening()` is called once the token is accepted, before the process starts; if it raises, none starts."""
+        attaching. `opening()` is called once the token is accepted, before the process starts and before a viewer already open is
+        closed; if it raises, none starts and that one stays."""
         viewer = Viewer(session_id, sock, log, folder)
         waiting = True
         try:
@@ -303,6 +304,12 @@ class Terminals:
             if opcode != OP_TEXT or not hmac.compare_digest(payload, self.token.encode()):
                 log("terminal %s: no token in the first message; closed", session_id)
                 return viewer.close(CLOSE_TOKEN, "token required")
+            if opening:
+                try:
+                    opening()
+                except sqlite3.Error as err:          # the record could not be written
+                    log("terminal %s: not recorded, so nothing is started: %s", session_id, err)
+                    return viewer.close(CLOSE_FAILED, "it could not be recorded, so nothing was started")
             with self.lock:
                 previous = self.open.get(session_id)
                 self.open[session_id] = viewer
@@ -312,12 +319,6 @@ class Terminals:
                 log("terminal %s: opened again; the previous viewer is closed", session_id)
                 previous.close(CLOSE_TAKEN_OVER, "opened elsewhere")
                 previous.done.wait(TAKEOVER_WAIT_S)
-            if opening:
-                try:
-                    opening()
-                except sqlite3.Error as err:          # the record could not be written
-                    log("terminal %s: not recorded, so nothing is started: %s", session_id, err)
-                    return viewer.close(CLOSE_FAILED, "it could not be recorded, so nothing was started")
             viewer.start(self.command)
             while True:
                 viewer.input(*read_message(rfile, viewer.send))

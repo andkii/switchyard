@@ -3,7 +3,7 @@ import {api} from "./api.js";
 import {OTHER} from "./constants.js";
 import {ago, el, empty, lamp, row} from "./dom.js";
 import {now, show, state} from "./state.js";
-import {closeTerminal, openTerminal, openTrustTerminal, stopsWith} from "./windows.js";
+import {closeTerminal, hasTrustTerminal, openTerminal, openTrustTerminal, stopsWith} from "./windows.js";
 
 const NAME = "switchyard-assistant";      // every assistant's session name starts with it (agents/assistant.py)
 
@@ -14,7 +14,9 @@ let unconfigured = false;       // the server has no claude agent: there is noth
 let asked = 0;                  // the number of the newest read: an older one that answers late changes nothing
 let seen;                       // what the state last said of the assistants' sessions: a change is a reason to read the list again
 const refusals = new Map();     // project -> why its last start or stop did not happen, in the server's words
-const offers = new Map();       // project -> {id, folder, ended}: its last start was refused for trust; `ended`: that terminal closed
+// project -> {id, folder, why, ended, gone}: its last start was refused for trust, as `why` says; `ended`: that terminal closed;
+// `gone`: the server no longer opens one
+const offers = new Map();
 const starting = new Set();     // the projects (null: the general one) whose start is out
 const stopping = new Map();     // session id -> the stop that is out, so that a second press sends nothing
 const leftOut = new Map();      // session id -> the granted folders its start left out, with why
@@ -63,7 +65,7 @@ async function open(project) {
     refresh();
   } catch (err) {
     refusals.set(project, `${title(project)} not started: ${err.message}`);
-    if (err.body?.trust) offers.set(project, {...err.body.trust, ended: false});
+    if (err.body?.trust) offers.set(project, {...err.body.trust, why: refusals.get(project), ended: false, gone: false});
   } finally {
     starting.delete(project);
     draw();
@@ -108,13 +110,26 @@ function trustButtons(project) {
     offer.ended = true;
     draw();
   };
-  const answer = () => {
+  const answer = async () => {
+    if (!hasTrustTerminal(offer.id)) {          // a new terminal: ask first, as its socket cannot say why it was refused
+      try {
+        await api(`/api/assistants/trust/${encodeURIComponent(offer.id)}`);
+      } catch (err) {
+        if (offers.get(project) !== offer) return;
+        offer.gone = err.status === 404;
+        refusals.set(project, `claude was not opened in ${offer.folder}: ${err.message}`);
+        draw();
+        return;
+      }
+      if (offers.get(project) !== offer) return;          // a new start came meanwhile
+      refusals.set(project, offer.why);
+    }
     openTrustTerminal(offer, ended);
     offer.ended = false;          // its terminal is open: the start again waits until that one closed
     draw();
   };
-  return [" ", el("button", {type: "button", onclick: answer}, "Open claude in " + offer.folder), " ",
-          offer.ended ? el("button", {type: "button", onclick: () => open(project)}, `Start ${title(project)} again`) : null];
+  return [" ", offer.gone ? null : el("button", {type: "button", onclick: answer}, "Open claude in " + offer.folder), " ",
+          offer.ended || offer.gone ? el("button", {type: "button", onclick: () => open(project)}, `Start ${title(project)} again`) : null];
 }
 
 function assistantRow(a) {
