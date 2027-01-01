@@ -498,6 +498,17 @@ class Acts(Permitted):
         self.assertNotIn("answer", self.owner_actions())
         self.assertEqual([(a["action"], a["run_id"]) for a in self.acts()], [("answer", run_id)])
 
+    def test_an_answer_waits_for_the_owner_while_a_restart_waits(self):
+        self.behavior({"author": {"text": running.ASKS}})
+        r = self.start_server(may=("runs",))
+        run_id = self.start_over_http()
+        r.join(run_id, 30)
+        self.server.restart_waiting = True
+        error, out = self.tool("answer_run", {"id": run_id, "text": "file.txt"})
+        self.assertTrue(error, out)
+        self.assertIn("restart waits", str(out))
+        self.assertEqual(self.acts(), [])
+
     def test_mark_done_happens_and_keeps_its_checks(self):
         r = self.start_server(may=("done",), edit=lambda raw: raw["projects"][0].update(state_done="Shipped"))
         r.store.start_run("r1", "ex", "1", runs.asdict_task(), "claude", "/w", "agent/L-1", "base", "owner")

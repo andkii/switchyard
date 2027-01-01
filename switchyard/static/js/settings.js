@@ -81,8 +81,8 @@ function checkButton(tracker) {
 }
 
 // The page edits an overlay (state_dir/settings.json) over the owner's file. A value is edited in place; a change to a
-// guarded value is shown with its old and new values and saved only after Confirm. Applying it needs a restart, except the usage
-// ceilings and the oldest reading used, which the server applies at the save (the response's restart_pending says which).
+// guarded value is shown with its old and new values and saved only after Confirm. The server applies it at the save; the few
+// settings that wait for a restart are told by the response's restart_pending (S§6.1).
 
 /** A select of `options`; a value that is not among them is kept as the first, so a name that is wrong stays visible. A setting that may be unset has an empty choice. */
 function chooser(label, options, current, onChange, nullable) {
@@ -374,32 +374,75 @@ function configNodes(data) {
     review.hidden = false;
   }
 
-  async function restart() {
-    if (!confirm("Restart the server now? Pending confirmations and open terminals are dropped. The page reconnects by itself.")) return;
+  /** Asks for a restart once no run is active, or takes that back; the panel then says which it is. */
+  async function whenIdle(when) {
+    if (when === "idle" && !confirm("Restart once no run is active? Until then nothing starts without your click. Pending confirmations and open terminals are dropped by the restart.")) return;
     try {
-      const {started} = await api("/api/restart", "POST");
-      restarting = true;
-      say("Restarting. This page reconnects when the server is back.");
-      for (let i = 0; i < 60; i++) {
-        await new Promise(r => setTimeout(r, 1000));
-        try { if ((await api("/api/state")).started !== started) { location.reload(); return; } } catch { /* not back yet */ }
-      }
-      say("The server did not come back within a minute: check its log.", true);
+      const r = await api("/api/restart", "POST", {when});
+      if (r.started && r.waiting === undefined) return await reconnect(r.started);        // no run was active after all: it restarts now
+      await reloadDrawer();
     } catch (err) { say(err.message, true); }
   }
 
-  restartBtn = el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: restart}, "Restart now");
-  actions.append(unsaved, status, el("button", {type: "button", onclick: () => save()}, "Save"),
-                 el("button", {type: "button", disabled: !data.restart_possible, title: data.restart_blocker || "", onclick: async () => {
-                   let r = await save(); if (r) await restart();
-                 }}, "Save and restart"), restartBtn, review);          // the review of guarded changes is in the bar, so it is seen wherever the list is scrolled to
+  async function reconnect(started) {
+    restarting = true;
+    say("Restarting. This page reconnects when the server is back.");
+    for (let i = 0; i < 60; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      try { if ((await api("/api/state")).started !== started) { location.reload(); return; } } catch { /* not back yet */ }
+    }
+    say("The server did not come back within a minute: check its log.", true);
+  }
+
+  async function restart() {
+    if (!confirm("Restart the server now? Pending confirmations and open terminals are dropped. The page reconnects by itself.")) return;
+    try {
+      await reconnect((await api("/api/restart", "POST")).started);
+    } catch (err) { say(err.message, true); }
+  }
+
+  restartBtn = el("button", {type: "button", onclick: restart}, "Restart now");
+  const saveRestart = el("button", {type: "button", onclick: async () => {
+    let r = await save(); if (r) await restart();
+  }}, "Save and restart");
+  const restartBox = el("div", {class: "restart-state"});          // beside the buttons, each on its own line of the bar
+  const why = text => el("div", {class: "note bad"}, text);
+  const RESTART_KEYS = ["restart_possible", "restart_blocker", "restart_why", "restart_note", "restart_waiting", "restart_can_wait"];
+  const restartSig = d => JSON.stringify(RESTART_KEYS.map(k => d[k]));
+  function drawRestart(state) {
+    for (const button of [restartBtn, saveRestart]) {
+      button.disabled = !state.restart_possible;
+      button.title = state.restart_blocker || "";
+    }
+    restartBox.replaceChildren();
+    if (state.restart_why) restartBox.append(why("Saved, not applied yet: " + state.restart_why));
+    if (state.restart_note) restartBox.append(why("The restart that waited was not made: " + state.restart_note));
+    if (state.restart_waiting) {
+      restartBox.append(why("A restart is waiting for the active runs to end; nothing starts without your click meanwhile."),
+                        el("button", {type: "button", onclick: () => whenIdle("cancel")}, "Cancel the waiting restart"));
+    } else if (state.restart_blocker) {
+      restartBox.append(why("Restart is not possible now: " + state.restart_blocker));
+      if (state.restart_can_wait) restartBox.append(el("button", {type: "button", onclick: () => whenIdle("idle")}, "Restart when no run is active"));
+    }
+  }
+  drawRestart(data);
+  // Runs end and held settings apply while the panel is open: only this part is drawn again, so unsaved edits stay.
+  let drawn = restartSig(data);
+  const watch = setInterval(async () => {
+    if (!restartBox.isConnected || restarting) return clearInterval(watch);
+    try {
+      const fresh = await api("/api/settings");
+      if (restartSig(fresh) !== drawn) { drawn = restartSig(fresh); drawRestart(fresh); }
+    } catch { /* the next look */ }
+  }, 5000);
+  actions.append(unsaved, status, el("button", {type: "button", onclick: () => save()}, "Save"), saveRestart, restartBtn, restartBox);
+  actions.append(review);                  // the review of guarded changes is in the bar, so it is seen wherever the list is scrolled to
   return [actions,                       // the bar stays in view while the list scrolls (app.css .settings-bar)
           el("h3", null, "Configuration"),
           el("div", {class: "muted"}, "Values come from your switchyard.toml unless marked overlay. Edits are saved to an overlay beside the state; your file is never changed. " +
                                      "A value of a project that nothing sets is shown with its default and can be set here. " +
                                      "A guarded value asks you to confirm. Tool lists and the guard plugin also need `switchyard selftest` again. Projects, stages, agents, trackers, pipelines, rubrics and workflows are added and removed here; the first entry of a table that has none is written in the file."),
           data.restart_pending ? el("div", {class: "note bad"}, "Saved settings differ from the running server: restart to apply.") : null,
-          data.restart_blocker ? el("div", {class: "muted"}, "Restart is not possible now: " + data.restart_blocker) : null,
           parts,
           el("div", {class: "muted"}, "server (file only): " + server.map(([p, v]) => `${p[1]} = ${JSON.stringify(v)}`).join(", "))];
 }

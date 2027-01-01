@@ -4,6 +4,7 @@ one away.
 Run: python3 -m unittest discover -s tests -p "test_switchyard_automerge.py"
 """
 import copy
+import dataclasses
 import json
 import os
 import subprocess
@@ -60,7 +61,9 @@ class AutoMerge(Base):
             json.dump({k: v for k, v in data.items() if v is not MISSING}, f)
 
     def tick(self, after=automerge.SETTLE_S + 1):
-        self.sched.auto_merge.run(time.time() + after)
+        """A tick `after` seconds past the newest end of a run: counted from what the store holds, not from the wall clock, which can step back."""
+        ended = max(r["ended_at"] for r in self.r.store.runs() if r["ended_at"])
+        self.sched.auto_merge.run(ended + after)
 
     def merges(self):
         return [c["argv"] for c in self.gh_calls() if c["argv"][:2] == ["pr", "merge"]]
@@ -156,6 +159,38 @@ class AutoMerge(Base):
             self.held("after the last review")
 
     # --- the setting and the pause -------------------------------------------------------------------------------
+
+    def saved_while_judged(self, **project):
+        """One tick during whose judgement a save changes the project."""
+        judge = automerge.AutoMerge.judge
+
+        def judged(merger, run, now):
+            found = judge(merger, run, now)
+            cfg = dataclasses.replace(self.r.config, projects=tuple(dataclasses.replace(p, **project) for p in self.r.config.projects))
+            self.r.reconfigure(cfg)
+            self.sched.reconfigure(cfg)
+            return found
+
+        with mock.patch.object(automerge.AutoMerge, "judge", judged):
+            self.tick()
+
+    def test_nothing_is_merged_when_a_save_turned_it_off_while_it_was_judged(self):
+        self.reviewed()
+        self.saved_while_judged(auto_merge=False)
+        self.assertEqual((self.merges(), self.actions()), ([], []))
+
+    def test_a_save_while_it_was_judged_has_it_judged_again(self):
+        self.reviewed()
+        self.saved_while_judged(default_branch="release")
+        self.assertEqual(self.merges(), [])
+        self.assertIn("saved while", self.why())
+
+    def test_a_project_a_save_removed_is_passed_over(self):
+        self.reviewed()
+        self.r.projects = {}                        # the runner has the new config, the scheduler not yet
+        self.tick()
+        self.assertEqual(self.merges(), [])
+        self.assertIn("no longer in the config", self.why())
 
     def test_nothing_is_merged_with_the_setting_off(self):
         self.reviewed(auto=False)

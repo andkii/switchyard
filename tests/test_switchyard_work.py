@@ -157,8 +157,9 @@ class Choose(Base):
 
     def test_a_stale_or_reset_reading_does_not_trigger_low(self):
         r = self.make_work({"implement": {"model": "sonnet", "auto": dict(AUTO, high_at_criteria=9)}})
-        self.usage(r, 70, observed_at=int(r.clock()) - r.config.usage.max_age_s - 5)
-        self.usage(r, 70, "seven_day", resets_at=int(r.clock()) - 5)
+        # a minute past each limit, not seconds: the wall clock can be stepped back while the run goes (by 7 s in one seen on WSL2)
+        self.usage(r, 70, observed_at=int(r.clock()) - r.config.usage.max_age_s - 60)
+        self.usage(r, 70, "seven_day", resets_at=int(r.clock()) - 60)
         self.behavior({"review": {"text": PASS}})
         _, run_id = self.run_to_end(r, "1")
         self.assertEqual(argv_of(self.records("author")[0]), {"--model": "sonnet"})

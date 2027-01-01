@@ -17,7 +17,9 @@ FREE_TOP = {"usage", "limits", "assistant", "term", "work", "retention"}        
 GUARDED_UNDER_FREE = {("usage", "claude_snapshot"), ("work", "review"), ("work", "check")}   # a file the server reads: a path, so guarded; work.review and work.check: the models of the quality gates
 FREE_PROJECT = {"tracker_project", "state_in_progress", "state_in_review", "default_kind"}
 OVERLAY_SERVER = {"public_origin", "local_network"}          # the only [server] settings the overlay may hold (guarded, as everything under `server` is)
-LIVE_USAGE = ("ceiling_pct", "max_age_s")          # the [usage] settings the usage gate reads: a save applies them to the running server (S§6.1); every other setting applies at a restart
+LIVE_USAGE = ("ceiling_pct", "max_age_s")          # the [usage] settings the usage gate reads: a save applies them to runs that are going too (S§6.1)
+RESTART_ONLY = ("port", "state_dir")               # the [server] settings a save cannot apply to the running server (S§6.1); both are set in the file only
+RUN_SECTIONS = ("projects", "pipelines", "agents", "trackers", "work", "rubrics", "workflows")        # what a run is made of: they apply together, or wait together
 
 
 def path(state_dir):
@@ -237,10 +239,12 @@ def sources(overlay):
     return sorted(list(w) for w in flatten(overlay))
 
 
-def plan(config_path, new_overlay):
+def plan(config_path, new_overlay, running=None):
     """What saving `new_overlay` would do, from the file and overlay as they are on disk now. Raises ConfigError with the
     parser's own message when the merged result is not a valid config; nothing is written here.
-    Returns {file, overlay, merged, new_merged, config, changes, guarded, digest}."""
+    Returns {file, overlay, merged, new_merged, config, changes, guarded, digest}.
+    `running`, of a server, gives (the config it runs, the one the save would put into it) for (new_merged, config): a guarded value
+    that the save would put into use is confirmed also when the save does not change it, an edit of the file for one (S§6.1)."""
     from . import config as config_module
     file_raw, overlay, merged = config_module.load_layers(config_path)
     check(new_overlay)
@@ -248,6 +252,9 @@ def plan(config_path, new_overlay):
     new_config = config_module.parse(new_merged)
     found = changes(merged, new_merged)
     guarded = [c for c in found if c["guarded"]]
+    if running is not None:
+        listed = [c["path"] for c in found]
+        guarded += [c for c in changes(*running(new_merged, new_config)) if c["guarded"] and c["path"] not in listed]
     return {"file": file_raw, "overlay": overlay, "merged": merged, "new_merged": new_merged, "config": new_config,
             "state_dir": config_module.parse_server(file_raw.get("server", {})).state_dir,
             "changes": found, "guarded": guarded, "digest": digest(guarded)}

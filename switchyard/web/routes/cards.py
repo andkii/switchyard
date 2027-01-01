@@ -377,7 +377,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
             try:
                 file_raw, overlay, _ = config_module.load_layers(path)
                 new_overlay = settings.compose(overlay, changes)
-                plan = settings.plan(path, new_overlay)                  # all of it is checked, also what is then left out
+                plan = self.server.plan_save(new_overlay)                # all of it is checked, also what is then left out
                 new_overlay = settings.compose(overlay, settings.needed(file_raw, overlay, changes))
             except config_module.ConfigError as err:
                 problems = "".join(f"\n- {'.'.join(map(str, p['path']))}: {p['message']}" for p in err.problems)
@@ -428,7 +428,7 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
             return 400, "`***` is what get_settings shows for a hidden value: leave that setting out, or change it on the page"
         if not plan["changes"]:
             return 409, "these changes change nothing"
-        for change in plan["changes"]:
+        for change in [*plan["changes"], *plan["guarded"]]:
             shown = [change["path"], change["old"], change["new"]]
             if redacted(shown, secrets) != shown:          # the card could not show it in full, and it goes back to the model
                 return 409, f"{redacted('.'.join(change['path']), secrets)} holds a secret value: change it on the page"
@@ -442,10 +442,12 @@ class CardRoutes(RunRoutes, SessionRoutes, SettingsRoutes, TaskRoutes):
 
         def value(found):
             return "(not set)" if found is None else unhidden(json.dumps(found, ensure_ascii=False, default=str))
+        listed = [c["path"] for c in plan["changes"]]
+        also = [c for c in plan["guarded"] if c["path"] not in listed]          # saved before (the file, for one), put into use by this save
         lines = [f"- {'[guarded] ' if c['guarded'] else ''}{'.'.join(map(part, c['path']))}: {value(c['old'])} → {value(c['new'])}"
-                 for c in plan["changes"]]
+                 for c in [*plan["changes"], *also]]
         return (f"Change the settings: {len(lines)} value(s), {len(plan['guarded'])} of them guarded (marked [guarded]). They are saved "
-                "to the settings overlay; the usage ceilings and reading age apply at once, everything else at a restart.\n" + "\n".join(lines))
+                "to the settings overlay and apply at the save, except what the Settings panel then says waits for a restart.\n" + "\n".join(lines))
 
     def pin_restart(self, body):
         """What a restart would apply, and what the card says of it, are of this file and overlay."""

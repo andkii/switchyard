@@ -20,7 +20,7 @@ from ...integrations import githost, tracker
 from ..store import PR_OUTCOMES, ActiveRun
 from . import sent_back
 from .types import Active, Refused
-from .base import RunnerBase
+from .base import RunnerBase, one_config
 
 LOG = logs.logger("runner")
 
@@ -190,6 +190,7 @@ class Gates(RunnerBase):
         with self.lock:
             return len([r for r in self.store.runs(active_only=True) if r["id"] in self.active])
 
+    @one_config
     def dispatch(self, project_id, task_ref, wait=False, trigger="owner", quiet=False, workflow=None):
         """Gates in order (workflow.md P2c adjustments), then a run in its own thread. {"run_id"} or {"refused", "message"}."""
         project = self.projects.get(project_id)
@@ -313,6 +314,7 @@ class Gates(RunnerBase):
                     base = githost.rev(project.repo, f"origin/{project.default_branch}")
             except githost.GitHostError as err:
                 raise Refused("fetch", f"origin/{project.default_branch} or the design branch cannot be resolved: {err}") from None
+            self.gate_saved(project, task, run_id, workflow_id, child)
             # a start without a card is recorded with its row (assistant.md 8.3)
             events = [("policy_action", assistant_act("start", project.id, task.ref, run_id), run_id)] if trigger == "assistant" else []
             try:
@@ -320,8 +322,16 @@ class Gates(RunnerBase):
                                      workflow_id=workflow_id, plan_id=child, events=events, reused_worktree=os.path.isdir(worktree))
             except ActiveRun:
                 raise Refused("claim", f"{task.key} already has an active run") from None
-            self.active[run_id] = Active(author, run_id)
+            self.active[run_id] = Active(author, run_id, self.config)
         return self.store.require_run(run_id)
+
+    def gate_saved(self, project, task, run_id, workflow_id, plan_id):
+        """A save that landed while the gates ran, after which the run could not be answered (`stranded_claim`); asked under `lock`."""
+        run = {"id": run_id, "project": project.id, "task_snapshot": json.dumps(asdict(task)), "workflow_id": workflow_id, "plan_id": plan_id,
+               "sent_back_from": None}
+        if self.stranded_claim(run):
+            raise Refused("settings", "the settings were saved while the run was being started, and a question it may ask could not be answered "
+                          "with them: start it again", task.key)
 
     def gate_slot(self, author):
         """What may not be so when a run of `author` is claimed; asked under `lock`, which the claim is made under."""
@@ -339,6 +349,7 @@ class Gates(RunnerBase):
 
     # --- send back (docs/designs/send-back.md) --------------------------------------------------------------------
 
+    @one_config
     def send_back(self, run_id: str, text: str, keep_changes: bool = False, by: str = "owner") -> dict:
         """A finished run sent back with the owner's findings: the gates of B5 to B7, then a new run on the same branch and worktree, in its own
         thread. {"run_id"} or {"refused", "message", "changes"?}; `changes` are the uncommitted paths that `keep_changes` hands to the agent.
@@ -459,13 +470,14 @@ class Gates(RunnerBase):
             with self.lock:
                 self.gate_slot(project.author)          # again, as a dispatch may have taken the slot, or made a run of this task, while git worked
                 self.gate_newest(run)
+                self.gate_saved(project, task, run_id, run["workflow_id"], run["plan_id"])
                 try:
                     self.store.start_run(run_id, project.id, task.ref, asdict(task), project.author, run["worktree"], run["branch"], base, trigger,
                                          workflow_id=run["workflow_id"], plan_id=run["plan_id"], start_commit=tip, sent_back_from=run["id"], events=events,
                                          reused_worktree=os.path.isdir(run["worktree"]))
                 except ActiveRun:
                     raise Refused("claim", f"{task.key} already has an active run", task.key) from None
-                self.active[run_id] = Active(project.author, run_id)
+                self.active[run_id] = Active(project.author, run_id, self.config)
         return self.store.require_run(run_id)
 
     def gate_branch(self, project, run, keep_changes):

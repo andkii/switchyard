@@ -242,7 +242,7 @@ class Recovery(RunnerBase):
         if stages and stages[-1]["status"] == "queued":
             self.store.drop_unstarted_stage(run_id, stages[-1]["seq"])
         with self.lock:
-            self.active[run_id] = Active(project.author, run_id)
+            self.active[run_id] = Active(project.author, run_id, self.config)
             self.threads[run_id] = thread
         try:
             thread.start()

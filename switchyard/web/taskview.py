@@ -44,6 +44,14 @@ class TaskViews:
             self.cache.pop(key, None)
             self.tasks.pop(key, None)
 
+    def clear(self):
+        """Forget every cached task: a save may have pointed a project at another tracker."""
+        with self.lock:
+            for key in {*self.cache, *self.tasks, *self.flights}:
+                self.sightings[key] = self.sightings.get(key, 0) + 1          # a read in flight is not kept
+            self.cache.clear()
+            self.tasks.clear()
+
     def saw(self, project_id, task):
         """A newer read of a task than what is cached or being read (an approval reads it): it is the cached one now."""
         key = (project_id, task.ref)

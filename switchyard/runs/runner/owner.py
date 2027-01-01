@@ -10,7 +10,7 @@ from ...core import logs
 from ...core.model import act_record, assistant_act
 from ...integrations import githost, tracker
 from .types import Active
-from .base import RunnerBase
+from .base import RunnerBase, one_config
 
 LOG = logs.logger("runner")
 
@@ -170,6 +170,7 @@ class OwnerActions(RunnerBase):
         kind, data = act_record(by, {"action": label}, "stop", run["project"], run["task_ref"], run_id)
         self.event(kind, data, run_id)
 
+    @one_config
     def answer(self, run_id, text, wait=False, by="owner"):
         """Run one stage of the asking agent with `--resume` and the owner's text, then go on (S§7.5). Only a stage with
         `asks = true` is ever resumed: a waiting run only exists after one."""
@@ -191,10 +192,12 @@ class OwnerActions(RunnerBase):
                 return {"error": "the stage that stopped does not ask; it is never resumed"}
             if self.session_running(run["worktree"], asking["session_id"]):          # started by a server that died before it could record it, or by hand
                 return {"error": "a process of this session still runs in the run's worktree: answer again once it has ended"}
+            if self.stranded_claim(run):
+                return {"error": "the settings were saved while the answer was being taken: answer again"}
             events = [] if by == "owner" else [("policy_action", assistant_act("answer", run["project"], run["task_ref"], run_id), run_id)]
             if not self.store.begin_answer(run_id, pipeline.stages.index(self.spec_of(pipeline, asking)), text, events):
                 return {"error": "that run is not waiting for an answer"}
-            self.active[run_id] = Active(project.author, run_id)
+            self.active[run_id] = Active(project.author, run_id, self.config)
         if by == "owner":
             self.event("owner_action", {"action": "answer"}, run_id)
         thread = threading.Thread(target=self.execute, args=(run, project, task, pipeline), daemon=True, name=f"answer-{run_id[:8]}")

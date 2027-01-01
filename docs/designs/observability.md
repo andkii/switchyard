@@ -224,7 +224,7 @@ runs_listing(store, state_dir, *, task=None, project=None, outcome=None, since=N
 ### 4.4 Retention (two rules that remove, one that warns)
 
 ```toml
-[retention]               # free setting: changing it asks for no confirmation; takes effect when the server restarts
+[retention]               # free setting: changing it asks for no confirmation; takes effect at the save (S§6.1)
 run_files_days = 30       # logs/<run id>/ of a run that ended longer ago than this is removed; 0 = never
 events_days    = 180      # events of a kind with keep = false, older than this, are deleted, errors included; 0 = never
 log_max_mb     = 50       # a server log that is a regular file over this size makes doctor warn; Switchyard never touches the file; 0 = no check
@@ -522,7 +522,7 @@ Task criteria AC1 to AC10, each with the command or observation that decides it.
 
 ## 8. What this does not do
 
-- It does not update or restart the program, and `[retention]` takes effect at the next restart like every setting except `usage.ceiling_pct` and `usage.max_age_s` (S§6.1).
+- It does not update or restart the program, and a saved `[retention]` is used at the next sweep, with no restart (S§6.1).
 - It does not ship logs anywhere, add metrics or alerts, or make any network call.
 - It does not open, rotate or trim a log file, and it does not trim a journal (journald's own limits apply); for a log that is a file it only warns when the file passes `log_max_mb` (O2). It does not give the other writers of stderr a source: `githost.py`, `term.py` and `approvals.py` have no log line of their own (4.1).
 - It does not recognise a secret it was not told about: scrubbing covers the declared tracker secrets and the server token. A value in an agent's output that is a secret of the owner's (not declared) is not detected; agents are not given the declared ones (S§7.2). The unredacted review text posted on a pull request (`docs/unverified.md`, "Known gaps") is unchanged.

@@ -137,6 +137,8 @@ class AutoApprove:
             with self.sched.lock:                   # as for a dispatch: once Pause has answered, nothing more is approved
                 if self.stopped():
                     return
+                if key[0] not in self.enabled:          # a save turned it off since the candidates were listed
+                    continue
                 self.attempted[key] = now
                 try:
                     self.act(*key)
@@ -175,8 +177,10 @@ class AutoApprove:
         if (project_id, ref, verdict) in self.said():
             return
         # an untrusted task may be a stranger's on a public tracker: nothing is posted there
-        if self.trusted(project_id, task.trusted) and self.store.claim_refusal_comment(project_id, ref, verdict):
-            project = self.runner.projects[project_id]
+        project = self.runner.projects.get(project_id)
+        if project is None:                      # a save removed it since the tick began
+            LOG.info(f"auto_approve of {project_id}/{ref}: no comment is posted, the project is no longer in the config", task=task.key)
+        elif self.trusted(project_id, task.trusted) and self.store.claim_refusal_comment(project_id, ref, verdict):
             try:
                 tracker.comment(self.runner.tracker_command(project), project.tracker_project, ref,
                                 f"Not approved by the project's auto_approve setting: {verdict}.")

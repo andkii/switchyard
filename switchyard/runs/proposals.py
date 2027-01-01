@@ -24,19 +24,25 @@ class Proposals:
         self.projects = {p.id: p for p in config.projects}
         self.lock = threading.RLock()
 
+    def reconfigure(self, config):
+        """Take a saved config (S§6.1)."""
+        self.projects = {p.id: p for p in config.projects}
+        self.config = config
+
     def kinds(self):
         return set(self.config.pipelines)
 
     # --- when a run ends ------------------------------------------------------------------------------------------
 
-    def record(self, run, pipeline, stages):
+    def record(self, run, pipeline, stages, kinds):
         """Write the proposals a finished run made, and the event that says so. The text read is the output of the pipeline's
-        `proposals_from` stage (its first stage by default); the reviewers' output is never read."""
+        `proposals_from` stage (its first stage by default); the reviewers' output is never read. `kinds` are those of the config the
+        run reads, the ones its prompt named (S§6.1)."""
         source = pipeline.proposals_from or pipeline.stages[0].name
         texts = [s["output"] for s in stages if s["name"].removeprefix("answer:") == source and s["status"] == "succeeded" and s["output"]]
         if not texts:
             return
-        found, problems = verdict.parse_followups(texts[-1], self.kinds())
+        found, problems = verdict.parse_followups(texts[-1], kinds)
         if not found and not problems:
             return
         with self.store.transaction():

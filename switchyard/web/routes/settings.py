@@ -63,7 +63,7 @@ class SettingsRoutes(RouteBase):
             self.failure("background_error", {"where": "settings read", "error_type": type(err).__name__, "error": str(err)})
             return self.send_json(500, {"error": str(err)})
         values = redacted({"settings": merged, "overlay": overlay, "from_overlay": settings.sources(overlay)}, secrets)
-        return self.send_json(200, dict(values, restart_pending=merged != server.running, restart_blocker=server.restart_blocker(),
+        return self.send_json(200, dict(values, restart_pending=merged != server.running, restart_blocker=server.restart_refusal(),
                                         setup=server.setup, schema=schema.json_schema()))
 
     def write_failure(self, where, err):
@@ -86,9 +86,12 @@ class SettingsRoutes(RouteBase):
             file_raw, overlay, merged = config_module.load_layers(server.config_path)
         except config_module.ConfigError as err:
             return self.send_json(500, {"error": str(err)})
+        blocker = server.restart_refusal()
         return self.send_json(200, {"file": file_raw, "overlay": overlay, "merged": merged, "from_overlay": settings.sources(overlay),
-                                    "restart_pending": merged != server.running, "restart_possible": server.restart_blocker() is None,
-                                    "restart_blocker": server.restart_blocker(), "restarting": server.restarting,
+                                    "restart_pending": merged != server.running, "restart_possible": blocker is None,
+                                    "restart_blocker": blocker, "restarting": server.restarting,
+                                    "restart_can_wait": blocker is not None and blocker == server.busy_reason(),
+                                    "restart_waiting": server.restart_waiting, "restart_note": server.restart_note, "restart_why": server.kept_why,
                                     "base": settings.base_digest(file_raw, overlay), "schema": schema.json_schema()})
 
     def save_settings(self):
@@ -105,7 +108,7 @@ class SettingsRoutes(RouteBase):
             if server.restarting:
                 return self.send_json(409, {"error": "the server is restarting: save again after it is back"})
             try:
-                plan = settings.plan(server.config_path, body["overlay"])
+                plan = server.plan_save(body["overlay"])
             except config_module.ConfigError as err:
                 return self.send_json(400, {"error": str(err), "problems": err.problems})        # `problems`: the settings that are wrong, for the page to mark
             if plan["state_dir"] != server.collector.config.server.state_dir:
@@ -122,52 +125,56 @@ class SettingsRoutes(RouteBase):
             except (credentials.CredentialsError, OSError) as err:
                 self.write_failure("settings write", err)
                 return self.send_json(500, {"error": str(err)})
-            logs.forget_secrets()
-            applied = server.apply_live(plan["new_merged"], plan["config"])        # under the lock: the last save written is the one in use
+            try:
+                applied = server.apply_live(plan["new_merged"], plan["config"], self.connection, plan["live"])        # under the lock: the last save written is the one in use
+            except Exception as err:            # the overlay is written: the save is answered and recorded, and says that it is not in use
+                self.failure("background_error", {"where": "settings apply", "error_type": type(err).__name__, "error": str(err)})
+                server.held, applied = None, []             # a save that waited is older than this one
+                server.kept_why = f"they could not be put into the running server ({type(err).__name__}: {err}): restart"
+                server.collector.poke()
         paths = [".".join(c["path"]) for c in plan["changes"]]
         paths += [p for p in applied if p not in paths]        # an edit of the file that this save applied is a change too
         self.log_message("settings saved: %s", ", ".join(paths) or "no change")
         if applied:
-            self.log_message("usage gate now uses the saved: %s", ", ".join(applied))
-            server.collector.poke()                  # the page's usage meters show the new ceiling and age
+            self.log_message("the server now uses the saved: %s", ", ".join(applied))
+            server.collector.poke()                  # the page shows what the new settings give
         if server.runner is not None:
             server.runner.store.event("settings_changed", {"what": "settings", "paths": paths})
         return self.send_json(200, {"saved": True, "changed": paths, "restart_pending": plan["new_merged"] != server.running,
                                     "selftest_needed": not selftest.marker_current(plan["config"])})
 
     def restart(self):
-        """POST /api/restart: re-exec the server with the saved overlay, when nothing is running but runs that wait at the usage gate (workflow.md 5C.2)."""
+        """POST /api/restart: re-exec the server with the saved overlay, when nothing is running but runs that wait at the usage gate (workflow.md 5C.2).
+        The page's {when: "idle"} asks for it once no run is active, and {when: "cancel"} takes that back."""
         server = self.server
-        why = server.restart_blocker()
-        if why:
-            return self.send_json(409, {"error": why})
-        if server.runner is not None and not server.runner.begin_restart():
-            return self.send_json(409, {"error": "a run is active or being set up: wait for it or stop it"})
-        with server.settings_lock:
-            # A confirmed card said what a restart would apply: compared under the lock, so that no save lands in between.
-            if self.replayed is not None and self.replayed.get("base") is not None:
-                try:
-                    file_raw, overlay, _ = config_module.load_layers(server.config_path)
-                    changed = self.replayed["base"] != settings.base_digest(file_raw, overlay)
-                except config_module.ConfigError as err:
-                    self.log_message("restart: the settings could not be read again: %s", err)
-                    changed = True
-                if changed:
-                    if server.runner is not None:
-                        server.runner.restarting = False
-                    return self.send_json(409, {"error": BASE_CHANGED})
-            if server.runner is not None:
-                try:
-                    orphan = self.orphaned_runs()
-                except Exception as err:                 # no restart comes: a flag left set would hold every stage at the gate and refuse Stop
-                    server.runner.restarting = False
-                    self.failure("background_error", {"where": "restart check", "error_type": type(err).__name__, "error": str(err)})
-                    return self.send_json(500, {"error": f"the check of the waiting runs failed, the server was not restarted: {type(err).__name__}: {err}"})
-                if orphan:
-                    server.runner.restarting = False
-                    return self.send_json(409, {"error": orphan})
-            server.restarting = True
-        server.restart_requested = True
+        if self.replayed is None and self.headers.get("Content-Length") not in (None, "", "0"):
+            body, error = self.read_json_body()
+            if error:
+                return self.send_json(error[0], {"error": error[1]})
+            when = body.get("when") if isinstance(body, dict) else False
+            if when not in (None, "idle", "cancel"):
+                return self.send_json(400, {"error": 'body must be empty, or {when: "idle" or "cancel"}'})
+            if when == "cancel" or (when == "idle" and server.restart_blocker() == server.busy_reason()):
+                if not server.restart_when_idle(when == "idle"):
+                    return self.send_json(409, {"error": "the restart is already under way: it can no longer be cancelled"})
+                self.log_message("restart once no run is active: %s", "asked for" if when == "idle" else "cancelled")
+                return self.send_json(200, {"waiting": server.restart_waiting})
+            # nothing is active (or something else holds it): as a restart asked for now
+
+        def changed():
+            if self.replayed is None or self.replayed.get("base") is None:
+                return None
+            try:
+                file_raw, overlay, _ = config_module.load_layers(server.config_path)
+                if self.replayed["base"] == settings.base_digest(file_raw, overlay):
+                    return None
+            except config_module.ConfigError as err:
+                self.log_message("restart: the settings could not be read again: %s", err)
+            return 409, BASE_CHANGED
+
+        status, why = server.prepare_restart(self.orphaned_runs, changed)
+        if status is not None:
+            return self.send_json(status, {"error": why})
 
         def shut_down():
             threading.Thread(target=server.shutdown, daemon=True).start()
@@ -180,13 +187,8 @@ class SettingsRoutes(RouteBase):
             shut_down()
 
     def orphaned_runs(self):
-        """Why a restart would strand a waiting run (`Runner.stranded`): its project or pipeline is gone from the saved config, for one. None when
-        every one can go on."""
-        try:
-            saved = config_module.load(self.server.config_path)
-        except config_module.ConfigError as err:
-            return f"the saved config is not valid: {err}"
-        return next((why for run in self.runner.store.runs(active_only=True) if (why := self.runner.stranded(run, saved))), None)
+        """`Server.orphaned_runs`, for the restart and its card."""
+        return self.server.orphaned_runs()
 
     def show_credentials(self):
         """GET /api/credentials: which of the declared credentials are set (never a value)."""
@@ -366,7 +368,8 @@ class SettingsRoutes(RouteBase):
                 return self.send_json(500, {"error": str(err)})
             logs.forget_secrets()
         self.log_message("setup: finished, %d settings", len(plan["changes"]))
-        return self.send_json(200, {"saved": True, "restart_possible": server.restart_blocker() is None,
+        blocker = server.restart_blocker()
+        return self.send_json(200, {"saved": True, "restart_possible": blocker is None, "restart_blocker": blocker,
                                     "selftest_needed": not selftest.marker_current(plan["config"])})
 
     def set_credential(self):

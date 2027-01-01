@@ -524,6 +524,13 @@ class Finish(Api):
                          (["deliver", "design", "investigate"], ["local"], ["ex"]))        # design is built in: it is not in the overlay that was written
         self.assertEqual((full.projects[0].state_in_progress, full.usage.ceiling_pct["five_hour"]), ("Doing", 80.0))
 
+    def test_finish_says_why_the_server_cannot_restart(self):
+        self.steps()
+        digest = self.call("POST", "/api/setup/finish", {})[1]["digest"]
+        with mock.patch.object(self.server, "restart_blocker", return_value="the port is 0"):
+            status, body = self.call("POST", "/api/setup/finish", {"confirm": digest})
+        self.assertEqual((status, body["restart_possible"], body["restart_blocker"]), (200, False, "the port is 0"), body)
+
     def test_finish_ignores_an_ask_section_left_in_the_overlay_and_saves_without_it(self):
         from switchyard.configuration import settings
         settings.write(self.state, {"ask": {"seconds": 5}})              # what the settings page saved for the removed Ask box

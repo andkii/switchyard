@@ -39,9 +39,10 @@ LOG = logs.logger("scheduler")
 
 
 class Scheduler:
-    def __init__(self, config, runner, collector, clock=time.time, gh="gh", is_restarting=lambda: False):
+    def __init__(self, config, runner, collector, clock=time.time, gh="gh", is_restarting=lambda: False, restart_waiting=lambda: False):
         self.config, self.runner, self.collector, self.clock, self.gh = config, runner, collector, clock, gh
         self.is_restarting = is_restarting
+        self.restart_waiting = restart_waiting          # the owner asked for a restart once no run is active: no start without a click meanwhile
         self.state_dir = config.server.state_dir
         self.store = runner.store
         self.lock = threading.Lock()         # held around a dispatch and by Pause (5D.2), so a Pause answered means no further start
@@ -65,6 +66,18 @@ class Scheduler:
         self.auto_done = AutoDone(self)
         self.auto_approve = AutoApprove(self)
         self.auto_merge = AutoMerge(self)
+
+    def reconfigure(self, config):
+        """Take a saved config (S§6.1). Under `lock`, which every start, approval, merge and Mark done of a tick is made under: once this has
+        returned none is made under the old settings."""
+        with self.lock:
+            self.config = config
+            self.enabled = [p.id for p in config.projects if p.auto_dispatch]
+            self.auto_done.enabled = [p.id for p in config.projects if p.auto_done]
+            self.auto_approve.enabled = [p.id for p in config.projects if p.auto_approve]
+            self.auto_approve.vouched = {p.id for p in config.projects if p.trust_tracker}
+            self.auto_merge.enabled = [p.id for p in config.projects if p.auto_merge]
+            self.waiting = {}
 
     # --- the state file (5D.3) -----------------------------------------------------------------------------------
 
@@ -373,6 +386,8 @@ class Scheduler:
             self.crossings_failed = True
             self.duty_failed("check_crossings", err)
             return "crossings", f"the check for gate crossings failed, so nothing starts without a click: {type(err).__name__}: {err}"
+        if self.restart_waiting():
+            return "restarting", "a restart waits for the active runs to end, so nothing starts without a click"
         state = self.read_state()
         if state["paused"]:
             return "paused", "unattended runs are paused" + (f": {state['reason']}" if state["reason"] else "")
@@ -390,7 +405,7 @@ class Scheduler:
 
     def dispatch_ready_inner(self, now):
         state = self.read_state()
-        if state["paused"] or not self.enabled or self.is_restarting() or self.runner.restarting:
+        if state["paused"] or not self.enabled or self.is_restarting() or self.runner.restarting or self.restart_waiting():
             return
         limits = self.config.limits
         held = self.limit_held(now)
@@ -407,12 +422,14 @@ class Scheduler:
         for key, project_id, task in candidates:
             if attempts >= PER_TICK or free <= 0:
                 break
-            project = self.runner.projects[project_id]
-            if project_id in skip_projects or project.author in skip_authors or (project_id in skip_prs and self.opens_pr(project, task)):
+            project = self.runner.projects.get(project_id)
+            if project is None or project_id in skip_projects or project.author in skip_authors or (project_id in skip_prs and self.opens_pr(project, task)):
                 continue
             with self.lock:
-                if self.read_state()["paused"] or self.stopped.is_set():
+                if self.read_state()["paused"] or self.stopped.is_set() or self.restart_waiting():
                     return
+                if project_id not in self.enabled:          # a save turned it off since the candidates were listed
+                    continue
                 attempts += 1
                 self.attempted[key] = now
                 try:
