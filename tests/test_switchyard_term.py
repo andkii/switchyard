@@ -80,7 +80,8 @@ class Client:
             self.buf += chunk
         head, _, self.buf = self.buf.partition(b"\r\n\r\n")
         lines = head.decode().split("\r\n")
-        self.status = int(lines[0].split()[1])
+        self.version, status = lines[0].split()[:2]
+        self.status = int(status)
         self.headers = {k.lower(): v for k, v in (line.split(": ", 1) for line in lines[1:])}
 
     def recv_exact(self, n):
@@ -196,6 +197,7 @@ class Terminal(unittest.TestCase):
     def test_handshake(self):
         c = self.connect()
         self.assertEqual(c.status, 101)
+        self.assertEqual(c.version, "HTTP/1.1")          # Firefox refuses HTTP/1.0 (RFC 6455 4.2.2)
         self.assertEqual(c.headers["sec-websocket-accept"], RFC_ACCEPT)
         self.assertEqual(c.headers["upgrade"].lower(), "websocket")
         c.close()
@@ -564,6 +566,14 @@ class Terminal(unittest.TestCase):
         refused = self.connect("live1")
         self.assertEqual(refused.status, 404)
         refused.close()
+
+    def test_a_client_that_leaves_during_the_upgrade_keeps_no_slot(self):
+        def gone(handler):
+            raise BrokenPipeError("client left")
+        with mock.patch.object(web.Handler, "end_headers", gone), mock.patch.object(self.server, "handle_error", lambda *a: None):
+            with self.assertRaises((EOFError, OSError, IndexError, ValueError)):
+                self.connect().frame()
+        self.assertEqual(self.server.terminals.waiting, 0)
 
     def test_max_open_counts_connections_waiting_for_the_token(self):
         self.server.shutdown()
