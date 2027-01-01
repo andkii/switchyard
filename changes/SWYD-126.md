@@ -1,0 +1,1 @@
+- The assistant is told to read the project's `CLAUDE.md` before it writes or judges a task.

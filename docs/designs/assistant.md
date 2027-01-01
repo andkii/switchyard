@@ -228,6 +228,8 @@ The computer running Switchyard must be on and awake. R1 also updates `switchyar
 
 The assistant creates, orchestrates and follows work through Switchyard. It edits no file: `--tools "Read,Glob,Grep"`, so sections 1, 3.3 and 7 no longer give it writes. Code is changed by runs, in their own worktrees. A settings change is a proposal (3.5): Switchyard writes it to `state_dir/settings.json` after Confirm, as for the settings page; `switchyard.toml` is never written.
 
+Restricted mode does not load the project's `CLAUDE.md` (tested 2026-12-31, Claude Code 2.1.358, with `-p`). The role prompt, one file for every assistant, says to read it before writing or judging a task, as the rules of the working agents and not the assistant's own.
+
 ### 8.2 One per project, and a general one
 
 | Assistant | Working directory | Reads | For |
@@ -316,6 +318,6 @@ As built (SWYD-118), this holds for every task a model wrote, a confirmed card's
 
 | | Question | Settled by |
 |---|---|---|
-| U6 | Does a `--restricted` session load the repository's `CLAUDE.md`? | A1b, by trying it |
+| U6 | Does a `--restricted` session load the repository's `CLAUDE.md`? | settled 2026-12-31: no (8.1) |
 
 Removing a grant stops the assistants that read it (that project's and the general one), since a running session keeps the folders it started with; a new grant is read from the next start.

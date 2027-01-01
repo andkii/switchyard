@@ -84,6 +84,10 @@ class Start(Folders):
     def settings(self, launch):
         return launch.argv[launch.argv.index("--settings") + 1]
 
+    def test_the_role_prompt_says_to_read_the_projects_claude_md(self):
+        with open(assistant.PROMPT_FILE, encoding="utf-8") as f:
+            self.assertIn("read the project's `CLAUDE.md`", f.read())
+
     def test_the_argument_list(self):
         other = self.make("home/work/other")
         self.add(self.project)
