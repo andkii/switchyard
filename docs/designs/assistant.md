@@ -38,7 +38,7 @@ Its working directory is an empty directory of its own, `<state_dir>/assistant`.
 
 The MCP config and the settings are files, `<state_dir>/assistant-mcp.json` and `assistant-settings-<digest>.json` (mode 0600), outside the working directory; `agents/assistant.py` `build` writes them and returns the argument list. The settings file is named by a digest of its content, so a later start with other grants does not change the rules an earlier argument list points at. There is one file for each distinct set of rules, and none is removed.
 
-**Trust.** Claude Code must trust the working directory too: an untrusted empty `<state_dir>/assistant` is refused with "Workspace not trusted. Run `claude` in ... once". The page says so (A1b); Switchyard never sets trust.
+**Trust.** Claude Code must trust the working directory too: an untrusted empty `<state_dir>/assistant` is refused with "Workspace not trusted. Run `claude` in ... once". The page says so (A1b) and offers the prompt in a terminal (8.2); Switchyard never sets trust.
 
 Probed on Claude Code 2.1.358 on 2026-12-28, in background sessions:
 
@@ -255,6 +255,18 @@ class Assistant:
 A start that fails leaves no session running where Switchyard can tell which one it made: a listing that fails is tried again; a session that cannot be recorded, or was made by a `claude` that did not answer, is stopped. Where it cannot be found or stopped the answer says to stop it by hand, and while a running session with that name and directory is in no record no other is started.
 
 A recorded session is **running** while the listing gives it a `status` (its process lives). A second start returns a running one, also above the usage ceiling; one that is not running is replaced by a new session, and if it is still listed it is stopped first, so that none is left unrecorded (a stop that fails then is only logged, and the start goes on). A running one whose project now has another repository is stopped and a new one started. Stop takes only a recorded id; a session no longer listed is only forgotten. A refusal for trust names the folders that Claude Code's message names, or all folders of the start when it names none of them.
+
+**The trust prompt, from the page** (SWYD-127). `claude --bg` refuses an untrusted folder; a plain interactive `claude` there shows Claude Code's trust prompt (seen 2026-12-31 in a new folder). So the answer to a start refused for trust also holds `trust: {id, folder}`, and the page offers to open a terminal running plain `claude` in that folder, where the owner answers the prompt (`workflow.md` 4.2). Switchyard never sets trust, never types into that terminal and never answers the prompt. The server keeps the offer in memory, one for each assistant, until that assistant's next start:
+
+```python
+@dataclass(frozen=True)
+class TrustOffer:
+    id: str                # "trust-<random>": what the page opens the terminal by, new with every refused start
+    project: str | None    # None: the general one
+    folder: str            # the working directory or a granted folder of the refused start, never one from a request
+```
+
+`folder` is the first of the folders the refusal may mean (those it names, else all of the start) that no terminal was opened in yet, so that a refusal that names none goes on to the next folder after the next start; a start that works forgets this. The terminal is for the page only: an assistant's key and a request from `switchyard mcp` are refused. A folder that is gone or now leads elsewhere gets none. Opening it is recorded as `owner_action {action: "open trust terminal", project, folder}` (where there is a store) and in the log. It is a full `claude` in that folder, not a restricted session: what the owner types there after the prompt, it does. After its window closed, or `claude` in it exited, the page offers to start the assistant again.
 
 **On the page** (SWYD-114). Under Work, **Assistants** has a button for the general one and one for each project; it posts the start and opens the session's terminal window (`workflow.md` 4). The server's refusal is shown in its words, one for each assistant until its next start or stop, and `left_out` under that assistant's row until the page is reloaded. Each recorded assistant has a row with its state and Stop, and Open while it is running (one with no process is started again with its button above, which checks usage, repository and grants); a button whose start or stop is out sends nothing more, and a failed stop reads the list again. An assistant's window, however it was opened, stops it as its row does, and its terminal takes the place of a transcript window of the same session. The list is read when the page loads and when the state's sessions named `switchyard-assistant…` change. So that the first prompt can be typed, the terminal also attaches to a session that is recorded here and listed by `claude agents` now, whether or not the dashboard's last reading shows it with a `status`; every other session keeps the rule of `workflow.md` 4.2.
 

@@ -909,6 +909,7 @@ class Server(ThreadingHTTPServer):
         self.idle_thread: threading.Thread | None = None
         super().__init__((address, port), Handler)
         self.selftest_job = preflight.SelftestJob()
+        self.trust = assistant.TrustOffers()           # the terminals offered after starts refused for trust
         self.scheduler: Scheduler | None = None
         if runner is not None:
             runner.hold = lambda: "a selftest is running from the page: it replaces the marker" if self.selftest_job.running else None

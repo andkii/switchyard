@@ -140,11 +140,26 @@ export function openTerminal(s) {
     }
   }}, "Stop session");
   w.actions.append(stop);
-  const frame = el("iframe", {src: "/term/" + encodeURIComponent(s.id), title: "Terminal of " + s.id});
+  terminalFrame(w, s.id, "Terminal of " + s.id);
+}
+
+function terminalFrame(w, id, title) {
+  const frame = el("iframe", {src: "/term/" + encodeURIComponent(id), title});
   w.body.append(frame);
   // Clicks inside the terminal reach its frame, not this page; the frame is same-origin, so listen there.
   frame.addEventListener("load", () => {
     frame.contentDocument.addEventListener("pointerdown", () => raise(w), true);
     frame.contentWindow.focus();
   });
+  return frame;
+}
+
+// Plain `claude` in a folder that a start was refused for (assistant.md 8.2): closing the window ends it. `ended` is called
+// when the window closes, and when the terminal closes inside it (`claude` exited).
+export function openTrustTerminal(offer, ended) {
+  const title = "claude in " + offer.folder;
+  const w = openWindow(offer.id, title, "Closing this window ends this claude.", "Close");
+  if (!w) return;
+  w.cleanup.push(ended);
+  terminalFrame(w, offer.id, title).addEventListener("terminal-closed", ended);
 }

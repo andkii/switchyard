@@ -31,7 +31,10 @@ function start() {
   const resize = () => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({resize: [term.cols, term.rows]})); };
   ws.onopen = () => { ws.send(token); resize(); term.focus(); };
   ws.onmessage = e => { if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data)); };
-  ws.onclose = e => status(CLOSE_TEXT[e.code] || `The terminal closed (${e.code}${e.reason ? ": " + e.reason : ""}).`);
+  ws.onclose = e => {
+    status(CLOSE_TEXT[e.code] || `The terminal closed (${e.code}${e.reason ? ": " + e.reason : ""}).`);
+    window.frameElement?.dispatchEvent(new Event("terminal-closed"));      // the dashboard's window of this terminal hears it
+  };
   term.onData(d => { if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(d)); });
   // onBinary strings carry one byte per character (xterm.d.ts).
   term.onBinary(d => { if (ws.readyState === WebSocket.OPEN) ws.send(Uint8Array.from(d, c => c.charCodeAt(0))); });

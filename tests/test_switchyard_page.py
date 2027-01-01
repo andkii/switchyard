@@ -1349,6 +1349,41 @@ class AssistantsOnThePage(unittest.TestCase):
                                 ("Claude Code does not trust a folder yet.", "claude five_hour usage 99% is at or over the ceiling 80%",
                                  "no assistant for this project: it lies inside", "stop it by hand with `claude stop b1`")], 0])
 
+    def test_a_refusal_for_trust_offers_claude_in_that_folder_and_a_new_start_once_its_window_closed(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            renderAssistants(state.snapshot);
+            await settle();
+            answers["POST /api/assistants"] = [502, {error: "not trusted", trust: {id: "trust-1", folder: "/r"}}];
+            await press(box(), "ex assistant");
+            const again = () => !!button(box(), "Start ex assistant again");
+            const offered = [!!button(box(), "Open claude in /r"), again(), windows().length, posts().length];
+            press(box(), "Open claude in /r");
+            const opened = [windows().length, all(windows()[0], "iframe")[0].attrs.src, again(), !!button(windows()[0], "Stop session")];
+            press(windows()[0], "Close");
+            const closed = [windows().length, again()];
+            press(box(), "Open claude in /r");
+            answers["POST /api/assistants"] = [200, {...own, already: false, left_out: []}];
+            await press(box(), "Start ex assistant again");
+            console.log(JSON.stringify([offered, opened, closed, windows().map(w => all(w, "iframe")[0].attrs.src),
+                                        !!button(box(), "Open claude in /r"), posts().map(p => p[1])]));
+        """)
+        self.assertEqual(out, [[True, False, 0, 1], [1, "/term/trust-1", False, False], [0, True], ["/term/a1"], False,
+                               ["/api/assistants", "/api/assistants"]])
+
+    def test_claude_exiting_in_the_trust_terminal_offers_the_new_start(self):
+        out = self.run_page("""
+            answers["GET /api/assistants"] = [200, {assistants: []}];
+            renderAssistants(state.snapshot);
+            await settle();
+            answers["POST /api/assistants"] = [502, {error: "not trusted", trust: {id: "trust-1", folder: "/r"}}];
+            await press(box(), "General assistant");
+            press(box(), "Open claude in /r");
+            all(windows()[0], "iframe")[0].on["terminal-closed"]();
+            console.log(JSON.stringify(!!button(box(), "Start General assistant again")));
+        """)
+        self.assertTrue(out)
+
     def test_a_start_in_progress_cannot_be_triggered_twice(self):
         out = self.run_page("""
             answers["GET /api/assistants"] = [200, {assistants: []}];

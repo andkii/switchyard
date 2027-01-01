@@ -73,18 +73,24 @@ class AssistantRoutes(RouteBase):
                 over.append(why)
             return why
 
+        self.server.trust.drop(wanted)
         try:
             started, launch = assistant.start(command, config.server.state_dir, config_path,
                                               config.assistant_model, project=project.id if project else None,
                                               repo=project.repo if project else None, refusal=usage)
         except assistant.Refused as err:
             return refused(400, str(err))
+        except assistant.TrustError as err:
+            offer = self.server.trust.offer(wanted, err.folders)
+            self.log_message("assistant not started: %s", err)
+            return self.send_json(502, {"error": str(err), "trust": {"id": offer.id, "folder": offer.folder}})
         except assistant.StartError as err:
             return refused(429 if over else 502, str(err))
         except claude.ClaudeError as err:
             return self.assistant_failure("start", err, 502)
         except FAILURES as err:
             return self.assistant_failure("start", err)
+        self.server.trust.drop(wanted, started=True)
         if launch is None:
             self.log_message("assistant %s runs already in session %s", started.name, started.id)
             return self.send_json(200, dict(started.shown(), already=True, left_out=[]))

@@ -493,7 +493,7 @@ Layout rules (SWYD-8), so the page reads at a glance:
 
 ### 9.4 Terminal in the browser
 
-Designed in `workflow.md` section 4 (P2a): `claude attach <id>` in a PTY, streamed over a WebSocket and drawn with vendored xterm.js.
+Designed in `workflow.md` section 4 (P2a): `claude attach <id>` in a PTY, streamed over a WebSocket and drawn with vendored xterm.js. The same terminal runs plain `claude` in a folder that an assistant's start was refused for, so the owner can answer its trust prompt (`assistant.md` 8.2).
 
 ### 9.5 Model access: MCP server
 

@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from switchyard.agents import assistant, grants  # noqa: E402
+from switchyard.agents import assistant, grants, term  # noqa: E402
 from switchyard.core import endpoint, logs  # noqa: E402
 from switchyard.core.paths import PACKAGE_DIR  # noqa: E402
 from test_switchyard_grants import Folders  # noqa: E402
@@ -38,6 +38,15 @@ FAKE_CLAUDE = """
     with open(os.path.join(HERE, "calls"), "a") as f:
         f.write(json.dumps({{"args": args, "cwd": os.getcwd(), "env": sorted(os.environ)}}) + "\\n")
     flag = lambda name: os.path.exists(os.path.join(HERE, name))
+    if not args:                  # plain `claude`, as in a trust terminal: says where it is and keeps what is typed into it
+        with open(os.path.join(HERE, "plain-pid"), "w") as f:
+            f.write(str(os.getpid()))
+        print("trust this folder? " + os.getcwd(), flush=True)
+        for line in sys.stdin:
+            with open(os.path.join(HERE, "typed"), "a") as f:
+                f.write(line)
+            print("got:" + line.strip(), flush=True)
+        sys.exit(0)
     if args[0] == "agents":
         left = os.path.join(HERE, "agents-fail")
         if sessions and flag("agents-fail") and int(open(left).read()):
@@ -647,6 +656,137 @@ class Routes(Fixture):
         self.assertIn(f"Run `claude` once in {self.repo_real} and accept", out["error"])
         self.logged("assistant not started")
         self.assertEqual(self.call("GET", "/api/assistants"), (200, {"assistants": []}))
+
+    def refuse(self, text="Workspace not trusted."):
+        self.flag("refuse", text)
+
+    def offered(self, project="ex"):
+        """The trust offer of a start that is refused."""
+        status, out = self.start(project)
+        self.assertEqual(status, 502, out)
+        return out["trust"]
+
+    def terminal(self, offer):
+        client = Client(self.port, f"/api/sessions/{offer['id']}/term")
+        self.addCleanup(client.close)
+        return client
+
+    def answering(self, offer):
+        """A trust terminal with its token sent, once `claude` shows its folder: the client and the process id."""
+        client = self.terminal(offer)
+        self.assertEqual(client.status, 101)
+        client.text(self.server.token)
+        client.output_until(f"trust this folder? {offer['folder']}".encode())
+        with open(os.path.join(self.fake, "plain-pid")) as f:
+            return client, int(f.read())
+
+    def gone(self, pid):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail(f"process {pid} still running")
+
+    def test_every_refusal_for_trust_offers_one_of_that_starts_own_folders(self):
+        self.serve()
+        granted = os.path.realpath(os.path.join(self.dir, "shared"))
+        os.makedirs(granted)
+        self.assertEqual(self.call("POST", "/api/grants", {"path": granted, "project": "ex"})[0], 200)
+        general = os.path.realpath(os.path.join(self.state_dir, "assistant"))
+        cases = (("the repository", "ex", f"Run `claude` in {self.repo_real} once.", self.repo_real),
+                 ("the general directory", None, f"Run `claude` in {general} once.", general),
+                 ("a granted folder", "ex", f"Run `claude` in {granted} once.", granted),
+                 ("a folder of the general one's", None, f"Run `claude` in {granted} once.", granted),
+                 ("no folder named", "ex", "", self.repo_real),
+                 ("a folder that is not ours", "ex", "Run `claude` in /elsewhere once.", self.repo_real))
+        for name, project, said, folder in cases:
+            with self.subTest(name):
+                self.refuse(f"Workspace not trusted. {said}")
+                offer = self.offered(project)
+                self.assertEqual(offer["folder"], folder)
+                self.assertRegex(offer["id"], r"^trust-[0-9a-f]{24}$")
+
+    def test_a_refusal_that_names_no_folder_goes_on_to_the_next_one_after_a_terminal(self):
+        self.serve()
+        granted = os.path.realpath(os.path.join(self.dir, "shared"))
+        os.makedirs(granted)
+        self.assertEqual(self.call("POST", "/api/grants", {"path": granted, "project": "ex"})[0], 200)
+        self.refuse()
+        first = self.offered()
+        self.assertEqual(self.offered()["folder"], self.repo_real)        # no terminal was opened: the same one
+        offer = self.offered()
+        self.answering(offer)[0].close()
+        self.assertEqual((first["folder"], self.offered()["folder"]), (self.repo_real, granted))
+
+    def test_the_folder_is_never_the_requests_and_the_next_start_ends_the_offer(self):
+        self.serve()
+        self.refuse()
+        status, out = self.call("POST", "/api/assistants", {"project": "ex", "folder": "/etc", "trust": {"folder": "/etc"}})
+        self.assertEqual((status, out["trust"]["folder"]), (502, self.repo_real))
+        newer = self.offered()
+        self.assertEqual(self.terminal(out["trust"]).status, 404)
+        os.remove(os.path.join(self.fake, "refuse"))
+        self.assertEqual(self.start()[0], 200)
+        self.assertEqual(self.terminal(newer).status, 404)
+
+    def test_the_trust_terminal_runs_plain_claude_there_types_nothing_records_it_and_ends_with_the_window(self):
+        with mock.patch.dict(os.environ, {"PLANE_API_KEY": "secret"}):
+            self.serve()
+            self.refuse()
+            offer = self.offered()
+            self.lines.clear()
+            client, pid = self.answering(offer)
+        call = self.calls_of_plain()[0]
+        self.assertEqual((call["args"], call["cwd"]), ([], self.repo_real))
+        self.assertNotIn("PLANE_API_KEY", call["env"])
+        client.binary(b"mine\n")
+        client.output_until(b"got:mine")
+        with open(os.path.join(self.fake, "typed")) as f:
+            self.assertEqual(f.read(), "mine\n")                          # only what the owner typed
+        self.logged(f"the owner opens claude in {self.repo_real}")
+        recorded = [e["data"] for e in self.runner.store.events(kind="owner_action")]
+        self.assertIn({"action": "open trust terminal", "project": "ex", "folder": self.repo_real}, recorded)
+        client.close()
+        self.gone(pid)
+
+    def calls_of_plain(self):
+        with open(os.path.join(self.fake, "calls")) as f:
+            return [c for c in map(json.loads, f) if not c["args"]]
+
+    def test_the_trust_terminal_needs_the_token_and_counts_toward_the_limit(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered()
+        client = self.terminal(offer)
+        client.text("wrong-token")
+        self.assertEqual(client.close_code(), term.CLOSE_TOKEN)
+        self.assertEqual(self.calls_of_plain(), [])
+        self.server.terminals.max_open = 0
+        self.assertEqual(self.terminal(offer).status, 429)
+
+    def test_a_model_and_an_assistants_key_are_refused_the_trust_terminal(self):
+        self.serve()
+        self.assertEqual(self.start(None)[0], 200)
+        key = self.key(None)
+        self.refuse()
+        offer = self.offered()
+        path = f"/api/sessions/{offer['id']}/term"
+        self.assertEqual(self.call("GET", path, headers={"X-Switchyard-Origin": "mcp"}),
+                         (403, {"error": "a trust terminal is for the page only"}))
+        for headers in ({endpoint.KEY_HEADER: key}, {endpoint.KEY_HEADER: key, "X-Switchyard-Origin": "mcp"}):
+            self.assertEqual(self.call("GET", path, token=None, headers=headers)[0], 403)
+        self.assertEqual(self.calls_of_plain(), [])
+
+    def test_a_folder_gone_since_the_refusal_gets_no_terminal(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered(None)
+        os.rmdir(offer["folder"])
+        self.assertEqual(self.terminal(offer).status, 404)
+        self.logged("is gone or leads elsewhere")
 
     def test_a_project_inside_a_refused_folder_gets_none_and_the_answer_says_why(self):
         self.path = os.path.join(self.dir, "switchyard.toml")          # now the config's directory contains the repository

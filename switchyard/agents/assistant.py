@@ -13,6 +13,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, replace
 
@@ -45,8 +46,57 @@ class StartError(RuntimeError):
     """`claude` did not start the session, or the session cannot be found. The text is for the owner."""
 
 
+class TrustError(StartError):
+    """Claude Code refused to start because it does not trust a folder. `folders`: those of the start it may have meant."""
+
+    def __init__(self, message, folders):
+        super().__init__(message)
+        self.folders = tuple(folders)
+
+
 class AssistantFileError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class TrustOffer:
+    id: str                    # what the page opens the terminal by; new with every refused start
+    project: str | None
+    folder: str                # where plain `claude` runs: one of the refused start's own folders, never a request's
+
+
+class TrustOffers:
+    """The folders the page may open plain `claude` in, after a start refused for trust (assistant.md 8.2). In memory: one offer
+    for each assistant until its next start. The owner answers the trust prompt; Switchyard only runs `claude` there."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.offers: dict[str | None, TrustOffer] = {}
+        self.visited: dict[str | None, set[str]] = {}      # folders a terminal was opened in since the last start that worked
+
+    def offer(self, project, folders):
+        """The offer for a refused start: its first folder that no terminal was opened in yet. A refusal that names no folder
+        leaves all of them, so the next refusal goes on to the next one."""
+        with self.lock:
+            seen = self.visited.get(project, set())
+            folder = next((f for f in folders if f not in seen), folders[0])
+            made = self.offers[project] = TrustOffer("trust-" + secrets.token_hex(12), project, folder)
+        return made
+
+    def get(self, offer_id):
+        with self.lock:
+            return next((o for o in self.offers.values() if o.id == offer_id), None)
+
+    def opened(self, offer):
+        with self.lock:
+            self.visited.setdefault(offer.project, set()).add(offer.folder)
+
+    def drop(self, project, started=False):
+        """A new start ends the offer of the one before it; one that worked also forgets which folders had a terminal."""
+        with self.lock:
+            self.offers.pop(project, None)
+            if started:
+                self.visited.pop(project, None)
 
 
 @dataclass(frozen=True)
@@ -168,11 +218,16 @@ def build(claude_command, state_dir, config_path, model, project=None, repo=None
     return Launch(argv=tuple(argv), cwd=cwd, name=name, folders=folders, left_out=tuple(left_out), key_hash=hash_key(key))
 
 
-def trust_message(output, folders):
-    """What to tell the owner when Claude Code refused a folder it does not trust: the folders to run `claude` in once. Those
-    the refusal names; when it names none of ours, all of them, since which one it means is then not known."""
+def untrusted(output, folders):
+    """The folders a trust refusal may mean: those it names; when it names none of ours, all of them, since which one it means
+    is then not known."""
     named = [f for f in folders if re.search(re.escape(f) + r"""/?(?=$|[\s`'",:;)]|\.(?:\s|$))""", output)]
-    listed = ", ".join(named or folders)
+    return named or list(folders)
+
+
+def trust_message(output, folders):
+    """What to tell the owner when Claude Code refused a folder it does not trust: the folders to run `claude` in once."""
+    listed = ", ".join(untrusted(output, folders))
     return (f"Claude Code does not trust a folder yet. Run `claude` once in {listed} and accept the trust prompt, then start the "
             f"assistant again. Switchyard never sets trust. Claude Code said: {output}")
 
@@ -304,7 +359,8 @@ def run(launch):
     output = claude.strip_terminal(f"{proc.stdout}\n{proc.stderr}").strip()[-1000:]
     if proc.returncode != 0:
         if "not trusted" in output.lower():          # a path that names "trust" is no refusal
-            raise StartError(trust_message(output, [launch.cwd, *launch.folders]))
+            folders = [launch.cwd, *launch.folders]
+            raise TrustError(trust_message(output, folders), untrusted(output, folders))
         raise StartError(f"claude exited {proc.returncode}: {output}")
     return output
 
