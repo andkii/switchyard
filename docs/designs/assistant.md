@@ -228,6 +228,8 @@ The computer running Switchyard must be on and awake. R1 also updates `switchyar
 
 The assistant creates, orchestrates and follows work through Switchyard. It edits no file: `--tools "Read,Glob,Grep"`, so sections 1, 3.3 and 7 no longer give it writes. Code is changed by runs, in their own worktrees. A settings change is a proposal (3.5): Switchyard writes it to `state_dir/settings.json` after Confirm, as for the settings page; `switchyard.toml` is never written.
 
+Restricted mode does not load the project's `CLAUDE.md` (tested 2026-12-31). The role prompt, one file for every assistant, says to read it before writing or judging a task, as the rules of the working agents and not the assistant's own.
+
 ### 8.2 One per project, and a general one
 
 | Assistant | Working directory | Reads | For |
