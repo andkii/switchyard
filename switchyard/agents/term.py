@@ -2,8 +2,9 @@
 
 The browser's WebSocket API cannot set headers, so the token is the first text message. After it, text messages
 are control messages (`{"resize": [cols, rows]}`) and binary messages are input bytes for the PTY; output bytes
-go to the browser as binary messages. The PTY runs `claude attach <id>`; when the socket closes, the PTY's
-process group gets SIGHUP and the background session keeps running.
+go to the browser as binary messages. The PTY runs `claude attach <id>`, or, for a trust terminal (assistant.md
+8.2), plain `claude` in a folder. When the socket closes, the PTY's process group gets SIGHUP: an attached
+background session keeps running, and a trust terminal's `claude` ends.
 
 Framing follows RFC 6455: server frames are never masked, client frames always are (section 5.1).
 """
@@ -16,6 +17,7 @@ import os
 import pty
 import signal
 import socket
+import sqlite3
 import struct
 import termios
 import threading
@@ -30,6 +32,7 @@ READ_CHUNK = 65536
 # The stage environment allow-list of switchyard.md section 7.2, with the terminal type xterm.js emulates.
 ENV_KEYS = ("HOME", "PATH", "LANG", "USER")
 CLOSE_NORMAL, CLOSE_GOING_AWAY, CLOSE_PROTOCOL, CLOSE_TOO_BIG = 1000, 1001, 1002, 1009
+CLOSE_FAILED = 1011                                  # RFC 6455 section 7.4.1: the server met an error
 CLOSE_TOKEN, CLOSE_TAKEN_OVER = 4401, 4409
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 
@@ -142,10 +145,12 @@ def set_size(fd, cols, rows):
 
 
 class Viewer:
-    """One open terminal: a socket, and once the token is accepted, a PTY running `claude attach <id>`."""
+    """One open terminal: a socket, and once the token is accepted, a PTY running `claude attach <id>`, or plain `claude` in
+    `folder` when one is given (assistant.md 8.2): that process is the viewer's own and ends with it."""
 
-    def __init__(self, session_id, sock, log):
-        self.session_id, self.sock, self.log = session_id, sock, log
+    def __init__(self, session_id, sock, log, folder: str | None = None):
+        self.session_id, self.sock, self.log, self.folder = session_id, sock, log, folder
+        self.runs = "claude attach" if folder is None else "claude"      # for the log lines
         self.lock = threading.Lock()   # the PTY pump and the reader both send frames
         self.pid: int | None = None
         self.fd = -1                   # the PTY's descriptor once `start` has run
@@ -175,16 +180,18 @@ class Viewer:
         pid, fd = pty.fork()
         if pid == 0:                   # child: the session leader of a new session, with the PTY as its terminal
             try:
-                os.execvpe(command, [command, "attach", self.session_id], pty_env())
+                if self.folder is not None:
+                    os.chdir(self.folder)
+                os.execvpe(command, [command] if self.folder is not None else [command, "attach", self.session_id], pty_env())
             finally:
                 os._exit(127)
         self.pid, self.fd = pid, fd
-        self.log("terminal %s: started claude attach (pid %d)", self.session_id, pid)
+        self.log("terminal %s: started %s (pid %d)", self.session_id, self.runs, pid)
         self.pumper = threading.Thread(target=self.pump, daemon=True)
         self.pumper.start()
 
     def pump(self):
-        """PTY output to the socket until `claude attach` exits (EIO on the master) or the socket fails."""
+        """PTY output to the socket until the PTY's process exits (EIO on the master) or the socket fails."""
         reason = "session ended"
         while True:
             try:
@@ -200,7 +207,7 @@ class Viewer:
                 break
         self.release_fd()
         if reason:
-            self.log("terminal %s: claude attach exited", self.session_id)
+            self.log("terminal %s: %s exited", self.session_id, self.runs)
             self.close(CLOSE_NORMAL, reason)
 
     def release_fd(self):
@@ -223,7 +230,7 @@ class Viewer:
         set_size(self.fd, cols, rows)
 
     def stop(self):
-        """SIGHUP to the PTY's process group, as a closed terminal window does; the session keeps running."""
+        """SIGHUP to the PTY's process group, as a closed terminal window does; an attached session keeps running."""
         if self.pid is None:
             self.done.set()
             return
@@ -232,7 +239,7 @@ class Viewer:
             deadline = time.monotonic() + EXIT_WAIT_S
             while os.waitpid(self.pid, os.WNOHANG) == (0, 0):
                 if time.monotonic() > deadline:
-                    self.log("terminal %s: claude attach ignored SIGHUP for %ds; killed", self.session_id, EXIT_WAIT_S)
+                    self.log("terminal %s: %s ignored SIGHUP for %ds; killed", self.session_id, self.runs, EXIT_WAIT_S)
                     os.killpg(self.pid, signal.SIGKILL)
                     os.waitpid(self.pid, 0)
                     break
@@ -266,20 +273,29 @@ class Terminals:
         cannot add up past the limit. Opening a session already open replaces its viewer and needs no room of its
         own, but still counts while it waits, so waiting connections alone never exceed max_open."""
         with self.lock:
-            if self.waiting >= self.max_open or (session_id not in self.open
-                                                 and len(self.open) + self.waiting >= self.max_open):
+            if self._full(session_id):
                 return False
             self.waiting += 1
             return True
+
+    def _full(self, session_id):
+        return self.waiting >= self.max_open or (session_id not in self.open and len(self.open) + self.waiting >= self.max_open)
+
+    def full(self, session_id):
+        """Whether `reserve` would refuse now."""
+        with self.lock:
+            return self._full(session_id)
 
     def unreserve(self):
         """Give back a `reserve` whose connection never reached `serve`."""
         with self.lock:
             self.waiting -= 1
 
-    def serve(self, session_id, sock, rfile, log):
-        """Run one terminal on an upgraded connection until either side ends it."""
-        viewer = Viewer(session_id, sock, log)
+    def serve(self, session_id, sock, rfile, log, folder=None, opening=None):
+        """Run one terminal on an upgraded connection until either side ends it. `folder`: run plain `claude` there instead of
+        attaching. `opening()` is called once the token is accepted, before the process starts and before a viewer already open is
+        closed; if it raises, or returns why not, none starts and that one stays."""
+        viewer = Viewer(session_id, sock, log, folder)
         waiting = True
         try:
             # One deadline for the whole wait: pings or slow bytes do not extend it. Shutting down the read side
@@ -295,6 +311,15 @@ class Terminals:
             if opcode != OP_TEXT or not hmac.compare_digest(payload, self.token.encode()):
                 log("terminal %s: no token in the first message; closed", session_id)
                 return viewer.close(CLOSE_TOKEN, "token required")
+            if opening:
+                try:
+                    refused = opening()
+                except sqlite3.Error as err:          # the record could not be written
+                    log("terminal %s: not recorded, so nothing is started: %s", session_id, err)
+                    return viewer.close(CLOSE_FAILED, "it could not be recorded, so nothing was started")
+                if refused:
+                    log("terminal %s: %s, so nothing is started", session_id, refused)
+                    return viewer.close(CLOSE_FAILED, refused)
             with self.lock:
                 previous = self.open.get(session_id)
                 self.open[session_id] = viewer

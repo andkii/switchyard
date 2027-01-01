@@ -76,9 +76,14 @@ class AssistantRoutes(RouteBase):
         try:
             started, launch = assistant.start(command, config.server.state_dir, config_path,
                                               config.assistant_model, project=project.id if project else None,
-                                              repo=project.repo if project else None, refusal=usage)
+                                              repo=project.repo if project else None, refusal=usage, offers=self.server.trust)
         except assistant.Refused as err:
             return refused(400, str(err))
+        except assistant.TrustError as err:
+            offer = err.offer
+            assert offer is not None           # `start` was given the offers
+            self.log_message("assistant not started: %s", err)
+            return self.send_json(502, {"error": str(err), "trust": {"id": offer.id, "folder": offer.folder}})
         except assistant.StartError as err:
             return refused(429 if over else 502, str(err))
         except claude.ClaudeError as err:
@@ -91,6 +96,26 @@ class AssistantRoutes(RouteBase):
         self.log_message("assistant %s started in session %s", started.name, started.id)
         return self.send_json(200, dict(started.shown(), already=False,
                                         left_out=[{"path": path, "why": why} for path, why in launch.left_out]))
+
+    def show_trust_offer(self, offer_id):
+        """GET /api/assistants/trust/<id>: whether a trust terminal can still be opened. The page asks before it opens one, as a
+        browser's WebSocket cannot read why the terminal refused it."""
+        offer = self.server.trust.get(offer_id)
+        why = ("this offer has ended, as another start replaced it or the server restarted: start the assistant again"
+               if offer is None else assistant.folder_gone(offer.folder))
+        code = 404                                            # the offer is gone; any other refusal may pass, so the page keeps it
+        terminals = self.server.terminals
+        if not why:
+            if self.server.restarting:
+                code, why = 409, "the server is restarting to apply settings"
+            elif terminals is None:
+                code, why = 409, "no claude agent is configured, so there are no terminals"
+            elif terminals.full(offer_id):
+                code, why = 429, f"{terminals.max_open} terminals are open already"
+        if why:
+            self.log_message("trust terminal %s not offered: %s", self.plain(offer_id, self.MAX_FIELD), why)
+            return self.send_json(code, {"error": why})
+        return self.send_json(200, {"id": offer_id})
 
     def stop_assistant(self, session_id):
         """POST /api/assistants/<id>/stop: `claude stop <id>` for a session Switchyard started as an assistant, and no other."""

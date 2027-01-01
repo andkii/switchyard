@@ -13,6 +13,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, replace
 
@@ -45,8 +46,79 @@ class StartError(RuntimeError):
     """`claude` did not start the session, or the session cannot be found. The text is for the owner."""
 
 
+class TrustError(StartError):
+    """Claude Code refused to start because it does not trust a folder. `folders`: those of the start it may have meant."""
+
+    def __init__(self, message, folders):
+        super().__init__(message)
+        self.folders = tuple(folders)
+        self.offer: "TrustOffer | None" = None      # set by a `start` that was given the page's offers
+
+
 class AssistantFileError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class TrustOffer:
+    id: str                    # what the page opens the terminal by; new with every refused start
+    project: str | None
+    folder: str                # where plain `claude` runs: one of the refused start's own folders, never a request's
+
+
+class TrustOffers:
+    """The folders the page may open plain `claude` in, after a start refused for trust (assistant.md 8.2). In memory: one offer
+    for each assistant until its next start. The owner answers the trust prompt; Switchyard only runs `claude` there."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.offers: dict[str | None, TrustOffer] = {}
+        self.last: dict[str | None, str] = {}      # the folder of the last terminal opened since the last start that worked
+
+    def offer(self, project, folders):
+        """The offer for a refused start: the folder after the one the last terminal was opened in, round and round; else the
+        first. A refusal that names no folder leaves all of them, and whether a prompt was answered is not known, so each one
+        comes round again."""
+        with self.lock:
+            last = self.last.get(project)
+            folder = folders[(folders.index(last) + 1) % len(folders)] if last in folders else folders[0]
+            made = self.offers[project] = TrustOffer("trust-" + secrets.token_hex(12), project, folder)
+        return made
+
+    def get(self, offer_id):
+        with self.lock:
+            return next((o for o in self.offers.values() if o.id == offer_id), None)
+
+    def opened(self, offer):
+        with self.lock:
+            self.last[offer.project] = offer.folder
+
+    def drop(self, project, started=False):
+        """A new start ends the offer of the one before it; one that worked also forgets where the last terminal was."""
+        with self.lock:
+            self.offers.pop(project, None)
+            if started:
+                self.last.pop(project, None)
+
+    @contextlib.contextmanager
+    def around(self, project):
+        """One start: it ends the offer before it, and makes one when it is refused for trust. `start` holds its lock around this,
+        so a refused start cannot offer after a later start that worked."""
+        self.drop(project)
+        try:
+            yield
+        except TrustError as err:
+            err.offer = self.offer(project, err.folders)
+            raise
+        else:
+            self.drop(project, started=True)
+
+
+def folder_gone(folder):
+    """Why no terminal opens in an offer's folder any more, or None."""
+    if os.path.realpath(folder) != folder or not os.path.isdir(folder):
+        return f"{folder} is gone or leads elsewhere: start the assistant again"
+    return None
 
 
 @dataclass(frozen=True)
@@ -168,11 +240,16 @@ def build(claude_command, state_dir, config_path, model, project=None, repo=None
     return Launch(argv=tuple(argv), cwd=cwd, name=name, folders=folders, left_out=tuple(left_out), key_hash=hash_key(key))
 
 
+def untrusted(output, folders):
+    """The folders a trust refusal may mean: those it names; when it names none of ours, all of them, since which one it means
+    is then not known."""
+    named = [f for f in folders if re.search(r"""(?<![^\s`'"(])""" + re.escape(f) + r"""/?(?=$|[\s`'",:;)]|\.(?:\s|$))""", output)]
+    return named or list(folders)
+
+
 def trust_message(output, folders):
-    """What to tell the owner when Claude Code refused a folder it does not trust: the folders to run `claude` in once. Those
-    the refusal names; when it names none of ours, all of them, since which one it means is then not known."""
-    named = [f for f in folders if re.search(re.escape(f) + r"""/?(?=$|[\s`'",:;)]|\.(?:\s|$))""", output)]
-    listed = ", ".join(named or folders)
+    """What to tell the owner when Claude Code refused a folder it does not trust: the folders to run `claude` in once."""
+    listed = ", ".join(untrusted(output, folders))
     return (f"Claude Code does not trust a folder yet. Run `claude` once in {listed} and accept the trust prompt, then start the "
             f"assistant again. Switchyard never sets trust. Claude Code said: {output}")
 
@@ -240,11 +317,12 @@ def attachable(claude_command, state_dir, session):
     return listed is not None and listed.status is not None
 
 
-def start(claude_command, state_dir, config_path, model, project=None, repo=None, refusal=lambda: None):
+def start(claude_command, state_dir, config_path, model, project=None, repo=None, refusal=lambda: None, offers=None):
     """(the Assistant, the Launch, or None when it was running already). `refusal()` says why no new session may start now, or
-    None; it is asked only when one would. Raises Refused, StartError, ClaudeError, or what the files raise."""
-    cwd = working_directory(state_dir, config_path, repo)
-    with locked(state_dir):
+    None; it is asked only when one would. `offers`: the page's TrustOffers, changed under the start's lock; a TrustError then
+    carries the offer. Raises Refused, StartError, ClaudeError, or what the files raise."""
+    with locked(state_dir), (offers or TrustOffers()).around(project):
+        cwd = working_directory(state_dir, config_path, repo)
         recorded = read(state_dir)
         old = next((a for a in recorded if a.project == project), None)
         sessions = claude.hand_sessions(claude_command)
@@ -304,7 +382,8 @@ def run(launch):
     output = claude.strip_terminal(f"{proc.stdout}\n{proc.stderr}").strip()[-1000:]
     if proc.returncode != 0:
         if "not trusted" in output.lower():          # a path that names "trust" is no refusal
-            raise StartError(trust_message(output, [launch.cwd, *launch.folders]))
+            folders = [launch.cwd, *launch.folders]
+            raise TrustError(trust_message(output, folders), untrusted(output, folders))
         raise StartError(f"claude exited {proc.returncode}: {output}")
     return output
 

@@ -49,9 +49,19 @@ class SessionRoutes(RouteBase):
 
     def terminal(self, session_id):
         """GET /api/sessions/<id>/term: a WebSocket to `claude attach <id>` for a live background session
-        (workflow.md section 4.2). Every refusal is an HTTP status, before any upgrade."""
+        (workflow.md section 4.2), or, for the id of a trust offer, to plain `claude` in the offer's folder (assistant.md 8.2).
+        Every refusal is an HTTP status, before any upgrade."""
         if not self.origin_ok():
             return self.send_json(403, {"error": "Origin not allowed"})
+        offer = self.server.trust.get(session_id)
+        if offer is not None:
+            if self.from_mcp():
+                self.log_message("terminal %s refused: a trust terminal is for the page only", session_id)
+                return self.send_json(403, {"error": "a trust terminal is for the page only"})
+            why = assistant.folder_gone(offer.folder)
+            if why:
+                self.log_message("terminal %s refused: %s", session_id, why)
+                return self.send_json(404, {"error": why})
         if self.server.restarting:
             return self.send_json(409, {"error": "the server is restarting to apply settings"})
         key = self.headers.get("Sec-WebSocket-Key", "")
@@ -59,7 +69,7 @@ class SessionRoutes(RouteBase):
                 or "upgrade" not in self.headers.get("Connection", "").lower().replace(" ", "").split(",")
                 or self.headers.get("Sec-WebSocket-Version") != "13" or not term.key_ok(key)):
             return self.send_json(400, {"error": "not a WebSocket version 13 upgrade"})
-        if (self.session(lambda s: s.get("id") == session_id and s.get("status") is not None) is None
+        if (offer is None and self.session(lambda s: s.get("id") == session_id and s.get("status") is not None) is None
                 and not self.attachable_assistant(session_id)):
             return self.send_json(404, {"error": f"no running background session {session_id!r}"})
         terminals = self.server.terminals
@@ -80,7 +90,22 @@ class SessionRoutes(RouteBase):
             terminals.unreserve()
             raise                                    # the server's handle_error logs it
         self.close_connection = True
-        terminals.serve(session_id, self.connection, self.rfile, self.log_message)
+        if offer is None:
+            terminals.serve(session_id, self.connection, self.rfile, self.log_message)
+        else:
+            terminals.serve(session_id, self.connection, self.rfile, self.log_message, folder=offer.folder,
+                            opening=lambda: self.record_trust_terminal(offer))
+
+    def record_trust_terminal(self, offer):
+        """The record of a trust terminal, written once the token is accepted and before `claude` runs: a record that cannot be
+        written starts nothing. Why not, when a later start ended the offer while the token was awaited."""
+        if self.server.trust.get(offer.id) is None:
+            return "this offer has ended"
+        runner = self.server.runner
+        if runner is not None:
+            runner.store.event("owner_action", {"action": "open trust terminal", "project": offer.project, "folder": offer.folder})
+        self.log_message("terminal %s: the owner opens claude in %s, to answer its trust prompt", offer.id, offer.folder)
+        self.server.trust.opened(offer)
 
     def attachable_assistant(self, session_id):
         """The terminal's rule for an assistant: `state["hand_sessions"]` is up to one refresh old, so a recorded assistant that

@@ -120,6 +120,7 @@ ROUTES = [
     route("GET", "/api/setup/selftest", "show_selftest", only=SETUP),
     route("GET", "/api/grants", "show_grants", only=GRANTS),
     route("GET", "/api/assistants", "show_assistants", only=ASSISTANT),
+    route("GET", "/api/assistants/trust/{}", "show_trust_offer", only=ASSISTANT),
 
     route("POST", "/api/assistants", "start_assistant", only=ASSISTANT),
     route("POST", "/api/assistants/{}/stop", "stop_assistant", only=ASSISTANT),

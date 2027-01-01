@@ -496,6 +496,27 @@ class Terminal(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout), ["wss://box.tailnet.example/api/sessions/live1/term",
                                                    "ws://127.0.0.1:8790/api/sessions/live1/term"])
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_terminal_page_tells_its_frame_when_the_socket_closes(self):
+        script = """
+            const fs = require("fs"), vm = require("vm"), told = [], line = {};
+            let ws;
+            vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
+              Terminal: class { loadAddon() {} open() {} onData() {} onBinary() {} onResize() {} },
+              FitAddon: {FitAddon: class { fit() {} }}, TextEncoder: class {}, Event: class { constructor(type) { this.type = type; } },
+              WebSocket: class { constructor() { ws = this; } },
+              localStorage: {getItem: () => "t"}, document: {getElementById: () => line},
+              window: {addEventListener() {}, frameElement: {dispatchEvent: e => told.push(e.type)}},
+              location: {protocol: "http:", host: "h", pathname: "/term/trust-1"}});
+            ws.onclose({code: 4409});
+            ws.onclose({code: 1000});
+            console.log(JSON.stringify([told, line.textContent]));
+        """
+        page = os.path.join(os.path.dirname(__file__), "..", "switchyard", "static", "term.js")
+        done = subprocess.run(["node", "-e", script, os.path.abspath(page)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [["terminal-taken", "terminal-closed"], "The terminal closed."])
+
     # AC3
     def test_echo_resize_close(self):
         c = self.opened()

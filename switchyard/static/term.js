@@ -1,4 +1,5 @@
-// One session's terminal: xterm.js on a WebSocket to `claude attach <id>` (design workflow.md section 4.2).
+// One terminal: xterm.js on a WebSocket to `claude attach <id>`, where closing it leaves the session running, or to the plain
+// `claude` of a trust offer, which closing it ends (design workflow.md section 4.2).
 // The token goes as the first text message; resizes are text messages; keystrokes are binary messages.
 "use strict";
 
@@ -31,7 +32,11 @@ function start() {
   const resize = () => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({resize: [term.cols, term.rows]})); };
   ws.onopen = () => { ws.send(token); resize(); term.focus(); };
   ws.onmessage = e => { if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data)); };
-  ws.onclose = e => status(CLOSE_TEXT[e.code] || `The terminal closed (${e.code}${e.reason ? ": " + e.reason : ""}).`);
+  ws.onclose = e => {
+    status(CLOSE_TEXT[e.code] || `The terminal closed (${e.code}${e.reason ? ": " + e.reason : ""}).`);
+    // the dashboard's window of this terminal hears it; taken over (4409), the terminal goes on in the other window
+    window.frameElement?.dispatchEvent(new Event(e.code === 4409 ? "terminal-taken" : "terminal-closed"));
+  };
   term.onData(d => { if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(d)); });
   // onBinary strings carry one byte per character (xterm.d.ts).
   term.onBinary(d => { if (ws.readyState === WebSocket.OPEN) ws.send(Uint8Array.from(d, c => c.charCodeAt(0))); });
