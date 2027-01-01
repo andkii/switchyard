@@ -98,7 +98,9 @@ class SessionRoutes(RouteBase):
 
     def record_trust_terminal(self, offer):
         """The record of a trust terminal, written once the token is accepted and before `claude` runs: a record that cannot be
-        written starts nothing."""
+        written starts nothing. Why not, when a later start ended the offer while the token was awaited."""
+        if self.server.trust.get(offer.id) is None:
+            return "this offer has ended"
         runner = self.server.runner
         if runner is not None:
             runner.store.event("owner_action", {"action": "open trust terminal", "project": offer.project, "folder": offer.folder})

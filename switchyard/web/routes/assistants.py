@@ -103,9 +103,18 @@ class AssistantRoutes(RouteBase):
         offer = self.server.trust.get(offer_id)
         why = ("this offer has ended, as another start replaced it or the server restarted: start the assistant again"
                if offer is None else assistant.folder_gone(offer.folder))
+        code = 404                                            # the offer is gone; any other refusal may pass, so the page keeps it
+        terminals = self.server.terminals
+        if not why:
+            if self.server.restarting:
+                code, why = 409, "the server is restarting to apply settings"
+            elif terminals is None:
+                code, why = 409, "no claude agent is configured, so there are no terminals"
+            elif terminals.full(offer_id):
+                code, why = 429, f"{terminals.max_open} terminals are open already"
         if why:
             self.log_message("trust terminal %s not offered: %s", self.plain(offer_id, self.MAX_FIELD), why)
-            return self.send_json(404, {"error": why})
+            return self.send_json(code, {"error": why})
         return self.send_json(200, {"id": offer_id})
 
     def stop_assistant(self, session_id):

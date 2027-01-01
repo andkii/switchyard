@@ -76,8 +76,7 @@ async function open(project) {
 function stop(a) {
   let out = stopping.get(a.id);
   if (out) return out;
-  refusals.delete(a.project);
-  dropOffer(a.project);
+  if (!offers.has(a.project)) refusals.delete(a.project);     // a stop ends no offer on the server, so its buttons stay
   out = api(`/api/assistants/${encodeURIComponent(a.id)}/stop`, "POST").then(() => {
     list = list.filter(x => x.id !== a.id);
     leftOut.delete(a.id);

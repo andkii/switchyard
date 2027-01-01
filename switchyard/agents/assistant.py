@@ -243,7 +243,7 @@ def build(claude_command, state_dir, config_path, model, project=None, repo=None
 def untrusted(output, folders):
     """The folders a trust refusal may mean: those it names; when it names none of ours, all of them, since which one it means
     is then not known."""
-    named = [f for f in folders if re.search(re.escape(f) + r"""/?(?=$|[\s`'",:;)]|\.(?:\s|$))""", output)]
+    named = [f for f in folders if re.search(r"""(?<![^\s`'"(])""" + re.escape(f) + r"""/?(?=$|[\s`'",:;)]|\.(?:\s|$))""", output)]
     return named or list(folders)
 
 

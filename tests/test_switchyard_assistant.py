@@ -204,6 +204,7 @@ class Start(Folders):
         said = "Workspace not trusted. Run `claude` in /a/work-2 once and accept the trust prompt, then retry."
         self.assertIn("Run `claude` once in /a/work-2 and", assistant.trust_message(said, folders))
         self.assertIn("once in /a/work, /a/work-2 and", assistant.trust_message("a folder is not trusted", folders))
+        self.assertEqual(assistant.untrusted("Run `claude` in /srv/data once.", ["/data", "/srv/data"]), ["/srv/data"])
 
     def test_a_later_start_leaves_the_rules_of_an_earlier_argument_list(self):
         self.add(self.project)
@@ -856,6 +857,25 @@ class Routes(Fixture):
         self.assertEqual(self.calls_of_plain(), [])
         self.server.terminals.max_open = 0
         self.assertEqual(self.terminal(offer).status, 429)
+
+    def test_an_offer_ended_while_the_token_was_awaited_starts_nothing(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered()
+        client = self.terminal(offer)
+        self.offered()                                        # a later start replaces the offer
+        client.text(self.server.token)
+        self.assertEqual(client.close_code(), term.CLOSE_FAILED)
+        self.assertEqual(self.calls_of_plain(), [])
+
+    def test_the_page_is_told_of_a_full_terminal_limit_and_keeps_the_offer(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered()
+        self.server.terminals.max_open = 0
+        status, out = self.call("GET", "/api/assistants/trust/" + offer["id"])
+        self.assertEqual(status, 429)
+        self.assertIn("terminals are open already", out["error"])
 
     def test_a_model_and_an_assistants_key_are_refused_the_trust_terminal(self):
         self.serve()

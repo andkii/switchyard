@@ -273,11 +273,18 @@ class Terminals:
         cannot add up past the limit. Opening a session already open replaces its viewer and needs no room of its
         own, but still counts while it waits, so waiting connections alone never exceed max_open."""
         with self.lock:
-            if self.waiting >= self.max_open or (session_id not in self.open
-                                                 and len(self.open) + self.waiting >= self.max_open):
+            if self._full(session_id):
                 return False
             self.waiting += 1
             return True
+
+    def _full(self, session_id):
+        return self.waiting >= self.max_open or (session_id not in self.open and len(self.open) + self.waiting >= self.max_open)
+
+    def full(self, session_id):
+        """Whether `reserve` would refuse now."""
+        with self.lock:
+            return self._full(session_id)
 
     def unreserve(self):
         """Give back a `reserve` whose connection never reached `serve`."""
@@ -287,7 +294,7 @@ class Terminals:
     def serve(self, session_id, sock, rfile, log, folder=None, opening=None):
         """Run one terminal on an upgraded connection until either side ends it. `folder`: run plain `claude` there instead of
         attaching. `opening()` is called once the token is accepted, before the process starts and before a viewer already open is
-        closed; if it raises, none starts and that one stays."""
+        closed; if it raises, or returns why not, none starts and that one stays."""
         viewer = Viewer(session_id, sock, log, folder)
         waiting = True
         try:
@@ -306,10 +313,13 @@ class Terminals:
                 return viewer.close(CLOSE_TOKEN, "token required")
             if opening:
                 try:
-                    opening()
+                    refused = opening()
                 except sqlite3.Error as err:          # the record could not be written
                     log("terminal %s: not recorded, so nothing is started: %s", session_id, err)
                     return viewer.close(CLOSE_FAILED, "it could not be recorded, so nothing was started")
+                if refused:
+                    log("terminal %s: %s, so nothing is started", session_id, refused)
+                    return viewer.close(CLOSE_FAILED, refused)
             with self.lock:
                 previous = self.open.get(session_id)
                 self.open[session_id] = viewer
