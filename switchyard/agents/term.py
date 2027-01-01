@@ -2,8 +2,9 @@
 
 The browser's WebSocket API cannot set headers, so the token is the first text message. After it, text messages
 are control messages (`{"resize": [cols, rows]}`) and binary messages are input bytes for the PTY; output bytes
-go to the browser as binary messages. The PTY runs `claude attach <id>`; when the socket closes, the PTY's
-process group gets SIGHUP and the background session keeps running.
+go to the browser as binary messages. The PTY runs `claude attach <id>`, or, for a trust terminal (assistant.md
+8.2), plain `claude` in a folder. When the socket closes, the PTY's process group gets SIGHUP: an attached
+background session keeps running, and a trust terminal's `claude` ends.
 
 Framing follows RFC 6455: server frames are never masked, client frames always are (section 5.1).
 """
@@ -16,6 +17,7 @@ import os
 import pty
 import signal
 import socket
+import sqlite3
 import struct
 import termios
 import threading
@@ -30,6 +32,7 @@ READ_CHUNK = 65536
 # The stage environment allow-list of switchyard.md section 7.2, with the terminal type xterm.js emulates.
 ENV_KEYS = ("HOME", "PATH", "LANG", "USER")
 CLOSE_NORMAL, CLOSE_GOING_AWAY, CLOSE_PROTOCOL, CLOSE_TOO_BIG = 1000, 1001, 1002, 1009
+CLOSE_FAILED = 1011                                  # RFC 6455 section 7.4.1: the server met an error
 CLOSE_TOKEN, CLOSE_TAKEN_OVER = 4401, 4409
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 
@@ -310,7 +313,11 @@ class Terminals:
                 previous.close(CLOSE_TAKEN_OVER, "opened elsewhere")
                 previous.done.wait(TAKEOVER_WAIT_S)
             if opening:
-                opening()
+                try:
+                    opening()
+                except sqlite3.Error as err:          # the record could not be written
+                    log("terminal %s: not recorded, so nothing is started: %s", session_id, err)
+                    return viewer.close(CLOSE_FAILED, "it could not be recorded, so nothing was started")
             viewer.start(self.command)
             while True:
                 viewer.input(*read_message(rfile, viewer.send))

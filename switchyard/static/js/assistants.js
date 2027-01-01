@@ -108,7 +108,12 @@ function trustButtons(project) {
     offer.ended = true;
     draw();
   };
-  return [" ", el("button", {type: "button", onclick: () => openTrustTerminal(offer, ended)}, "Open claude in " + offer.folder), " ",
+  const answer = () => {
+    openTrustTerminal(offer, ended);
+    offer.ended = false;          // its terminal is open: the start again waits until that one closed
+    draw();
+  };
+  return [" ", el("button", {type: "button", onclick: answer}, "Open claude in " + offer.folder), " ",
           offer.ended ? el("button", {type: "button", onclick: () => open(project)}, `Start ${title(project)} again`) : null];
 }
 

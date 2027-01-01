@@ -1,4 +1,5 @@
-// One session's terminal: xterm.js on a WebSocket to `claude attach <id>` (design workflow.md section 4.2).
+// One terminal: xterm.js on a WebSocket to `claude attach <id>`, where closing it leaves the session running, or to the plain
+// `claude` of a trust offer, which closing it ends (design workflow.md section 4.2).
 // The token goes as the first text message; resizes are text messages; keystrokes are binary messages.
 "use strict";
 

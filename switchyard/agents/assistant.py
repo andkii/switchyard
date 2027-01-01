@@ -72,14 +72,15 @@ class TrustOffers:
     def __init__(self):
         self.lock = threading.Lock()
         self.offers: dict[str | None, TrustOffer] = {}
-        self.visited: dict[str | None, set[str]] = {}      # folders a terminal was opened in since the last start that worked
+        self.last: dict[str | None, str] = {}      # the folder of the last terminal opened since the last start that worked
 
     def offer(self, project, folders):
-        """The offer for a refused start: its first folder that no terminal was opened in yet. A refusal that names no folder
-        leaves all of them, so the next refusal goes on to the next one."""
+        """The offer for a refused start: the folder after the one the last terminal was opened in, round and round; else the
+        first. A refusal that names no folder leaves all of them, and whether a prompt was answered is not known, so each one
+        comes round again."""
         with self.lock:
-            seen = self.visited.get(project, set())
-            folder = next((f for f in folders if f not in seen), folders[0])
+            last = self.last.get(project)
+            folder = folders[(folders.index(last) + 1) % len(folders)] if last in folders else folders[0]
             made = self.offers[project] = TrustOffer("trust-" + secrets.token_hex(12), project, folder)
         return made
 
@@ -89,14 +90,14 @@ class TrustOffers:
 
     def opened(self, offer):
         with self.lock:
-            self.visited.setdefault(offer.project, set()).add(offer.folder)
+            self.last[offer.project] = offer.folder
 
     def drop(self, project, started=False):
-        """A new start ends the offer of the one before it; one that worked also forgets which folders had a terminal."""
+        """A new start ends the offer of the one before it; one that worked also forgets where the last terminal was."""
         with self.lock:
             self.offers.pop(project, None)
             if started:
-                self.visited.pop(project, None)
+                self.last.pop(project, None)
 
 
 @dataclass(frozen=True)

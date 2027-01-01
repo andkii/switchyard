@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -721,6 +722,35 @@ class Routes(Fixture):
         self.answering(offer)[0].close()
         self.assertEqual((first["folder"], self.offered()["folder"]), (self.repo_real, granted))
 
+    def test_every_folder_comes_round_again_when_each_one_had_a_terminal(self):
+        self.serve()
+        granted = [os.path.realpath(os.path.join(self.dir, name)) for name in ("shared", "more")]
+        for path in granted:
+            os.makedirs(path)
+            self.assertEqual(self.call("POST", "/api/grants", {"path": path, "project": "ex"})[0], 200)
+        self.refuse()
+        seen = []
+        for _ in range(7):
+            offer = self.offered()
+            seen.append(offer["folder"])
+            client, pid = self.answering(offer)        # closed without an answer to the prompt
+            client.close()
+            self.gone(pid)
+        order = seen[:3]
+        self.assertEqual(sorted(order), sorted([self.repo_real, *granted]))
+        self.assertEqual(seen, (order * 3)[:7])
+
+    def test_a_trust_terminal_that_cannot_be_recorded_starts_nothing_and_says_why(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered()
+        with mock.patch.object(self.runner.store, "event", side_effect=sqlite3.OperationalError("database is locked")):
+            client = self.terminal(offer)
+            client.text(self.server.token)
+            self.assertEqual(client.close_code(), term.CLOSE_FAILED)
+        self.assertEqual(self.calls_of_plain(), [])
+        self.logged("not recorded, so nothing is started: database is locked")
+
     def test_the_folder_is_never_the_requests_and_the_next_start_ends_the_offer(self):
         self.serve()
         self.refuse()
@@ -787,6 +817,18 @@ class Routes(Fixture):
         os.rmdir(offer["folder"])
         self.assertEqual(self.terminal(offer).status, 404)
         self.logged("is gone or leads elsewhere")
+
+    def test_a_folder_that_leads_elsewhere_since_the_refusal_gets_no_terminal(self):
+        self.serve()
+        self.refuse()
+        offer = self.offered(None)
+        elsewhere = os.path.join(self.dir, "elsewhere")
+        os.makedirs(elsewhere)
+        os.rmdir(offer["folder"])
+        os.symlink(elsewhere, offer["folder"])          # still a directory, so only where it leads tells
+        self.assertEqual(self.terminal(offer).status, 404)
+        self.logged("is gone or leads elsewhere")
+        self.assertEqual(self.calls_of_plain(), [])
 
     def test_a_project_inside_a_refused_folder_gets_none_and_the_answer_says_why(self):
         self.path = os.path.join(self.dir, "switchyard.toml")          # now the config's directory contains the repository

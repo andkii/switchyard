@@ -155,11 +155,17 @@ function terminalFrame(w, id, title) {
 }
 
 // Plain `claude` in a folder that a start was refused for (assistant.md 8.2): closing the window ends it. `ended` is called
-// when the window closes, and when the terminal closes inside it (`claude` exited).
+// when the window closes, and when the terminal closes inside it (`claude` exited). Opened again after that, a new terminal
+// takes the window's place.
 export function openTrustTerminal(offer, ended) {
+  const old = windows.get(offer.id);
+  if (old?.over) closeWindow(old);
   const title = "claude in " + offer.folder;
   const w = openWindow(offer.id, title, "Closing this window ends this claude.", "Close");
   if (!w) return;
   w.cleanup.push(ended);
-  terminalFrame(w, offer.id, title).addEventListener("terminal-closed", ended);
+  terminalFrame(w, offer.id, title).addEventListener("terminal-closed", () => {
+    w.over = true;
+    ended();
+  });
 }

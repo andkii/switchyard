@@ -1363,12 +1363,14 @@ class AssistantsOnThePage(unittest.TestCase):
             press(windows()[0], "Close");
             const closed = [windows().length, again()];
             press(box(), "Open claude in /r");
+            const reopened = [windows().length, again()];
+            press(windows()[0], "Close");
             answers["POST /api/assistants"] = [200, {...own, already: false, left_out: []}];
             await press(box(), "Start ex assistant again");
-            console.log(JSON.stringify([offered, opened, closed, windows().map(w => all(w, "iframe")[0].attrs.src),
+            console.log(JSON.stringify([offered, opened, closed, reopened, windows().map(w => all(w, "iframe")[0].attrs.src),
                                         !!button(box(), "Open claude in /r"), posts().map(p => p[1])]));
         """)
-        self.assertEqual(out, [[True, False, 0, 1], [1, "/term/trust-1", False, False], [0, True], ["/term/a1"], False,
+        self.assertEqual(out, [[True, False, 0, 1], [1, "/term/trust-1", False, False], [0, True], [1, False], ["/term/a1"], False,
                                ["/api/assistants", "/api/assistants"]])
 
     def test_claude_exiting_in_the_trust_terminal_offers_the_new_start(self):
@@ -1379,10 +1381,17 @@ class AssistantsOnThePage(unittest.TestCase):
             answers["POST /api/assistants"] = [502, {error: "not trusted", trust: {id: "trust-1", folder: "/r"}}];
             await press(box(), "General assistant");
             press(box(), "Open claude in /r");
-            all(windows()[0], "iframe")[0].on["terminal-closed"]();
-            console.log(JSON.stringify(!!button(box(), "Start General assistant again")));
+            const frame = () => all(windows()[0], "iframe")[0];
+            const again = () => !!button(box(), "Start General assistant again");
+            const first = frame();
+            press(box(), "Open claude in /r");                  // still at its prompt: the same terminal comes back
+            const kept = frame() === first;
+            first.on["terminal-closed"]();
+            const exited = [windows().length, again()];
+            press(box(), "Open claude in /r");                  // `claude` is gone: a new terminal takes the window's place
+            console.log(JSON.stringify([kept, exited, windows().length, frame() !== first, again()]));
         """)
-        self.assertTrue(out)
+        self.assertEqual(out, [True, [1, True], 1, True, False])
 
     def test_a_start_in_progress_cannot_be_triggered_twice(self):
         out = self.run_page("""
